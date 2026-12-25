@@ -17,7 +17,7 @@ use tempfile::TempDir;
 use tj::{domain::session::Handle, sqlite::Store};
 use uuid::Uuid;
 
-use super::{Reaper, local_github::GitHub, scratch, state};
+use super::{Reaper, local_github::GitHub, say_yes, scratch, state};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -71,7 +71,7 @@ exit 7
 
 /// A scratch user with the stand-in first on `PATH`, a local GitHub whose marketplace lists
 /// `acme`, `lambda` and `example`, each with an always-on skill and an ordinary one, and a
-/// project that selects only `example`.
+/// project that selects only `example`, which the user trusts.
 pub(super) struct Rig {
     pub(super) root: TempDir,
     pub(super) github: GitHub,
@@ -80,6 +80,13 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) fn new() -> Self {
+        let rig = Self::untrusted();
+        rig.trust(&rig.project);
+        rig
+    }
+
+    /// As [`Self::new`], before the user trusts the project.
+    pub(super) fn untrusted() -> Self {
         let root = tempfile::tempdir().unwrap();
         let bin = root.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -138,6 +145,11 @@ impl Rig {
 
     pub(super) fn path(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
+    }
+
+    /// Say yes to an agent's start in `folder`.
+    pub(super) fn trust(&self, folder: &Path) {
+        say_yes(self.root.path(), &state(self.root.path()), folder);
     }
 
     /// `tj claude` in `folder`, from a plain shell, or from inside the Claude session `inside`.
@@ -354,7 +366,10 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
     // The launch was recorded and ended, with the session it started.
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     let recorded = store
-        .session(Handle::new(tj::domain::client::Client::Claude, session))
+        .session(&Handle::new(
+            tj::domain::agent::Agent::named("claude"),
+            session,
+        ))
         .unwrap()
         .expect("the session is recorded");
     assert!(matches!(

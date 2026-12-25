@@ -1,18 +1,45 @@
-//! Claude's own record of the plugins it installed, which holds the plugins of other
+//! Claude's plugins: the settings that turn them on in a repository, and its own record of the
+//! ones it installed, which holds the plugins of other
 //! marketplaces that the clone's personal layer selects: TJ doesn't pin those, so a session's
 //! instructions take their always-on skills from where Claude keeps them.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
 
 use easy_ext::ext;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use thiserror::Error;
 
-use crate::{domain::plugin::Identity, worktree::Worktree};
+use crate::{
+    domain::plugin::Identity,
+    project::selection::{ParseError, SettingsFile},
+    worktree::Worktree,
+};
+
+/// Where a repository says which plugins Claude turns on.
+pub(crate) const SETTINGS: SettingsFile = SettingsFile {
+    folder: ".claude",
+    name: "settings.json",
+    enabled: Settings::enabled,
+};
+
+/// The parts of `.claude/settings.json` read here.
+#[derive(Deserialize)]
+struct Settings {
+    #[serde(default, rename = "enabledPlugins")]
+    plugins: BTreeMap<String, Switch>,
+}
+
+/// Claude turns a plugin on only for `true`; it accepts a list of versions and leaves it off.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Switch {
+    Flag(bool),
+    Other(IgnoredAny),
+}
 
 /// Claude's record, `plugins/installed_plugins.json` in its profile: each plugin's installs,
 /// in the order Claude lists them.
@@ -47,6 +74,22 @@ enum Scope {
     /// A scope this version of TJ doesn't know, whose install it leaves alone.
     #[serde(other)]
     Unknown,
+}
+
+impl Settings {
+    fn enabled(text: &str) -> Result<BTreeSet<String>, ParseError> {
+        // An empty file is no settings.
+        if text.trim().is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let settings: Self = serde_json::from_str(text).map_err(ParseError::Json)?;
+        Ok(settings
+            .plugins
+            .into_iter()
+            .filter(|(_, switch)| matches!(switch, Switch::Flag(true)))
+            .map(|(identity, _)| identity)
+            .collect())
+    }
 }
 
 /// Claude's record of its installs can't be read.
@@ -140,6 +183,31 @@ mod tests {
 
     fn notes() -> Identity {
         Identity::parse("notes@journal").unwrap()
+    }
+
+    fn identities(enabled: &[&str]) -> BTreeSet<String> {
+        enabled
+            .iter()
+            .map(|&identity| identity.to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn claude_turns_a_plugin_on_only_for_true() {
+        let enabled = Settings::enabled(
+            r#"{"permissions": {}, "enabledPlugins": {
+                "example@tommystandards": true, "alpha@tommystandards": false, "omega@tommystandards": ["1.0.0"]}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(enabled, identities(&["example@tommystandards"]));
+    }
+
+    #[test]
+    fn claude_settings_without_plugins_enable_none() {
+        for text in ["", " \n", "{}", r#"{"model": "opus"}"#] {
+            assert_eq!(Settings::enabled(text).unwrap(), identities(&[]));
+        }
     }
 
     #[test]

@@ -19,11 +19,11 @@ use chrono::Utc;
 use clap::Args;
 use strum::IntoEnumIterator as _;
 use tj::{
+    agents,
     awake::{self, Awake, Sleeps},
     azure::{self, servers::Approvals},
     config,
     domain::{
-        client::Client,
         forge::{Oid, Repository},
         item::PriorityPlace,
         part::Parts,
@@ -51,10 +51,7 @@ use tj::{
         upstream::{self, Upstream},
     },
     project::{self, parts, selection::Checkout},
-    review::{
-        Pass,
-        claude::{self, Claude},
-    },
+    review::{self, Pass},
     sqlite::Store,
     update::gate,
     worktree::{Detached, FetchError, Worktree},
@@ -67,10 +64,10 @@ pub(super) struct Review {
     /// The pull request: a number, #N, OWNER/REPO#N or its address
     #[arg(value_name = "PR")]
     pull_request: String,
-    /// The client that reviews, which only a plain shell must name. Claude reviews, from
-    /// either client's session, until Codex can be confined to the checkout.
-    #[arg(long, value_parser = Client::parse)]
-    host: Option<Client>,
+    /// The agent that reviews, which only a plain shell must name. From any agent's session,
+    /// the first one TJ can confine to the checkout reviews.
+    #[arg(long)]
+    host: Option<String>,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
@@ -112,6 +109,33 @@ impl Review {
         Self::unfinished()
     }
 
+    /// The agent that reviews.
+    fn reviewer(&self, invocation: &Invocation) -> Result<&'static dyn agents::part::Part> {
+        let able = invocation
+            .agents
+            .iter()
+            .find(|part| part.reviews().is_ok())
+            .context("no agent TJ drives can review")?;
+        let Some(host) = &self.host else {
+            if invocation.caller.agent().is_none() {
+                bail!(
+                    "no agent's session runs tj, so pass --host {} to name the agent that reviews",
+                    able.agent()
+                );
+            }
+            return Ok(able);
+        };
+        let named = invocation.agents.find(host)?;
+        if let Err(reason) = named.reviews() {
+            bail!(
+                "tj review can't review with {} yet: {reason}. Pass --host {}.",
+                named.product(),
+                able.agent()
+            );
+        }
+        Ok(named)
+    }
+
     /// Reviews the pull request with the computer kept from idle-sleeping, and again from the
     /// start when the computer slept all the same and the review didn't finish. Nothing of a
     /// broken run is kept but its status, which the next replaces.
@@ -129,17 +153,7 @@ impl Review {
         ) {
             return Ok(code);
         }
-        match (self.host, invocation.caller.client()) {
-            (Some(Client::Codex), _) => bail!(
-                "tj review can't review with Codex yet: its read-only sandbox can read every file \
-                 on this machine, your credentials included. Pass --host claude."
-            ),
-            (None, None) => bail!(
-                "no client's session runs tj, so pass --host claude to name the client that \
-                 reviews"
-            ),
-            (Some(Client::Claude), _) | (None, Some(_)) => {}
-        }
+        self.reviewer(invocation)?;
         let interrupted = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&interrupted);
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
@@ -178,7 +192,7 @@ impl Review {
         };
         // An agent that waits for this review starts its next turn after `tj` has exited. Any agent
         // may, so all that rules one out is a person's terminal.
-        let waited_for = invocation.caller.client().is_some() || !std::io::stdout().is_terminal();
+        let waited_for = invocation.caller.agent().is_some() || !std::io::stdout().is_terminal();
         if awake.is_held() && waited_for && !self.no_handover && !interrupted.load(Ordering::SeqCst)
         {
             Runtime::of(invocation.folders.state()?).linger();
@@ -241,7 +255,7 @@ impl Review {
                 pull.base(),
                 pull.head(),
                 &folder,
-                Path::new(claude::DIFF),
+                Path::new(review::DIFF),
                 &interrupted,
             ) {
                 Ok(fetched) => break fetched,
@@ -334,7 +348,7 @@ impl Review {
         let moved = record.round() > 0
             && (candidate.head() != record.head() || candidate.merge_base() != record.merge_base());
         let since = if moved {
-            checkout.since(record, &candidate, Path::new(claude::SINCE_DIFF))?
+            checkout.since(record, &candidate, Path::new(review::SINCE_DIFF))?
         } else {
             None
         };
@@ -382,8 +396,16 @@ impl Review {
         let standards = plugins.standards(&subjects, &settings.procedures)?;
         // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
         let lane = lead.lane();
-        let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let setting = ladder.setting(lane, Client::Claude);
+        let reviewer = self.reviewer(invocation)?;
+        let file = config::File::new(invocation.folders.config()?);
+        let ladder = file.ladder(&invocation.agents)?;
+        let agent = reviewer.agent();
+        let setting = ladder.setting(lane, agent).with_context(|| {
+            format!(
+                "lane {lane} has no model for {agent}: set lanes.{agent}.{lane} in {}",
+                file.path().display()
+            )
+        })?;
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
@@ -394,11 +416,13 @@ impl Review {
             interrupted,
         )
         .listing(listed);
-        let passes = Claude::new(pass, setting.family(), setting.effort().clone(), lane)?;
+        let passes = reviewer
+            .passes(pass, setting, lane)
+            .map_err(|error| anyhow::anyhow!(error))?;
         let concluded = service::review(
             &Ports {
                 forge: &pull,
-                passes: &passes,
+                passes: passes.as_ref(),
                 checkout: &checkout,
                 backlog: &backlog,
             },
@@ -515,7 +539,7 @@ impl Review {
 }
 
 /// What the author runs on their fixes to the failed `head` before the next round: the review
-/// skill `settings` name for each kind of file, and the client's built-in review where they name
+/// skill `settings` name for each kind of file, and the agent's built-in review where they name
 /// none.
 struct Recheck<'a> {
     head: &'a Oid,
@@ -529,7 +553,7 @@ impl fmt::Display for Recheck<'_> {
         if settings.procedures == Procedures::default() {
             return write!(
                 f,
-                "Before the next tj review, run your client's built-in review of {head}..HEAD, \
+                "Before the next tj review, run your agent's built-in review of {head}..HEAD, \
                  your fixes alone, and fix what it finds: a new blocker in a fix costs another \
                  round."
             );
@@ -538,13 +562,13 @@ impl fmt::Display for Recheck<'_> {
             f,
             "Before the next tj review, check {head}..HEAD, your fixes alone, and fix what that \
              finds: a new blocker in a fix costs another round. Check each kind of file the \
-             fixes change as follows, and run your client's built-in review too where a skill \
+             fixes change as follows, and run your agent's built-in review too where a skill \
              doesn't run it:"
         )?;
         for subject in Subject::iter().filter(|subject| settings.paths.hold(*subject)) {
             match settings.procedures.of(subject) {
                 Some(skill) => write!(f, "\n- {subject}: {skill}")?,
-                None => write!(f, "\n- {subject}: your client's built-in review")?,
+                None => write!(f, "\n- {subject}: your agent's built-in review")?,
             }
         }
         Ok(())
@@ -890,7 +914,7 @@ fn report<R: tj::domain::item::ports::Requests>(
         };
         let _ = writeln!(stderr, "tj review {what}:\n\n{}\n", report.for_terminal());
     }
-    // Even when posting failed, since only the terminal says what the client said.
+    // Even when posting failed, since only the terminal says what the agent said.
     let unfinished = match &concluded {
         Ok(concluded) => concluded.cause.as_deref(),
         Err(error) => error.unfinished(),

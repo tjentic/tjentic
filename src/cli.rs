@@ -1,5 +1,4 @@
 mod arguments;
-mod codex;
 mod handoff;
 mod items;
 mod lanes;
@@ -10,55 +9,24 @@ mod review;
 mod runtime;
 mod selection;
 mod sessions;
+mod trust;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgMatches, Args, FromArgMatches, Parser, Subcommand};
 use comfy_table::{Table, presets};
 use easy_ext::ext;
 use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet, hash_map::Entry},
-    fs::{File, OpenOptions, TryLockError},
-    hash::{DefaultHasher, Hash, Hasher},
-    io,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{Mutex, mpsc},
-    thread,
     time::Duration,
 };
 use tj::{
-    agents::{
-        claude::watch::Monitor,
-        codex::watch::{PrepareError, Queue},
-        notices::Transport,
-        prepare::{self, Opening, RecipientClaim},
-    },
-    domain::{
-        client::Client,
-        forge::IssueRef,
-        owner::Owner,
-        session::{Caller, Handle, Role},
-        tracker::Reference,
-        wait::{Candidate, ItemName},
-    },
+    agents::{Agents, notices::Notices, part::Part},
+    domain::{agent::NativeId, owner::Owner, session::Caller},
     folders::Folders,
-    github,
     ipc::runtime::Runtime,
-    sqlite::{
-        Store, lock,
-        waits::{BindError, Binding},
-    },
-    update::program,
-    worktree::Worktree,
+    sqlite::{Store, lock},
 };
-use uuid::Uuid;
-
-/// How long the poller waits between rounds at first, and at most.
-const FIRST_INTERVAL: Duration = Duration::from_secs(15);
-const LAST_INTERVAL: Duration = Duration::from_mins(2);
-/// How long the poller waits for the starting session's request before its first round.
-const FIRST_ROUND_WAIT: Duration = Duration::from_secs(1);
 
 // `tj`'s arguments: no doc comment, which clap would show as `tj --help`'s description.
 #[derive(Parser)]
@@ -70,9 +38,11 @@ pub(crate) struct Cli {
 
 /// What every command runs with, which `main` resolves once.
 pub(crate) struct Invocation {
+    /// The agents TJ drives, the only list a command finds one in.
+    pub(crate) agents: Agents,
     /// Who runs the command.
     pub(crate) caller: Caller,
-    /// TJ's folders and the clients' profiles.
+    /// TJ's folders and the agents' profiles.
     pub(crate) folders: Folders,
     /// The folder the command runs from, which a command that doesn't use it may run without.
     pub(crate) directory: std::io::Result<PathBuf>,
@@ -85,64 +55,58 @@ impl Invocation {
             .as_deref()
             .map_err(|error| anyhow::anyhow!("cannot read the current folder: {error}"))
     }
+
+    /// The agent a command acts for: the caller's, or the one `named` from a plain shell.
+    pub(crate) fn agent(&self, named: Option<&str>) -> Result<&'static dyn Part> {
+        let named = named.map(|name| self.agents.find(name)).transpose()?;
+        let calling = self.caller.agent().map(|agent| self.agents.of(agent));
+        match (calling.transpose()?, named) {
+            (Some(calling), Some(named)) if calling.agent() != named.agent() => bail!(
+                "tj runs in a {} session, so --host {} names another agent",
+                calling.product(),
+                named.agent()
+            ),
+            (Some(part), _) | (None, Some(part)) => Ok(part),
+            (None, None) => bail!("no agent's session runs tj, so pass --host"),
+        }
+    }
 }
 
 /// The session a wait or a watch is for: the caller's own, unless a plain shell names one.
 #[derive(Args)]
 struct Address {
-    /// The session's client [default: the client whose session runs tj]
-    #[arg(long, value_parser = Client::parse)]
-    host: Option<Client>,
+    /// The session's agent [default: the agent whose session runs tj]
+    #[arg(long)]
+    host: Option<String>,
     /// The session's conversation ID [default: the conversation that runs tj]
     #[arg(long)]
-    thread: Option<Uuid>,
+    thread: Option<NativeId>,
 }
 
 impl Address {
-    /// The session these arguments and the caller name, in its client's profile.
+    /// The session these arguments and the caller name, in its agent's profile.
     fn owner(self, invocation: &Invocation) -> Result<Owner> {
-        let client = client(&invocation.caller, self.host)?;
+        let part = invocation.agent(self.host.as_deref())?;
+        let agent = part.agent();
         let calling = invocation
             .caller
             .conversation()
-            .filter(|conversation| conversation.client() == client)
-            .map(tj::domain::session::Handle::native_id);
-        let thread = match (calling, self.thread) {
+            .filter(|conversation| conversation.agent() == agent)
+            .map(|conversation| conversation.native_id().clone());
+        let named = self
+            .thread
+            .map(|thread| part.known().id(thread.as_str()))
+            .transpose()?;
+        let thread = match (calling, named) {
             (Some(calling), Some(named)) if calling != named => bail!(
-                "tj runs in {client} conversation {calling}, so --thread {named} names another"
+                "tj runs in {agent} conversation {calling}, so --thread {named} names another"
             ),
             (Some(thread), _) | (None, Some(thread)) => thread,
             (None, None) => {
-                bail!("no {client} conversation runs tj, so pass --thread with the session's ID")
+                bail!("no {agent} conversation runs tj, so pass --thread with the session's ID")
             }
         };
-        let profile = match client {
-            Client::Claude => invocation.folders.claude()?,
-            Client::Codex => invocation.folders.codex()?,
-        };
-        Ok(Owner::new(client, profile.to_path_buf(), thread)?)
-    }
-}
-
-/// The client a command acts for: the caller's, or the one `named` from a plain shell.
-fn client(caller: &Caller, named: Option<Client>) -> Result<Client> {
-    match (caller.client(), named) {
-        (Some(calling), Some(named)) if calling != named => bail!(
-            "tj runs in a {} session, so --host {named} names another client",
-            calling.product()
-        ),
-        (Some(client), _) | (None, Some(client)) => Ok(client),
-        (None, None) => bail!("no client's session runs tj, so pass --host"),
-    }
-}
-
-/// Text printed as part of a command to run.
-#[ext(StrExt)]
-impl str {
-    /// This text as one POSIX shell word, quoted when it holds anything but plain characters.
-    fn shell_word(&self) -> String {
-        // Only a NUL can't be quoted, and no path holds one.
-        shlex::try_quote(self).map_or_else(|_| self.to_owned(), Cow::into_owned)
+        Ok(part.owner(thread, &invocation.folders)?)
     }
 }
 
@@ -162,30 +126,20 @@ impl Table {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Open Claude Code in the current folder, with the project's plugins at their pins and TJ's
-    /// tools.
+    /// Say whether you trust a repository or folder, for every agent TJ starts.
     ///
-    /// The plugins are the ones the project and the clone's personal layer select, the
-    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its own. A plugin
-    /// that can't be had at its pin stops the start, naming it. Exits with Claude Code's own
-    /// exit code. Resume a session with `tj recover`.
-    Claude(arguments::Launch),
-    /// Open Codex in the current folder, with the project's plugins at their pins and TJ's
-    /// tools.
-    ///
-    /// The plugins are the ones the project and the clone's personal layer select, the
-    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its own. In a folder
-    /// Codex doesn't trust, TJ asks first, and loads the project's and the personal layer's
-    /// plugins only once you trust it. A plugin that can't be had at its pin stops the start,
-    /// naming it. Exits with Codex's own exit code. Resume a session with `tj recover`.
-    Codex(arguments::Launch),
+    /// TJ starts no agent in a repository you haven't trusted, because what it holds can run
+    /// commands as you. `tj claude` and `tj codex` ask as they start; an app can't, so run this
+    /// first. It asks each time, and a no takes back an earlier yes. Conversations already open
+    /// go on until they next start.
+    Trust(trust::Trusting),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),
     /// Give a task, or an item no session owns, to a new session in a terminal tab of its own.
     ///
-    /// The recipient runs on the sender's client, in the item's worktree, on the model and
+    /// The recipient runs on the sender's agent, in the item's worktree, on the model and
     /// effort TJ sets from --lane, with the assignment as its first prompt. It takes the item
-    /// once its client records the session. An item a session owns stays in that session's tab.
+    /// once its agent records the session. An item a session owns stays in that session's tab.
     ///
     /// It works in any terminal, on Linux, macOS and Windows: the tab opens beside yours where the
     /// terminal lets TJ open one, and otherwise in a window of your default terminal. To open it
@@ -197,7 +151,7 @@ enum Action {
     /// Create tracker items once, in the tracker the project selects.
     #[command(name = "item")]
     Items(items::Items),
-    /// Print each lane's model and effort for each client, after the [lanes] table of your
+    /// Print each lane's model and effort for each agent, after the [lanes] table of your
     /// config.toml.
     ///
     /// Only the [lanes] table of tjentic/config.toml in your settings folder is read here. Its
@@ -215,7 +169,7 @@ enum Action {
     /// tjentic/config.toml in the repository's Git folder are added. The pins are the
     /// tommystandards marketplace's on GitHub now, or as TJ last read them when GitHub can't be asked.
     Selection(arguments::GitHubApi),
-    /// Print every error TJ recorded, by number, with its session, the tj and client versions,
+    /// Print every error TJ recorded, by number, with its session, the tj and agent versions,
     /// the command and its output.
     Report,
     /// Review a pull request's head and set its review status.
@@ -227,11 +181,71 @@ enum Action {
     /// sets the head's `review` status. Run it from a clone of the pull request's repository.
     /// Exits 0 when nothing blocks, 1 when a finding does, and 2 when the review didn't finish.
     Review(review::Review),
-    /// Serve TJ's tools to the client that starts it, over MCP on standard input and output.
+    /// Serve TJ's tools to the agent that starts it, over MCP on standard input and output.
     #[command(hide = true)]
     Mcp(mcp::Mcp),
     #[command(flatten)]
     Workflow(Workflow),
+    #[command(flatten)]
+    Launch(Launching),
+}
+
+/// Opening an agent's screen: `tj <agent>`, one command for each agent TJ drives.
+struct Launching {
+    agent: String,
+    arguments: arguments::Launch,
+}
+
+impl Launching {
+    /// `tj <agent>`, for the agent of `part`.
+    fn command(part: &'static dyn Part) -> clap::Command {
+        let product = part.product();
+        let about = format!(
+            "Open {product} in the current folder, with the project's plugins at their pins and \
+             TJ's tools"
+        );
+        let more = format!(
+            "The plugins are the ones the project and the clone's personal layer select, the \
+             tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of \
+             its own. TJ asks once whether you trust the repository, for every agent, and starts \
+             nothing until you do. A plugin that can't be had at its pin stops the start, naming \
+             it. Exits with {product}'s own exit code. Resume a session with `tj recover`."
+        );
+        arguments::Launch::augment_args(clap::Command::new(part.agent().as_str()))
+            .long_about(format!("{about}.\n\n{more}"))
+            .about(about)
+    }
+}
+
+impl FromArgMatches for Launching {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        let (agent, matches) = matches
+            .subcommand()
+            .ok_or_else(|| clap::Error::new(clap::error::ErrorKind::MissingSubcommand))?;
+        Ok(Self {
+            agent: agent.to_owned(),
+            arguments: arguments::Launch::from_arg_matches(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl Subcommand for Launching {
+    fn augment_subcommands(command: clap::Command) -> clap::Command {
+        command.subcommands(Agents::built_in().iter().map(Self::command))
+    }
+
+    fn augment_subcommands_for_update(command: clap::Command) -> clap::Command {
+        Self::augment_subcommands(command)
+    }
+
+    fn has_subcommand(name: &str) -> bool {
+        Agents::built_in().find(name).is_ok()
+    }
 }
 
 #[derive(Subcommand)]
@@ -267,539 +281,44 @@ enum Workflow {
     },
 }
 
-fn deliver<T: Transport>(
-    db: &mut Store,
-    adapter: &T,
-    owner: Option<&Owner>,
-    once: bool,
-) -> Result<bool> {
-    let mut delivered = false;
-    let mut last_failure = None;
-    for notice in db.notices(T::HOST, owner)? {
-        // A notice remains pending during the read-only preflight, including across crashes.
-        let failure = if let Err(error) = adapter.prepare(&notice) {
-            anyhow::Error::new(error)
-        } else {
-            let Some(claim) = db.begin_submission(&notice)? else {
-                continue;
-            };
-            let submission = adapter.send(&notice);
-            lock::outlast(None, || {
-                db.finish(&claim, &submission).map_err(anyhow::Error::from)
-            })?;
-            match submission {
-                Ok(_) => {
-                    delivered = true;
-                    if once {
-                        break;
-                    }
-                    continue;
-                }
-                Err(error) => anyhow::Error::new(error),
-            }
-        }
-        .context(format!(
-            "review notice {} for {}",
-            notice.id().get(),
-            notice.item().as_str()
-        ));
-        if let Some(previous) = last_failure.replace(failure) {
-            eprintln!("{previous:#}");
-        }
-    }
-    if let Some(error) = last_failure {
-        if once && delivered {
-            eprintln!("{error:#}");
-        } else {
-            return Err(error);
-        }
-    }
-    Ok(delivered)
-}
-
-/// Give `session` each message waiting for it, and say whether it was given any; only the first
-/// when `once`. Nothing is claimed where `adapter` can't reach a running session.
-fn tell<T: Transport>(db: &mut Store, adapter: &T, session: Handle, once: bool) -> Result<bool> {
-    let mut told = false;
-    for message in db.pending_messages(session)? {
-        adapter.can_tell()?;
-        if !db.claim_message(&message)? {
-            continue;
-        }
-        let submission = adapter.tell(&message);
-        lock::outlast(None, || {
-            db.finish_message(&message, &submission)
-                .map_err(anyhow::Error::from)
-        })?;
-        submission.with_context(|| format!("message {} for {session}", message.id()))?;
-        told = true;
-        if once {
-            break;
-        }
-    }
-    Ok(told)
-}
-
-/// What the runtime tells its poller thread.
-enum Signal {
-    /// Read the waits now: a session connected, and may have registered one.
-    Poll,
-    /// Finish the round and any delivery in progress, then return.
-    Stop,
-}
-
-impl Signal {
-    /// The signal to act on, given the ones queued behind this one: a `Stop` behind a `Poll`
-    /// wins, so a runtime that is leaving starts no new round.
-    fn settle(self, queued: &mpsc::Receiver<Self>) -> Self {
-        if matches!(self, Self::Stop) {
-            return Self::Stop;
-        }
-        loop {
-            match queued.try_recv() {
-                Ok(Self::Poll) => {}
-                Ok(Self::Stop) | Err(mpsc::TryRecvError::Disconnected) => return Self::Stop,
-                Err(mpsc::TryRecvError::Empty) => return Self::Poll,
-            }
-        }
-    }
-}
-
-struct Service {
-    state: PathBuf,
-    /// The background runtime of the state folder.
-    runtime: Runtime,
-    github: github::Client,
-}
-
-impl Service {
-    /// The service of the state folder `state`.
-    fn at(state: &Path) -> Self {
-        Self {
-            state: state.to_path_buf(),
-            runtime: Runtime::of(state),
-            github: github::Client,
-        }
-    }
-
-    fn observe(&self, db: &mut Store) -> Result<()> {
-        for mut wait in db.waits()? {
-            match self.github.read(wait.issue()) {
-                Ok(links) => {
-                    wait.observe(&links)?;
-                    db.save(&mut wait)?;
-                }
-                Err(error) => {
-                    db.record_error(&wait, &format!("{:#}", anyhow::Error::new(error)))?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn lock_file(&self, name: &str) -> io::Result<File> {
-        OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.state.join(name))
-    }
-
-    /// Poll the waits and deliver review notices to Codex sessions, every 15 seconds while
-    /// waits remain and doubling to two minutes, until told to stop.
-    fn poll(&self, signals: &mpsc::Receiver<Signal>) -> Result<()> {
-        // One poller polls a state folder's waits: a leaving runtime's poller finishes its round
-        // under this lock while the next runtime's waits for it. Builds whose store is
-        // `workflows.sqlite3` poll their own database under a lock of their own.
-        let mut waiting = false;
-        let polling = loop {
-            let lock = self.lock_file("store-poller.lock")?;
-            match lock.try_lock() {
-                Ok(()) => break lock,
-                Err(TryLockError::WouldBlock) => {
-                    if !waiting {
-                        waiting = true;
-                        eprintln!(
-                            "another process holds store-poller.lock, so waits are polled once it ends"
-                        );
-                    }
-                    match signals.recv_timeout(Duration::from_secs(1)) {
-                        Ok(Signal::Poll) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            return Ok(());
-                        }
-                    }
-                }
-                Err(TryLockError::Error(error)) => return Err(error.into()),
-            }
-        };
-        // The session that started the runtime asks for a round as it connects: wait briefly for
-        // it, so that it is the first round rather than a second straight after one.
-        match signals
-            .recv_timeout(FIRST_ROUND_WAIT)
-            .map(|signal| signal.settle(signals))
-        {
-            Ok(Signal::Poll) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-        }
-        let mut db = Store::open(&self.state)?;
-        if !Queue::CHECKS_THREADS {
-            eprintln!(
-                "Codex review notices stay pending: {}",
-                PrepareError::Unchecked
-            );
-        }
-        let held = &Mutex::new(HashSet::new());
-        thread::scope(|scope| {
-            let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();
-            let mut interval = FIRST_INTERVAL;
-            loop {
-                if let Err(error) = self.observe(&mut db) {
-                    eprintln!("{error:#}");
-                }
-                sending.retain(|_, worker| !worker.is_finished());
-                let notices = if Queue::CHECKS_THREADS {
-                    db.notices(Client::Codex, None)
-                } else {
-                    Ok(Vec::new())
-                };
-                match notices {
-                    Ok(notices) => {
-                        for notice in notices {
-                            if let Entry::Vacant(slot) = sending.entry(notice.owner().clone()) {
-                                let owner = slot.key().clone();
-                                let worker =
-                                    thread::Builder::new().spawn_scoped(scope, move || {
-                                        if let Err(error) = self.deliver_to(&owner, held) {
-                                            eprintln!("{error:#}");
-                                        }
-                                    })?;
-                                slot.insert(worker);
-                            }
-                        }
-                    }
-                    Err(error) => eprintln!("reading the review notices: {error:#}"),
-                }
-                // A store that can't be read counts as waiting, so the interval still grows.
-                let waiting = !db.waits().is_ok_and(|waits| waits.is_empty());
-                match signals
-                    .recv_timeout(interval)
-                    .map(|signal| signal.settle(signals))
-                {
-                    Ok(Signal::Poll) => interval = FIRST_INTERVAL,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if waiting {
-                            interval = (interval * 2).min(LAST_INTERVAL);
-                        } else {
-                            interval = FIRST_INTERVAL;
-                        }
-                    }
-                    Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        // A delivery can wait on a Codex session without end, so the next
-                        // runtime's poller starts now; each notice's claim keeps it from sending
-                        // one this poller is still sending.
-                        drop(polling);
-                        for (_, worker) in sending.drain() {
-                            if worker.join().is_err() {
-                                eprintln!("a delivery to a native session panicked");
-                            }
-                        }
-                        return Ok(());
-                    }
-                }
-            }
-        })
-    }
-
-    /// Deliver `owner`'s review notices, unless another runtime is still sending to that session;
-    /// `held` names the sessions already logged as held back, so each hold is logged once.
-    fn deliver_to(&self, owner: &Owner, held: &Mutex<HashSet<Owner>>) -> Result<()> {
-        // One delivery to a session at a time, across runtimes: a leaving runtime's poller may
-        // still be sending to it, and its next notice mustn't overtake that one. The lock is the
-        // system's, so a crash releases it; a delivery held back waits for a later round.
-        std::fs::create_dir_all(self.state.join("deliveries"))?;
-        let sending = self.lock_file(&format!(
-            "deliveries/{}-{}.lock",
-            owner.client().as_str(),
-            owner.thread()
-        ))?;
-        match sending.try_lock() {
-            Ok(()) => {
-                if let Ok(mut held) = held.lock() {
-                    held.remove(owner);
-                }
-            }
-            Err(TryLockError::WouldBlock) => {
-                if held.lock().is_ok_and(|mut held| held.insert(owner.clone())) {
-                    eprintln!(
-                        "holding back review notices for {} session {}: another runtime is still sending to it",
-                        owner.client().as_str(),
-                        owner.thread()
-                    );
-                }
-                return Ok(());
-            }
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
-        let mut db = Store::open(&self.state)?;
-        deliver(&mut db, &Queue, Some(owner), false)?;
-        Ok(())
-    }
-
-    fn subscription(&self, owner: &Owner) -> io::Result<File> {
-        let mut hash = DefaultHasher::new();
-        owner.profile().hash(&mut hash);
-        self.lock_file(&format!(
-            "watch-{}-{}-{:x}.lock",
-            owner.client().as_str(),
-            owner.thread(),
-            hash.finish()
-        ))
-    }
-
-    fn subscribed(&self, owner: &Owner) -> io::Result<bool> {
-        match self.subscription(owner)?.try_lock() {
-            Ok(()) => Ok(false),
-            Err(TryLockError::WouldBlock) => Ok(true),
-            Err(TryLockError::Error(error)) => Err(error),
-        }
-    }
-
-    fn watch<T: Transport>(
-        &self,
-        db: &mut Store,
-        adapter: &T,
-        owner: &Owner,
-        once: bool,
-    ) -> Result<()> {
-        let subscription = self.subscription(owner)?;
-        subscription.lock_shared()?;
-        let session = Handle::new(owner.client(), owner.thread());
-        let mut round = || -> Result<bool> {
-            let given = deliver(db, adapter, Some(owner), once)?;
-            if once && given {
-                return Ok(true);
-            }
-            Ok(tell(db, adapter, session, once)? && once)
-        };
-        // A session whose watch ends hears of nothing more, so a locked store never ends it. Any
-        // other failure, such as an output nobody reads any more, does.
-        while !lock::outlast(None, &mut round)? {
-            thread::sleep(Duration::from_secs(1));
-        }
-        Ok(())
-    }
-
-    /// A Codex thread isn't known until its screen exits, so a handoff's recipient hasn't taken
-    /// its item while it runs, and its own wait on the item would be refused as another
-    /// owner's. When `owner` is a Codex session whose process runs under a launch that still
-    /// holds the claim of a waiting offer of the item `name` in `tree`, and its thread is the
-    /// first that launch's Codex started, it is that recipient, and takes the item here, as its
-    /// launch does again once Codex exits. Another session's wait, a subagent's, a fork's or a
-    /// later thread's, and a recipient named at the offer, change nothing.
-    fn take_the_offer_opening(
-        &self,
-        db: &mut Store,
-        owner: &Owner,
-        name: &ItemName,
-        tree: &Worktree,
-    ) -> Result<()> {
-        let recipient = Handle::new(owner.client(), owner.thread());
-        let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
-            return Ok(());
-        };
-        if owner.client() != Client::Codex
-            || item.client() != Client::Codex
-            || item.owner() == Some(recipient)
-        {
-            return Ok(());
-        }
-        let Some(offer) = db.waiting_offer(item.key(), Client::Codex)? else {
-            return Ok(());
-        };
-        if offer.requested().is_some() {
-            return Ok(());
-        }
-        // Only the client's first conversation is the recipient, not a subagent, a fork or a
-        // thread opened later in the same screen.
-        let Some(holder) = RecipientClaim::holder(&self.state, offer.id()) else {
-            return Ok(());
-        };
-        if !holder.started(owner.thread())? {
-            return Ok(());
-        }
-        let items = tj::project::items::offered(&offer, &item);
-        let now = chrono::Utc::now();
-        db.register_discovered(recipient, item.worktree(), now)?;
-        db.accept_transfer(offer.id(), recipient, &items, now)
-            .with_context(|| {
-                format!(
-                    "{} couldn't take the item {}",
-                    owner.thread(),
-                    name.as_str()
-                )
-            })?;
-        Ok(())
-    }
-
-    /// Record that `owner`, which waits to finish `issue`, owns it now, whoever did before.
-    fn own(db: &mut Store, owner: &Owner, issue: &IssueRef, directory: &Path) -> Result<()> {
-        let session = Handle::new(owner.client(), owner.thread());
-        let item = Reference::parse(&issue.to_string(), None)?;
-        let now = chrono::Utc::now();
-        db.register_discovered(session, directory, now)?;
-        db.link(session, item, Role::owner(), now)?;
-        Ok(())
-    }
-
-    /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
-    /// `directory`, and say what was recorded and what the session does next, one line each.
-    /// `from_shell` says no session's client called, so the session can't see where the wait is.
-    fn register(
-        &self,
-        db: &mut Store,
-        owner: &Owner,
-        item: &str,
-        issue: &str,
-        directory: &Path,
-        from_shell: bool,
-    ) -> Result<String> {
-        let issue = IssueRef::parse(issue)?;
-        let name = ItemName::parse(item)?;
-        let tree = Worktree::discover(directory)?;
-        let links = self.github.read(&issue)?;
-        let candidate = Candidate::accept(&links, &tree.head()?)?;
-        self.take_the_offer_opening(db, owner, &name, &tree)?;
-        // A handoff of several items has one name, and each item's own pull request finishes it.
-        let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
-        let (item, name) = if several.len() > 1 {
-            if !several.contains(&Reference::parse(issue.as_str(), None)?) {
-                bail!("{issue} is not one of the items {item}");
-            }
-            // The wait goes under the issue's own name, so the name of them all is checked here.
-            let owner = Handle::new(owner.client(), owner.thread());
-            let handed = db.handoff_item(tree.root(), name.as_str())?;
-            if handed.is_some_and(|handed| handed.owner() != Some(owner)) {
-                return Err(BindError::Owner.into());
-            }
-            (issue.as_str(), ItemName::parse(issue.as_str())?)
-        } else {
-            (item, name)
-        };
-        let mut wait = db.bind(&Binding {
-            item: &name,
-            issue: &issue,
-            candidate: &candidate,
-            owner,
-            worktree: &tree,
-        })?;
-        wait.observe(&links)?;
-        db.save(&mut wait)?;
-        if db.has_closeout(&wait)? {
-            return Ok(format!(
-                "Local closeout recorded for {item} at {}.",
-                candidate.revision().as_str()
-            ));
-        }
-        // The wait is saved whatever follows: the runtime is only what polls it, and the owner is
-        // what `tj item list` shows. The owner comes first, since a runtime that finds the pull
-        // request merged leaves the issue with none.
-        let unowned = Self::own(db, owner, &issue, directory).err();
-        let unreached = self.runtime.ensure().err().map(anyhow::Error::from);
-        let mut lines = Vec::new();
-        if owner.client() == Client::Claude && !self.subscribed(owner)? {
-            // The running program, which may not be the `tj` on PATH.
-            let program = program::installed().map_or_else(
-                |_| "tj".to_owned(),
-                |path| path.to_string_lossy().shell_word(),
-            );
-            let watch = [
-                program.as_str(),
-                "watch",
-                "--host",
-                "claude",
-                "--thread",
-                &owner.thread().to_string(),
-                "--once",
-            ]
-            .join(" ");
-            lines.push(format!(
-                "For this session, start native Bash with run_in_background=true and command `{watch}` to receive an event if the PR needs attention or an item is filed for this session. It ends after one event: start it again after one that isn't about this PR."
-            ));
-            // The watch finds its profile and store from the session's environment, which a
-            // shell can't see, so a shell says which ones the wait is in.
-            if from_shell {
-                lines.push(format!(
-                    "The wait is in TJ's state folder {} for Claude's profile {}: the session's watch finds it only where it finds those too.",
-                    self.state.display(),
-                    owner.profile().display()
-                ));
-            }
-        }
-        lines.push(format!(
-            "Registered {item} at {} for {}.",
-            candidate.revision().as_str(),
-            candidate.pr()
-        ));
-        if owner.client() == Client::Codex && !Queue::CHECKS_THREADS {
-            lines.push(format!(
-                "TJ can't wake a Codex session yet: it gives the session any notice when you next open it with tj recover {}.",
-                owner.thread()
-            ));
-        }
-        if let Some(error) = unowned {
-            lines.push(format!(
-                "TJ couldn't record that this session owns {issue}, so tj item list won't show it: {error:#}"
-            ));
-        }
-        if let Some(error) = unreached {
-            lines.push(format!(
-                "Checking the background runtime failed, so the wait may not be polled until a session starts one: {error:#}"
-            ));
-        }
-        Ok(lines.join("\n"))
-    }
-
-    fn run(self, command: Workflow, invocation: &Invocation) -> Result<()> {
+impl Workflow {
+    fn run(self, notices: Notices, invocation: &Invocation) -> Result<()> {
         // The runtime is reached first, so an older build's runtime has retired before the store
         // is opened. Only `ensure` and `watch` fail without it: `register` saves its wait
         // either way and says so.
-        let reached = match command {
-            Workflow::Ensure | Workflow::Watch { .. } => self.runtime.ensure(),
+        let state = invocation.folders.state()?;
+        let runtime = Runtime::of(state);
+        let reached = match self {
+            Workflow::Ensure | Workflow::Watch { .. } => runtime.ensure(),
             Workflow::Register { .. } => {
-                self.runtime.reach_running();
+                runtime.reach_running();
                 Ok(())
             }
             Workflow::Init | Workflow::Reconcile | Workflow::Runtime { .. } => Ok(()),
         };
-        let mut db = match command {
-            Workflow::Watch { .. } => lock::outlast(None, || {
-                Store::open(&self.state).map_err(anyhow::Error::from)
-            })?,
-            _ => Store::open(&self.state)?,
+        let mut db = match self {
+            Workflow::Watch { .. } => {
+                lock::outlast(None, || Store::open(state).map_err(anyhow::Error::from))?
+            }
+            _ => Store::open(state)?,
         };
-        match command {
+        match self {
             Workflow::Init => Ok(()),
             Workflow::Ensure => Ok(reached?),
             Workflow::Runtime { grace } => {
                 drop(db);
-                self.serve_until_idle(Duration::from_secs(grace))
+                runtime::serve_until_idle(notices, Duration::from_secs(grace))
             }
-            Workflow::Reconcile => {
-                self.observe(&mut db)?;
-                deliver(&mut db, &Queue, None, false)?;
-                Ok(())
-            }
+            Workflow::Reconcile => Ok(notices.reconcile(&mut db)?),
             Workflow::Register { owner, item, issue } => {
                 let owner = owner.owner(invocation)?;
-                let report = self.register(
+                let report = notices.register(
                     &mut db,
                     &owner,
                     &item,
                     &issue,
                     invocation.directory()?,
-                    invocation.caller.client().is_none(),
+                    invocation.caller.agent().is_none(),
                 )?;
                 println!("{report}");
                 Ok(())
@@ -809,12 +328,9 @@ impl Service {
                 // Only the runtime polls the waits whose notices this prints.
                 // The runtime can't start while the store is locked, which it no longer is.
                 reached
-                    .or_else(|_| self.runtime.ensure())
+                    .or_else(|_| runtime.ensure())
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
-                match owner.client() {
-                    Client::Claude => self.watch(&mut db, &Monitor, &owner, once),
-                    Client::Codex => self.watch(&mut db, &Queue, &owner, once),
-                }
+                Ok(notices.watch(&mut db, &owner, once)?)
             }
         }
     }
@@ -842,20 +358,20 @@ impl Cli {
     /// Run the command, with what `main` resolved.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         let state = || invocation.folders.state();
-        let service = || -> Result<Service> { Ok(Service::at(state()?)) };
+        let notices = || -> Result<Notices> { Ok(Notices::at(state()?, &invocation.agents)) };
         let done = |()| ExitCode::SUCCESS;
         match self.command {
             Action::Review(review) => Ok(review.run(invocation, &credential())),
-            Action::Claude(arguments) => {
-                claude(invocation, arguments.opening(invocation)?, &arguments.api)
-            }
-            Action::Codex(arguments) => {
-                codex::run(invocation, arguments.opening(invocation)?, &arguments.api)
+            Action::Launch(Launching { agent, arguments }) => {
+                let part = invocation.agents.find(&agent)?;
+                let opening = arguments.opening(invocation)?;
+                Ok(part.open(opening, arguments.api.from(invocation))?)
             }
             Action::Handoff(handoff) => handoff.run(invocation),
-            Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
+            Action::Lanes => lanes::run(invocation.folders.config()?, &invocation.agents).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),
+            Action::Trust(trusting) => trusting.run(invocation).map(done),
             Action::Recover(recover) => recover::run(&recover, invocation),
             Action::Sessions(command) => {
                 sessions::run(command, invocation, chrono::Utc::now()).map(done)
@@ -863,130 +379,8 @@ impl Cli {
             Action::Items(command) => command
                 .run(invocation, credential(), chrono::Utc::now)
                 .map(done),
-            Action::Mcp(mcp) => mcp.run(service()?, invocation).map(done),
-            Action::Workflow(command) => service()?.run(command, invocation).map(done),
+            Action::Mcp(mcp) => mcp.run(notices()?, invocation).map(done),
+            Action::Workflow(command) => command.run(notices()?, invocation).map(done),
         }
-    }
-}
-
-/// Open `opening` in Claude Code, and pass on how it exited.
-fn claude(
-    invocation: &Invocation,
-    opening: Opening,
-    api: &arguments::GitHubApi,
-) -> Result<ExitCode> {
-    let make = |_, _| -> Result<_> {
-        let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
-        Ok(tj::agents::claude::Driver::locate(
-            &program::installed()?,
-            invocation.folders.claude()?,
-            invocation.folders.cache()?,
-        )?
-        .with_permission_mode(settings.permission_mode))
-    };
-    Ok(prepare::open(
-        make,
-        opening,
-        "claude",
-        &invocation.caller,
-        &invocation.folders,
-        api.url(),
-    )?)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stop_queued_behind_a_poll_wins() {
-        let (signals, queued) = mpsc::channel();
-        signals.send(Signal::Poll).unwrap();
-        signals.send(Signal::Stop).unwrap();
-        signals.send(Signal::Poll).unwrap();
-
-        assert!(matches!(Signal::Poll.settle(&queued), Signal::Stop));
-    }
-
-    /// A client that locks the store as it is given a message, for longer than a statement waits.
-    struct Locking(PathBuf);
-
-    impl Transport for Locking {
-        const HOST: Client = Client::Claude;
-        type PreflightError = std::convert::Infallible;
-        type SendError = std::convert::Infallible;
-
-        fn prepare(&self, _: &tj::domain::delivery::Notice) -> Result<(), Self::PreflightError> {
-            Ok(())
-        }
-
-        fn send(
-            &self,
-            _: &tj::domain::delivery::Notice,
-        ) -> tj::domain::delivery::Submission<Self::SendError> {
-            unreachable!("nothing but a message waits")
-        }
-
-        fn can_tell(&self) -> Result<(), Self::PreflightError> {
-            Ok(())
-        }
-
-        fn tell(
-            &self,
-            _: &tj::domain::message::Message,
-        ) -> tj::domain::delivery::Submission<Self::SendError> {
-            use diesel::{Connection as _, connection::SimpleConnection as _};
-            let file = self.0.join("store.sqlite3");
-            let mut other = diesel::SqliteConnection::establish(file.to_str().unwrap()).unwrap();
-            other.batch_execute("BEGIN EXCLUSIVE").unwrap();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_secs(12));
-                other.batch_execute("COMMIT").unwrap();
-            });
-            Ok(tj::domain::delivery::Receipt::Emitted)
-        }
-    }
-
-    #[test]
-    fn a_message_given_as_the_store_locks_is_recorded_and_still_ends_a_watch_for_one_event() {
-        let state = tempfile::tempdir().unwrap();
-        let mut store = Store::open(state.path()).unwrap();
-        let session = Handle::parse("claude:019a0000-0000-7000-8000-0000000000a1").unwrap();
-        let now = chrono::Utc::now();
-        store
-            .register_discovered(session, state.path(), now)
-            .unwrap();
-        let item = "https://github.com/paper/widget/issues/8";
-        let assignment = tj::domain::item::assignment::Assignment::filed(
-            newtype_uuid::TypedUuid::new_v4(),
-            &tj::domain::item::Created::new(Reference::parse(item, None).unwrap(), None),
-            &tj::domain::item::Title::parse("Review never settles").unwrap(),
-            session,
-            None,
-        );
-        assert!(store.assign(&assignment, now).unwrap());
-
-        let told = tell(
-            &mut store,
-            &Locking(state.path().to_path_buf()),
-            session,
-            true,
-        );
-
-        assert!(told.unwrap());
-        assert!(store.pending_messages(session).unwrap().is_empty());
-        // Delivered, so its receipt isn't the claim any more.
-        let message = assignment.message().unwrap();
-        assert!(!store.claim_message(message).unwrap());
-    }
-
-    #[test]
-    fn polls_queued_behind_a_poll_are_one_poll() {
-        let (signals, queued) = mpsc::channel();
-        signals.send(Signal::Poll).unwrap();
-        signals.send(Signal::Poll).unwrap();
-
-        assert!(matches!(Signal::Poll.settle(&queued), Signal::Poll));
-        assert!(queued.try_recv().is_err());
     }
 }

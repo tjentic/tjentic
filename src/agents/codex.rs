@@ -7,25 +7,62 @@ pub mod binding;
 pub mod driver;
 /// The developer instructions TJ gives a thread.
 pub mod instructions;
+/// Codex's part.
+pub mod part;
+/// Which conversations the running Codex processes have open.
+pub mod screens;
 /// A `codex app-server` TJ talks to.
 pub mod server;
 /// The `-c` settings TJ passes.
 pub mod settings;
-/// Which folders Codex's own settings trust.
-pub mod trust;
 /// A session's notices and messages through `codex queue`.
 pub mod watch;
 /// The app-server calls TJ makes, written by hand.
 pub mod wire;
 
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use thiserror::Error;
 
-use crate::{domain::session::Caller, worktree::CommandExt as _};
+use crate::{
+    domain::agent::{Agent, Ids, Known, Marker, Profile},
+    worktree::CommandExt as _,
+};
+
+/// Codex's name.
+pub const AGENT: Agent = Agent::named("codex");
+
+/// Codex's own folder.
+pub const PROFILE: Profile = Profile {
+    product: "Codex",
+    variable: "CODEX_HOME",
+    folder: ".codex",
+};
+
+/// What TJ knows of Codex before it starts it.
+pub static KNOWN: Known = Known {
+    agent: AGENT,
+    product: Cow::Borrowed(PROFILE.product),
+    profile: Some(PROFILE),
+    has_settings: false,
+    ids: Ids::Uuid,
+    files: &[".codex", ".agents", "AGENTS.md", "AGENTS.override.md"],
+    markers: &[Marker::Conversation("CODEX_THREAD_ID")],
+    variables: &["CODEX_"],
+    models: &["astra", "sol", "terra", "luna"],
+    lanes: Some([
+        ("astra", "xhigh"),
+        ("sol", "xhigh"),
+        ("sol", "high"),
+        ("terra", "high"),
+        ("luna", "high"),
+        ("luna", "medium"),
+    ]),
+};
 
 /// Codex couldn't be found.
 #[derive(Debug, Error)]
@@ -153,7 +190,7 @@ impl Program {
     /// the app-server must read the same history and trust the same certificates.
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.0);
-        for marker in Caller::MARKERS {
+        for marker in super::markers() {
             command.env_remove(marker);
         }
         command.without_repository();

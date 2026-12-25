@@ -5,13 +5,12 @@ use diesel::{
     sqlite::{Sqlite, SqliteConnection},
 };
 use thiserror::Error;
-use uuid::Uuid;
 
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, Store, StrExt, schema::reports, worker::Worker,
 };
 use crate::domain::{
-    client::Client,
+    agent::{Agent, NativeId},
     id::Id,
     report::{
         Failure, Report,
@@ -66,8 +65,8 @@ impl TryFrom<ReportRow> for Report {
         // The table's check holds both or neither.
         let session = match (&row.host, &row.native_id) {
             (Some(host), Some(native_id)) => Some(Handle::new(
-                Client::parse(host).map_err(|e| ReadError::invalid("host", e))?,
-                Uuid::parse_str(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
+                Agent::parse(host).map_err(|e| ReadError::invalid("host", e))?,
+                NativeId::parse(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
             )),
             _ => None,
         };
@@ -90,7 +89,7 @@ impl TryFrom<ReportRow> for Report {
 #[diesel(table_name = reports)]
 struct NewReport<'a> {
     recorded_at: String,
-    host: Option<&'static str>,
+    host: Option<&'a str>,
     native_id: Option<String>,
     tj_version: &'a str,
     client_version: Option<&'a str>,
@@ -102,9 +101,13 @@ impl<'a> From<&'a Failure> for NewReport<'a> {
     fn from(failure: &'a Failure) -> Self {
         Self {
             recorded_at: failure.at.stamp(),
-            host: failure.session.map(|session| session.client().as_str()),
+            host: failure
+                .session
+                .as_ref()
+                .map(|session| session.agent().as_str()),
             native_id: failure
                 .session
+                .as_ref()
                 .map(|session| session.native_id().to_string()),
             tj_version: &failure.tj_version,
             client_version: failure.client_version.as_deref(),

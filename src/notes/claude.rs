@@ -9,8 +9,9 @@ use std::{
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use super::{Kept, KeptError, Uncopied};
 use crate::{
-    agents::claude::SettingsFile,
+    agents::claude::{PROFILE, SettingsFile},
     domain::note::Briefing,
     folders::{NotUnicodeError, PathExt as _},
 };
@@ -69,6 +70,32 @@ pub fn named(profile: &Path) -> Result<Option<String>, NamedError> {
     file.memory_directory().map_err(|source| NamedError {
         path: file.0.clone(),
         source,
+    })
+}
+
+/// The notes Claude keeps in `profile` for the repository at `root`, and what TJ can't copy of
+/// them.
+pub(crate) fn kept(profile: &Path, root: &Path) -> Result<Kept, KeptError> {
+    let named = named(profile).map_err(|source| KeptError::Named {
+        product: PROFILE.product,
+        source: Box::new(source),
+    })?;
+    let mut uncopied = Vec::new();
+    let folder = match own(profile, root) {
+        Own::Folder(folder) => Some(folder),
+        Own::Missing => None,
+        Own::Unknown => {
+            uncopied.push(Uncopied::Unknown {
+                within: profile.join("projects"),
+            });
+            None
+        }
+    };
+    uncopied.extend(named.map(|folder| Uncopied::Named { folder }));
+    Ok(Kept {
+        product: PROFILE.product,
+        folder,
+        uncopied,
     })
 }
 

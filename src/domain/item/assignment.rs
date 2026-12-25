@@ -12,7 +12,7 @@ use crate::domain::{
 };
 
 /// Who does a new item's work, as its filer names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Assignee {
     /// The session that files the item.
     Caller,
@@ -24,7 +24,7 @@ pub enum Assignee {
 
 /// Text names no assignee.
 #[derive(Debug, Error)]
-#[error("`{text}` names no owner: give `self`, `none` or a session such as claude:UUID")]
+#[error("`{text}` names no owner: give `self`, `none` or a session, as `agent:id`")]
 pub struct AssigneeError {
     text: String,
     #[source]
@@ -70,10 +70,10 @@ impl Assignment {
         created: &Created,
         title: &Title,
         owner: Handle,
-        filer: Option<Handle>,
+        filer: Option<&Handle>,
     ) -> Self {
         let item = created.reference().clone();
-        let message = (filer != Some(owner)).then(|| {
+        let message = (filer != Some(&owner)).then(|| {
             let from = filer.map_or_else(
                 || "A person at a shell".to_owned(),
                 |filer| format!("Session {filer}"),
@@ -87,8 +87,8 @@ impl Assignment {
                 title.as_str()
             );
             Message::new(
-                Self::message_id(request, owner),
-                owner,
+                Self::message_id(request, &owner),
+                owner.clone(),
                 Body::new(text).expect("the text is never blank"),
             )
         });
@@ -100,7 +100,7 @@ impl Assignment {
     }
 
     /// The ID of the message that tells `owner` it has the item `request` filed.
-    pub(crate) fn message_id(request: TypedUuid<Request>, owner: Handle) -> TypedUuid<Message> {
+    pub(crate) fn message_id(request: TypedUuid<Request>, owner: &Handle) -> TypedUuid<Message> {
         TypedUuid::from_untyped_uuid(Uuid::new_v5(
             &request.into_untyped_uuid(),
             owner.to_string().as_bytes(),
@@ -113,8 +113,8 @@ impl Assignment {
     }
 
     /// The session that owns its work.
-    pub fn owner(&self) -> Handle {
-        self.owner
+    pub fn owner(&self) -> &Handle {
+        &self.owner
     }
 
     /// What TJ tells the owner; `None` when the owner filed the item itself.
@@ -143,7 +143,7 @@ mod tests {
             ),
             &Title::parse("Fix the login").unwrap(),
             Handle::parse(owner).unwrap(),
-            filer.map(|filer| Handle::parse(filer).unwrap()),
+            filer.map(|filer| Handle::parse(filer).unwrap()).as_ref(),
         )
     }
 
@@ -163,7 +163,7 @@ mod tests {
     fn an_owner_is_told_what_was_filed_and_by_whom() {
         let told = assignment(Some(FILER));
         let message = told.message().unwrap();
-        assert_eq!(message.recipient(), Handle::parse(OWNER).unwrap());
+        assert_eq!(message.recipient(), &Handle::parse(OWNER).unwrap());
         let text = message.body().as_str();
         for part in [
             FILER,

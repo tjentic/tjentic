@@ -481,7 +481,7 @@ impl Listing {
     }
 }
 
-/// One client's settings file in the three versions that decide what a branch loads.
+/// One agent's settings file in the three versions that decide what a branch loads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Versions {
     /// The default branch's. A repository without a default branch has none.
@@ -527,7 +527,7 @@ impl Versions {
         }
     }
 
-    /// The file that would have to enable `plugin` for this client to load it: the checkout's,
+    /// The file that would have to enable `plugin` for this agent to load it: the checkout's,
     /// or the default branch's where the checkout enables it only as the branch inherited it.
     fn file_lacking(&self, plugin: &Name) -> &Location {
         match &self.default {
@@ -627,16 +627,16 @@ pub enum SelectError {
         #[source]
         source: PersonalError,
     },
-    /// The two clients would load different plugins.
+    /// Two agents would load different plugins.
     #[error(
-        "{plugin}@tommystandards is enabled in {present_in} but not in {missing_from}: enable it for both clients or for neither"
+        "{plugin}@tommystandards is enabled in {present_in} but not in {missing_from}: enable it for every agent or for none"
     )]
     Differ {
-        /// The plugin one client lacks.
+        /// The plugin one agent lacks.
         plugin: Name,
         /// The file that enables it.
         present_in: Location,
-        /// The other client's file.
+        /// The other agent's file.
         missing_from: Location,
     },
 }
@@ -675,20 +675,27 @@ impl Selection {
         }
     }
 
-    /// What a checkout's sessions load: each client's committed plugins, which must be the same
-    /// for both, and then the personal ones. A personal plugin may come from any marketplace
+    /// What a checkout's sessions load: each agent's committed plugins, which must be the same
+    /// for every agent, and then the personal ones. A personal plugin may come from any marketplace
     /// but a replaced one.
     pub(crate) fn from_settings(
-        claude: &Versions,
-        codex: &Versions,
+        committed: &[Versions],
         personal: Option<&Listing>,
     ) -> Result<Self, SelectError> {
         let mut replaced = BTreeMap::new();
         let mut others = BTreeMap::new();
-        let ours = claude.selection(&mut replaced, &mut others)?;
-        let theirs = codex.selection(&mut replaced, &mut others)?;
-        ours.check_within(&theirs, codex)?;
-        theirs.check_within(&ours, claude)?;
+        let selected = committed
+            .iter()
+            .map(|versions| versions.selection(&mut replaced, &mut others))
+            .collect::<Result<Vec<_>, _>>()?;
+        for ((ours, versions), (theirs, next)) in selected
+            .iter()
+            .zip(committed)
+            .zip(selected.iter().zip(committed).skip(1))
+        {
+            ours.check_within(theirs, next)?;
+            theirs.check_within(ours, versions)?;
+        }
         let mut mine = Vec::new();
         let mut elsewhere = BTreeMap::new();
         for (identity, location) in personal.into_iter().flat_map(Listing::entries) {
@@ -723,11 +730,14 @@ impl Selection {
                 }
             }
         }
-        let mut selection = Self::new(ours.names.into_iter().chain(mine));
+        let mut selection = Self::new(selected.into_iter().flat_map(|each| each.names).chain(mine));
         selection.replaced = replaced;
         selection.others = others;
         selection.personal = elsewhere;
-        selection.unread = [&claude.unread[..], &codex.unread[..]].concat();
+        selection.unread = committed
+            .iter()
+            .flat_map(|versions| versions.unread.iter().cloned())
+            .collect();
         Ok(selection)
     }
 
@@ -1043,8 +1053,10 @@ mod tests {
     #[test]
     fn without_a_default_branch_the_checkout_is_the_selection() {
         let selection = Selection::from_settings(
-            &uncommitted("claude", &["example@tommystandards"]),
-            &uncommitted("codex", &["example@tommystandards"]),
+            &[
+                uncommitted("claude", &["example@tommystandards"]),
+                uncommitted("codex", &["example@tommystandards"]),
+            ],
             None,
         )
         .unwrap();
@@ -1074,7 +1086,7 @@ mod tests {
         };
 
         let selection =
-            Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
+            Selection::from_settings(&[versions("claude"), versions("codex")], None).unwrap();
 
         assert_eq!(selected(&selection), ["alpha", "example", "gamma", "omega"]);
         assert_eq!(
@@ -1102,7 +1114,7 @@ mod tests {
         };
 
         let selection =
-            Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
+            Selection::from_settings(&[versions("claude"), versions("codex")], None).unwrap();
 
         assert_eq!(selected(&selection), [""; 0]);
     }
@@ -1120,7 +1132,7 @@ mod tests {
         };
 
         let selection =
-            Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
+            Selection::from_settings(&[versions("claude"), versions("codex")], None).unwrap();
 
         assert_eq!(selection.unread(), [unread("claude"), unread("codex")]);
     }
@@ -1143,7 +1155,7 @@ mod tests {
         };
 
         let selection =
-            Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
+            Selection::from_settings(&[versions("claude"), versions("codex")], None).unwrap();
 
         assert_eq!(selected(&selection), ["alpha"]);
         let replaced: Vec<_> = selection.replaced().map(|(identity, _)| identity).collect();
@@ -1171,18 +1183,20 @@ mod tests {
             missing_from: Location::new("codex".into()),
         };
 
-        let error = Selection::from_settings(&both, &one, None).unwrap_err();
+        let error = Selection::from_settings(&[both, one], None).unwrap_err();
 
         assert_eq!(error, missing);
         assert_eq!(
             error.to_string(),
             "example@tommystandards is enabled in claude but not in codex: \
-             enable it for both clients or for neither"
+             enable it for every agent or for none"
         );
 
         let error = Selection::from_settings(
-            &uncommitted("claude", &[]),
-            &uncommitted("codex", &["example@tommystandards"]),
+            &[
+                uncommitted("claude", &[]),
+                uncommitted("codex", &["example@tommystandards"]),
+            ],
             None,
         )
         .unwrap_err();
@@ -1204,7 +1218,7 @@ mod tests {
         let claude = branched("claude", &inherited, &inherited, &inherited);
         let codex = branched("codex", &[], &inherited, &inherited);
 
-        let error = Selection::from_settings(&claude, &codex, None).unwrap_err();
+        let error = Selection::from_settings(&[claude, codex], None).unwrap_err();
 
         assert_eq!(
             error,
@@ -1222,7 +1236,7 @@ mod tests {
         let personal = listing("personal", &["zeta@tommystandards"]);
 
         let selection =
-            Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal)).unwrap();
+            Selection::from_settings(&[empty("claude"), empty("codex")], Some(&personal)).unwrap();
 
         assert_eq!(
             selection.location(&name("zeta")),
@@ -1235,8 +1249,10 @@ mod tests {
         let personal = listing("personal", &["example@tommystandards"]);
 
         let error = Selection::from_settings(
-            &uncommitted("claude", &["example@tommystandards"]),
-            &uncommitted("codex", &[]),
+            &[
+                uncommitted("claude", &["example@tommystandards"]),
+                uncommitted("codex", &[]),
+            ],
             Some(&personal),
         )
         .unwrap_err();
@@ -1250,7 +1266,7 @@ mod tests {
         let claude = uncommitted("claude", &foreign);
         let codex = uncommitted("codex", &["example@tommystandards"]);
 
-        let selection = Selection::from_settings(&claude, &codex, None).unwrap();
+        let selection = Selection::from_settings(&[claude, codex], None).unwrap();
 
         assert_eq!(
             selection.names().map(Name::as_str).collect::<Vec<_>>(),
@@ -1291,7 +1307,7 @@ mod tests {
         let personal = listing("personal", &["notes@journal", "zeta@tommystandards"]);
 
         let selection =
-            Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal)).unwrap();
+            Selection::from_settings(&[empty("claude"), empty("codex")], Some(&personal)).unwrap();
 
         assert_eq!(
             selection.personal().collect::<Vec<_>>(),
@@ -1318,7 +1334,7 @@ mod tests {
             let personal = listing("personal", &[entry]);
 
             let error =
-                Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal))
+                Selection::from_settings(&[empty("claude"), empty("codex")], Some(&personal))
                     .unwrap_err();
 
             assert!(
@@ -1340,7 +1356,7 @@ mod tests {
         // A replaced marketplace is tolerated in committed history only.
         let personal = listing("personal", &["example@tjentic-rust"]);
 
-        let error = Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal))
+        let error = Selection::from_settings(&[empty("claude"), empty("codex")], Some(&personal))
             .unwrap_err();
 
         assert!(

@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Up {
-    /// The session's first frame. `session` is `host:uuid`, absent before a client gives one.
+    /// The session's first frame. `session` is `agent:id`, absent before the agent gives one.
     Hello {
         protocol: u32,
         build: String,
@@ -33,17 +33,26 @@ pub(super) enum Up {
     },
     /// The session's driver has the message, so the runtime records its receipt.
     Received { id: String },
-    /// Hold each plugin at its pin for `process`, in TJ's own folder or, with `codex_home`, in
-    /// that Codex profile's cache, downloading through `api` with `token`.
+    /// Hold each plugin at its pin for the conversation `launch` of `process`, in TJ's own folder
+    /// or, with `profile`, in the plugin cache of that agent's profile, downloading through `api`
+    /// with `token`.
     Hold {
         process: u32,
-        codex_home: Option<String>,
+        launch: String,
+        profile: Option<Profile>,
         api: String,
         token: Option<String>,
         plugins: Vec<Pinned>,
     },
     /// Keep the computer awake a little longer, since this session's own hold is about to go.
     Linger,
+}
+
+/// An agent's own folder.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Profile {
+    pub(super) agent: String,
+    pub(super) folder: String,
 }
 
 /// A plugin at its pin, and where it is published.

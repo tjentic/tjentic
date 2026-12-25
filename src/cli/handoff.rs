@@ -15,13 +15,14 @@ use tj::{
     agents::prepare::RecipientClaim,
     config,
     domain::{
-        client::Client,
+        agent::NativeId,
         item::handoff::{self, Decision, OfferError, State, Transfer, Work},
         lane::Lane,
         session::Handle,
         tab::Items,
         tracker::Reference,
     },
+    folders::Folders,
     ipc::runtime::Runtime,
     processes::{Ancestor, Table},
     project::items,
@@ -36,20 +37,6 @@ use tj::{
 use uuid::Uuid;
 
 use super::Invocation;
-
-/// The variables the recipient's tab gets from the sender, so it runs on the same folders and
-/// profiles, since a terminal starts a tab from its own environment.
-const PASSED: [&str; 9] = [
-    "PATH",
-    "HOME",
-    "XDG_STATE_HOME",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-    "LOCALAPPDATA",
-    "APPDATA",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-];
 
 /// The full help of the option that takes a delegation's lane: what each lane is for.
 fn lane_help() -> String {
@@ -86,7 +73,7 @@ pub(crate) struct Handoff {
     cancel: Option<Uuid>,
     /// Resume this existing session of the item's worktree as the recipient, in a new tab.
     #[arg(long, value_name = "THREAD", conflicts_with_all = ["retry", "cancel"])]
-    to: Option<Uuid>,
+    to: Option<NativeId>,
     /// The recipient's next action, when TASK is an item's name.
     #[arg(long, value_name = "ACTION", conflicts_with_all = ["retry", "cancel"])]
     next: Option<String>,
@@ -98,8 +85,8 @@ pub(crate) struct Handoff {
     /// Why the delegation has that lane.
     #[arg(long, conflicts_with_all = ["retry", "cancel"])]
     reason: Option<String>,
-    /// The client, `claude` or `codex`, when starting a handoff from a plain shell.
-    #[arg(long, value_name = "CLIENT", conflicts_with_all = ["retry", "cancel"])]
+    /// The agent, by its name in `tj lanes`, when starting a handoff from a plain shell.
+    #[arg(long, value_name = "AGENT", conflicts_with_all = ["retry", "cancel"])]
     host: Option<String>,
 }
 
@@ -117,7 +104,7 @@ impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
         let caller = invocation.caller.conversation();
-        if invocation.caller.client().is_some() && caller.is_none() {
+        if invocation.caller.agent().is_some() && caller.is_none() {
             bail!(
                 "tj handoff runs inside a session whose ID is missing, so TJ can't tell who offers"
             );
@@ -142,7 +129,7 @@ impl Handoff {
             let handoff = store
                 .handoff(id)?
                 .with_context(|| format!("no transfer {id}"))?;
-            if caller.is_some() && handoff.transfer.sender() != caller {
+            if caller.is_some() && handoff.transfer.sender() != caller.as_ref() {
                 bail!("only the session that offered transfer {id} can cancel it");
             }
             let Some(_claim) = RecipientClaim::take(state, id)? else {
@@ -195,7 +182,7 @@ impl Handoff {
                         handoff.transfer.state()
                     );
                 }
-                if caller.is_some() && handoff.transfer.sender() != caller {
+                if caller.is_some() && handoff.transfer.sender() != caller.as_ref() {
                     bail!("only the session that offered transfer {id} can retry it");
                 }
                 // Another session may have come to own an item while the offer waited.
@@ -204,11 +191,11 @@ impl Handoff {
                     &mut store,
                     &items::offered(&handoff.transfer, item),
                     item.worktree(),
-                    caller,
+                    caller.as_ref(),
                 )?;
                 id
             }
-            None => self.offer(invocation, &mut store, caller)?,
+            None => self.offer(invocation, &mut store, caller.as_ref())?,
         };
         let handoff = store
             .handoff(id)?
@@ -221,13 +208,16 @@ impl Handoff {
         let program = program::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
-            item.client().as_str().into(),
+            item.agent().as_str().into(),
             "--handoff".into(),
             id.to_string().into(),
         ];
-        let environment: Vec<(OsString, OsString)> = PASSED
-            .iter()
-            .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))
+        // The recipient runs on the same folders and profiles, since a terminal starts a tab from
+        // its own environment.
+        let environment: Vec<(OsString, OsString)> = ["PATH", "HOME"]
+            .into_iter()
+            .chain(Folders::variables())
+            .filter_map(|name| std::env::var_os(name).map(|value| (name.into(), value)))
             .collect();
         eprintln!("TJ transfer {id}");
         let script = Script::write(
@@ -240,19 +230,19 @@ impl Handoff {
             title: &title,
             script: &script,
         };
-        // As the sender's `tj` started, without what its client added for the commands it runs.
-        // The client's process group names that `tj` before the client's session is known.
+        // As the sender's `tj` started, without what its agent added for the commands it runs.
+        // The agent's process group names that `tj` before the agent's session is known.
         // A handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
         // the recorded session names it.
-        let clients = store.groups()?;
-        let recorded = match caller {
+        let agents = store.groups()?;
+        let recorded = match &caller {
             Some(handle) => store.session(handle)?,
             None => None,
         };
         let sender = Ancestor::all()
             .iter()
             .find_map(|ancestor| {
-                clients
+                agents
                     .iter()
                     .map(|(wrapper, _)| *wrapper)
                     .find(|wrapper| wrapper.pid() == ancestor.pid)
@@ -281,7 +271,7 @@ impl Handoff {
         let lane = handoff.decision.as_ref().map(|decision| {
             json!({
                 "lane": decision.lane.to_string(),
-                "model": decision.setting.family().to_string(),
+                "model": decision.setting.model().to_string(),
                 "effort": decision.setting.effort().as_str(),
                 "reason": decision.reason,
             })
@@ -297,7 +287,7 @@ impl Handoff {
             })
         );
         eprintln!(
-            "Opened the recipient tab \"{title}\" for {}. It takes the item once its client records the session: Claude as it starts, a new Codex thread when it first registers a wait, or once its tab's Codex exits.",
+            "Opened the recipient tab \"{title}\" for {}. It takes the item once its agent records the session: as it starts, when it first registers a wait, or once the agent in its tab exits.",
             item.name()
         );
         Ok(ExitCode::SUCCESS)
@@ -308,15 +298,15 @@ impl Handoff {
         store: &mut Store,
         items: &[Reference],
         folder: &Path,
-        caller: Option<Handle>,
+        caller: Option<&Handle>,
     ) -> Result<()> {
         for item in items {
             if let Some(owner) = store.item_owner(item)? {
                 let name = item.short(items::tracker(folder).as_ref());
-                return Err(if caller == Some(owner) {
+                return Err(if caller == Some(&owner) {
                     OfferError::OwnItem(name)
                 } else {
-                    let owner = owner.native_id();
+                    let owner = owner.native_id().clone();
                     OfferError::Owned { name, owner }
                 }
                 .into());
@@ -331,7 +321,7 @@ impl Handoff {
         self,
         invocation: &Invocation,
         store: &mut Store,
-        caller: Option<Handle>,
+        caller: Option<&Handle>,
     ) -> Result<TypedUuid<Transfer>> {
         let name = self.item.unwrap_or_default();
         let named_item = self.next.is_some();
@@ -351,26 +341,35 @@ impl Handoff {
         if reason.trim().is_empty() {
             bail!("--reason says why the work has its lane, so it can't be empty");
         }
-        let client = match (invocation.caller.client(), self.host.as_deref()) {
-            (Some(client), Some(host)) if host != client.as_str() => {
-                bail!("start the handoff from the sender's own client, {client}")
+        let agent = match (invocation.caller.agent(), self.host.as_deref()) {
+            (Some(agent), Some(host)) if host != agent.as_str() => {
+                bail!("start the handoff from the sender's own agent, {agent}")
             }
-            (Some(client), _) => client,
-            (None, Some(host)) => Client::parse(host)?,
-            (None, None) => bail!("outside a session, pass --host claude or --host codex"),
-        };
+            (Some(agent), _) => invocation.agents.of(agent)?,
+            (None, Some(host)) => invocation.agents.find(host)?,
+            (None, None) => bail!(
+                "outside a session, pass --host with the agent: {}",
+                invocation.agents.names(" or ")
+            ),
+        }
+        .agent();
         let title = self
             .title
             .as_deref()
             .map(handoff::TabTitle::new)
             .transpose()?;
         let tree = Worktree::discover(invocation.directory()?)?;
-        // A named recipient is a saved session of the client, recorded in this worktree, not
+        // A named recipient is a saved session of the agent, recorded in this worktree, not
         // one nested in it, that nothing has open. It resumes in the folder it was recorded in.
         let (to, directory) = match self.to {
             Some(thread) => {
-                let saved = recover::saved(thread, Some(client), &invocation.folders)?;
-                let (handle, folder) = (saved.handle(), saved.directory().to_path_buf());
+                let saved = recover::saved(
+                    &thread,
+                    Some(agent),
+                    &invocation.agents,
+                    &invocation.folders,
+                )?;
+                let (handle, folder) = (saved.handle().clone(), saved.directory().to_path_buf());
                 let root = |path: &Path| std::fs::canonicalize(path).ok();
                 let same = Worktree::discover(&folder)
                     .ok()
@@ -387,10 +386,19 @@ impl Handoff {
             }
             None => (None, None),
         };
-        let ladder = config::File::new(invocation.folders.config()?).ladder()?;
+        let settings = config::File::new(invocation.folders.config()?);
+        let ladder = settings.ladder(&invocation.agents)?;
         let decision = Decision {
             lane,
-            setting: ladder.setting(lane, client).clone(),
+            setting: ladder
+                .setting(lane, agent)
+                .with_context(|| {
+                    format!(
+                        "lane {lane} has no model for {agent}: set lanes.{agent}.{lane} in {}",
+                        settings.path().display()
+                    )
+                })?
+                .clone(),
             reason: reason.to_owned(),
         };
         let asked = Sha256::digest(
@@ -398,7 +406,7 @@ impl Handoff {
                 lane.to_string().as_str(),
                 reason,
                 &next,
-                &to.map_or_default(|h| h.native_id().to_string()),
+                &to.as_ref().map_or_default(|h| h.native_id().to_string()),
             ]
             .join("\0"),
         );
@@ -413,8 +421,8 @@ impl Handoff {
             None => Work::restore(
                 Uuid::new_v4().simple().to_string(),
                 name.clone(),
-                client,
-                caller,
+                agent.clone(),
+                caller.cloned(),
                 tree.root().to_path_buf(),
                 None,
                 true,
@@ -455,9 +463,9 @@ impl Handoff {
                 .into());
             }
         }
-        let waiting = store.waiting_offer(item.key(), item.client())?;
+        let waiting = store.waiting_offer(item.key(), item.agent())?;
         if let Some(waiting) = &waiting
-            && waiting.repeats(caller, &next, to)
+            && waiting.repeats(caller, &next, to.as_ref())
         {
             let recorded = store.handoff(waiting.id())?.and_then(|h| h.input_hash);
             if recorded.as_deref() != Some(input_hash.as_str()) {
@@ -469,7 +477,7 @@ impl Handoff {
             }
             return Ok(waiting.id());
         }
-        let transfer = Transfer::offer(&item, client, caller, &next, to, waiting.as_ref())?;
+        let transfer = Transfer::offer(&item, agent, caller.cloned(), &next, to, waiting.as_ref())?;
         let title = match (item.title(), title) {
             (Some(kept), Some(given)) if *kept != given => {
                 eprintln!(
@@ -534,7 +542,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
                 "recipient": transfer.receiver().or(transfer.requested()).map(|h| h.native_id().to_string()),
                 "next_action": transfer.next_action(),
                 "lane": decision.as_ref().map(|d| d.lane.to_string()),
-                "model": decision.as_ref().map(|d| d.setting.family().to_string()),
+                "model": decision.as_ref().map(|d| d.setting.model().to_string()),
                 "effort": decision.as_ref().map(|d| d.setting.effort().as_str().to_owned()),
                 "reason": decision.as_ref().map(|d| d.reason.clone()),
             })
@@ -555,7 +563,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
             "{}",
             json!({
                 "item": item.name(),
-                "client": item.client().as_str(),
+                "client": item.agent().as_str(),
                 "owner": owner,
                 "title": item.title().map(handoff::TabTitle::as_str),
                 "transfers": transfers,
@@ -568,7 +576,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
     println!(
         "{} ({}), owned by {}",
         item.name(),
-        item.client(),
+        item.agent(),
         owner.as_deref().unwrap_or("no session")
     );
     for (transfer, decision) in &status.transfers {
@@ -580,7 +588,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
             format!(
                 ", lane {} ({} at {})",
                 d.lane,
-                d.setting.family(),
+                d.setting.model(),
                 d.setting.effort().as_str()
             )
         });

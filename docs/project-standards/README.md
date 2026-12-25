@@ -2,7 +2,7 @@
 
 A project selects its contributor plugins in its own settings, and every `tj claude` or `tj codex` session loads them. Nothing needs installing or updating by hand. Run `tj selection` to see what this project's sessions load and the commit each is pinned to.
 
-- **What loads.** TJ loads what the project and your clone's [personal layer](#personal-standards) select, and adds no standards plugin of its own: where neither selects one, a session gets none, and a Codex session in a folder Codex doesn't trust gets none from either. A Claude session still gets TJ's monitor plugin, which runs `tj watch` and holds no standards.
+- **What loads.** TJ loads what the project and your clone's [personal layer](#personal-standards) select, and adds no standards plugin of its own: where neither selects one, a session gets none. No session starts in a repository you haven't [trusted](../sessions/README.md#trust-a-folder). A Claude session still gets TJ's monitor plugin, which runs `tj watch` and holds no standards.
 - **At their pins.** As the session starts, TJ reads the `tommystandards` marketplace's pins from GitHub and loads each selected plugin from a copy it downloads at its pin. A session that selects no plugin reads no marketplace and doesn't ask `gh` for a token.
 - **Checked copies.** A copy that changed on disk is replaced from the pin, and a plugin that can't be had at its pin stops the start, naming it.
 - **Skills to every agent.** Each plugin's skills reach every agent through the client's own skill list, as [how standards reach agents](#how-standards-reach-agents) says.
@@ -43,7 +43,7 @@ A session loads the plugins selected on the project's default branch, plus any t
 - When TJ can't read what the branch selected where it left the default branch, the session keeps every plugin the checkout names. The checkout's marketplace declaration then applies only to a marketplace it takes a plugin from that the default branch doesn't.
 - A [replaced marketplace](#replaced-marketplaces) is never selected.
 
-Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session. It does so only in a folder Codex trusts, directly or through the repository's main worktree. Two cases get no selection:
+Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session. Two cases get no selection:
 
 - A pull-request notice for a Codex session waits, pending, until TJ can check a Codex thread before waking it.
 - Codex asks you to review a plugin's hooks only in a folder whose own settings enable the plugin.

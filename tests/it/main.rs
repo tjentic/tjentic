@@ -6,7 +6,6 @@ mod awake;
 mod azure;
 #[cfg(all(test, unix))]
 mod claude;
-mod codex;
 #[cfg(test)]
 mod commands;
 #[cfg(test)]
@@ -23,6 +22,8 @@ mod items;
 mod lanes;
 #[cfg(all(test, unix))]
 mod launch;
+#[cfg(test)]
+mod layout;
 #[cfg(test)]
 mod local_github;
 #[cfg(test)]
@@ -73,14 +74,16 @@ use std::{
     time::Duration,
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use tj::domain::{
-    item::{
-        Created, Item, Kind, Saved, Title,
-        description::{Description, DoneWhen, Problem},
+use tj::{
+    agents::{self, trust::Trust},
+    domain::{
+        item::{
+            Created, Item, Kind, Saved, Title,
+            description::{Description, DoneWhen, Problem},
+        },
+        part::{Name, Parts},
+        priority::Priority,
     },
-    part::{Name, Parts},
-    priority::Priority,
-    session::Caller,
 };
 use url::Url;
 
@@ -137,7 +140,7 @@ fn tj(root: &Path) -> Command {
 /// own: TJ's state folder is [`state`], its settings folder [`settings`], Claude's profile
 /// `root/claude` and Codex's `root/codex`.
 fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
-    for marker in Caller::MARKERS {
+    for marker in tj::agents::markers() {
         command.env_remove(marker);
     }
     // Nor the terminal tab the tests run in, which `tj` would name.
@@ -166,6 +169,15 @@ fn tj_at(state: &Path) -> Command {
 /// TJ's state folder under a scratch `root`.
 fn state(root: &Path) -> PathBuf {
     root.join("state").join("tjentic")
+}
+
+/// Say yes to everything `tj trust` asks about for `folder`, as the user whose home folder is
+/// `root/home`, in TJ's state folder `state`.
+fn say_yes(root: &Path, state: &Path, folder: &Path) {
+    let trust = Trust::new(state, Some(&root.join("home")), agents::files());
+    for subject in trust.subjects(folder).expect("the folder can be checked") {
+        trust.record(&subject).expect("the yes is recorded");
+    }
 }
 
 /// TJ's settings folder under a scratch `root`.

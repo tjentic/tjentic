@@ -16,7 +16,7 @@ use std::{
 use tempfile::TempDir;
 use tj::{
     domain::{
-        client::Client,
+        agent::Agent,
         session::{EndReason, Handle, Launch, Placement, Session, State, Wrapper},
     },
     processes::Table,
@@ -42,12 +42,15 @@ const OLD_SPELLING: &str = "019a0000-0000-7000-8000-00000000a009";
 
 /// The session handle of the Claude conversation [`CLAUDE`].
 fn claude() -> Handle {
-    Handle::new(Client::Claude, CLAUDE.parse().unwrap())
+    Handle::new(
+        Agent::named("claude"),
+        CLAUDE.parse::<uuid::Uuid>().unwrap(),
+    )
 }
 
 /// The session handle of the Codex thread [`CODEX`].
 fn codex() -> Handle {
-    Handle::new(Client::Codex, CODEX.parse().unwrap())
+    Handle::new(Agent::named("codex"), CODEX.parse::<uuid::Uuid>().unwrap())
 }
 
 fn launch_id(text: &str) -> TypedUuid<Launch> {
@@ -205,18 +208,18 @@ impl Bench {
         thread
     }
 
-    /// Record a launch as the launcher does: `wrapper` owns a terminal that runs `client` in
+    /// Record a launch as the launcher does: `wrapper` owns a terminal that runs `agent` in
     /// `cwd`, resuming `session` when one is given.
     pub(crate) fn open(
         &self,
         launch: &str,
-        client: Client,
+        agent: Agent,
         wrapper: u32,
         session: Option<Handle>,
         cwd: &Path,
     ) -> Result<Opened, OpenError> {
         let placement = Placement {
-            client,
+            agent,
             cwd: cwd.to_path_buf(),
             worktree: None,
             terminal: None,
@@ -294,7 +297,7 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
     let session = claude().to_string();
     let first = bench.process();
     let opened = bench
-        .open(ONE, Client::Claude, first, Some(claude()), &work)
+        .open(ONE, Agent::named("claude"), first, Some(claude()), &work)
         .unwrap();
     assert_eq!(opened.launch.placement().cwd, work);
     assert_eq!(opened.session.unwrap().launch(), Some(launch_id(ONE)));
@@ -323,7 +326,7 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
 
     let second = bench.process();
     let refused = bench
-        .open(TWO, Client::Claude, second, Some(claude()), &work)
+        .open(TWO, Agent::named("claude"), second, Some(claude()), &work)
         .unwrap_err();
     assert!(
         refused
@@ -340,7 +343,7 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
 
     bench.stop(first);
     let moved = bench
-        .open(TWO, Client::Claude, second, Some(claude()), &work)
+        .open(TWO, Agent::named("claude"), second, Some(claude()), &work)
         .unwrap()
         .session
         .unwrap();
@@ -375,12 +378,12 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
 
     // A lost reply is retried with the same launch and wrapper; another wrapper is a conflict.
     let retried = bench
-        .open(TWO, Client::Claude, second, Some(claude()), &work)
+        .open(TWO, Agent::named("claude"), second, Some(claude()), &work)
         .unwrap();
     assert_eq!(retried.launch.id(), launch_id(TWO));
     let other = bench.process();
     let conflict = bench
-        .open(TWO, Client::Claude, other, Some(claude()), &work)
+        .open(TWO, Agent::named("claude"), other, Some(claude()), &work)
         .unwrap_err();
     assert!(
         conflict.to_string().contains("already recorded"),
@@ -403,7 +406,7 @@ fn concurrent_resumes_of_one_session_bind_exactly_one_terminal() {
                     bench
                         .open(
                             &format!("019a0000-0000-7000-8000-0000000000b{index}"),
-                            Client::Claude,
+                            Agent::named("claude"),
                             *pid,
                             Some(claude()),
                             work,
@@ -484,7 +487,7 @@ fn ending_a_terminal_keeps_the_session_resumable_and_listed() {
     bench.transcript(CLAUDE, &work, "Fix the parser");
     let wrapper = bench.process();
     bench
-        .open(ONE, Client::Claude, wrapper, Some(claude()), &work)
+        .open(ONE, Agent::named("claude"), wrapper, Some(claude()), &work)
         .unwrap();
     let ended = bench.end(ONE, "closed");
     assert!(matches!(
@@ -495,7 +498,7 @@ fn ending_a_terminal_keeps_the_session_resumable_and_listed() {
     assert_eq!(rows[0]["id"], CLAUDE);
     assert_eq!(rows[0]["interrupted"], false);
     let again = bench
-        .open(TWO, Client::Claude, wrapper, Some(claude()), &work)
+        .open(TWO, Agent::named("claude"), wrapper, Some(claude()), &work)
         .unwrap();
     assert_eq!(again.session.unwrap().state(), &State::Active);
 }
@@ -507,7 +510,7 @@ fn a_terminal_stopped_by_shutdown_is_listed_as_interrupted() {
     bench.transcript(CLAUDE, &work, "Fix the parser");
     let wrapper = bench.process();
     bench
-        .open(ONE, Client::Claude, wrapper, Some(claude()), &work)
+        .open(ONE, Agent::named("claude"), wrapper, Some(claude()), &work)
         .unwrap();
     bench.stop(wrapper);
     assert_eq!(
@@ -526,11 +529,20 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
     let one = bench.process();
     let two = bench.process();
     bench
-        .open(ONE, Client::Claude, one, Some(claude()), &work)
+        .open(ONE, Agent::named("claude"), one, Some(claude()), &work)
         .unwrap();
-    let rival_handle = Handle::new(Client::Claude, second.parse().unwrap());
+    let rival_handle = Handle::new(
+        Agent::named("claude"),
+        second.parse::<uuid::Uuid>().unwrap(),
+    );
     bench
-        .open(TWO, Client::Claude, two, Some(rival_handle), &other_work)
+        .open(
+            TWO,
+            Agent::named("claude"),
+            two,
+            Some(rival_handle.clone()),
+            &other_work,
+        )
         .unwrap();
     let owner = claude().to_string();
     let rival = rival_handle.to_string();
@@ -660,7 +672,7 @@ fn linking_a_session_no_client_saved_is_refused() {
     let refused = bench.fail(&["sessions", "link", "--session", &unknown, "--item", ITEM]);
 
     assert!(
-        refused.contains("neither recorded nor saved by its client"),
+        refused.contains("neither recorded nor saved by its agent"),
         "{refused}"
     );
 }
@@ -780,10 +792,7 @@ fn a_resume_is_refused_for_a_gone_folder_or_an_unknown_session_saying_why() {
     let unknown = bench.fail(&["recover", "00000000-0000-4000-8000-000000000000"]);
 
     assert!(gone.contains("is gone"), "{gone}");
-    assert!(
-        unknown.contains("no saved Claude or Codex session"),
-        "{unknown}"
-    );
+    assert!(unknown.contains("no saved session has the ID"), "{unknown}");
 }
 
 #[test]
@@ -792,7 +801,7 @@ fn a_new_codex_launch_binds_its_thread_once_known_and_resumes_by_native_id() {
     let work = workspace(&bench, "codex-work");
     let wrapper = bench.process();
     let opened = bench
-        .open(FRESH, Client::Codex, wrapper, None, &work)
+        .open(FRESH, Agent::named("codex"), wrapper, None, &work)
         .unwrap();
     assert!(opened.session.is_none());
     let bound = bench.bind(FRESH, codex()).unwrap();
@@ -801,12 +810,12 @@ fn a_new_codex_launch_binds_its_thread_once_known_and_resumes_by_native_id() {
     // Binding is idempotent, and the session never moves to another launch this way.
     bench.bind(FRESH, codex()).unwrap();
     bench
-        .open(OTHER, Client::Codex, wrapper, None, &work)
+        .open(OTHER, Agent::named("codex"), wrapper, None, &work)
         .unwrap();
     let refused = bench.bind(OTHER, codex()).unwrap_err();
     assert!(refused.to_string().contains("already bound"), "{refused}");
     let resumed = bench
-        .open(AGAIN, Client::Codex, wrapper, Some(codex()), &work)
+        .open(AGAIN, Agent::named("codex"), wrapper, Some(codex()), &work)
         .unwrap();
     assert_eq!(resumed.session.unwrap().launch(), Some(launch_id(AGAIN)));
 }
@@ -831,7 +840,7 @@ fn resuming_preserves_previously_refused_launch_history() {
     let work = workspace(&bench, "codex-work");
     let wrapper = bench.process();
     bench
-        .open(TJ, Client::Codex, wrapper, Some(codex()), &work)
+        .open(TJ, Agent::named("codex"), wrapper, Some(codex()), &work)
         .unwrap();
     bench.end(TJ, "not-started");
     let mut db = bench.db();
@@ -845,7 +854,13 @@ fn resuming_preserves_previously_refused_launch_history() {
     .execute(&mut db)
     .unwrap();
     let opened = bench
-        .open(RESUMED, Client::Codex, wrapper, Some(codex()), &work)
+        .open(
+            RESUMED,
+            Agent::named("codex"),
+            wrapper,
+            Some(codex()),
+            &work,
+        )
         .unwrap();
     assert_eq!(opened.session.unwrap().launch(), Some(launch_id(RESUMED)));
     assert_eq!(
@@ -864,7 +879,7 @@ fn recovery_lists_claude_when_codex_history_is_unavailable() {
     let rows = json(&output);
     assert_eq!(rows[0]["id"], CLAUDE);
     assert!(
-        stderr(&output).contains("Codex history is unavailable"),
+        stderr(&output).contains("Codex's conversations can't be read"),
         "{}",
         stderr(&output)
     );

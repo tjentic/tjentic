@@ -10,7 +10,6 @@ use diesel::{
     update,
 };
 use newtype_uuid::TypedUuid;
-use uuid::Uuid;
 
 use super::{
     ReadError, SqliteConnectionExt, Store,
@@ -19,7 +18,7 @@ use super::{
     worker::Worker,
 };
 use crate::domain::{
-    client::Client,
+    agent::{Agent, NativeId},
     delivery::{Failure, Submission},
     message::{
         Message, Receipt,
@@ -42,8 +41,8 @@ impl TryFrom<MessageRow> for Message {
 
     fn try_from(row: MessageRow) -> Result<Self, Self::Error> {
         let recipient = Handle::new(
-            Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
-            Uuid::parse_str(&row.native_id).map_err(|e| ReadError::invalid("native_id", e))?,
+            Agent::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
+            NativeId::parse(&row.native_id).map_err(|e| ReadError::invalid("native_id", e))?,
         );
         Message::restore(
             TypedUuid::from_str(&row.id).map_err(|e| ReadError::invalid("id", e))?,
@@ -59,7 +58,7 @@ impl TryFrom<MessageRow> for Message {
 #[diesel(table_name = messages)]
 struct NewMessage<'a> {
     id: String,
-    host: &'static str,
+    host: &'a str,
     native_id: String,
     body: &'a str,
 }
@@ -68,7 +67,7 @@ impl<'a> From<&'a Message> for NewMessage<'a> {
     fn from(message: &'a Message) -> Self {
         Self {
             id: message.id().to_string(),
-            host: message.recipient().client().as_str(),
+            host: message.recipient().agent().as_str(),
             native_id: message.recipient().native_id().to_string(),
             body: message.body().as_str(),
         }
@@ -197,9 +196,9 @@ impl Store {
     }
 
     /// The messages for `session` without a receipt, in the order they were first sent.
-    pub fn pending_messages(&mut self, session: Handle) -> Result<Vec<Message>, PendingError> {
+    pub fn pending_messages(&mut self, session: &Handle) -> Result<Vec<Message>, PendingError> {
         messages::table
-            .filter(messages::host.eq(session.client().as_str()))
+            .filter(messages::host.eq(session.agent().as_str()))
             .filter(messages::native_id.eq(session.native_id().to_string()))
             .filter(not(exists(
                 receipts::table.filter(receipts::message.eq(messages::id)),
@@ -215,7 +214,7 @@ impl Store {
 
     pub(super) fn record_receipt(
         &mut self,
-        session: Handle,
+        session: &Handle,
         id: TypedUuid<Message>,
     ) -> Result<(), RecordReceiptError> {
         let key = id.to_string();
@@ -225,7 +224,7 @@ impl Store {
                 let addressed = select(exists(
                     messages::table
                         .filter(messages::id.eq(&key))
-                        .filter(messages::host.eq(session.client().as_str()))
+                        .filter(messages::host.eq(session.agent().as_str()))
                         .filter(messages::native_id.eq(session.native_id().to_string())),
                 ))
                 .get_result::<bool>(tx)
@@ -258,18 +257,20 @@ impl Messages for Worker {
             .map_err(|e| SendError::Unavailable(Box::new(e)))?
     }
 
-    async fn pending(&self, session: Handle) -> Result<Vec<Message>, PendingError> {
-        self.run(move |store| store.pending_messages(session))
+    async fn pending(&self, session: &Handle) -> Result<Vec<Message>, PendingError> {
+        let session = session.clone();
+        self.run(move |store| store.pending_messages(&session))
             .await
             .map_err(|e| PendingError::Unavailable(Box::new(e)))?
     }
 
     async fn record_receipt(
         &self,
-        session: Handle,
+        session: &Handle,
         id: TypedUuid<Message>,
     ) -> Result<(), RecordReceiptError> {
-        self.run(move |store| store.record_receipt(session, id))
+        let session = session.clone();
+        self.run(move |store| store.record_receipt(&session, id))
             .await
             .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))?
     }

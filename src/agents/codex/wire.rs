@@ -1,5 +1,5 @@
 //! The app-server calls `tj codex` makes, as JSON-RPC over the server's standard input and
-//! output, written by hand ([R12](../../designs/rust-only/design.md#3-decisions)). Each request
+//! output, written by hand ([R12](../../../designs/rust-only/design.md#3-decisions)). Each request
 //! type names its method and the answer it gets. An answer holds only the fields TJ reads, so a
 //! field Codex adds changes nothing, and one TJ reads that Codex leaves out or mistypes fails the
 //! call.
@@ -67,7 +67,7 @@ pub struct Initialize {
     pub capabilities: Capabilities,
 }
 
-/// The client's name and version.
+/// The agent's name and version.
 #[derive(Debug, Serialize)]
 pub struct ClientInfo {
     /// `tjentic`.
@@ -78,7 +78,7 @@ pub struct ClientInfo {
     pub version: String,
 }
 
-/// What the client can do.
+/// What the agent can do.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {
@@ -311,24 +311,24 @@ pub struct ModelList {
 #[serde(rename_all = "camelCase")]
 pub struct ModelPage {
     /// Its models.
-    pub data: Vec<Model>,
+    pub data: Vec<Offered>,
     /// The next page's start, when there is one.
     #[serde(default)]
     pub next_cursor: Option<String>,
 }
 
-/// A model, by the name `-m` takes.
+/// A model Codex offers, by the name `-m` takes.
 #[derive(Debug, Deserialize)]
-pub struct Model {
+pub struct Offered {
     /// Its name, such as `gpt-5.5-terra`.
     pub model: String,
 }
 
-impl Model {
-    /// This model's release numbers when it is `gpt-<release>-<family>`, such as `[5, 5]` for
+impl Offered {
+    /// This model's release numbers when it is `gpt-<release>-<model>`, such as `[5, 5]` for
     /// `gpt-5.5-terra`.
-    pub fn release(&self, family: crate::domain::client::Family) -> Option<Vec<u32>> {
-        let suffix = format!("-{}", family.to_string().to_lowercase());
+    pub fn release(&self, model: &crate::domain::agent::Model) -> Option<Vec<u32>> {
+        let suffix = format!("-{model}");
         let numbers = self.model.strip_prefix("gpt-")?.strip_suffix(&suffix)?;
         numbers.split('.').map(|part| part.parse().ok()).collect()
     }

@@ -89,10 +89,7 @@ impl Client {
                     "--dangerously-bypass-approvals-and-sandbox",
                 ]);
                 if tools {
-                    let passes: Vec<&str> = Folders::VARIABLES
-                        .into_iter()
-                        .chain(TOOL_VARIABLES)
-                        .collect();
+                    let passes: Vec<&str> = Folders::variables().chain(TOOL_VARIABLES).collect();
                     for setting in [
                         format!("mcp_servers.tj.command={}", json!(tj)),
                         format!("mcp_servers.tj.args={}", json!(["mcp", "--host", "codex"])),

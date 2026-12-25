@@ -56,14 +56,14 @@ pub struct Concluded {
     pub stale: Option<String>,
 }
 
-/// What a review runs on: GitHub, the client's passes, the checkout they run in, and where
+/// What a review runs on: GitHub, the agent's passes, the checkout they run in, and where
 /// findings are filed.
-#[derive(Debug, Clone, Copy)]
-pub struct Ports<'a, F, P, C, B> {
+#[derive(Clone, Copy)]
+pub struct Ports<'a, F, C, B> {
     /// The pull request on GitHub.
     pub forge: &'a F,
-    /// The client's passes.
-    pub passes: &'a P,
+    /// The agent's passes.
+    pub passes: &'a dyn Passes,
     /// The checkout the passes run in.
     pub checkout: &'a C,
     /// Where findings are filed.
@@ -100,8 +100,8 @@ fn follows_up(backlog: &impl Backlog, ledger: &Ledger) -> bool {
 /// for the terminal. When another review posted a newer record first, this one posts nothing
 /// and leaves that record's status; boxes ticked meanwhile on the comment it read are applied
 /// before it posts.
-pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
-    ports: &Ports<'_, F, P, C, B>,
+pub fn review<F: Forge, C: Checkout, B: Backlog>(
+    ports: &Ports<'_, F, C, B>,
     candidate: &Candidate,
     change: &Change,
     standards: &Standards,
@@ -118,7 +118,7 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         let _ = forge.abandon(candidate.head(), &error.to_string());
         return Err(ReviewError::Start(error));
     }
-    let mut attempt = |passes: &P| {
+    let mut attempt = |passes: &dyn Passes| {
         run(
             passes,
             checkout,
@@ -131,14 +131,14 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
     };
     let mut passed = attempt(passes);
     // A failed pass leaves the record as it was, so the whole review can run again.
-    let mut stand_in: Option<P> = None;
+    let mut stand_in: Option<Box<dyn Passes>> = None;
     while let Err(Unfinished::Pass(PassError::Failed { limited: true, .. })) = &passed
-        && let Some(next) = stand_in.as_ref().unwrap_or(passes).stand_in()
+        && let Some(next) = stand_in.as_deref().unwrap_or(passes).stand_in()
     {
-        passed = attempt(&next);
+        passed = attempt(next.as_ref());
         stand_in = Some(next);
     }
-    let reviewer = stand_in.as_ref().unwrap_or(passes).reviewer();
+    let reviewer = stand_in.as_deref().unwrap_or(passes).reviewer();
     // Just before posting: a newer record wins, and boxes ticked on the comment read while the
     // review ran are applied to the merged record, counting as if ticked before the round, so
     // no tick is lost.
@@ -339,7 +339,7 @@ fn yielded(
 /// findings outside the change filed once the reviewer has read all of it. A review that
 /// didn't read all of it merges nothing.
 fn run(
-    passes: &impl Passes,
+    passes: &dyn Passes,
     checkout: &impl Checkout,
     backlog: &impl Backlog,
     candidate: &Candidate,
@@ -384,7 +384,7 @@ mod tests {
     use super::*;
     use crate::domain::review::ports::{CheckoutError, FileError, Stage};
     use crate::domain::{
-        client::{Client, Effort, Family},
+        agent::{Agent, Effort, Model},
         forge::Oid,
         lane::Lane,
         review::{
@@ -463,7 +463,7 @@ mod tests {
         }
     }
 
-    /// A client whose passes answer as told.
+    /// An agent whose passes answer as told.
     struct Told {
         interrupted: bool,
         findings: Vec<Finding>,
@@ -480,9 +480,9 @@ mod tests {
                 verdicts: Vec::new(),
                 unread: Vec::new(),
                 reviewer: Reviewer::new(
-                    Client::Claude,
+                    Agent::named("claude"),
                     Lane::L4,
-                    Family::Sonnet,
+                    Model::named("sonnet"),
                     Effort::new("high".to_owned()).unwrap(),
                 ),
             }
@@ -494,7 +494,7 @@ mod tests {
             &self.reviewer
         }
 
-        fn stand_in(&self) -> Option<Self> {
+        fn stand_in(&self) -> Option<Box<dyn Passes>> {
             None
         }
 

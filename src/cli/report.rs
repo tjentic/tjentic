@@ -32,12 +32,12 @@ pub(super) fn run(state: &Path) -> Result<()> {
         lines.push(format!("Report {}", report.id().get()));
         let at = failure.at.to_rfc3339_opts(SecondsFormat::AutoSi, true);
         lines.push(format!("recorded  {at}"));
-        if let Some(session) = failure.session {
+        if let Some(session) = &failure.session {
             lines.push(format!("session   {session}"));
         }
         lines.push(format!("tj        {}", field(&failure.tj_version)));
-        if let Some(client) = &failure.client_version {
-            lines.push(format!("client    {}", field(client)));
+        if let Some(agent) = &failure.client_version {
+            lines.push(format!("client    {}", field(agent)));
         }
         lines.push(format!("command   {}", field(&failure.command)));
         lines.push("output:".to_owned());

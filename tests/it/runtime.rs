@@ -97,6 +97,7 @@ mod unix {
             session::Handle,
         },
         ipc::{
+            PROTOCOL,
             endpoint::Endpoint,
             link::{ConnectError, Connector, Link},
         },
@@ -141,7 +142,7 @@ mod unix {
                 &script,
                 format!(
                     "#!/bin/sh\nunset {}\nXDG_RUNTIME_DIR='{}' XDG_STATE_HOME='{}' exec '{}' \"$@\"\n",
-                    super::super::Caller::MARKERS.join(" "),
+                    tj::agents::markers().collect::<Vec<_>>().join(" "),
                     self.root.path().join("run").display(),
                     self.root.path().join("state").display(),
                     program.display()
@@ -434,7 +435,7 @@ mod unix {
         assert!(matches!(
             refused,
             ConnectError::Protocol {
-                ours: 2,
+                ours: PROTOCOL,
                 theirs: 99
             }
         ));
@@ -651,12 +652,12 @@ mod unix {
         });
 
         let mut link = tokio
-            .block_on(rig.connector().connect(Some(session())))
+            .block_on(rig.connector().connect(Some(&session())))
             .unwrap();
         assert_eq!(tokio.block_on(delivered(&mut link)), ["first", "second"]);
         let deadline = Instant::now() + Duration::from_secs(5);
         while !tokio
-            .block_on(worker.pending(session()))
+            .block_on(worker.pending(&session()))
             .unwrap()
             .is_empty()
         {
@@ -670,7 +671,7 @@ mod unix {
         tokio.block_on(worker.send(&message(3, "third"))).unwrap();
 
         let mut again = tokio
-            .block_on(rig.connector().connect(Some(session())))
+            .block_on(rig.connector().connect(Some(&session())))
             .unwrap();
 
         assert_ne!(again.process(), link.process());

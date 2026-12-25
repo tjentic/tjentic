@@ -9,10 +9,13 @@ CREATE TABLE tracker_references(
     UNIQUE(provider, scope, native_id)
 ) STRICT;
 
+-- An agent is its name in a `host` column. Any name fits, since you can add agents in your
+-- settings, and `tj` checks each when it reads it.
+
 -- Sessions: native conversations, TJ launches, their tracker links, takeovers and worktree claims.
 CREATE TABLE sessions(
     id INTEGER PRIMARY KEY,
-    host TEXT NOT NULL CHECK(host IN ('claude','codex')),
+    host TEXT NOT NULL,
     native_id TEXT NOT NULL,
     cwd TEXT NOT NULL, worktree TEXT, terminal_kind TEXT, terminal_id TEXT,
     wrapper_pid INTEGER, wrapper_started_at TEXT,
@@ -35,7 +38,7 @@ CREATE INDEX session_links_reference ON session_links(reference);
 CREATE TABLE launches(
     id INTEGER PRIMARY KEY,
     launch_id TEXT NOT NULL UNIQUE,
-    host TEXT NOT NULL CHECK(host IN ('claude','codex')),
+    host TEXT NOT NULL,
     title TEXT, cwd TEXT NOT NULL, worktree TEXT, terminal_kind TEXT, terminal_id TEXT,
     wrapper_pid INTEGER NOT NULL, wrapper_started_at TEXT NOT NULL,
     reference INTEGER REFERENCES tracker_references(id),
@@ -68,7 +71,7 @@ CREATE TABLE session_resumes(
 CREATE TABLE items(
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    host TEXT NOT NULL CHECK(host IN ('claude','codex')),
+    host TEXT NOT NULL,
     thread TEXT NOT NULL,
     worktree TEXT NOT NULL, git_dir TEXT NOT NULL,
     title TEXT,
@@ -116,13 +119,13 @@ CREATE TABLE item_requests(
 -- Messages to a session, in the order they were first sent. The sender names each one before
 -- sending, so sending it again stores nothing new. A message holds its session's handle, not a
 -- reference to `sessions`, so storing one never waits for the session's row. Sending and
--- receipts find a row by its UUIDs' text, so both must be spelled as `tj` writes them: 36
--- lowercase characters, which only the hyphenated form has.
+-- receipts find a row by its ID's text, so that must be spelled as `tj` writes it: 36 lowercase
+-- characters, which only the hyphenated form has.
 CREATE TABLE messages(
     sequence INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE CHECK(length(id) = 36 AND id = lower(id)),
-    host TEXT NOT NULL CHECK(host IN ('claude','codex')),
-    native_id TEXT NOT NULL CHECK(length(native_id) = 36 AND native_id = lower(native_id)),
+    host TEXT NOT NULL,
+    native_id TEXT NOT NULL CHECK(native_id <> ''),
     body TEXT NOT NULL
 ) STRICT;
 CREATE INDEX messages_recipient ON messages(host, native_id);
@@ -156,7 +159,7 @@ CREATE TABLE offers(
 ) STRICT;
 CREATE TABLE recipient_launches(
     transfer TEXT PRIMARY KEY REFERENCES transfers(id),
-    host TEXT NOT NULL CHECK(host IN ('claude','codex')),
+    host TEXT NOT NULL,
     prompt TEXT NOT NULL, directory TEXT NOT NULL, history TEXT NOT NULL
 ) STRICT;
 CREATE TABLE lane_decisions(
@@ -170,7 +173,7 @@ CREATE TABLE lane_decisions(
 CREATE TABLE pr_waits(
     item TEXT PRIMARY KEY REFERENCES items(id),
     issue TEXT NOT NULL, pr TEXT NOT NULL, revision TEXT NOT NULL,
-    host TEXT NOT NULL CHECK(host IN ('codex','claude')), profile TEXT NOT NULL,
+    host TEXT NOT NULL, profile TEXT NOT NULL,
     thread TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1,
     condition TEXT NOT NULL DEFAULT 'merged',
     state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','rebind','decided')),
@@ -200,18 +203,10 @@ END;
 CREATE TABLE reports(
     id INTEGER PRIMARY KEY,
     recorded_at TEXT NOT NULL,
-    host TEXT CHECK(host IN ('claude','codex')), native_id TEXT,
+    host TEXT, native_id TEXT,
     tj_version TEXT NOT NULL, client_version TEXT,
     command TEXT NOT NULL, output TEXT NOT NULL,
     CHECK((host IS NULL) = (native_id IS NULL))
-) STRICT;
-
--- Each folder you answered Codex's trust question for, in each Codex profile.
-CREATE TABLE trusted_folders(
-    profile TEXT NOT NULL, path TEXT NOT NULL,
-    trusted INTEGER NOT NULL CHECK(trusted IN (0,1)),
-    answered_at TEXT NOT NULL,
-    PRIMARY KEY(profile, path)
 ) STRICT;
 
 -- Each process group a session process started and hasn't yet ended, under that process, so the
@@ -233,16 +228,17 @@ CREATE TABLE marketplace(
     revision TEXT NOT NULL, etag TEXT, manifest TEXT NOT NULL,
     read_at TEXT NOT NULL
 ) STRICT;
--- Each plugin copy the runtime wrote: in TJ's own folder when `codex_home` is NULL, else in that
--- Codex profile's plugin cache. Its number, which AUTOINCREMENT never reuses, is its generation.
+-- Each plugin copy the runtime wrote: in TJ's own folder when `profile` is NULL, else in the
+-- plugin cache of that profile of the agent `host`. Its number, which AUTOINCREMENT never reuses, is its generation.
 -- `repository` (`owner/name`) and `subfolder` name where its files came from, so a source the
 -- marketplace corrects at the same commit is fetched again.
 CREATE TABLE copies(
     generation INTEGER PRIMARY KEY AUTOINCREMENT,
     plugin TEXT NOT NULL, revision TEXT NOT NULL,
     repository TEXT NOT NULL, subfolder TEXT,
-    codex_home TEXT, folder TEXT NOT NULL UNIQUE,
-    written_at TEXT NOT NULL
+    host TEXT, profile TEXT, folder TEXT NOT NULL UNIQUE,
+    written_at TEXT NOT NULL,
+    CHECK((host IS NULL) = (profile IS NULL))
 ) STRICT;
 CREATE INDEX copies_revision ON copies(plugin, revision);
 -- What each copy holds: every file, its SHA-256 and whether it is executable.
@@ -253,10 +249,13 @@ CREATE TABLE copy_files(
     PRIMARY KEY(copy, path)
 ) STRICT;
 -- Each copy a running process uses, by its process ID and start time, so a reused ID holds
--- nothing.
+-- nothing. One process may hold several conversations, so `launch` says which of them uses the
+-- copy, and closing one releases only its own. A process that opens no conversation, such as a
+-- review's, gives an ID of its own.
 CREATE TABLE loaded(
     copy INTEGER NOT NULL REFERENCES copies(generation),
     process INTEGER NOT NULL, started INTEGER NOT NULL,
+    launch TEXT NOT NULL,
     held_at TEXT NOT NULL,
-    PRIMARY KEY(copy, process, started)
+    PRIMARY KEY(copy, process, started, launch)
 ) STRICT;

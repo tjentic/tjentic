@@ -2,9 +2,8 @@ use std::{io, path::Path, process::Stdio};
 use thiserror::Error;
 
 use crate::{
-    agents::notices::Transport,
+    agents::notices::{Transport, TransportError},
     domain::{
-        client::Client,
         delivery::{Failure, Notice, Receipt, Submission},
         message::Message,
     },
@@ -13,14 +12,9 @@ use crate::{
 /// Wakes a Codex session by queueing a notice for its thread.
 pub struct Queue;
 
-impl Queue {
-    /// Whether TJ checks a thread before waking it. Until it does, the runtime's poller sends no
-    /// Codex notice: each stays pending, without a failure logged every round, until the session is
-    /// next opened through TJ, which gives it the notice in its first prompt.
-    pub const CHECKS_THREADS: bool = false;
-}
-
-/// A Codex wake can't be checked yet.
+/// A Codex wake can't be checked yet, so the runtime's poller sends no Codex notice: each stays
+/// pending, without a failure logged every round, until the session is next opened through TJ,
+/// which gives it the notice in its first prompt.
 #[derive(Debug, Error)]
 pub enum PrepareError {
     /// Before a wake, TJ must check the thread with its own code: that it exists, belongs to the
@@ -46,25 +40,21 @@ pub enum SendError {
 }
 
 impl Transport for Queue {
-    const HOST: Client = Client::Codex;
-    type PreflightError = PrepareError;
-    type SendError = SendError;
-
-    fn prepare(&self, _: &Notice) -> Result<(), PrepareError> {
-        Err(PrepareError::Unchecked)
+    fn prepare(&self, _: &Notice) -> Result<(), TransportError> {
+        Err(TransportError::new(PrepareError::Unchecked))
     }
 
-    fn can_tell(&self) -> Result<(), PrepareError> {
-        Err(PrepareError::Unchecked)
+    fn can_tell(&self) -> Result<(), TransportError> {
+        Err(TransportError::new(PrepareError::Unchecked))
     }
 
-    fn tell(&self, message: &Message) -> Submission<SendError> {
+    fn tell(&self, message: &Message) -> Submission<TransportError> {
         // The profile is the one this process runs with, as for the session it watches.
         let thread = message.recipient().native_id().to_string();
         Self::queue(&thread, message.body().as_str(), None)
     }
 
-    fn send(&self, notice: &Notice) -> Submission<SendError> {
+    fn send(&self, notice: &Notice) -> Submission<TransportError> {
         let owner = notice.owner();
         Self::queue(
             &owner.thread().to_string(),
@@ -72,14 +62,18 @@ impl Transport for Queue {
             Some(owner.profile()),
         )
     }
+
+    fn watching(&self, _: &str) -> Option<String> {
+        None
+    }
 }
 
 impl Queue {
     /// Queue `text` for `thread` in the Codex profile `profile`, or this process's own.
-    fn queue(thread: &str, text: &str, profile: Option<&Path>) -> Submission<SendError> {
+    fn queue(thread: &str, text: &str, profile: Option<&Path>) -> Submission<TransportError> {
         let mut command = std::process::Command::new("codex");
         if let Some(profile) = profile {
-            command.env("CODEX_HOME", profile);
+            command.env(super::PROFILE.variable, profile);
         }
         let child = command
             .args(["queue", "--thread", thread, "--resume", "--message", text])
@@ -87,13 +81,13 @@ impl Queue {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| Failure::Unsubmitted(SendError::Start(error)))?;
-        let output = child
-            .wait_with_output()
-            .map_err(|error| Failure::Uncertain(SendError::Acknowledgement(error)))?;
+            .map_err(|error| Failure::Unsubmitted(TransportError::new(SendError::Start(error))))?;
+        let output = child.wait_with_output().map_err(|error| {
+            Failure::Uncertain(TransportError::new(SendError::Acknowledgement(error)))
+        })?;
         if !output.status.success() {
-            return Err(Failure::Uncertain(SendError::Rejected(
-                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            return Err(Failure::Uncertain(TransportError::new(
+                SendError::Rejected(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
             )));
         }
         // A resume warning can follow a successful enqueue. Replaying would duplicate it.

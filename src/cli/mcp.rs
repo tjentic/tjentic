@@ -1,7 +1,7 @@
 //! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
-//! client session that starts it. Each tool runs the use case of the command it stands for, `tj
+//! agent session that starts it. Each tool runs the use case of the command it stands for, `tj
 //! register` or `tj item create`, or saves a memory note, for the calling session, from the
-//! folder the client started it in.
+//! folder the agent started it in.
 
 use std::{
     collections::BTreeMap,
@@ -23,14 +23,14 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
-    agents::codex::driver::Driver,
+    agents::part::Part,
+    agents::{self, notices::Notices, trust::Trust},
     domain::{
-        client::Client,
         item::{FieldName, Kind, Request},
         note::{self, Note, Replacement},
         part::Parts,
         priority::Priority,
-        session::{Caller, Handle},
+        session::Handle,
     },
     github::replacements::Replacements,
     ipc::runtime::tokio,
@@ -39,32 +39,32 @@ use tj::{
     sqlite::Store,
     worktree::Worktree,
 };
-use uuid::Uuid;
 
 use super::{
-    Address, Invocation, Service, client, credential,
+    Address, Invocation, credential,
     items::{Creation, DesignArg, Given, Spelling},
 };
 
 /// `tj mcp`'s arguments.
 #[derive(Args)]
 pub(crate) struct Mcp {
-    /// The client that starts the server, when its environment doesn't say. Codex passes its
+    /// The agent that starts the server, when its environment doesn't say. Codex passes its
     /// servers only the variables it is told to, and none of its session's markers.
-    #[arg(long, value_parser = Client::parse)]
-    host: Option<Client>,
+    #[arg(long)]
+    host: Option<String>,
 }
 
 impl Mcp {
-    /// Serve TJ's tools until the client closes standard input.
-    pub(crate) fn run(self, service: Service, invocation: &Invocation) -> Result<()> {
-        // A server that can't tell its client fails here, where the client shows it, rather
+    /// Serve TJ's tools until the agent closes standard input.
+    pub(crate) fn run(self, notices: Notices, invocation: &Invocation) -> Result<()> {
+        // A server that can't tell its agent fails here, where the agent shows it, rather
         // than on the first call.
-        let client = client(&invocation.caller, self.host)?;
+        let agent = invocation.agent(self.host.as_deref())?;
         let server = Server(Arc::new(Tools {
-            client,
-            service,
+            agent,
+            notices,
             invocation: Invocation {
+                agents: invocation.agents.clone(),
                 caller: invocation.caller.clone(),
                 folders: invocation.folders.clone(),
                 directory: Ok(invocation.directory()?.to_path_buf()),
@@ -83,14 +83,14 @@ impl Mcp {
     }
 }
 
-/// The MCP server for one client session.
+/// The MCP server for one agent session.
 struct Server(Arc<Tools>);
 
 /// TJ's tools for one session: who they act for, and how.
 struct Tools {
-    /// The client that started the server.
-    client: Client,
-    service: Service,
+    /// The agent that started the server.
+    agent: &'static dyn Part,
+    notices: Notices,
     invocation: Invocation,
 }
 
@@ -137,7 +137,7 @@ impl Name {
 
     const ALL: [Self; 3] = [Self::Watch, Self::Create, Self::Note];
 
-    /// The tool's name, which clients show as `mcp__<server>__<name>`.
+    /// The tool's name, which agents show as `mcp__<server>__<name>`.
     fn as_str(self) -> &'static str {
         match self {
             Self::Watch => "watch_pull_request",
@@ -250,7 +250,7 @@ impl Name {
                             "type": "string",
                             "description": "Always give it: the session that does this item's \
                                             work. `self` for yours, or another session as \
-                                            claude:UUID or codex:UUID, which TJ then tells. \
+                                            agent:id, which TJ then tells. \
                                             `none` only when no running session has this work. \
                                             If you don't know the sessions, leave it out: TJ \
                                             creates nothing and lists those running here.",
@@ -298,7 +298,7 @@ impl Name {
 }
 
 /// `watch_pull_request`'s arguments. The session it waits for is never one of them: it is the
-/// calling session, as its client names it.
+/// calling session, as its agent names it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WatchArguments {
@@ -353,13 +353,6 @@ impl NoteArguments {
     }
 }
 
-/// What Codex says of its session in a request's `_meta`.
-#[derive(Deserialize)]
-struct CodexMeta {
-    #[serde(rename = "threadId")]
-    thread: Option<Uuid>,
-}
-
 impl CreateArguments {
     /// The item these describe, filed by the session `filer`.
     fn into_creation(self, filer: Option<Handle>) -> Result<Creation> {
@@ -411,52 +404,40 @@ impl Tools {
             .map_or_default(|settings| settings.parts().clone())
     }
 
-    /// The calling conversation, where the client names it.
+    /// The calling conversation, where the agent names it.
     fn conversation(&self, meta: &JsonObject) -> Result<Option<Handle>> {
-        Ok(match self.client {
-            Client::Codex => CodexMeta::deserialize(meta)
-                .context("Codex's thread ID isn't a UUID")?
-                .thread
-                .map(|thread| Handle::new(Client::Codex, thread)),
-            Client::Claude => self.invocation.caller.conversation(),
-        })
+        self.agent
+            .calling(meta, &self.invocation.caller)
+            .map_err(|error| anyhow::anyhow!(error))
     }
 
-    /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
-    /// the request's `_meta` and Claude in the server's environment, and say what happened.
+    /// Run `tool` with `arguments` for the calling session, and say what happened.
     fn call(&self, tool: Name, arguments: Option<JsonObject>, meta: &JsonObject) -> Result<String> {
         match tool {
             Name::Watch => {
                 let WatchArguments { issue, item } = tool.decode(arguments)?;
-                let thread = match self.client {
-                    Client::Codex => Some(
-                        CodexMeta::deserialize(meta)
-                            .context("Codex's thread ID isn't a UUID")?
-                            .thread
-                            .context("Codex did not supply the calling thread ID")?,
-                    ),
-                    // Without it, the command's error would name a `--thread` the tool hasn't.
-                    Client::Claude if self.invocation.caller.conversation().is_none() => bail!(
-                        "Claude gave this server no conversation ID ({}), so TJ can't tell which conversation waits",
-                        Caller::CLAUDE_SESSION
-                    ),
-                    Client::Claude => None,
-                };
+                // Without it, the command's error would name a `--thread` the tool hasn't.
+                let calling = self.conversation(meta)?.with_context(|| {
+                    format!(
+                        "{} gave this server no conversation ID, so TJ can't tell which session waits",
+                        self.agent.product()
+                    )
+                })?;
                 let owner = Address {
-                    host: Some(self.client),
-                    thread,
+                    host: Some(self.agent.agent().to_string()),
+                    thread: Some(calling.native_id().clone()),
                 }
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
                 let mut store = Store::open(self.invocation.folders.state()?)?;
-                self.service.register(
+                Ok(self.notices.register(
                     &mut store,
                     &owner,
                     item,
                     &issue,
                     self.invocation.directory()?,
                     false,
-                )
+                )?)
             }
             Name::Create => {
                 let arguments: CreateArguments = tool.decode(arguments)?;
@@ -470,16 +451,13 @@ impl Tools {
                 let arguments: NoteArguments = tool.decode(arguments)?;
                 let note = arguments.into_note()?;
                 let directory = self.invocation.directory()?;
-                // Claude starts no session in a folder you don't trust, so only Codex's is asked.
-                if self.client == Client::Codex {
-                    let mut store = Store::open(self.invocation.folders.state()?)?;
-                    let home = self.invocation.folders.codex()?;
-                    if !Driver::trusts(home, &mut store, directory)? {
-                        bail!(
-                            "Codex doesn't trust this folder, so TJ copies and saves no memory \
-                             note here: start `tj codex` here again and answer yes to trust it"
-                        );
-                    }
+                let folders = &self.invocation.folders;
+                let trust = Trust::new(folders.state()?, folders.home(), agents::files());
+                if !trust.covers(directory)? {
+                    bail!(
+                        "you haven't trusted this folder, so TJ copies and saves no memory note \
+                         here: run `tj trust` here in a terminal"
+                    );
                 }
                 let worktree = Worktree::discover_if_in_git(directory)?;
                 let notes =

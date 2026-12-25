@@ -64,6 +64,18 @@ TJ asks for a power assertion on macOS, an execution state on Windows, and on Li
 - **A Claude session** whose turn ended in an error within half an hour of a sleep is told to go on, once the computer has been awake for 30 seconds, and longer when sleeps keep breaking its turns, up to 4 minutes. If you have gone on yourself or closed it by then, it is told nothing.
 - **A Codex session** relies on Codex, which tries a lost connection again a few times. TJ can't wake a Codex session, so a turn that failed waits for you.
 
+## Trust a folder
+
+TJ starts no agent in a repository you haven't trusted, because the files, hooks and plugins there can run commands as you.
+
+- **When TJ asks.** `tj claude`, `tj codex`, `tj recover` and a handoff's new tab ask before they start anything. One yes covers the repository, its worktrees and the folders inside it, for every agent. A repository inside it needs its own.
+- **Outside Git,** TJ asks only about a folder that holds an agent's files, such as `.claude/`, `.codex/`, `.mcp.json`, `CLAUDE.md` or `AGENTS.md`. The yes is for that folder alone.
+- **Folders above** the one you start in are asked about too when they hold such files, because agents load them. Your home folder is never asked about.
+- **After "no",** or where no one can answer, nothing starts, and TJ says which folder it was about.
+- **To answer ahead, or take a yes back,** run `tj trust` in the folder, or `tj trust <folder>`, in a terminal of your own. It refuses to run inside an agent's session. Conversations already open go on until they next start.
+
+Your answers are in `trust.json` in TJ's state folder, so a store that starts again keeps them. An agent's own record of trust doesn't count. Claude Code still asks its own question once in a folder new to it. TJ tells Codex the folder is trusted, for that session only.
+
 ## Memory notes
 
 A memory note is a correction or fact the agent saves for later sessions. In a TJ session it is temporary: it names the GitHub issue or pull request that will make it needless, such as a change to a skill, and goes once that ships. TJ does this in every repository, for both clients.
@@ -77,7 +89,7 @@ A memory note is a correction or fact the agent saves for later sessions. In a T
 - **Codex** gets the notes' index in its instructions, quoted and called saved notes rather than instructions, at most 200 lines or 8 KiB of it.
 - **What the check found** is quoted the same way in both clients' instructions. In quoted text, a character a person couldn't see is shown as its code.
 - **Codex's own memories are off** in TJ sessions (`features.memories=false`), whatever your settings say. This is TJ's default, not yet the maintainer's decision. `codex` started without TJ keeps your setting.
-- **A folder Codex doesn't trust** gives a session none of its notes, TJ checks none of them, and `write_note` saves nothing there.
+- **A folder you haven't trusted** starts no session, and `write_note` saves nothing there, as [Trust a folder](#trust-a-folder) says.
 - **When something fails**, the session still starts, without what TJ couldn't read, and TJ says what failed. `write_note` fails with its reason. `tj claude` itself stops on Claude settings it can't read.
 - **Turned off.** If you turned Claude's memory off, it loads no notes.
 
@@ -164,7 +176,7 @@ Claude conversations are read from your Claude profile (`CLAUDE_CONFIG_DIR`, nor
 - Claude still has the session open in a process outside TJ;
 - Codex reports an active writer. Close any terminal using the session and retry. Codex's app-server daemon can retain a thread after its last terminal closes. If that happens, finish other Codex work, run `codex app-server daemon stop`, then retry the same session ID. An ordinary reboot also releases the writer.
 
-TJ does not change your hosts' trust settings. Each host applies its own decision when the session opens: Claude Code 2.1.332 resumed without asking in a directory whose trust had been revoked, and Codex 0.172.0's own `codex resume` re-trusted the directory, with or without TJ.
+It also refuses in a folder you haven't [trusted](#trust-a-folder), after asking where you can answer. TJ keeps that answer itself, because an agent's own record can't be relied on: Claude Code 2.1.332 resumed without asking in a directory whose trust had been revoked, and Codex 0.172.0's own `codex resume` re-trusted the directory, with or without TJ.
 
 Recovery was first verified by hand on Arch Linux with Codex 0.172.0 and Claude Code 2.1.332, with the Python `tj`. CI's native session recovery jobs run the Rust `tj`'s recovery against the pinned clients on Linux and Windows.
 

@@ -10,14 +10,13 @@ use diesel::{
     sqlite::{Sqlite, SqliteConnection},
 };
 use thiserror::Error;
-use uuid::Uuid;
 
 use super::{
     ReadError,
     schema::{items, pr_decisions, pr_waits, receipts, tracker_references, transfers},
 };
 use crate::domain::{
-    client::Client,
+    agent::{Agent, NativeId},
     delivery::{self, Notice},
     forge::{IssueRef, Oid, PullRef},
     id::Id,
@@ -291,9 +290,9 @@ impl TryFrom<PendingRow> for Pending {
     fn try_from(row: PendingRow) -> Result<Self, Self::Error> {
         let wait = Wait::try_from(row.wait)?;
         let owner = Owner::new(
-            Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
+            Agent::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
             PathBuf::from(row.profile),
-            Uuid::parse_str(&row.thread).map_err(|e| ReadError::invalid("thread", e))?,
+            NativeId::parse(&row.thread).map_err(|e| ReadError::invalid("thread", e))?,
         )
         .map_err(|e| ReadError::invalid("profile", e))?;
         let notice = if let Some(id) = row.notice_id {
@@ -349,7 +348,7 @@ pub(super) struct Scan {
 impl Scan {
     pub(super) fn read(
         db: &mut SqliteConnection,
-        host: Option<Client>,
+        host: Option<&Agent>,
         owner: Option<&Owner>,
     ) -> Result<Self, ReadError> {
         // A wait's pending review notice, when the wait is eligible: its decision for the wait's
@@ -386,7 +385,11 @@ impl Scan {
             .into_boxed();
         if let Some(host) = host {
             query = query
-                .filter(NOTICES.field(pr_decisions::host).eq(host.as_str()))
+                .filter(
+                    NOTICES
+                        .field(pr_decisions::host)
+                        .eq(host.as_str().to_owned()),
+                )
                 .order_by(NOTICES.field(pr_decisions::id));
         }
         if let Some(owner) = owner {

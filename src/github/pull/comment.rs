@@ -144,14 +144,14 @@ impl<'a> Comment<'a> {
             match report.standards().lead() {
                 Some(lead) => format!(
                     "Reviewer: {}, `{}` at `{}` (lane {}, for its {lead}).",
-                    reviewer.client(),
+                    reviewer.agent(),
                     reviewer.model(),
                     reviewer.effort().as_str(),
                     reviewer.lane()
                 ),
                 None => format!(
                     "Reviewer: {}, `{}` at `{}` (lane {}).",
-                    reviewer.client(),
+                    reviewer.agent(),
                     reviewer.model(),
                     reviewer.effort().as_str(),
                     reviewer.lane()
@@ -1076,7 +1076,7 @@ impl Pages {
 mod tests {
     use super::*;
     use crate::domain::{
-        client::{Client, Effort, Family},
+        agent::{Agent, Effort, Model},
         forge::Oid,
         lane::Lane,
         plugin::{Name, Pin, Revision},
@@ -1171,9 +1171,9 @@ mod tests {
             Self {
                 candidate: Candidate::new("main".to_owned(), oid('a'), oid('b')),
                 reviewer: Reviewer::new(
-                    Client::Claude,
+                    Agent::named("claude"),
                     Lane::L4,
-                    Family::Sonnet,
+                    Model::named("sonnet"),
                     Effort::new("high".to_owned()).unwrap(),
                 ),
                 standards: Standards::new(

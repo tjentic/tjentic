@@ -1,5 +1,5 @@
-//! `tj mcp`, TJ's tools served over MCP to each client's session, driven through its standard
-//! input and output as the clients drive it.
+//! `tj mcp`, TJ's tools served over MCP to each agent's session, driven through its standard
+//! input and output as the agents drive it.
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -10,10 +10,8 @@ use std::{
     time::Duration,
 };
 
-use chrono::Utc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tj::{sqlite::Store, worktree::Worktree};
 
 use super::{ISSUE, THREAD};
 
@@ -32,7 +30,7 @@ struct Server {
 }
 
 impl Server {
-    /// Start `command` as a client starts its server, and initialize the session.
+    /// Start `command` as an agent starts its server, and initialize the session.
     fn start(command: &mut Command) -> Self {
         // Its errors go to the test's own output, so a full pipe never stops it.
         let mut child = command
@@ -228,7 +226,7 @@ fn a_server_that_cant_tell_its_client_fails_before_serving() {
     assert_eq!(output.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&output.stderr)
-            .contains("no client's session runs tj, so pass --host"),
+            .contains("no agent's session runs tj, so pass --host"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -380,21 +378,7 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     assert!(text.contains("nothing was created"), "{text}");
 }
 
-/// Record in Codex's scratch settings under `root` that it trusts `folder`.
-fn codex_trusts(root: &Path, folder: &Path) {
-    let folder = std::fs::canonicalize(folder).unwrap();
-    std::fs::create_dir_all(root.join("codex")).unwrap();
-    std::fs::write(
-        root.join("codex/config.toml"),
-        format!(
-            "[projects.'{}']\ntrust_level = \"trusted\"\n",
-            folder.display()
-        ),
-    )
-    .unwrap();
-}
-
-/// A note's file and line are written only when what replaces it is open, whichever client asks,
+/// A note's file and line are written only when what replaces it is open, whichever agent asks,
 /// in a repository that selects no plugin and no tracker.
 #[test]
 fn a_note_is_saved_only_with_an_open_replacement() {
@@ -436,20 +420,26 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         }
         note
     };
-    // Where Codex doesn't trust the folder, nothing there is made or written.
-    let mut server =
-        Server::start(mcp(root.path(), &project, &["--host", "codex"]).env("PATH", &path));
-    let tabs = note("tabs", Some("https://github.com/other/place/issues/1"));
-    let (failed, text) = server.call("write_note", &tabs, None);
-    assert!(failed, "{text}");
-    assert!(text.contains("Codex doesn't trust"), "{text}");
-    assert!(!project.join(".git/tjentic").exists());
-    codex_trusts(root.path(), &project);
-
-    for (client, arguments, markers) in [
+    let agents = [
         ("claude", &[][..], CLAUDE),
         ("codex", &["--host", "codex"][..], &[][..]),
-    ] {
+    ];
+    // Where you haven't trusted the folder, nothing there is made or written.
+    let tabs = note("tabs", Some("https://github.com/other/place/issues/1"));
+    for (_, arguments, markers) in agents {
+        let mut server = Server::start(
+            mcp(root.path(), &project, arguments)
+                .envs(markers.iter().copied())
+                .env("PATH", &path),
+        );
+        let (failed, text) = server.call("write_note", &tabs, None);
+        assert!(failed, "{text}");
+        assert!(text.contains("you haven't trusted this folder"), "{text}");
+        assert!(!project.join(".git/tjentic").exists());
+    }
+    super::say_yes(root.path(), &super::state(root.path()), &project);
+
+    for (agent, arguments, markers) in agents {
         let mut server = Server::start(
             mcp(root.path(), &project, arguments)
                 .envs(markers.iter().copied())
@@ -471,18 +461,18 @@ fn a_note_is_saved_only_with_an_open_replacement() {
                 "can't read it",
             ),
         ] {
-            let (failed, text) = server.call("write_note", &note(client, replaced_by), None);
+            let (failed, text) = server.call("write_note", &note(agent, replaced_by), None);
 
             assert!(failed, "{replaced_by:?}: {text}");
             assert!(text.contains(why), "{replaced_by:?}: {text}");
-            assert!(!notes.join(format!("{client}.md")).exists());
+            assert!(!notes.join(format!("{agent}.md")).exists());
         }
 
         let open = Some("https://github.com/other/place/issues/1");
-        let (failed, text) = server.call("write_note", &note(client, open), None);
+        let (failed, text) = server.call("write_note", &note(agent, open), None);
 
         assert!(!failed, "{text}");
-        let saved = std::fs::read_to_string(notes.join(format!("{client}.md"))).unwrap();
+        let saved = std::fs::read_to_string(notes.join(format!("{agent}.md"))).unwrap();
         assert!(
             saved.contains("  replaced_by: https://github.com/other/place/issues/1\n")
                 && saved.ends_with("Indent with tabs.\n"),
@@ -490,24 +480,12 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         );
         let index = std::fs::read_to_string(notes.join("MEMORY.md")).unwrap();
         assert!(
-            index.contains(&format!("- [{client}]({client}.md) — Use tabs\n")),
+            index.contains(&format!("- [{agent}]({agent}.md) — Use tabs\n")),
             "{index}"
         );
     }
 
-    // GitHub can't be asked: the note is kept, and the answer says it is unchecked. The yes you
-    // gave TJ trusts the folder too.
-    std::fs::remove_file(root.path().join("codex/config.toml")).unwrap();
-    let worktree = Worktree::discover(&project).unwrap();
-    Store::open(&super::state(root.path()))
-        .unwrap()
-        .record_trust(
-            root.path().join("codex").to_str().unwrap(),
-            worktree.root().to_str().unwrap(),
-            true,
-            Utc::now(),
-        )
-        .unwrap();
+    // GitHub can't be asked: the note is kept, and the answer says it is unchecked.
     std::fs::write(fixtures.join("signed-out"), "").unwrap();
     let mut server =
         Server::start(mcp(root.path(), &project, &["--host", "codex"]).env("PATH", &path));
@@ -529,7 +507,10 @@ fn a_codex_wait_needs_the_calling_thread_and_records_nothing_without_it() {
     let (failed, text) = server.call("watch_pull_request", &json!({"issue": ISSUE}), None);
 
     assert!(failed, "{text}");
-    assert_eq!(text, "Codex did not supply the calling thread ID");
+    assert_eq!(
+        text,
+        "Codex gave this server no conversation ID, so TJ can't tell which session waits"
+    );
     assert!(!super::state(root.path()).join("store.sqlite3").exists());
 }
 
@@ -543,7 +524,7 @@ fn an_unknown_tool_is_refused() {
     assert_eq!(reply["error"]["code"], -32602, "{reply}");
 }
 
-/// A wait is registered for the session its client names, Codex in each call's `_meta` and
+/// A wait is registered for the session its agent names, Codex in each call's `_meta` and
 /// Claude in the server's environment, and never for one a model names. Codex passes its
 /// servers only the variables it is told to: the Codex server here gets only those.
 #[cfg(unix)]
@@ -595,7 +576,7 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
         let name = name.to_str().unwrap();
         assert!(
             value.is_none()
-                || Folders::VARIABLES.contains(&name)
+                || Folders::variables().any(|variable| variable == name)
                 || ["PATH", "XDG_RUNTIME_DIR"].contains(&name),
             "{name}"
         );

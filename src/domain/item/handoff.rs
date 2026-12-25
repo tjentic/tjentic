@@ -7,12 +7,12 @@ use newtype_uuid::{TypedUuid, TypedUuidKind, TypedUuidTag};
 use thiserror::Error;
 
 use crate::domain::{
-    client::Client,
+    agent::{Agent, NativeId},
     lane::{Lane, Setting},
     session::{self, Handle},
 };
 
-/// What TJ tells an agent about handing work to a new tab, whichever client it runs on: the
+/// What TJ tells an agent about handing work to a new tab, whichever agent it runs on: the
 /// command's two forms and what each lane is for.
 pub fn hint() -> String {
     format!(
@@ -35,7 +35,7 @@ pub fn hint() -> String {
 pub struct Work {
     key: String,
     name: String,
-    client: Client,
+    agent: Agent,
     owner: Option<Handle>,
     worktree: PathBuf,
     title: Option<TabTitle>,
@@ -51,7 +51,7 @@ impl Work {
     pub fn restore(
         key: String,
         name: String,
-        client: Client,
+        agent: Agent,
         owner: Option<Handle>,
         worktree: PathBuf,
         title: Option<TabTitle>,
@@ -61,7 +61,7 @@ impl Work {
         Self {
             key,
             name,
-            client,
+            agent,
             owner,
             worktree,
             title,
@@ -80,14 +80,14 @@ impl Work {
         &self.name
     }
 
-    /// The client its sessions run.
-    pub fn client(&self) -> Client {
-        self.client
+    /// The agent its sessions run.
+    pub fn agent(&self) -> &Agent {
+        &self.agent
     }
 
     /// The session recorded as its owner, if any.
-    pub fn owner(&self) -> Option<Handle> {
-        self.owner
+    pub fn owner(&self) -> Option<&Handle> {
+        self.owner.as_ref()
     }
 
     /// Its worktree's root.
@@ -116,8 +116,8 @@ impl Work {
     }
 
     /// Whether `caller` owns this item's work.
-    pub fn is_owned_by(&self, caller: Handle) -> bool {
-        self.is_owned() && self.owner == Some(caller)
+    pub fn is_owned_by(&self, caller: &Handle) -> bool {
+        self.is_owned() && self.owner.as_ref() == Some(caller)
     }
 }
 
@@ -161,12 +161,12 @@ impl State {
 #[error("{0:?} is not a transfer state")]
 pub struct StateError(String);
 
-/// The lane an offer was made on, and what it gives the recipient's client.
+/// The lane an offer was made on, and what it gives the recipient's agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decision {
     /// The lane.
     pub lane: Lane,
-    /// Its model family and effort on the recipient's client.
+    /// Its model and effort on the recipient's agent.
     pub setting: Setting,
     /// Why the work has that lane.
     pub reason: String,
@@ -200,11 +200,11 @@ pub enum OfferError {
         /// The item.
         name: String,
         /// Its owner's conversation ID.
-        owner: uuid::Uuid,
+        owner: NativeId,
     },
-    /// The item runs on the other client.
-    #[error("{0} runs on the other client: hand it off from that client, or pass its --host")]
-    OtherClient(String),
+    /// The item runs on another agent.
+    #[error("{0} runs on another agent: hand it off from that agent, or pass its --host")]
+    OtherAgent(String),
     /// The item's work is finished.
     #[error("{0} is closed")]
     Closed(String),
@@ -245,7 +245,7 @@ impl Transfer {
     /// names an item a session owns; or the offer can't be made as asked.
     pub fn offer(
         item: &Work,
-        client: Client,
+        agent: &Agent,
         caller: Option<Handle>,
         next_action: &str,
         to: Option<Handle>,
@@ -258,19 +258,23 @@ impl Transfer {
         if !item.open {
             return Err(OfferError::Closed(name));
         }
-        if client != item.client() || caller.is_some_and(|caller| caller.client() != client) {
-            return Err(OfferError::OtherClient(name));
+        if agent != item.agent()
+            || caller
+                .as_ref()
+                .is_some_and(|caller| caller.agent() != agent)
+        {
+            return Err(OfferError::OtherAgent(name));
         }
         if let Some(owner) = item.owner().filter(|_| item.is_owned()) {
             return Err(match caller {
-                Some(caller) if caller == owner => OfferError::OwnItem(name),
+                Some(caller) if caller == *owner => OfferError::OwnItem(name),
                 _ => OfferError::Owned {
                     name,
-                    owner: owner.native_id(),
+                    owner: owner.native_id().clone(),
                 },
             });
         }
-        if to.is_some() && to == item.owner() {
+        if to.is_some() && to.as_ref() == item.owner() {
             return Err(OfferError::ToOwner(name));
         }
         if let Some(waiting) = waiting {
@@ -313,11 +317,11 @@ impl Transfer {
 
     /// Whether this is the same offer as one for `next_action` to `to` by `caller`, which a
     /// rerun repeats rather than offering again.
-    pub fn repeats(&self, caller: Option<Handle>, next_action: &str, to: Option<Handle>) -> bool {
+    pub fn repeats(&self, caller: Option<&Handle>, next_action: &str, to: Option<&Handle>) -> bool {
         self.state == State::Offered
-            && self.sender == caller
+            && self.sender.as_ref() == caller
             && self.next_action == next_action
-            && self.requested == to
+            && self.requested.as_ref() == to
     }
 
     /// The recipient's session took the item.
@@ -326,7 +330,7 @@ impl Transfer {
     ///
     /// [`AnswerError`] when the offer no longer waits, or was made to another session.
     pub fn accept(&mut self, receiver: Handle) -> Result<(), AnswerError> {
-        if self.state == State::Accepted && self.receiver == Some(receiver) {
+        if self.state == State::Accepted && self.receiver.as_ref() == Some(&receiver) {
             return Ok(());
         }
         if self.state != State::Offered {
@@ -334,7 +338,8 @@ impl Transfer {
         }
         if self
             .requested
-            .is_some_and(|requested| requested != receiver)
+            .as_ref()
+            .is_some_and(|requested| *requested != receiver)
         {
             return Err(AnswerError::OtherRecipient(self.id));
         }
@@ -367,18 +372,18 @@ impl Transfer {
     }
 
     /// Who offered it, or `None` from a shell.
-    pub fn sender(&self) -> Option<Handle> {
-        self.sender
+    pub fn sender(&self) -> Option<&Handle> {
+        self.sender.as_ref()
     }
 
     /// The session it was offered to, when one was named.
-    pub fn requested(&self) -> Option<Handle> {
-        self.requested
+    pub fn requested(&self) -> Option<&Handle> {
+        self.requested.as_ref()
     }
 
     /// The session that took it.
-    pub fn receiver(&self) -> Option<Handle> {
-        self.receiver
+    pub fn receiver(&self) -> Option<&Handle> {
+        self.receiver.as_ref()
     }
 
     /// What the recipient is to do.
@@ -397,7 +402,7 @@ impl Transfer {
         self.state
     }
 
-    /// The first prompt a recipient's client submits: this transfer, its item `item`, the item's
+    /// The first prompt a recipient's agent submits: this transfer, its item `item`, the item's
     /// worktree and the assignment.
     pub fn assignment(&self, item: &Work) -> String {
         format!(
@@ -466,15 +471,15 @@ mod tests {
 
     use super::*;
 
-    fn handle(client: Client) -> Handle {
-        Handle::new(client, Uuid::new_v4())
+    fn handle(agent: Agent) -> Handle {
+        Handle::new(agent, Uuid::new_v4())
     }
 
     fn item(owner: Option<Handle>, unanswered_task: bool) -> Work {
         Work::restore(
             "k".into(),
             "Parser review".into(),
-            Client::Claude,
+            Agent::named("claude"),
             owner,
             PathBuf::from("/w"),
             None,
@@ -499,12 +504,12 @@ mod tests {
 
     #[test]
     fn a_session_cannot_hand_off_an_item_it_owns() {
-        let owner = handle(Client::Claude);
+        let owner = handle(Agent::named("claude"));
 
         let refused = Transfer::offer(
-            &item(Some(owner), false),
-            Client::Claude,
-            Some(owner),
+            &item(Some(owner.clone()), false),
+            &Agent::named("claude"),
+            Some(owner.clone()),
             "go",
             None,
             None,
@@ -518,11 +523,11 @@ mod tests {
 
     #[test]
     fn a_shell_is_told_which_session_owns_an_item_and_how_to_reopen_it() {
-        let owner = handle(Client::Claude);
+        let owner = handle(Agent::named("claude"));
 
         let refused = Transfer::offer(
-            &item(Some(owner), false),
-            Client::Claude,
+            &item(Some(owner.clone()), false),
+            &Agent::named("claude"),
             None,
             "go",
             None,
@@ -539,11 +544,18 @@ mod tests {
 
     #[test]
     fn a_new_task_no_one_accepted_is_nobodys_work_and_can_be_offered_again() {
-        let sender = handle(Client::Claude);
-        let task = item(Some(sender), true);
+        let sender = handle(Agent::named("claude"));
+        let task = item(Some(sender.clone()), true);
 
-        let offered =
-            Transfer::offer(&task, Client::Claude, Some(sender), "go", None, None).unwrap();
+        let offered = Transfer::offer(
+            &task,
+            &Agent::named("claude"),
+            Some(sender.clone()),
+            "go",
+            None,
+            None,
+        )
+        .unwrap();
 
         assert!(!task.is_owned());
         assert_eq!(offered.state(), State::Offered);
@@ -551,30 +563,38 @@ mod tests {
 
     #[test]
     fn a_second_offer_waits_for_the_first() {
-        let sender = handle(Client::Codex);
-        let mut task = item(Some(sender), true);
-        task.client = Client::Codex;
-        let first = Transfer::offer(&task, Client::Codex, Some(sender), "go", None, None).unwrap();
+        let sender = handle(Agent::named("codex"));
+        let mut task = item(Some(sender.clone()), true);
+        task.agent = Agent::named("codex");
+        let first = Transfer::offer(
+            &task,
+            &Agent::named("codex"),
+            Some(sender.clone()),
+            "go",
+            None,
+            None,
+        )
+        .unwrap();
 
         let refused = Transfer::offer(
             &task,
-            Client::Codex,
-            Some(sender),
+            &Agent::named("codex"),
+            Some(sender.clone()),
             "other",
             None,
             Some(&first),
         );
 
         assert!(matches!(refused, Err(OfferError::Outstanding { .. })));
-        assert!(first.repeats(Some(sender), "go", None));
+        assert!(first.repeats(Some(&sender), "go", None));
     }
 
     #[test]
-    fn a_session_of_the_other_client_cannot_offer_the_item() {
+    fn a_session_of_another_agent_cannot_offer_the_item() {
         let refused = Transfer::offer(
             &item(None, true),
-            Client::Codex,
-            Some(handle(Client::Codex)),
+            &Agent::named("codex"),
+            Some(handle(Agent::named("codex"))),
             "go",
             None,
             None,
@@ -582,30 +602,30 @@ mod tests {
 
         assert_eq!(
             refused.unwrap_err(),
-            OfferError::OtherClient("Parser review".into())
+            OfferError::OtherAgent("Parser review".into())
         );
     }
 
     #[test]
     fn only_the_named_recipient_accepts_and_a_cancelled_offer_takes_no_one() {
-        let named = handle(Client::Claude);
+        let named = handle(Agent::named("claude"));
         let mut offered = Transfer::offer(
             &item(None, true),
-            Client::Claude,
+            &Agent::named("claude"),
             None,
             "go",
-            Some(named),
+            Some(named.clone()),
             None,
         )
         .unwrap();
 
         assert!(matches!(
-            offered.accept(handle(Client::Claude)),
+            offered.accept(handle(Agent::named("claude"))),
             Err(AnswerError::OtherRecipient(_))
         ));
-        offered.accept(named).unwrap();
-        offered.accept(named).unwrap();
-        assert_eq!(offered.receiver(), Some(named));
+        offered.accept(named.clone()).unwrap();
+        offered.accept(named.clone()).unwrap();
+        assert_eq!(offered.receiver(), Some(&named));
         assert!(matches!(
             offered.cancel(),
             Err(AnswerError::NotOffered(_, State::Accepted))

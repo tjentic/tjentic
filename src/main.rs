@@ -5,7 +5,7 @@ use std::{env, io::Write, process::ExitCode};
 
 use anyhow::Result;
 use clap::Parser;
-use tj::{domain::session::Caller, escape::StrExt, folders::Folders, worktree::Worktree};
+use tj::{agents::Agents, domain::session::Caller, escape::StrExt, folders::Folders};
 
 fn main() -> ExitCode {
     // A usage error exits 2 here, before anything is read.
@@ -33,17 +33,15 @@ fn run(arguments: cli::Cli) -> Result<ExitCode> {
     #[cfg(windows)]
     tj::processes::withhold_standard_handles()?;
     // Only the commands that use the current folder need it, so a deleted one fails only those.
+    // Its worktree isn't looked for here: no Git command may run in it before a command that
+    // starts an agent has checked that you trust it.
     let directory = env::current_dir();
-    let worktree = directory
-        .as_deref()
-        .ok()
-        .and_then(|folder| Worktree::discover(folder).ok())
-        .map(|tree| tree.root().to_path_buf());
-    let caller = Caller::new(
-        |name| env::var_os(name).map(|value| value.to_string_lossy().into_owned()),
-        worktree,
-    )?;
+    let agents = Agents::built_in();
+    let caller = Caller::new(agents.known(), |name| {
+        env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    })?;
     let invocation = cli::Invocation {
+        agents,
         caller,
         folders: Folders::from_environment(),
         directory,

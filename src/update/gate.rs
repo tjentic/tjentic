@@ -33,7 +33,7 @@ pub fn require_current(
     refused: ExitCode,
 ) -> ControlFlow<ExitCode> {
     // A client's session runs the command for an agent.
-    let audience = if caller.client().is_some() {
+    let audience = if caller.agent().is_some() {
         Audience::Agent
     } else {
         Audience::Person
@@ -46,7 +46,7 @@ pub fn require_current(
     };
     let program = match program::installed() {
         Ok(program) => program,
-        Err(error) => return refuse(&error, audience.advice()),
+        Err(error) => return refuse(&error, &audience.advice()),
     };
     let check = Check {
         program: &program,
@@ -61,7 +61,7 @@ pub fn require_current(
         Ok(Next::Start) => ControlFlow::Continue(()),
         Ok(Next::Restart(program)) => match restart(&program) {
             Ok(code) => ControlFlow::Break(code),
-            Err(error) => refuse(&error, audience.advice()),
+            Err(error) => refuse(&error, &audience.advice()),
         },
         Err(error) => {
             let advice = error.advice(audience);

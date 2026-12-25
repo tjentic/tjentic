@@ -1,16 +1,18 @@
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
-use uuid::Uuid;
 
-use super::client::Client;
+use super::{
+    agent::{Agent, NativeId},
+    session::Handle,
+};
 
-/// A native session is identified by its client, profile, and immutable thread UUID.
+/// A native session is identified by its agent, profile, and immutable thread ID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Owner {
-    client: Client,
+    agent: Agent,
     profile: String,
-    thread: Uuid,
+    thread: NativeId,
 }
 
 /// Profile validation for a binding shared by the native CLI and the workflow store.
@@ -26,7 +28,11 @@ pub enum ProfileError {
 
 impl Owner {
     /// Bind a native thread to its explicit provider profile.
-    pub fn new(client: Client, profile: PathBuf, thread: Uuid) -> Result<Self, ProfileError> {
+    pub fn new(
+        agent: Agent,
+        profile: PathBuf,
+        thread: impl Into<NativeId>,
+    ) -> Result<Self, ProfileError> {
         if !profile.is_absolute() {
             return Err(ProfileError::Relative);
         }
@@ -35,14 +41,14 @@ impl Owner {
             .into_string()
             .map_err(|_| ProfileError::Encoding)?;
         Ok(Self {
-            client,
+            agent,
             profile,
-            thread,
+            thread: thread.into(),
         })
     }
-    /// The client that runs this session, which selects the adapter that delivers to it.
-    pub fn client(&self) -> Client {
-        self.client
+    /// The agent that runs this session, which selects the adapter that delivers to it.
+    pub fn agent(&self) -> &Agent {
+        &self.agent
     }
     /// Identify the native account directory for operations on this thread.
     pub fn profile(&self) -> &Path {
@@ -52,8 +58,12 @@ impl Owner {
     pub(crate) fn profile_str(&self) -> &str {
         &self.profile
     }
+    /// The session, whichever profile holds it.
+    pub fn handle(&self) -> Handle {
+        Handle::new(self.agent.clone(), self.thread.clone())
+    }
     /// Identify the exact native conversation.
-    pub fn thread(&self) -> Uuid {
-        self.thread
+    pub fn thread(&self) -> &NativeId {
+        &self.thread
     }
 }

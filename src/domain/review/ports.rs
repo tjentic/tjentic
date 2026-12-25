@@ -179,18 +179,16 @@ pub trait Backlog {
     ) -> Result<Filed, FileError>;
 }
 
-/// The two passes of one client.
+/// The two passes of one agent.
 pub trait Passes {
-    /// Who reviews: the client, its lane, model and effort.
+    /// Who reviews: the agent, its lane, model and effort.
     fn reviewer(&self) -> &Reviewer;
 
     /// These passes on the next model that stands in for the lane's, now that theirs reached a
     /// usage or spend limit, if one is left.
-    fn stand_in(&self) -> Option<Self>
-    where
-        Self: Sized;
+    fn stand_in(&self) -> Option<Box<dyn Passes>>;
 
-    /// The client's built-in review of the range `candidate`'s round reads: the whole pull
+    /// The agent's built-in review of the range `candidate`'s round reads: the whole pull
     /// request, or the change since the last review, as the text it ends with.
     fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
 

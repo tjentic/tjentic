@@ -127,7 +127,7 @@ pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
     });
     let personal = selection.personal().map(|(identity, location)| {
         format!(
-            "{identity}, which {location} names, comes from its own marketplace: TJ neither pins it nor reviews against it, and the client loads it as its own settings say"
+            "{identity}, which {location} names, comes from its own marketplace: TJ neither pins it nor reviews against it, and the agent loads it as its own settings say"
         )
     });
     let mut errors = std::io::stderr().lock();

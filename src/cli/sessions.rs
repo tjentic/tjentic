@@ -9,17 +9,17 @@ use comfy_table::Table;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
     agents::prepare::{Presence, Snapshot},
+    agents::{Agents, part::Part},
     domain::{
-        client::Client,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
         tracker::Reference,
     },
     escape::StrExt,
     folders::Folders,
-    history::Profiles,
     processes::Table as ProcessTable,
     project::items::reference,
     sqlite::{Store, sessions::LinkedItem},
+    terminal::recover,
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -94,9 +94,9 @@ pub(crate) struct Owner {
 }
 
 impl Owner {
-    fn parse(&self) -> Result<ClaimOwner> {
+    fn parse(&self, agents: &Agents) -> Result<ClaimOwner> {
         Ok(ClaimOwner {
-            session: Handle::parse(&self.session)?,
+            session: agents.handle(&self.session)?,
             launch: self.launch_id.map(TypedUuid::from_untyped_uuid),
         })
     }
@@ -110,24 +110,23 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             item: text,
             role,
         } => {
-            let handle = Handle::parse(&session)?;
-            if store.session(handle)?.is_none() {
-                let conversation = Profiles::new(&invocation.folders)
-                    .find(handle)?
+            let handle = invocation.agents.handle(&session)?;
+            if store.session(&handle)?.is_none() {
+                let conversation = recover::find(&handle, &invocation.agents, &invocation.folders)?
                     .with_context(|| {
-                        format!("session {handle} is neither recorded nor saved by its client")
+                        format!("session {handle} is neither recorded nor saved by its agent")
                     })?;
-                store.register_discovered(handle, conversation.directory(), now)?;
+                store.register_discovered(handle.clone(), conversation.directory(), now)?;
             }
             let item = reference(&text, invocation.directory().ok())?;
             let role = Role::parse(&role)?;
-            store.link(handle, item.clone(), role.clone(), now)?;
+            store.link(&handle, item.clone(), role.clone(), now)?;
             format!("linked {handle} to {item} as {}", role.as_str())
         }
         Command::Show { session } => {
-            let handle = Handle::parse(&session)?;
+            let handle = invocation.agents.handle(&session)?;
             let found = store
-                .session(handle)?
+                .session(&handle)?
                 .with_context(|| format!("session {handle} is not registered"))?;
             show(&found)
         }
@@ -137,7 +136,8 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             linked(&reference, &store.linked(&reference)?)
         }
         Command::Claim(claim) => {
-            let claim = store.claim(&claim.owner.parse()?, &claim.path()?, now)?;
+            let claim =
+                store.claim(&claim.owner.parse(&invocation.agents)?, &claim.path()?, now)?;
             format!(
                 "claimed {} for {}",
                 claim.path().as_str(),
@@ -146,27 +146,29 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
         }
         Command::Release { owner, path } => {
             let path = ClaimPath::new(&path)?;
-            store.release(&owner.parse()?, &path)?;
+            store.release(&owner.parse(&invocation.agents)?, &path)?;
             format!("released {}", path.as_str())
         }
-        Command::Claims { owner } => claims(&store.claims(&owner.parse()?)?),
+        Command::Claims { owner } => claims(&store.claims(&owner.parse(&invocation.agents)?)?),
     };
     println!("{}", output.for_terminal());
     Ok(())
 }
 
-/// What `session` is called: the name TJ gave its tab, or the title Claude saved. A Codex title
-/// is left out, since reading one starts Codex.
-pub(super) fn name(session: &session::Session, folders: &Folders) -> String {
+/// What `session` is called: the name TJ gave its tab, or the title its agent saved, unless reading
+/// one starts the agent.
+pub(super) fn name(session: &session::Session, agents: &Agents, folders: &Folders) -> String {
     if let Some(title) = session.title() {
         return title.as_str().to_owned();
     }
-    if session.id().client() == Client::Codex {
+    if agents
+        .of(session.id().agent())
+        .is_ok_and(Part::starts_to_read)
+    {
         return String::new();
     }
     // A name only helps to recognise the session, so one that can't be read is left out.
-    Profiles::new(folders)
-        .find(session.id())
+    recover::find(session.id(), agents, folders)
         .ok()
         .flatten()
         .map_or_default(|conversation| conversation.title().to_owned())
@@ -178,10 +180,11 @@ pub(super) fn name(session: &session::Session, folders: &Folders) -> String {
 pub(super) fn open_here(
     store: &mut Store,
     worktree: &Worktree,
+    agents: &Agents,
     folders: &Folders,
-    caller: Option<Handle>,
+    caller: Option<&Handle>,
 ) -> Result<String> {
-    let snapshot = Snapshot::read(folders, caller);
+    let snapshot = Snapshot::read(agents, folders, caller.cloned());
     let here = worktree.common_dir()?;
     // A session's folder may be gone, and then it is in no repository.
     let is_here = |folder: &Path| {
@@ -199,7 +202,7 @@ pub(super) fn open_here(
             Presence::Running.as_str().to_owned(),
             recorded
                 .as_ref()
-                .map_or_default(|session| name(session, folders)),
+                .map_or_default(|session| name(session, agents, folders)),
             recorded
                 .as_ref()
                 .map_or(worktree.root(), session::Session::cwd)
@@ -218,7 +221,7 @@ pub(super) fn open_here(
         table.add_row([
             session.id().to_string(),
             presence.as_str().to_owned(),
-            name(&session, folders),
+            name(&session, agents, folders),
             session.cwd().display().to_string(),
         ]);
     }
@@ -231,11 +234,13 @@ pub(super) fn open_here(
             continue;
         }
         // The caller may be its conversation, or a subagent of that one.
-        let above = caller.is_some_and(|caller| caller.client() == placement.client)
+        let above = caller.is_some_and(|caller| *caller.agent() == placement.agent)
             && ProcessTable
                 .is_ours(launch.wrapper().pid())
                 .unwrap_or(false);
-        let product = placement.client.product();
+        let product = agents
+            .of(&placement.agent)
+            .map_or(placement.agent.as_str(), |part| part.product());
         table.add_row([
             if above {
                 format!(

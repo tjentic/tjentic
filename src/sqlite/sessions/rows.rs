@@ -10,12 +10,11 @@ use diesel::{
 };
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::folders::{NotUnicodeError, PathExt as _};
 use crate::{
     domain::{
-        client::Client,
+        agent::{Agent, NativeId},
         session::{
             self, ClaimOwner, ClaimPath, EndReason, Handle, LaunchState, Placement, Role, Saved,
             State, Terminal, Title, Wrapper,
@@ -59,8 +58,8 @@ impl HandleColumns {
     /// The handle stored as `host` and `native_id`.
     fn parse(host: &str, native_id: &str) -> Result<Handle, ReadError> {
         Ok(Handle::new(
-            Client::parse(host).map_err(|e| ReadError::invalid("host", e))?,
-            Uuid::parse_str(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
+            Agent::parse(host).map_err(|e| ReadError::invalid("host", e))?,
+            NativeId::parse(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
         ))
     }
 
@@ -433,7 +432,7 @@ impl TryFrom<Launch> for session::Launch {
             (Some(_), true) => return Err(ReadError::invalid("session", MissingRow)),
         };
         let placement = Placement {
-            client: Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
+            agent: Agent::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
             worktree: place.worktree(),
             terminal: place.terminal()?,
             title: place.title()?,
@@ -491,7 +490,7 @@ impl TryFrom<Claim> for session::Claim {
 #[derive(Insertable)]
 #[diesel(table_name = sessions)]
 pub(in crate::sqlite) struct NewSession<'a> {
-    host: &'static str,
+    host: &'a str,
     native_id: String,
     cwd: &'a str,
     worktree: Option<&'a str>,
@@ -515,7 +514,7 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
         let handle = session.id();
         let state = StateColumns::from(session.state());
         Ok(Self {
-            host: handle.client().as_str(),
+            host: handle.agent().as_str(),
             native_id: handle.native_id().to_string(),
             cwd: session.cwd().text()?,
             worktree: session.worktree().map(Path::text).transpose()?,
@@ -524,7 +523,7 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
             wrapper_pid: session.wrapper().map(|w| i64::from(w.pid())),
             wrapper_started_at: session.wrapper().map(|w| w.started_at().stamp()),
             title: session.title().map(Title::as_str),
-            parent: session.parent().map(|p| p.to_string()),
+            parent: session.parent().map(ToString::to_string),
             launch_id: session.launch().map(|id| id.to_string()),
             started_at: session.started_at().stamp(),
             closing_requested_at: state.closing_requested_at.map(|t| t.stamp()),
@@ -540,7 +539,7 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
 #[diesel(table_name = launches)]
 pub(in crate::sqlite) struct NewLaunch<'a> {
     launch_id: String,
-    host: &'static str,
+    host: &'a str,
     title: Option<&'a str>,
     cwd: &'a str,
     worktree: Option<&'a str>,
@@ -567,7 +566,7 @@ impl<'a> NewLaunch<'a> {
         let state = LaunchStateColumns::from(launch.state());
         Ok(Self {
             launch_id: launch.id().to_string(),
-            host: placement.client.as_str(),
+            host: placement.agent.as_str(),
             title: placement.title.as_ref().map(Title::as_str),
             cwd: placement.cwd.text()?,
             worktree: placement.worktree.as_deref().map(Path::text).transpose()?,
@@ -576,7 +575,7 @@ impl<'a> NewLaunch<'a> {
             wrapper_pid: i64::from(launch.wrapper().pid()),
             wrapper_started_at: launch.wrapper().started_at().stamp(),
             reference,
-            parent: placement.parent.map(|p| p.to_string()),
+            parent: placement.parent.as_ref().map(ToString::to_string),
             created_at: launch.created_at().stamp(),
             closing_requested_at: state.lifecycle.closing_requested_at.map(|t| t.stamp()),
             ended_at: state.lifecycle.ended_at.map(|t| t.stamp()),

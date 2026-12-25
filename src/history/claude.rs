@@ -12,13 +12,17 @@ use serde_with::{DefaultOnError, VecSkipError, serde_as};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{Conversation, Query};
-use crate::domain::{
-    client::Client,
-    session::{
-        Handle,
-        ports::{ProcessTableError, Processes},
+use super::{Activity, Conversation, History, ProfileError, Query, Record, Screens, Shown};
+use crate::{
+    agents::claude::AGENT,
+    domain::{
+        agent::NativeId,
+        session::{
+            Handle, Session,
+            ports::{ProcessTableError, Processes},
+        },
     },
+    processes::Table,
 };
 
 /// A Claude Code profile directory (`CLAUDE_CONFIG_DIR`, normally `~/.claude`).
@@ -153,15 +157,6 @@ struct LiveProcess {
 /// The status Claude records while a turn or a subagent runs. A session at rest reads `shell`
 /// rather than `idle` while `tj watch` runs beside it, so only this one means work.
 const BUSY: &str = "busy";
-
-/// What a running Claude process does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Activity {
-    /// The conversation it has open now, which `/clear` changes.
-    pub conversation: Uuid,
-    /// Whether it runs a turn or a subagent.
-    pub working: bool,
-}
 
 impl LiveProcess {
     /// Whether the process still runs. One that started after the record was written reuses the
@@ -308,7 +303,7 @@ impl Profile {
             return Ok(None);
         }
         Ok(Some(Conversation::new(
-            Handle::new(Client::Claude, id),
+            Handle::new(AGENT, id),
             cwd,
             title,
             name,
@@ -377,7 +372,7 @@ impl Profile {
         let record: LiveProcess = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
         let current = record.started_at >= since.timestamp_millis();
         Some(Activity {
-            conversation: Uuid::parse_str(&record.session_id).ok()?,
+            conversation: Uuid::parse_str(&record.session_id).ok()?.into(),
             working: record.status.filter(|_| current)? == BUSY,
         })
     }
@@ -423,6 +418,65 @@ impl Profile {
             }
         }
         Ok(None)
+    }
+}
+
+impl History for Profile {
+    fn find(&mut self, id: &NativeId) -> Result<Option<Conversation>, ProfileError> {
+        id.uuid()
+            .map_or(Ok(None), |id| Self::find(self, id))
+            .map_err(ProfileError::read)
+    }
+
+    fn conversations(
+        &mut self,
+        query: Option<&Query>,
+        _: usize,
+        keep: &dyn Fn(&Conversation) -> bool,
+    ) -> Result<Vec<Conversation>, ProfileError> {
+        let mut found = Self::conversations(self, query).map_err(ProfileError::read)?;
+        found.retain(keep);
+        Ok(found)
+    }
+
+    fn holder(&self, id: &NativeId) -> Result<Option<u32>, ProfileError> {
+        id.uuid()
+            .map_or(Ok(None), |id| self.running(id, &Table))
+            .map_err(ProfileError::read)
+    }
+}
+
+impl Record for Profile {
+    fn changed_at(&self, id: &NativeId) -> Result<Option<DateTime<Utc>>, ProfileError> {
+        let found = id
+            .uuid()
+            .map_or(Ok(None), |id| Self::find(self, id))
+            .map_err(ProfileError::read)?;
+        Ok(found.map(|conversation| conversation.updated_at()))
+    }
+
+    fn activity(&self, pid: u32, since: DateTime<Utc>) -> Option<Activity> {
+        Self::activity(self, pid, since)
+    }
+
+    fn turn_failed(&self, id: &NativeId) -> Result<bool, ProfileError> {
+        id.uuid()
+            .map_or(Ok(false), |id| Self::turn_failed(self, id))
+            .map_err(ProfileError::read)
+    }
+}
+
+/// The conversations Claude has open, by its own record, each with whether its process could be
+/// read. `None` when the record couldn't be.
+pub struct Open(pub Option<HashMap<Uuid, bool>>);
+
+impl Screens for Open {
+    fn shows(&self, session: &Session) -> Option<Shown> {
+        let Some(open) = &self.0 else {
+            return Some(Shown::Unknown);
+        };
+        open.get(&session.id().native_id().uuid()?)
+            .map(|read| if *read { Shown::Open } else { Shown::Unknown })
     }
 }
 

@@ -96,8 +96,8 @@ impl Message {
     }
 
     /// The session it is for.
-    pub fn recipient(&self) -> Handle {
-        self.recipient
+    pub fn recipient(&self) -> &Handle {
+        &self.recipient
     }
 
     /// What it says.

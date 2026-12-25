@@ -2,10 +2,15 @@
 
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
+/// Claude Code's part.
+pub mod part;
+/// The `[claude]` table of the user's `config.toml`.
+pub mod settings;
 /// A session's notices and messages as events of its monitor.
 pub mod watch;
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     convert::Infallible,
     ffi::OsString,
@@ -19,7 +24,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{
-        client::Client,
+        agent::{Agent, Ids, Known, Marker, Profile},
         item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
@@ -51,6 +56,40 @@ const PROJECT_SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
 #[derive(Debug, Error)]
 #[error("Claude Code's `claude` is not on PATH: install Claude Code")]
 pub struct MissingError(#[source] which::Error);
+
+/// Claude Code's name.
+pub const AGENT: Agent = Agent::named("claude");
+
+/// Claude Code's own folder.
+pub const PROFILE: Profile = Profile {
+    product: "Claude Code",
+    variable: "CLAUDE_CONFIG_DIR",
+    folder: ".claude",
+};
+
+/// What TJ knows of Claude Code before it starts it.
+pub static KNOWN: Known = Known {
+    agent: AGENT,
+    product: Cow::Borrowed(PROFILE.product),
+    profile: Some(PROFILE),
+    has_settings: true,
+    ids: Ids::Uuid,
+    files: &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md"],
+    markers: &[Marker::Conversation(SESSION), Marker::Session("CLAUDECODE")],
+    variables: &["CLAUDECODE", "CLAUDE_CODE_"],
+    models: &["opus", "sonnet", "haiku", "fable"],
+    lanes: Some([
+        ("fable", "xhigh"),
+        ("opus", "xhigh"),
+        ("opus", "high"),
+        ("sonnet", "high"),
+        ("sonnet", "medium"),
+        ("sonnet", "low"),
+    ]),
+};
+
+/// The ID of the conversation a process runs in.
+pub const SESSION: &str = "CLAUDE_CODE_SESSION_ID";
 
 /// Claude's screen can't be made ready.
 #[derive(Debug, Error)]
@@ -266,20 +305,12 @@ impl Driver {
 }
 
 impl ports::Driver for Driver {
-    const CLIENT: Client = Client::Claude;
-
-    type AdmitError = Infallible;
     type StartError = StartError;
     type BindError = Infallible;
 
     /// TJ's own folder of revisions, which `--plugin-dir` reads.
     fn place(&self) -> Place {
         Place::Own
-    }
-
-    /// Claude asks nothing before loading a repository's plugins.
-    fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, Infallible>> {
-        std::future::ready(Ok(true))
     }
 
     fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, StartError>> {
@@ -295,9 +326,9 @@ impl ports::Driver for Driver {
 impl Driver {
     /// Claude's own screen for `start`, as [`ports::Driver::start`] gives it.
     fn screen(&self, start: &Start) -> Result<Screen, StartError> {
-        let (flag, conversation) = match start.conversation {
-            Conversation::New => ("--session-id", Handle::new(Client::Claude, Uuid::new_v4())),
-            Conversation::Resume(handle) => ("--resume", handle),
+        let (flag, conversation) = match &start.conversation {
+            Conversation::New => ("--session-id", Handle::new(AGENT, Uuid::new_v4())),
+            Conversation::Resume(handle) => ("--resume", handle.clone()),
         };
         let mut arguments: Vec<OsString> = vec![
             flag.into(),
@@ -362,7 +393,7 @@ impl Driver {
         arguments.push(self.tools().to_string().into());
         if let Some(setting) = &start.setting {
             arguments.push("--model".into());
-            arguments.push(setting.family().to_string().into());
+            arguments.push(setting.model().to_string().into());
             arguments.push("--effort".into());
             arguments.push(setting.effort().as_str().into());
         }
@@ -437,7 +468,7 @@ mod tests {
 
     use super::*;
     use crate::domain::{
-        client::{Effort, Family},
+        agent::{Effort, Model},
         lane::Setting,
         note::Briefing,
         plugin::{
@@ -624,9 +655,9 @@ mod tests {
     #[test]
     fn a_resumed_conversation_keeps_its_id() {
         let rig = Rig::new("");
-        let handle = Handle::new(Client::Claude, Uuid::new_v4());
+        let handle = Handle::new(AGENT, Uuid::new_v4());
 
-        let screen = rig.screen(&rig.start(Conversation::Resume(handle)));
+        let screen = rig.screen(&rig.start(Conversation::Resume(handle.clone())));
 
         assert_eq!(
             after(&texts(&screen), "--resume"),
@@ -640,7 +671,7 @@ mod tests {
         let rig = Rig::new("");
         let mut start = rig.start(Conversation::New);
         start.setting = Some(Setting::new(
-            Family::Opus,
+            Model::named("opus"),
             Effort::new("high".to_owned()).unwrap(),
         ));
         start.title = Some(Title::parse("-fix the tabs").unwrap());

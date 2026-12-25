@@ -16,8 +16,11 @@ use serde_with::{DefaultOnError, serde_as};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{Conversation, Query};
-use crate::domain::{client::Client, session::Handle};
+use super::{Conversation, History, ProfileError, Query};
+use crate::{
+    agents::codex::{AGENT, screens::Open},
+    domain::{agent::NativeId, session::Handle},
+};
 
 const TIMEOUT: Duration = Duration::from_mins(1);
 const PAGE: u64 = 50;
@@ -46,7 +49,7 @@ pub enum ServerError {
     /// The server exited first.
     #[error("Codex exited before answering {0}")]
     Exited(String),
-    /// The server asked the client for a decision.
+    /// The server asked the agent for a decision.
     #[error("Codex needs developer input for {0}")]
     Input(String),
     /// The server rejected the request.
@@ -83,7 +86,7 @@ impl<T> Member<T> {
 }
 
 /// One JSON-RPC message from the app server: a reply, a notification or a request. Any `id`
-/// marks a request or reply and any `error` a failure; replies to this client carry the number
+/// marks a request or reply and any `error` a failure; replies to this agent carry the number
 /// it sent.
 #[serde_as]
 #[derive(Deserialize, Default)]
@@ -190,7 +193,7 @@ impl TryFrom<Member<Thread>> for Conversation {
             .find(|title| !title.is_empty())
             .unwrap_or_default();
         Ok(Conversation::new(
-            Handle::new(Client::Codex, id),
+            Handle::new(AGENT, id),
             cwd,
             title,
             name,
@@ -356,7 +359,7 @@ impl AppServer {
                 };
             for thread in threads {
                 let conversation = Conversation::try_from(thread?)?;
-                if seen.insert(conversation.handle().native_id()) && keep(&conversation) {
+                if seen.insert(conversation.handle().native_id().clone()) && keep(&conversation) {
                     found.push(conversation);
                     if found.len() == limit {
                         return Ok(found);
@@ -394,7 +397,7 @@ impl AppServer {
             (None, _) => Ok(None),
             (Some(thread), None) => {
                 let found = Conversation::try_from(thread)?;
-                if found.handle().native_id() == id {
+                if found.handle().native_id().uuid() == Some(id) {
                     Ok(Some(found))
                 } else {
                     Err(ServerError::Invalid("thread for the requested id"))
@@ -402,6 +405,31 @@ impl AppServer {
             }
             (Some(_), Some(_)) => Err(ServerError::Invalid("unique thread")),
         }
+    }
+}
+
+impl History for AppServer {
+    fn find(&mut self, id: &NativeId) -> Result<Option<Conversation>, ProfileError> {
+        id.uuid()
+            .map_or(Ok(None), |id| Self::find(self, id))
+            .map_err(ProfileError::read)
+    }
+
+    fn conversations(
+        &mut self,
+        query: Option<&Query>,
+        limit: usize,
+        keep: &dyn Fn(&Conversation) -> bool,
+    ) -> Result<Vec<Conversation>, ProfileError> {
+        Self::conversations(self, query, limit, keep).map_err(ProfileError::read)
+    }
+
+    // Codex records no process for a thread, so a plain `codex resume <id>` shows only in the
+    // process table.
+    fn holder(&self, id: &NativeId) -> Result<Option<u32>, ProfileError> {
+        id.uuid()
+            .map_or(Ok(None), Open::holding)
+            .map_err(ProfileError::read)
     }
 }
 

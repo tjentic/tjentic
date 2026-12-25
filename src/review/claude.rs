@@ -4,9 +4,10 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use self::brief::Brief;
-use super::{Pass, Returned, Schema, unreadable};
+use super::{DIFF, Pass, Returned, SINCE_DIFF, Schema, unreadable};
+use crate::agents::claude::AGENT;
 use crate::domain::{
-    client::{Client, Effort, Family},
+    agent::{Effort, Model},
     lane::Lane,
     review::{
         Candidate, Change, Findings, Reviewer, Standards,
@@ -15,12 +16,6 @@ use crate::domain::{
     },
 };
 
-/// Where a checkout holds the change's diff, relative to its root, for a pass that has no
-/// shell. It is inside `.git`, so it is never part of the checkout's status.
-pub const DIFF: &str = ".git/tj-review.diff";
-/// Where a checkout holds the diff of the change since an earlier review, relative to its root,
-/// for a later review, which reads that change in full and the whole [`DIFF`] for context.
-pub const SINCE_DIFF: &str = ".git/tj-review-since.diff";
 /// How a pass reads [`DIFF`], which can be longer than one read returns.
 const WHOLE_DIFF: &str = "Read all of it: when one Read can't return the whole file, read it \
                           in parts with offset and limit until you reach its end.";
@@ -58,7 +53,7 @@ const TOOLS: &str = "Read,Grep,Glob";
 /// in the cloud, which a pass confined to the checkout can't run.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The variables by which a developer or a parent session can change the model, its effort or
-/// its thinking under `--model` and `--effort`, each model family's default among them, as
+/// its thinking under `--model` and `--effort`, each model's default among them, as
 /// Claude Code 2.1.335 reads them. A pass runs without them, so it runs at the lane's setting
 /// and the comment names what ran.
 const OVERRIDES: [&str; 10] = [
@@ -86,6 +81,21 @@ pub struct UnsupportedEffort {
     effort: Effort,
 }
 
+/// The models that do `model`'s work while it is at a usage or spend limit, in the order to try
+/// them. Only Opus and Sonnet stand in: Haiku would weaken the work most, and Fable is kept for the
+/// most critical work.
+fn stand_ins(model: &Model) -> &'static [Model] {
+    static OPUS_FIRST: [Model; 2] = [Model::named("opus"), Model::named("sonnet")];
+    static SONNET_FIRST: [Model; 2] = [Model::named("sonnet"), Model::named("opus")];
+    match model.as_str() {
+        "fable" => &OPUS_FIRST,
+        "opus" => &SONNET_FIRST[..1],
+        "sonnet" => &OPUS_FIRST[..1],
+        "haiku" => &SONNET_FIRST,
+        _ => &[],
+    }
+}
+
 /// Claude Code reviewing with one model at one effort.
 #[derive(Debug, Clone)]
 pub struct Claude {
@@ -101,7 +111,7 @@ impl Claude {
     /// [`UnsupportedEffort`] when `/code-review` doesn't take `effort`.
     pub fn new(
         pass: Pass,
-        model: Family,
+        model: Model,
         effort: Effort,
         lane: Lane,
     ) -> Result<Self, UnsupportedEffort> {
@@ -110,7 +120,7 @@ impl Claude {
         }
         Ok(Self {
             pass,
-            reviewer: Reviewer::new(Client::Claude, lane, model, effort),
+            reviewer: Reviewer::new(AGENT, lane, model, effort),
         })
     }
 
@@ -121,7 +131,7 @@ impl Claude {
         command
             .arg("-p")
             .args(prompt)
-            .args(["--model", &self.reviewer.model().to_string()])
+            .args(["--model", self.reviewer.model().as_str()])
             .args(["--effort", self.reviewer.effort().as_str()])
             .args(["--tools", TOOLS])
             .args(ISOLATION);
@@ -154,11 +164,11 @@ impl Passes for Claude {
         &self.reviewer
     }
 
-    fn stand_in(&self) -> Option<Self> {
-        Some(Self {
+    fn stand_in(&self) -> Option<Box<dyn Passes>> {
+        Some(Box::new(Self {
             pass: self.pass.clone(),
-            reviewer: self.reviewer.stand_in()?,
-        })
+            reviewer: self.reviewer.stand_in(stand_ins)?,
+        }))
     }
 
     fn native(&self, candidate: &Candidate) -> Result<String, PassError> {

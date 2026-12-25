@@ -8,7 +8,7 @@ use std::{
 use thiserror::Error;
 
 use super::Revision;
-use crate::domain::forge::Oid;
+use crate::domain::{agent::Agent, forge::Oid};
 
 /// The number of a copy of a revision, which the store counts up for each copy it records and
 /// never gives twice: a positive number below 10¹⁰, so its ten digits sort as text.
@@ -56,21 +56,28 @@ impl fmt::Display for Generation {
     }
 }
 
-/// Where a copy is, which decides which client can load it.
+/// Where a copy is, which decides which agent can load it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Place {
-    /// TJ's own folder of revisions, which Claude's `--plugin-dir` and `tj review` read.
+    /// TJ's own folder of revisions, for an agent that loads a plugin from any folder and for
+    /// `tj review`.
     Own,
-    /// The plugin cache of the Codex profile in this folder, its `CODEX_HOME`.
-    Codex(PathBuf),
+    /// The plugin cache in an agent's own profile, for an agent that loads plugins only from
+    /// there.
+    Profile {
+        /// The agent.
+        agent: Agent,
+        /// The profile's folder.
+        folder: PathBuf,
+    },
 }
 
 impl Place {
-    /// The Codex profile whose cache this is, or `None` for TJ's own folder.
-    pub fn codex_home(&self) -> Option<&Path> {
+    /// The agent and its profile whose cache this is, or `None` for TJ's own folder.
+    pub fn profile(&self) -> Option<(&Agent, &Path)> {
         match self {
             Self::Own => None,
-            Self::Codex(home) => Some(home),
+            Self::Profile { agent, folder } => Some((agent, folder)),
         }
     }
 }

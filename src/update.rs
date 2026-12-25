@@ -24,9 +24,11 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use crate::{
+    agents,
     awake::{self, Awake},
     command::Group,
     domain::forge::Oid,
+    escape::StrExt as _,
     folders::PathExt,
     sqlite::{CopyError, Store},
 };
@@ -121,23 +123,29 @@ impl fmt::Display for Reference {
 pub enum Audience {
     /// A person at a plain shell.
     Person,
-    /// An agent in a Claude or Codex session.
+    /// An agent in its own session.
     Agent,
 }
 
 impl Audience {
     /// What a refusal tells this reader: that nothing started, and at a plain shell that the
-    /// clients still run on their own. An agent is told to report it instead, since starting
-    /// a client directly or pinning `tj` would work round the check.
-    pub fn advice(self) -> &'static str {
+    /// agents still run on their own. An agent is told to report it instead, since starting
+    /// one directly or pinning `tj` would work round the check.
+    pub fn advice(self) -> String {
         match self {
-            Self::Person => "Nothing started.\nclaude and codex still run on their own.",
-            Self::Agent => {
-                "Nothing started. Report this to the user. Don't start claude or codex directly \
-                 or reinstall tj to get round it."
-            }
+            Self::Person => format!("Nothing started.\n{}", on_their_own()),
+            Self::Agent => format!(
+                "Nothing started. Report this to the user. Don't start {} directly or reinstall \
+                 tj to get round it.",
+                agents::commands("or")
+            ),
         }
     }
+}
+
+/// That each agent still runs without TJ.
+fn on_their_own() -> String {
+    format!("{} still run on their own.", agents::commands("and"))
 }
 
 /// What the command does once the check passes.
@@ -260,24 +268,27 @@ impl CheckError {
         match (audience, self) {
             (Audience::Person, Self::Build { pin, .. }) => format!(
                 "Nothing started. Run the command again once the cause is fixed, or keep this \
-                 build with: {pin}\nclaude and codex still run on their own."
+                 build with: {pin}\n{}",
+                on_their_own()
             ),
-            (Audience::Person, Self::Unreachable { .. }) => "Nothing started, because an old \
-                build must not run. Check the network, then run the command again.\nclaude and \
-                codex still run on their own."
-                .to_owned(),
+            (Audience::Person, Self::Unreachable { .. }) => format!(
+                "Nothing started, because an old build must not run. Check the network, then run \
+                 the command again.\n{}",
+                on_their_own()
+            ),
             (
                 Audience::Person,
                 Self::Version { reinstall, .. } | Self::Unanswered { reinstall, .. },
             ) => format!(
-                "Nothing started. Install it again over this one with: {reinstall}\nclaude and \
-                 codex still run on their own."
+                "Nothing started. Install it again over this one with: {reinstall}\n{}",
+                on_their_own()
             ),
-            (Audience::Person, Self::Record(ReadError::Credential)) => "Nothing started. Install \
-                tj again from the URL without the credential, and keep the login in a Git \
-                credential helper.\nclaude and codex still run on their own."
-                .to_owned(),
-            _ => audience.advice().to_owned(),
+            (Audience::Person, Self::Record(ReadError::Credential)) => format!(
+                "Nothing started. Install tj again from the URL without the credential, and keep \
+                 the login in a Git credential helper.\n{}",
+                on_their_own()
+            ),
+            _ => audience.advice(),
         }
     }
 }
@@ -593,29 +604,8 @@ impl Install {
         words.push("cargo".into());
         let arguments = source.install_arguments(&self.root, commit);
         words.extend(arguments.into_iter().map(OsStr::to_string_lossy));
-        if cfg!(windows) {
-            // PowerShell and cmd.exe both read double quotes, and neither reads POSIX quoting.
-            let plain = |word: &str| {
-                !word.is_empty()
-                    && word
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "-_+.:/\\=".contains(c))
-            };
-            words
-                .iter()
-                .map(|word| {
-                    if plain(word) {
-                        word.to_string()
-                    } else {
-                        format!("\"{word}\"")
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            shlex::try_join(words.iter().map(AsRef::as_ref))
-                .expect("a path, a Git name or a program's argument has no NUL byte")
-        }
+        let words: Vec<String> = words.iter().map(|word| word.command_word()).collect();
+        words.join(" ")
     }
 
     /// The `cargo install --force` that builds `source` again over this root's program.

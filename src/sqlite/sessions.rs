@@ -217,18 +217,18 @@ pub struct LinkedItem {
 impl LinkedItem {
     /// The session that owns the item. Giving it to one takes it from another, so there is at
     /// most one.
-    pub fn owner(&self) -> Option<Handle> {
+    pub fn owner(&self) -> Option<&Handle> {
         self.sessions
             .iter()
             .find(|(_, role)| *role == Role::owner())
-            .map(|(session, _)| *session)
+            .map(|(session, _)| session)
     }
 }
 
 /// The id of the `sessions` row a handle names, as a scalar subquery: NULL when no row has it,
 /// as for a launch without a session.
 #[auto_type(no_type_alias)]
-fn session_row(host: Option<&'static str>, native_id: Option<String>) -> _ {
+fn session_row(host: Option<String>, native_id: Option<String>) -> _ {
     sessions::table
         .filter(sessions::host.nullable().eq(host))
         .filter(sessions::native_id.nullable().eq(native_id))
@@ -238,11 +238,11 @@ fn session_row(host: Option<&'static str>, native_id: Option<String>) -> _ {
 
 /// Statements that name a session by its handle.
 #[ext(HandleExt)]
-impl Option<Handle> {
+impl Option<&Handle> {
     /// The handle's host and native id as `sessions` stores them.
-    fn columns(&self) -> (Option<&'static str>, Option<String>) {
+    fn columns(&self) -> (Option<String>, Option<String>) {
         (
-            self.map(|h| h.client().as_str()),
+            self.map(|h| h.agent().to_string()),
             self.map(|h| h.native_id().to_string()),
         )
     }
@@ -253,11 +253,11 @@ pub(super) struct Tables<'c>(pub(super) &'c mut SqliteConnection);
 
 impl Tables<'_> {
     /// One recorded session.
-    pub(super) fn session(&mut self, handle: Handle) -> Result<Option<Session>, ReadError> {
+    pub(super) fn session(&mut self, handle: &Handle) -> Result<Option<Session>, ReadError> {
         Ok(self
             .sessions(
                 sessions::table
-                    .filter(sessions::host.eq(handle.client().as_str()))
+                    .filter(sessions::host.eq(handle.agent().to_string()))
                     .filter(sessions::native_id.eq(handle.native_id().to_string()))
                     .into_boxed(),
             )?
@@ -406,7 +406,7 @@ impl Tables<'_> {
 
     /// Move the session's claims from the launch that held it to the one that took it over.
     fn transfer_claims(&mut self, resume: &Resume) -> Result<(), StorageError> {
-        let (host, native_id) = Some(resume.session).columns();
+        let (host, native_id) = Some(&resume.session).columns();
         diesel::update(worktree_claims::table)
             .filter(
                 worktree_claims::session
@@ -422,7 +422,7 @@ impl Tables<'_> {
     /// Record a takeover receipt unless it is already recorded. Both launches and the session
     /// must be recorded. Returns whether it was added.
     pub(super) fn record_resume(&mut self, resume: &Resume) -> Result<bool, StorageError> {
-        let (host, native_id) = Some(resume.session).columns();
+        let (host, native_id) = Some(&resume.session).columns();
         let added = diesel::insert_into(session_resumes::table)
             .values((
                 session_resumes::session.eq(session_row(host, native_id).assume_not_null()),
@@ -446,7 +446,7 @@ impl Tables<'_> {
     fn claims(&mut self, owner: &ClaimOwner) -> Result<Vec<Claim>, ReadError> {
         let found: Vec<rows::Claim> = worktree_claims::table
             .inner_join(sessions::table)
-            .filter(sessions::host.eq(owner.session.client().as_str()))
+            .filter(sessions::host.eq(owner.session.agent().as_str()))
             .filter(sessions::native_id.eq(owner.session.native_id().to_string()))
             .filter(worktree_claims::launch_id.is(owner.launch.map(|id| id.to_string())))
             .order_by(worktree_claims::path)
@@ -458,7 +458,7 @@ impl Tables<'_> {
     /// Record a claim unless its path is already claimed. Returns whether it was added.
     pub(super) fn insert_claim(&mut self, claim: &Claim) -> Result<bool, StorageError> {
         let owner = claim.owner();
-        let (host, native_id) = Some(owner.session).columns();
+        let (host, native_id) = Some(&owner.session).columns();
         let added = diesel::insert_into(worktree_claims::table)
             .values((
                 worktree_claims::path.eq(claim.path().as_str()),
@@ -495,7 +495,7 @@ impl Tables<'_> {
     pub(super) fn finish_item(&mut self, item: &Reference) -> Result<(), StorageError> {
         // An owner that can't be read doesn't keep the item from finishing.
         if let Ok(Some(owner)) = self.owner(item) {
-            self.withdraw_assignment(item, owner)?;
+            self.withdraw_assignment(item, &owner)?;
         }
         self.disown(item)
     }
@@ -504,7 +504,7 @@ impl Tables<'_> {
     /// session owns, which stay its own.
     pub(super) fn own(
         &mut self,
-        handle: Handle,
+        handle: &Handle,
         items: &[Reference],
         now: DateTime<Utc>,
     ) -> Result<Vec<Reference>, LinkError> {
@@ -514,11 +514,11 @@ impl Tables<'_> {
         let mut session = self
             .session(handle)
             .map_err(LinkError::Read)?
-            .ok_or(LinkError::NotRegistered(handle))?;
+            .ok_or_else(|| LinkError::NotRegistered(handle.clone()))?;
         let mut kept = Vec::new();
         for item in items {
             let owner = self.owner(item).map_err(LinkError::Read)?;
-            if owner.is_none_or(|owner| owner == handle) {
+            if owner.is_none_or(|owner| owner == *handle) {
                 session.link(item.clone(), Role::owner(), now);
             } else {
                 kept.push(item.clone());
@@ -534,14 +534,14 @@ impl Tables<'_> {
             .items()?
             .into_iter()
             .find(|linked| linked.item == *item)
-            .and_then(|linked| linked.owner()))
+            .and_then(|linked| linked.owner().cloned()))
     }
 
     /// Withdraw what TJ was still to tell `former` of `item`, which it no longer owns.
     fn withdraw_assignment(
         &mut self,
         item: &Reference,
-        former: Handle,
+        former: &Handle,
     ) -> Result<(), StorageError> {
         let request: Option<String> = item_requests::table
             .inner_join(
@@ -582,7 +582,7 @@ impl Tables<'_> {
         // An owner that can't be read doesn't take the message from its session.
         Ok(item.is_some_and(|item| {
             self.owner(&item)
-                .is_ok_and(|owner| owner != Some(message.recipient()))
+                .is_ok_and(|owner| owner.as_ref() != Some(message.recipient()))
         }))
     }
 
@@ -649,11 +649,11 @@ impl Store {
             |tx| {
                 let mut tables = Tables(tx);
                 if let Some(existing) = tables.launch(launch.id()).map_err(OpenError::Read)? {
-                    let bound = match session {
+                    let bound = match &session {
                         Some(handle) => tables.session(handle).map_err(OpenError::Read)?,
                         None => None,
                     };
-                    let retry = existing.is_repeated_by(&launch, session)
+                    let retry = existing.is_repeated_by(&launch, session.as_ref())
                         && bound.as_ref().is_none_or(|s| s.is_bound_to(&existing));
                     if !retry {
                         return Err(OpenError::LaunchExists(launch.id()));
@@ -670,8 +670,8 @@ impl Store {
                         session: None,
                     });
                 };
-                launch.bind(handle)?;
-                let (session, resume) = match tables.session(handle).map_err(OpenError::Read)? {
+                launch.bind(handle.clone())?;
+                let (session, resume) = match tables.session(&handle).map_err(OpenError::Read)? {
                     Some(mut current) => {
                         let resume = current.take_over(&launch, processes, now)?;
                         (current, resume)
@@ -715,14 +715,14 @@ impl Store {
                     .launch(id)
                     .map_err(BindError::Read)?
                     .ok_or_else(|| BindError::Unknown(id))?;
-                if launch.session() == Some(handle) {
+                if launch.session() == Some(&handle) {
                     return tables
-                        .session(handle)
+                        .session(&handle)
                         .map_err(BindError::Read)?
                         .ok_or(BindError::Missing(handle));
                 }
-                launch.bind(handle)?;
-                let session = match tables.session(handle).map_err(BindError::Read)? {
+                launch.bind(handle.clone())?;
+                let session = match tables.session(&handle).map_err(BindError::Read)? {
                     Some(mut current) => {
                         current.adopt(&launch, processes)?;
                         current
@@ -774,7 +774,7 @@ impl Store {
     /// Link a recorded session to a tracker item, or change its role on that item.
     pub fn link(
         &mut self,
-        handle: Handle,
+        handle: &Handle,
         item: Reference,
         role: Role,
         now: DateTime<Utc>,
@@ -785,10 +785,10 @@ impl Store {
                 let mut tables = Tables(tx);
                 let former = tables.owner(&item).map_err(LinkError::Read)?;
                 if let Some(former) = former
-                    && (former == handle) != (role == Role::owner())
+                    && (former == *handle) != (role == Role::owner())
                 {
                     tables
-                        .withdraw_assignment(&item, former)
+                        .withdraw_assignment(&item, &former)
                         .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
                 }
                 if role == Role::owner() {
@@ -799,7 +799,7 @@ impl Store {
                 let mut session = tables
                     .session(handle)
                     .map_err(LinkError::Read)?
-                    .ok_or(LinkError::NotRegistered(handle))?;
+                    .ok_or_else(|| LinkError::NotRegistered(handle.clone()))?;
                 session.link(item, role, now);
                 tables.save_session(&session).map_err(LinkError::Write)?;
                 Ok(session)
@@ -821,7 +821,7 @@ impl Store {
             |tx| {
                 let mut tables = Tables(tx);
                 match tables.owner(assignment.item()).map_err(AssignError::Read)? {
-                    Some(owner) if owner == assignment.owner() => return Ok(false),
+                    Some(owner) if owner == *assignment.owner() => return Ok(false),
                     Some(owner) => {
                         return Err(AssignError::Owned {
                             item: assignment.item().clone(),
@@ -833,7 +833,7 @@ impl Store {
                 let mut session = tables
                     .session(assignment.owner())
                     .map_err(AssignError::Read)?
-                    .ok_or(AssignError::NotRegistered(assignment.owner()))?;
+                    .ok_or_else(|| AssignError::NotRegistered(assignment.owner().clone()))?;
                 session.link(assignment.item().clone(), Role::owner(), now);
                 tables.save_session(&session).map_err(AssignError::Write)?;
                 match assignment.message() {
@@ -876,9 +876,9 @@ impl Store {
             |tx| {
                 let mut tables = Tables(tx);
                 let session = tables
-                    .session(owner.session)
+                    .session(&owner.session)
                     .map_err(ClaimError::Read)?
-                    .ok_or(ClaimError::NotRegistered(owner.session))?;
+                    .ok_or_else(|| ClaimError::NotRegistered(owner.session.clone()))?;
                 let launch = match owner.launch {
                     Some(id) => Some(
                         tables
@@ -927,7 +927,7 @@ impl Store {
     }
 
     /// One recorded session.
-    pub fn session(&mut self, handle: Handle) -> Result<Option<Session>, ReadError> {
+    pub fn session(&mut self, handle: &Handle) -> Result<Option<Session>, ReadError> {
         // A session and its links are read in separate statements, so they share one snapshot.
         self.connection
             .read(ReadError::from, |tx| Tables(tx).session(handle))

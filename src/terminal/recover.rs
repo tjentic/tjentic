@@ -8,15 +8,15 @@ use std::{
 use display_full_error::DisplayFullErrorExt as _;
 use serde::Serialize;
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::{
+    agents::{self, Agents},
     domain::{
-        client::Client,
+        agent::{Agent, NativeId},
         session::{Handle, Session, ports::ProcessTableError},
     },
     folders::{Folders, UnknownError},
-    history::{Conversation, ProfileError, Profiles, Query},
+    history::{Conversation, ProfileError, Query},
     processes::Table,
     sqlite::{OpenError, ReadError, Store},
     workspace::{DiscoverError, Workspace},
@@ -25,47 +25,44 @@ use crate::{
 /// A saved conversation can't be opened again.
 #[derive(Debug, Error)]
 pub enum SavedError {
-    /// The clients' saved conversations couldn't be read.
+    /// The agents' saved conversations couldn't be read.
     #[error(transparent)]
     History(#[from] ProfileError),
-    /// The client asked for saved none with this ID.
-    #[error("no saved {} session has the ID {id}", .client.product())]
+    /// This build doesn't drive the agent.
+    #[error(transparent)]
+    Agent(#[from] agents::UnknownError),
+    /// The agent asked for saved none with this ID.
+    #[error("no saved {agent} session has the ID {id}")]
     NotOf {
-        /// The client.
-        client: Client,
+        /// The agent.
+        agent: Agent,
         /// The ID.
-        id: Uuid,
+        id: NativeId,
     },
-    /// No client saved one with this ID.
-    #[error("no saved Claude or Codex session has the ID {0}")]
-    Unknown(Uuid),
+    /// No agent saved one with this ID.
+    #[error("no saved session has the ID {0}")]
+    Unknown(NativeId),
+    /// The agent's program, which reads its saved conversations, isn't installed.
+    #[error("{0} is required to find its saved sessions")]
+    Missing(Agent),
     /// Its folder is gone.
     #[error("cannot open session {id}: the folder it was recorded in, {}, is gone", .folder.display())]
     Gone {
         /// The conversation.
-        id: Uuid,
+        id: NativeId,
         /// The folder.
         folder: PathBuf,
     },
-    /// Claude Code has it open.
-    #[error("cannot open session {id}: Claude Code process {pid} has it open")]
-    InClaude {
+    /// Its agent has it open.
+    #[error("cannot open session {id}: {product} process {pid} has it open")]
+    Open {
         /// The conversation.
-        id: Uuid,
-        /// Claude's process.
+        id: NativeId,
+        /// The agent's product name.
+        product: String,
+        /// Its process.
         pid: u32,
     },
-    /// Codex has it open.
-    #[error("cannot open session {id}: Codex process {pid} has it open")]
-    InCodex {
-        /// The conversation.
-        id: Uuid,
-        /// Codex's process.
-        pid: u32,
-    },
-    /// Whether Codex has it open couldn't be told.
-    #[error(transparent)]
-    Processes(#[from] ProcessTableError),
 }
 
 /// The saved conversations couldn't be listed.
@@ -74,7 +71,7 @@ pub enum ListError {
     /// The folder's project couldn't be told.
     #[error(transparent)]
     Scope(#[from] DiscoverError),
-    /// Claude's couldn't be read.
+    /// No agent's could be read.
     #[error(transparent)]
     History(#[from] ProfileError),
     /// TJ's state folder isn't known.
@@ -103,13 +100,13 @@ pub struct Link {
 /// A saved conversation `tj recover` offers, with what TJ recorded about it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Candidate {
-    /// The client that saved it.
-    pub provider: &'static str,
+    /// The agent that saved it.
+    pub provider: String,
     /// Its ID.
-    pub id: Uuid,
+    pub id: String,
     /// The folder it ran in.
     pub cwd: PathBuf,
-    /// The client's name for it, or its first prompt.
+    /// The agent's name for it, or its first prompt.
     pub title: String,
     /// When it last changed, in seconds since the Unix epoch.
     pub updated_at: i64,
@@ -125,8 +122,8 @@ impl Candidate {
     fn new(conversation: &Conversation, session: Option<&Session>, interrupted: bool) -> Self {
         let handle = conversation.handle();
         Self {
-            provider: handle.client().as_str(),
-            id: handle.native_id(),
+            provider: handle.agent().to_string(),
+            id: handle.native_id().to_string(),
             cwd: conversation.directory().to_path_buf(),
             title: conversation.title().to_owned(),
             updated_at: conversation.updated_at().timestamp(),
@@ -145,67 +142,76 @@ impl Candidate {
     }
 }
 
-/// The saved conversation `id`, of `client` when one is given, in the profiles `folders` names.
-/// Refused when the folder is gone, or while a Claude Code process or a plain Codex terminal has
-/// it open.
+/// The saved conversation `id`, of `agent` when one is given, in the profiles `folders` names.
+/// Refused when the folder is gone, or while a process of its agent has it open, where that can be
+/// told.
 pub fn saved(
-    id: Uuid,
-    client: Option<Client>,
+    id: &NativeId,
+    agent: Option<&Agent>,
+    agents: &Agents,
     folders: &Folders,
 ) -> Result<Conversation, SavedError> {
-    let profiles = Profiles::new(folders);
-    let claude = profiles.claude()?;
-    let in_claude = || claude.find(id).map_err(ProfileError::from);
-    let in_codex = || -> Result<_, ProfileError> {
-        Ok(match profiles.codex()? {
-            Some(mut server) => server.find(id)?,
-            None => None,
-        })
-    };
-    let found = match client {
-        Some(Client::Claude) => in_claude()?,
-        Some(Client::Codex) => in_codex()?,
-        None => match in_claude()? {
-            Some(conversation) => Some(conversation),
-            None => in_codex()?,
+    // One agent after the other, since looking in an agent's may start its program.
+    for part in agents.iter() {
+        if agent.is_some_and(|agent| agent != part.agent()) {
+            continue;
+        }
+        // An ID of a form the agent doesn't give is none of its own.
+        let Ok(id) = part.known().id(id.as_str()) else {
+            continue;
+        };
+        let Some(mut history) = part.history(folders)? else {
+            continue;
+        };
+        let Some(conversation) = history.find(&id)? else {
+            continue;
+        };
+        let folder = conversation.directory();
+        if !folder.is_dir() {
+            return Err(SavedError::Gone {
+                id: id.clone(),
+                folder: folder.to_path_buf(),
+            });
+        }
+        if let Some(pid) = history.holder(&id)? {
+            return Err(SavedError::Open {
+                id: id.clone(),
+                product: part.product().to_owned(),
+                pid,
+            });
+        }
+        return Ok(conversation);
+    }
+    Err(match agent {
+        Some(agent) => SavedError::NotOf {
+            agent: agent.clone(),
+            id: id.clone(),
         },
-    };
-    let Some(conversation) = found else {
-        return Err(match client {
-            Some(client) => SavedError::NotOf { client, id },
-            None => SavedError::Unknown(id),
-        });
-    };
-    let handle = conversation.handle();
-    let folder = conversation.directory();
-    if !folder.is_dir() {
-        return Err(SavedError::Gone {
-            id,
-            folder: folder.to_path_buf(),
-        });
-    }
-    if handle.client() == Client::Claude
-        && let Some(pid) = claude.running(id, &Table).map_err(ProfileError::from)?
-    {
-        return Err(SavedError::InClaude { id, pid });
-    }
-    // Codex records no process for a thread, so a plain `codex resume <id>` shows only in the
-    // process table.
-    if handle.client() == Client::Codex
-        && let Some(pid) = Table.codex_holding(id)?
-    {
-        return Err(SavedError::InCodex { id, pid });
-    }
-    Ok(conversation)
+        None => SavedError::Unknown(id.clone()),
+    })
+}
+
+/// The saved conversation an exact handle names, or `None` when its agent has none.
+pub fn find(
+    handle: &Handle,
+    agents: &Agents,
+    folders: &Folders,
+) -> Result<Option<Conversation>, SavedError> {
+    let mut history = agents
+        .of(handle.agent())?
+        .history(folders)?
+        .ok_or_else(|| SavedError::Missing(handle.agent().clone()))?;
+    Ok(history.find(handle.native_id())?)
 }
 
 /// At most `limit` of the saved conversations, newest first, or of those whose text holds
 /// `search`: those of the project of the folder `scope`, or outside Git of that folder and every
-/// folder under it, and without a `scope` every project's. Says so when Codex's can't be read.
+/// folder under it, and without a `scope` every project's. Says so when an agent's can't be read, unless none can.
 pub fn list(
     scope: Option<&Path>,
     search: Option<&str>,
     limit: usize,
+    agents: &Agents,
     folders: &Folders,
 ) -> Result<Vec<Candidate>, ListError> {
     // A blank phrase searches for nothing in particular, so it lists every conversation.
@@ -216,28 +222,38 @@ pub fn list(
             .as_ref()
             .is_none_or(|scope| scope.contains(conversation.directory()))
     };
-    let profiles = Profiles::new(folders);
-    let mut conversations: Vec<Conversation> = profiles
-        .claude()?
-        .conversations(query.as_ref())
-        .map_err(ProfileError::from)?
-        .into_iter()
-        .filter(|c| within(c))
-        .collect();
-    // Claude's results still help when Codex cannot answer.
-    let codex = profiles.codex().and_then(|server| match server {
-        Some(mut server) => Ok(Some(server.conversations(query.as_ref(), limit, within)?)),
-        None => Ok(None),
-    });
-    match codex {
-        Ok(Some(found)) => conversations.extend(found),
-        Ok(None) => eprintln!("tj: `codex` isn't on PATH; listing Claude conversations only."),
-        Err(error) => {
-            eprintln!(
-                "tj: Codex history is unavailable ({}); listing Claude only.",
-                error.display_full()
-            );
+    let mut conversations: Vec<Conversation> = Vec::new();
+    let mut read = false;
+    let mut failed = None;
+    for part in agents.iter() {
+        let found = part.history(folders).and_then(|history| match history {
+            Some(mut history) => history
+                .conversations(query.as_ref(), limit, &within)
+                .map(Some),
+            None => Ok(None),
+        });
+        // The other agents' still help when one can't answer.
+        match found {
+            Ok(Some(found)) => {
+                read = true;
+                conversations.extend(found);
+            }
+            Ok(None) => eprintln!(
+                "tj: {} isn't on PATH, so its conversations aren't listed.",
+                part.product()
+            ),
+            Err(error) => {
+                eprintln!(
+                    "tj: {}'s conversations can't be read, so they aren't listed: {}",
+                    part.product(),
+                    error.display_full()
+                );
+                failed = Some(error);
+            }
         }
+    }
+    if let Some(error) = failed.filter(|_| !read) {
+        return Err(error.into());
     }
     conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_at()));
     conversations.truncate(limit);
@@ -245,11 +261,11 @@ pub fn list(
     let recorded: HashMap<Handle, Session> = store
         .sessions()?
         .into_iter()
-        .map(|session| (session.id(), session))
+        .map(|session| (session.id().clone(), session))
         .collect();
     let mut candidates = Vec::new();
     for conversation in &conversations {
-        let session = recorded.get(&conversation.handle());
+        let session = recorded.get(conversation.handle());
         let launch = match session.and_then(Session::launch) {
             Some(id) => store.launch(id)?,
             None => None,

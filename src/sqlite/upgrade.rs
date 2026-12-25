@@ -20,6 +20,8 @@ use super::{
     COPY_TIME, OpenError, PathExt as _, Recorded, SnapshotError, SqliteConnectionExt as _,
     StorageError, StoreFile, StrExt as _, Superseded,
     baseline::{self, MigrateError, Migrations, Version},
+    items::REQUESTS_LOCK,
+    sessions::Tables,
 };
 
 /// The store of every build before the ones that name it for its schema.
@@ -34,6 +36,10 @@ const FROM_DECEMBER_5: &str = include_str!("upgrade/20261205.sql");
 
 /// How long a `tj` waits for another to finish updating the store.
 const TURN: Duration = Duration::from_secs(60);
+
+/// How long an update waits for what another `tj` is giving a session to be recorded as given. One
+/// that stopped as it gave it never records that.
+const SETTLE: Duration = Duration::from_secs(5);
 
 /// How often it looks again meanwhile.
 const POLL: Duration = Duration::from_millis(50);
@@ -57,6 +63,9 @@ pub enum UpgradeError {
     /// A migration failed on the copy.
     #[error("cannot bring a copy of it to this build's schema")]
     Migrate(#[source] MigrateError),
+    /// What was being given to a session couldn't be made to wait again.
+    #[error("cannot keep what its copy was giving to a session")]
+    Release(#[source] StorageError),
     /// The migrated copy isn't a whole store of this build.
     #[error("its migrated copy isn't a store this build can use")]
     Check(#[source] CheckError),
@@ -106,7 +115,7 @@ impl From<StorageError> for CheckError {
 enum Found {
     Nothing,
     Older(StoreFile),
-    /// Sealed for `successor`, whose finished draft still has its draft name.
+    /// Sealed for `successor`, whose finished draft from it still has its draft name.
     Unfinished {
         sealed: Kept,
         successor: StoreFile,
@@ -121,6 +130,8 @@ enum Found {
 pub(super) struct Current {
     pub(super) path: PathBuf,
     pub(super) updated: bool,
+    /// The earlier builds' stores that weren't the one it was made from, and still hold records.
+    pub(super) left: Vec<PathBuf>,
 }
 
 /// One store file, and the migrations it records.
@@ -193,9 +204,10 @@ impl StoreFile {
             .any(|version| version.successor() == Some(&*successor)))
     }
 
-    /// The copy an update migrates before it takes this store's name.
-    fn draft(&self) -> Self {
-        Self(self.beside(".draft"))
+    /// The copy of `source` an update migrates before it takes this store's name. It names
+    /// `source`, so what an update of another store left is never taken for it.
+    fn draft_of(&self, source: &Self) -> Self {
+        Self(self.beside(&format!(".{}.draft", source.name())))
     }
 
     /// The files beside this store whose names are its own, a schema and a time, then `ending`:
@@ -286,7 +298,7 @@ impl<'a> Stores<'a> {
         };
         if let Some(successor) = self.missing_successor(&own).map_err(OpenError::Directory)?
             && !successor
-                .draft()
+                .draft_of(&own.file)
                 .0
                 .try_exists()
                 .map_err(OpenError::Directory)?
@@ -310,7 +322,7 @@ impl<'a> Stores<'a> {
         Ok(())
     }
 
-    /// This build's store, updated from the one store that isn't sealed if it isn't there yet.
+    /// This build's store, updated from the newest one that isn't sealed if it isn't there yet.
     pub(super) fn current(&self) -> Result<Current, OpenError> {
         self.current_for(&Migrations::embedded()?)
     }
@@ -323,6 +335,7 @@ impl<'a> Stores<'a> {
             return Ok(Current {
                 path: own.0,
                 updated,
+                left: Vec::new(),
             });
         };
         while !own.0.try_exists().map_err(OpenError::Directory)? {
@@ -344,9 +357,15 @@ impl<'a> Stores<'a> {
                 Found::Orphaned { backup } => return Err(OpenError::Orphaned { backup }),
             }
         }
+        let left = if updated {
+            self.unsealed_beside(&own)?
+        } else {
+            Vec::new()
+        };
         Ok(Current {
             path: own.0,
             updated,
+            left,
         })
     }
 
@@ -383,16 +402,48 @@ impl<'a> Stores<'a> {
     /// alone while it resets it. Held shared, it keeps such a build from resetting the store
     /// while it is copied; once the store is sealed, that build refuses it instead.
     fn hold_off_resets(&self) -> Result<File, OpenError> {
+        self.held(
+            &format!("{FIRST}.lock"),
+            File::try_lock_shared,
+            OpenError::Updating,
+        )
+    }
+
+    /// The lock every build holds while it creates a tracker item, from before it asks the tracker
+    /// until it has recorded the answer. A seal in between would lose the answer, and the item
+    /// would be created again. What holds it has its own store open already, so it never waits for
+    /// this update in turn.
+    fn hold_off_requests(&self) -> Result<File, OpenError> {
+        self.held(REQUESTS_LOCK, File::try_lock, OpenError::Creating)
+    }
+
+    /// The lock file `name` once `take` has it, or `busy` after a minute.
+    fn held(
+        &self,
+        name: &str,
+        take: fn(&File) -> Result<(), TryLockError>,
+        busy: OpenError,
+    ) -> Result<File, OpenError> {
         let deadline = Instant::now() + TURN;
-        let lock = self.lock(&format!("{FIRST}.lock"))?;
+        let lock = self.lock(name)?;
         loop {
-            match lock.try_lock_shared() {
+            match take(&lock) {
                 Ok(()) => return Ok(lock),
                 Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(POLL),
-                Err(TryLockError::WouldBlock) => return Err(OpenError::Updating),
+                Err(TryLockError::WouldBlock) => return Err(busy),
                 Err(TryLockError::Error(error)) => return Err(OpenError::Lock(error)),
             }
         }
+    }
+
+    /// Wait briefly for what is being given to a session now, so that it is recorded as given
+    /// before `old` is sealed rather than given again.
+    fn let_claims_settle(old: &mut SqliteConnection) -> Result<(), StorageError> {
+        let deadline = Instant::now() + SETTLE;
+        while Tables(old).has_claims()? && Instant::now() < deadline {
+            thread::sleep(POLL);
+        }
+        Ok(())
     }
 
     /// Every file in the state folder with a store's name.
@@ -414,6 +465,16 @@ impl<'a> Stores<'a> {
             .into_iter()
             .filter_map(|file| file.read().transpose())
             .collect()
+    }
+
+    /// Every other store than `own` that holds anything and isn't sealed.
+    fn unsealed_beside(&self, own: &StoreFile) -> Result<Vec<PathBuf>, StorageError> {
+        Ok(self
+            .kept()?
+            .into_iter()
+            .filter(|kept| kept.file.0 != own.0 && kept.successor().is_none())
+            .map(|kept| kept.file.0)
+            .collect())
     }
 
     /// The store `kept` was sealed for, when no file has its name.
@@ -444,7 +505,7 @@ impl<'a> Stores<'a> {
                 continue;
             };
             if successor
-                .draft()
+                .draft_of(&kept.file)
                 .0
                 .try_exists()
                 .map_err(OpenError::Directory)?
@@ -467,7 +528,7 @@ impl<'a> Stores<'a> {
 
     /// Build a store with no records as `own`, whole before it has that name.
     fn create(build: &Migrations, own: &StoreFile) -> Result<(), OpenError> {
-        let draft = own.draft();
+        let draft = StoreFile(own.beside(".draft"));
         draft.remove().map_err(OpenError::Directory)?;
         let built = || -> Result<(), OpenError> {
             let mut connection = draft.0.connect()?;
@@ -495,18 +556,33 @@ impl<'a> Stores<'a> {
         successor: &StoreFile,
     ) -> Result<(), OpenError> {
         let _resets = self.hold_off_resets()?;
+        let _requests = self.hold_off_requests()?;
         let mut old = store.0.existing()?;
         let applied = baseline::applied(&mut old)?;
         let from = Recorded(applied.first().cloned());
         let december_5 = matches!(&*applied, [only] if only.as_str() == DECEMBER_5);
-        if !december_5 && let Some(version) = build.lacking(&applied) {
-            return Err(OpenError::Newer(version.clone()));
+        if !december_5 {
+            let lacking = build.lacking(&applied);
+            let first = build.versions().into_iter().next();
+            // A store that records nothing is from before `tj` recorded its migrations.
+            if applied.is_empty()
+                || lacking.is_some_and(|version| first.is_some_and(|first| *version < first))
+            {
+                return Err(OpenError::TooOld {
+                    from,
+                    store: store.0.clone(),
+                });
+            }
+            if let Some(version) = lacking {
+                return Err(OpenError::Newer(version.clone()));
+            }
         }
+        Self::let_claims_settle(&mut old)?;
         let failed = |source| OpenError::Upgrade {
             from: from.clone(),
             source,
         };
-        let draft = successor.draft();
+        let draft = successor.draft_of(store);
         let backup = store.beside(&format!(
             ".{from}.{}{UNSEALED_BACKUP}",
             Utc::now().format(COPY_TIME)
@@ -578,7 +654,14 @@ impl<'a> Stores<'a> {
                     })
                 })?;
         }
-        build.apply(&mut connection).map_err(UpgradeError::Migrate)
+        build
+            .apply(&mut connection)
+            .map_err(UpgradeError::Migrate)?;
+        // Whoever claimed these can record nothing in this copy. What it still gives is given
+        // twice, since the other way it could be lost.
+        connection
+            .write(StorageError::from, |tx| Ok(Tables(tx).release_claims()?))
+            .map_err(UpgradeError::Release)
     }
 
     /// Check that `draft` holds exactly what a new store of this build does, and that `SQLite`
@@ -659,7 +742,7 @@ impl<'a> Stores<'a> {
             // Without its last extension, it ends as a backup does.
             fs::rename(&left, left.with_extension(""))?;
         }
-        fs::rename(successor.draft().0, &successor.0)
+        fs::rename(successor.draft_of(sealed).0, &successor.0)
     }
 }
 

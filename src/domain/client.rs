@@ -142,17 +142,17 @@ impl Family {
             })
     }
 
-    /// The family that does this one's work while its usage or spend limit is reached, if any.
-    pub(crate) fn stand_in(self) -> Option<Self> {
+    /// The families that do this one's work while it is at a usage or spend limit, the first to
+    /// try first: the next less capable, but never Haiku, and Opus for the rest. Fable, kept for
+    /// the most critical work, stands in for none.
+    pub(crate) fn stand_ins(self) -> &'static [Self] {
         match self {
-            Self::Fable => Some(Self::Opus),
-            Self::Opus
-            | Self::Sonnet
-            | Self::Haiku
-            | Self::Astra
-            | Self::Sol
-            | Self::Terra
-            | Self::Luna => None,
+            Self::Fable => &[Self::Opus, Self::Sonnet],
+            Self::Opus => &[Self::Sonnet],
+            Self::Sonnet => &[Self::Opus],
+            Self::Haiku => &[Self::Sonnet, Self::Opus],
+            // TJ runs no work headless with Codex that could fall back.
+            Self::Astra | Self::Sol | Self::Terra | Self::Luna => &[],
         }
     }
 

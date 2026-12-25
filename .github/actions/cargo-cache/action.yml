@@ -1,0 +1,30 @@
+name: Cargo cache
+description: >-
+  Restores the crates tj depends on, already built, and saves them when the job ends. The key is
+  everything their build reads, so any change to it builds them all again. End the job with
+  `cargo clean -p tj`, so a saved cache never holds tj's own build.
+inputs:
+  build:
+    description: What the job builds. Jobs that run the same Cargo command share a cache by giving the same name.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Name what the dependencies are built from
+      id: built
+      shell: bash
+      env:
+        BUILD: ${{ inputs.build }}
+      run: |
+        set -euo pipefail
+        from=$(cat Cargo.lock Cargo.toml rust-toolchain.toml | git hash-object --stdin)
+        echo "key=cargo-$BUILD-$ImageOS-$RUNNER_ARCH-$from" >> "$GITHUB_OUTPUT"
+        # An incremental build helps only a second build of tj itself.
+        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          target
+        key: ${{ steps.built.outputs.key }}

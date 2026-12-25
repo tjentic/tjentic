@@ -173,21 +173,13 @@ impl Install {
         )
         .unwrap();
         let mut command = Command::new(self.program());
-        command
+        super::scratch(&mut command, self.folder.path())
             .current_dir(self.folder.path())
             .args(arguments)
             .env("PATH", path)
             .env("HOME", self.path("home"))
-            .env("XDG_CACHE_HOME", self.path("cache"))
-            .env("XDG_STATE_HOME", self.path("state"))
-            .env("XDG_CONFIG_HOME", self.path("config"))
-            .env("LOCALAPPDATA", self.path("state"))
-            .env("APPDATA", self.path("config"))
             .env("CLAUDE_CONFIG_DIR", self.path("home/.claude"))
             .env("CODEX_HOME", self.path("home/.codex"));
-        for marker in ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"] {
-            command.env_remove(marker);
-        }
         for (name, value) in extra {
             command.env(name, value);
         }
@@ -244,6 +236,8 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     let output = install.run(&REVIEW, &[]);
 
     let build = install.path("cache/tjentic/build");
+    // A shell gives its folder without links, and macOS's temporary folder is behind one.
+    let real = |folder: &std::path::Path| fs::canonicalize(folder).unwrap();
     let (first, head) = (BUILT, install.head());
     let cargo = format!(
         "install --locked --root {} --git {} --branch main tj",
@@ -257,7 +251,7 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
             format!("rustup run {TOOLCHAIN} cargo {cargo}"),
             format!(
                 "{cargo}|{}|{}|{}|{head}",
-                build.display(),
+                real(&build).display(),
                 build.join("tmp").display(),
                 build.join("target").display(),
             ),
@@ -267,7 +261,7 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     );
     // rustup was asked only in TJ's cache folder, never the caller's, which may pin a toolchain
     // rustup would install, and with installs off.
-    let cache = format!("{}|0", install.path("cache/tjentic").display());
+    let cache = format!("{}|0", real(&install.path("cache/tjentic")).display());
     let probes = install.rustup_probes();
     assert_eq!(probes, vec![cache; probes.len().max(1)]);
     // The new build ran the command, in this process's place, with its arguments.
@@ -693,10 +687,8 @@ fn windows_refuses_a_build_that_is_behind_with_the_command() {
 
 #[test]
 fn version_names_the_commit_built_from() {
-    let output = Command::new(env!("CARGO_BIN_EXE_tj"))
-        .arg("--version")
-        .output()
-        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let output = super::tj(folder.path()).arg("--version").output().unwrap();
     let printed = String::from_utf8(output.stdout).unwrap();
     let commit = Command::new("git")
         .current_dir(env!("CARGO_MANIFEST_DIR"))

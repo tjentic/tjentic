@@ -12,7 +12,7 @@ use std::{
 use tempfile::TempDir;
 use tj::folders::Folders;
 
-use super::{Caller, OWN, Reaper, output_of_a_copy, store_file, stores};
+use super::{Caller, CommandExt as _, OWN, Reaper, output_of_a_copy, store_file, stores};
 
 /// A scratch home folder, with a stand-in `claude` first on `PATH`.
 struct Home {
@@ -62,14 +62,13 @@ impl Home {
         )
         .unwrap();
         let mut command = Command::new(program);
+        command.without_terminal();
         for name in Folders::VARIABLES.into_iter().chain(Caller::MARKERS) {
             command.env_remove(name);
         }
         command
             .args(arguments)
             .current_dir(self.path("project"))
-            .env_remove("KITTY_LISTEN_ON")
-            .env_remove("TMUX")
             .env_remove("CODEX_SQLITE_HOME")
             .env("PATH", path)
             .env("HOME", self.path("home"))

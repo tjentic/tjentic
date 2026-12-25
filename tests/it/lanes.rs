@@ -63,8 +63,8 @@ impl Profile {
 
     /// `lanes` in the profile, with the settings variable set to `variable`.
     fn command(&self, variable: impl AsRef<OsStr>) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
-        super::scratch(&mut command, self.home.path())
+        let mut command = super::tj(self.home.path());
+        command
             .arg("lanes")
             .current_dir(self.home.path())
             .env("HOME", self.home.path())

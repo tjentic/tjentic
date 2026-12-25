@@ -596,7 +596,7 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
         assert!(
             value.is_none()
                 || Folders::VARIABLES.contains(&name)
-                || ["PATH", "XDG_RUNTIME_DIR"].contains(&name),
+                || ["PATH", "XDG_RUNTIME_DIR", "SSH_CONNECTION", "TMUX_TMPDIR"].contains(&name),
             "{name}"
         );
     }

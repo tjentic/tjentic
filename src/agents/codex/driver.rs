@@ -264,8 +264,10 @@ impl Driver {
     fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
         let first = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
-        if let Conversation::Resume(handle) = &start.conversation {
-            self.check_free(&first, handle.native_id(), &start.folder)?;
+        if let Conversation::Resume(handle) = &start.conversation
+            && let Some(thread) = handle.native_id().uuid()
+        {
+            self.check_free(&first, thread, &start.folder)?;
         }
         let mut server = self.server(&first)?;
         let config = server.call(&ConfigRead {

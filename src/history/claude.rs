@@ -15,9 +15,12 @@ use uuid::Uuid;
 use super::{Activity, Conversation, History, ProfileError, Query, Record, Screens, Shown};
 use crate::{
     agents::claude::AGENT,
-    domain::session::{
-        Handle, Session,
-        ports::{ProcessTableError, Processes},
+    domain::{
+        agent::NativeId,
+        session::{
+            Handle, Session,
+            ports::{ProcessTableError, Processes},
+        },
     },
     processes::Table,
 };
@@ -369,7 +372,7 @@ impl Profile {
         let record: LiveProcess = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
         let current = record.started_at >= since.timestamp_millis();
         Some(Activity {
-            conversation: Uuid::parse_str(&record.session_id).ok()?,
+            conversation: Uuid::parse_str(&record.session_id).ok()?.into(),
             working: record.status.filter(|_| current)? == BUSY,
         })
     }
@@ -419,8 +422,10 @@ impl Profile {
 }
 
 impl History for Profile {
-    fn find(&mut self, id: Uuid) -> Result<Option<Conversation>, ProfileError> {
-        Self::find(self, id).map_err(ProfileError::read)
+    fn find(&mut self, id: &NativeId) -> Result<Option<Conversation>, ProfileError> {
+        id.uuid()
+            .map_or(Ok(None), |id| Self::find(self, id))
+            .map_err(ProfileError::read)
     }
 
     fn conversations(
@@ -434,14 +439,19 @@ impl History for Profile {
         Ok(found)
     }
 
-    fn holder(&self, id: Uuid) -> Result<Option<u32>, ProfileError> {
-        self.running(id, &Table).map_err(ProfileError::read)
+    fn holder(&self, id: &NativeId) -> Result<Option<u32>, ProfileError> {
+        id.uuid()
+            .map_or(Ok(None), |id| self.running(id, &Table))
+            .map_err(ProfileError::read)
     }
 }
 
 impl Record for Profile {
-    fn changed_at(&self, id: Uuid) -> Result<Option<DateTime<Utc>>, ProfileError> {
-        let found = Self::find(self, id).map_err(ProfileError::read)?;
+    fn changed_at(&self, id: &NativeId) -> Result<Option<DateTime<Utc>>, ProfileError> {
+        let found = id
+            .uuid()
+            .map_or(Ok(None), |id| Self::find(self, id))
+            .map_err(ProfileError::read)?;
         Ok(found.map(|conversation| conversation.updated_at()))
     }
 
@@ -449,8 +459,10 @@ impl Record for Profile {
         Self::activity(self, pid, since)
     }
 
-    fn turn_failed(&self, id: Uuid) -> Result<bool, ProfileError> {
-        Self::turn_failed(self, id).map_err(ProfileError::read)
+    fn turn_failed(&self, id: &NativeId) -> Result<bool, ProfileError> {
+        id.uuid()
+            .map_or(Ok(false), |id| Self::turn_failed(self, id))
+            .map_err(ProfileError::read)
     }
 }
 
@@ -463,7 +475,7 @@ impl Screens for Open {
         let Some(open) = &self.0 else {
             return Some(Shown::Unknown);
         };
-        open.get(&session.id().native_id())
+        open.get(&session.id().native_id().uuid()?)
             .map(|read| if *read { Shown::Open } else { Shown::Unknown })
     }
 }

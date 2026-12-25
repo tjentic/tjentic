@@ -29,7 +29,7 @@ use std::{
 use thiserror::Error;
 
 use crate::{
-    domain::agent::{Agent, Known, Marker, Profile},
+    domain::agent::{Agent, Ids, Known, Marker, Profile},
     worktree::CommandExt as _,
 };
 
@@ -49,6 +49,7 @@ pub static KNOWN: Known = Known {
     product: Cow::Borrowed(PROFILE.product),
     profile: Some(PROFILE),
     has_settings: false,
+    ids: Ids::Uuid,
     files: &[".codex", ".agents", "AGENTS.md", "AGENTS.override.md"],
     markers: &[Marker::Conversation("CODEX_THREAD_ID")],
     models: &["astra", "sol", "terra", "luna"],

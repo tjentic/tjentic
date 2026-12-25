@@ -157,7 +157,10 @@ fn a_tab_for_items_starts_with_each_when_handed_off_and_when_recovered() {
     );
     assert_eq!(named(&rig).as_deref(), Some(name));
     let session = after(&rig.arguments(), "--session-id").to_owned();
-    let handle = Handle::new(Agent::named("claude"), session.parse().unwrap());
+    let handle = Handle::new(
+        Agent::named("claude"),
+        session.parse::<uuid::Uuid>().unwrap(),
+    );
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     assert_eq!(store.item_owner(&issue(620)).unwrap(), Some(handle.clone()));
 
@@ -287,7 +290,10 @@ fn with_an_item(rig: &Rig) -> std::process::Child {
         .unwrap();
     eventually("the client never started", || rig.path("pid").exists());
     let session = after(&rig.arguments(), "--session-id").to_owned();
-    let handle = Handle::new(Agent::named("claude"), session.parse().unwrap());
+    let handle = Handle::new(
+        Agent::named("claude"),
+        session.parse::<uuid::Uuid>().unwrap(),
+    );
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     store
         .link(&handle, issue(620), Role::owner(), Utc::now())
@@ -413,7 +419,10 @@ fn a_recipient_shows_the_items_it_owns_beside_those_handed_to_it() {
     let _reaper = Reaper(rig.root.path());
     rig.claude(&rig.project, None);
     let session = after(&rig.arguments(), "--session-id").to_owned();
-    let handle = Handle::new(Agent::named("claude"), session.parse().unwrap());
+    let handle = Handle::new(
+        Agent::named("claude"),
+        session.parse::<uuid::Uuid>().unwrap(),
+    );
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     store
         .link(&handle, issue(7), Role::owner(), Utc::now())
@@ -493,7 +502,7 @@ fn an_item_of_any_tracker_that_a_session_owns_is_not_handed_off_by_its_address()
             .unwrap(),
         Some(Handle::new(
             Agent::named("claude"),
-            session.parse().unwrap()
+            session.parse::<uuid::Uuid>().unwrap()
         ))
     );
 }
@@ -570,7 +579,10 @@ fn a_finished_item_stays_out_of_the_name_of_a_recovered_session_whose_title_star
     );
     let kept = fs::read_to_string(&history).unwrap();
     fs::write(&history, format!("{kept}{title}\n")).unwrap();
-    let handle = Handle::new(Agent::named("claude"), session.parse().unwrap());
+    let handle = Handle::new(
+        Agent::named("claude"),
+        session.parse::<uuid::Uuid>().unwrap(),
+    );
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     let link = |store: &mut Store, role| {
         store.link(&handle, issue(620), role, Utc::now()).unwrap();

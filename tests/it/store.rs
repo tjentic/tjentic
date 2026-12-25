@@ -573,7 +573,12 @@ fn a_held_codex_notice_is_prompted_once_or_pending_again_when_codex_never_starte
             .unwrap()
     };
     let mut store = Store::open(root).unwrap();
-    let owner = Owner::new(Agent::named("codex"), root.clone(), THREAD.parse().unwrap()).unwrap();
+    let owner = Owner::new(
+        Agent::named("codex"),
+        root.clone(),
+        THREAD.parse::<uuid::Uuid>().unwrap(),
+    )
+    .unwrap();
     let notice = store
         .notices(&Agent::named("codex"), Some(&owner))
         .unwrap()
@@ -624,7 +629,12 @@ fn a_session_s_notices_are_claimed_together_or_left_pending() {
             .unwrap()
     };
     let mut store = Store::open(root).unwrap();
-    let owner = Owner::new(Agent::named("codex"), root.clone(), THREAD.parse().unwrap()).unwrap();
+    let owner = Owner::new(
+        Agent::named("codex"),
+        root.clone(),
+        THREAD.parse::<uuid::Uuid>().unwrap(),
+    )
+    .unwrap();
     // Only the second claim is refused, and it takes the first back with it.
     db.batch_execute(
         "CREATE TRIGGER refuse_claim BEFORE UPDATE OF delivery ON pr_decisions \

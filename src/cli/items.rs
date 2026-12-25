@@ -835,7 +835,7 @@ impl Recipient {
             Assignee::Caller => filer.cloned().with_context(|| {
                 format!("nothing was created: no session runs this, so {field} can't be `self`")
             })?,
-            Assignee::Session(handle) => handle,
+            Assignee::Session(handle) => agents.handle(&handle.to_string())?,
         };
         if filer == Some(&handle) {
             // A new Codex thread is recorded only once it exits, so it may have no record yet.
@@ -934,7 +934,7 @@ fn watched(
     if part.transport().watching("").is_none() {
         return Ok(false);
     }
-    let Ok(owner) = part.owner(handle.native_id(), folders) else {
+    let Ok(owner) = part.owner(handle.native_id().clone(), folders) else {
         return Ok(false);
     };
     Ok(Service::at(folders.state()?, agents).subscribed(&owner)?)

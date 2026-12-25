@@ -15,6 +15,7 @@ use tj::{
     agents::prepare::RecipientClaim,
     config,
     domain::{
+        agent::NativeId,
         item::handoff::{self, Decision, OfferError, State, Transfer, Work},
         lane::Lane,
         session::Handle,
@@ -72,7 +73,7 @@ pub(crate) struct Handoff {
     cancel: Option<Uuid>,
     /// Resume this existing session of the item's worktree as the recipient, in a new tab.
     #[arg(long, value_name = "THREAD", conflicts_with_all = ["retry", "cancel"])]
-    to: Option<Uuid>,
+    to: Option<NativeId>,
     /// The recipient's next action, when TASK is an item's name.
     #[arg(long, value_name = "ACTION", conflicts_with_all = ["retry", "cancel"])]
     next: Option<String>,
@@ -305,7 +306,7 @@ impl Handoff {
                 return Err(if caller == Some(&owner) {
                     OfferError::OwnItem(name)
                 } else {
-                    let owner = owner.native_id();
+                    let owner = owner.native_id().clone();
                     OfferError::Owned { name, owner }
                 }
                 .into());
@@ -362,8 +363,12 @@ impl Handoff {
         // one nested in it, that nothing has open. It resumes in the folder it was recorded in.
         let (to, directory) = match self.to {
             Some(thread) => {
-                let saved =
-                    recover::saved(thread, Some(agent), &invocation.agents, &invocation.folders)?;
+                let saved = recover::saved(
+                    &thread,
+                    Some(agent),
+                    &invocation.agents,
+                    &invocation.folders,
+                )?;
                 let (handle, folder) = (saved.handle().clone(), saved.directory().to_path_buf());
                 let root = |path: &Path| std::fs::canonicalize(path).ok();
                 let same = Worktree::discover(&folder)

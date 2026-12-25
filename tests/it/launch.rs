@@ -917,7 +917,8 @@ fn the_last_session_to_wait_for_an_issue_owns_it() {
     rig.with_codex();
     forge(&rig, "https://github.com/paper/widget/pull/17");
     let mut store = tj::sqlite::Store::open(&state(rig.root.path())).unwrap();
-    let handle = |thread: &str| Handle::new(Agent::named("codex"), thread.parse().unwrap());
+    let handle =
+        |thread: &str| Handle::new(Agent::named("codex"), thread.parse::<uuid::Uuid>().unwrap());
     let owner = |store: &mut tj::sqlite::Store| {
         let items = store.items().unwrap();
         assert_eq!(items.len(), 1);

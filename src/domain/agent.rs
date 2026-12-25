@@ -1,10 +1,11 @@
 //! The agents TJ drives: an agent's name, what TJ knows of it before it starts one, and the models
 //! and efforts it is asked for. Only an agent's own files say what is true of it.
 
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, fmt, str::FromStr};
 
 use strum::VariantArray as _;
 use thiserror::Error;
+use uuid::Uuid;
 
 use super::lane::{Lane, Setting};
 
@@ -77,6 +78,8 @@ pub struct Known {
     pub profile: Option<Profile>,
     /// Whether the user's `config.toml` holds a table of its own settings, named after it.
     pub has_settings: bool,
+    /// The form of the IDs it gives its conversations.
+    pub ids: Ids,
     /// What it loads by itself from the folder it starts in or one above it.
     pub files: &'static [&'static str],
     /// The variables it sets in every process it starts.
@@ -86,6 +89,77 @@ pub struct Known {
     /// The model and effort each lane gets, from L1 to L6, when no setting overrides it. `None`
     /// when only the user's settings can say.
     pub lanes: Option<[(&'static str, &'static str); Lane::VARIANTS.len()]>,
+}
+
+/// The form of the IDs an agent gives its conversations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ids {
+    /// UUIDs, which TJ keeps in one spelling.
+    Uuid,
+    /// Text of the agent's own.
+    Text,
+}
+
+/// The ID an agent gave a conversation: 1 to 200 characters, none of them a control character.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NativeId(String);
+
+/// The text can't be the ID of one of the agent's conversations.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum NativeIdError {
+    /// The agent's IDs are UUIDs, and this is none.
+    #[error("`{0}` is not a native session UUID")]
+    Uuid(String),
+    /// It is empty, too long or holds a control character.
+    #[error(
+        "{0:?} is not a conversation ID: 1 to 200 characters, none of them a control character"
+    )]
+    Text(String),
+}
+
+impl NativeId {
+    const LONGEST: usize = 200;
+
+    /// Accept any text that can be an agent's ID for a conversation. Whether it has the form one
+    /// agent gives is for [`Known::id`] to say.
+    pub fn parse(text: &str) -> Result<Self, NativeIdError> {
+        let length = text.chars().count();
+        if (1..=Self::LONGEST).contains(&length) && !text.chars().any(char::is_control) {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(NativeIdError::Text(text.to_owned()))
+        }
+    }
+
+    /// The ID's text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The ID as a UUID, if it is one.
+    pub fn uuid(&self) -> Option<Uuid> {
+        Uuid::parse_str(&self.0).ok()
+    }
+}
+
+impl From<Uuid> for NativeId {
+    fn from(id: Uuid) -> Self {
+        Self(id.to_string())
+    }
+}
+
+impl FromStr for NativeId {
+    type Err = NativeIdError;
+
+    fn from_str(text: &str) -> Result<Self, NativeIdError> {
+        Self::parse(text)
+    }
+}
+
+impl fmt::Display for NativeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&self.0)
+    }
 }
 
 /// An agent's own folder.
@@ -133,6 +207,16 @@ pub struct ModelError {
 }
 
 impl Known {
+    /// Accept `text` as the ID of one of the agent's conversations, in the spelling TJ keeps.
+    pub fn id(&self, text: &str) -> Result<NativeId, NativeIdError> {
+        match self.ids {
+            Ids::Uuid => Uuid::parse_str(text)
+                .map(NativeId::from)
+                .map_err(|_| NativeIdError::Uuid(text.to_owned())),
+            Ids::Text => NativeId::parse(text),
+        }
+    }
+
     /// Accept the exact name of one of the agent's models, or any name when TJ can't know them.
     pub(crate) fn model(&self, name: &str) -> Result<Model, ModelError> {
         let refused = || ModelError {
@@ -239,6 +323,7 @@ mod tests {
         product: Cow::Borrowed("Grace"),
         profile: None,
         has_settings: false,
+        ids: Ids::Text,
         files: &[],
         markers: &[],
         models: &["large", "small"],
@@ -327,5 +412,31 @@ mod tests {
                 format!("effort {text:?} is not a lowercase word")
             );
         }
+    }
+
+    #[test]
+    fn a_conversation_s_id_is_1_to_200_characters_without_control_characters() {
+        for text in ["ses_4f", "a b:c", &"é".repeat(200)] {
+            assert_eq!(GRACE.id(text).unwrap().as_str(), text);
+        }
+        for text in ["", "a\nb", &"a".repeat(201)] {
+            assert_eq!(GRACE.id(text), Err(NativeIdError::Text(text.to_owned())));
+        }
+    }
+
+    #[test]
+    fn a_uuid_is_kept_in_one_spelling_and_nothing_else_names_a_conversation() {
+        let strict = Known {
+            ids: Ids::Uuid,
+            ..GRACE
+        };
+
+        let id = strict.id("019A0000000070008000000000000001").unwrap();
+
+        assert_eq!(id.as_str(), "019a0000-0000-7000-8000-000000000001");
+        assert_eq!(
+            strict.id("ses_4f"),
+            Err(NativeIdError::Uuid("ses_4f".to_owned()))
+        );
     }
 }

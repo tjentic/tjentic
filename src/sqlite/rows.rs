@@ -10,14 +10,13 @@ use diesel::{
     sqlite::{Sqlite, SqliteConnection},
 };
 use thiserror::Error;
-use uuid::Uuid;
 
 use super::{
     ReadError,
     schema::{items, pr_decisions, pr_waits, receipts, tracker_references, transfers},
 };
 use crate::domain::{
-    agent::Agent,
+    agent::{Agent, NativeId},
     delivery::{self, Notice},
     forge::{IssueRef, Oid, PullRef},
     id::Id,
@@ -293,7 +292,7 @@ impl TryFrom<PendingRow> for Pending {
         let owner = Owner::new(
             Agent::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
             PathBuf::from(row.profile),
-            Uuid::parse_str(&row.thread).map_err(|e| ReadError::invalid("thread", e))?,
+            NativeId::parse(&row.thread).map_err(|e| ReadError::invalid("thread", e))?,
         )
         .map_err(|e| ReadError::invalid("profile", e))?;
         let notice = if let Some(id) = row.notice_id {

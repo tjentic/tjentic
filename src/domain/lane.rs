@@ -238,6 +238,7 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
+    use crate::domain::agent::Ids;
 
     #[test]
     fn the_purposes_name_every_lane_in_order() {
@@ -260,6 +261,7 @@ mod tests {
             product: Cow::Borrowed(name),
             profile: None,
             has_settings: false,
+            ids: Ids::Text,
             files: &[],
             markers: &[],
             models,

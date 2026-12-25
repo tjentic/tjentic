@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{
-        agent::{Agent, Known, Marker, Profile},
+        agent::{Agent, Ids, Known, Marker, Profile},
         item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
@@ -73,6 +73,7 @@ pub static KNOWN: Known = Known {
     product: Cow::Borrowed(PROFILE.product),
     profile: Some(PROFILE),
     has_settings: true,
+    ids: Ids::Uuid,
     files: &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md"],
     markers: &[Marker::Conversation(SESSION), Marker::Session("CLAUDECODE")],
     models: &["opus", "sonnet", "haiku", "fable"],

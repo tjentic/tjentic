@@ -10,7 +10,6 @@ use diesel::{
     update,
 };
 use newtype_uuid::TypedUuid;
-use uuid::Uuid;
 
 use super::{
     ReadError, SqliteConnectionExt, Store,
@@ -19,7 +18,7 @@ use super::{
     worker::Worker,
 };
 use crate::domain::{
-    agent::Agent,
+    agent::{Agent, NativeId},
     delivery::{Failure, Submission},
     message::{
         Message, Receipt,
@@ -43,7 +42,7 @@ impl TryFrom<MessageRow> for Message {
     fn try_from(row: MessageRow) -> Result<Self, Self::Error> {
         let recipient = Handle::new(
             Agent::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
-            Uuid::parse_str(&row.native_id).map_err(|e| ReadError::invalid("native_id", e))?,
+            NativeId::parse(&row.native_id).map_err(|e| ReadError::invalid("native_id", e))?,
         );
         Message::restore(
             TypedUuid::from_str(&row.id).map_err(|e| ReadError::invalid("id", e))?,

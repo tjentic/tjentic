@@ -27,7 +27,6 @@ use crate::{
         id::Id,
         message::{Message, ports::PendingError},
         owner::Owner,
-        session::Handle,
         tracker::Reference,
         wait::{
             self, Candidate, Condition, DecisionKind, Event, ItemName, ItemState, ReplaceError,
@@ -491,7 +490,7 @@ impl Store {
             .notices(owner.agent(), Some(owner))
             .map_err(ClaimError::Read)?;
         let messages = self
-            .pending_messages(&Handle::new(owner.agent().clone(), owner.thread()))
+            .pending_messages(&owner.handle())
             .map_err(ClaimError::Messages)?;
         if notices.is_empty() && messages.is_empty() {
             return Ok(Claimed::default());

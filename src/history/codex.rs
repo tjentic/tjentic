@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::{Conversation, History, ProfileError, Query};
 use crate::{
     agents::codex::{AGENT, screens::Open},
-    domain::session::Handle,
+    domain::{agent::NativeId, session::Handle},
 };
 
 const TIMEOUT: Duration = Duration::from_mins(1);
@@ -359,7 +359,7 @@ impl AppServer {
                 };
             for thread in threads {
                 let conversation = Conversation::try_from(thread?)?;
-                if seen.insert(conversation.handle().native_id()) && keep(&conversation) {
+                if seen.insert(conversation.handle().native_id().clone()) && keep(&conversation) {
                     found.push(conversation);
                     if found.len() == limit {
                         return Ok(found);
@@ -397,7 +397,7 @@ impl AppServer {
             (None, _) => Ok(None),
             (Some(thread), None) => {
                 let found = Conversation::try_from(thread)?;
-                if found.handle().native_id() == id {
+                if found.handle().native_id().uuid() == Some(id) {
                     Ok(Some(found))
                 } else {
                     Err(ServerError::Invalid("thread for the requested id"))
@@ -409,8 +409,10 @@ impl AppServer {
 }
 
 impl History for AppServer {
-    fn find(&mut self, id: Uuid) -> Result<Option<Conversation>, ProfileError> {
-        Self::find(self, id).map_err(ProfileError::read)
+    fn find(&mut self, id: &NativeId) -> Result<Option<Conversation>, ProfileError> {
+        id.uuid()
+            .map_or(Ok(None), |id| Self::find(self, id))
+            .map_err(ProfileError::read)
     }
 
     fn conversations(
@@ -424,8 +426,10 @@ impl History for AppServer {
 
     // Codex records no process for a thread, so a plain `codex resume <id>` shows only in the
     // process table.
-    fn holder(&self, id: Uuid) -> Result<Option<u32>, ProfileError> {
-        Open::holding(id).map_err(ProfileError::read)
+    fn holder(&self, id: &NativeId) -> Result<Option<u32>, ProfileError> {
+        id.uuid()
+            .map_or(Ok(None), Open::holding)
+            .map_err(ProfileError::read)
     }
 }
 

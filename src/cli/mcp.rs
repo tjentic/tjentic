@@ -425,7 +425,7 @@ impl Tools {
                 })?;
                 let owner = Address {
                     host: Some(self.agent.agent().to_string()),
-                    thread: Some(calling.native_id()),
+                    thread: Some(calling.native_id().clone()),
                 }
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);

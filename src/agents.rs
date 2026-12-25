@@ -13,7 +13,10 @@ pub mod trust;
 
 use thiserror::Error;
 
-use crate::domain::agent::{Agent, Known, Profile};
+use crate::domain::{
+    agent::{Agent, Known, NativeIdError, Profile},
+    session::{self, Handle},
+};
 use part::Part;
 
 /// The agents TJ comes with, in the order it lists them. Nothing else lists them.
@@ -30,6 +33,20 @@ pub struct Agents(Vec<&'static dyn Part>);
 pub struct UnknownError {
     name: String,
     names: String,
+}
+
+/// The text names no session of an agent TJ drives.
+#[derive(Debug, Error)]
+pub enum HandleError {
+    /// It isn't `agent:id`.
+    #[error(transparent)]
+    Shape(#[from] session::HandleError),
+    /// TJ doesn't drive that agent.
+    #[error(transparent)]
+    Agent(#[from] UnknownError),
+    /// The agent gives no such ID.
+    #[error(transparent)]
+    Id(#[from] NativeIdError),
 }
 
 impl Agents {
@@ -57,6 +74,15 @@ impl Agents {
     /// The part of `agent`.
     pub fn of(&self, agent: &Agent) -> Result<&'static dyn Part, UnknownError> {
         self.find(agent.as_str())
+    }
+
+    /// The session `text` names as `agent:id`, for an agent this process drives and an ID of the
+    /// form that agent gives, in the spelling TJ keeps.
+    pub fn handle(&self, text: &str) -> Result<Handle, HandleError> {
+        let handle = Handle::parse(text)?;
+        let known = self.of(handle.agent())?.known();
+        let id = known.id(handle.native_id().as_str())?;
+        Ok(Handle::new(known.agent.clone(), id))
     }
 
     /// The agents' names, joined by `separator`.

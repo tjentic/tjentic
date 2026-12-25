@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::{
-    domain::session::{Handle, Session},
+    domain::{
+        agent::NativeId,
+        session::{Handle, Session},
+    },
     folders::UnknownError,
 };
 
@@ -87,7 +89,7 @@ impl ProfileError {
 /// One agent's saved conversations.
 pub trait History {
     /// The saved conversation with this exact ID, if the agent has it.
-    fn find(&mut self, id: Uuid) -> Result<Option<Conversation>, ProfileError>;
+    fn find(&mut self, id: &NativeId) -> Result<Option<Conversation>, ProfileError>;
 
     /// Those whose title or messages hold `query`, or all of them, that `keep` accepts. An agent
     /// that lists the newest first may stop after `limit`.
@@ -100,27 +102,27 @@ pub trait History {
 
     /// A running process of the agent that has the conversation `id` open, other than this one
     /// and those it was started under.
-    fn holder(&self, id: Uuid) -> Result<Option<u32>, ProfileError>;
+    fn holder(&self, id: &NativeId) -> Result<Option<u32>, ProfileError>;
 }
 
 /// What an agent writes of its conversations as it runs.
 pub trait Record: Send + Sync {
     /// When the conversation `id` last changed, or `None` for one that isn't saved.
-    fn changed_at(&self, id: Uuid) -> Result<Option<DateTime<Utc>>, ProfileError>;
+    fn changed_at(&self, id: &NativeId) -> Result<Option<DateTime<Utc>>, ProfileError>;
 
     /// What the agent's process `pid`, started at or after `since`, does now. `None` when the
     /// record doesn't say.
     fn activity(&self, pid: u32, since: DateTime<Utc>) -> Option<Activity>;
 
     /// Whether an error ended the last turn of the conversation `id`, and nothing was said since.
-    fn turn_failed(&self, id: Uuid) -> Result<bool, ProfileError>;
+    fn turn_failed(&self, id: &NativeId) -> Result<bool, ProfileError>;
 }
 
 /// What a running agent does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Activity {
     /// The conversation it has open now, which a command such as `/clear` changes.
-    pub conversation: Uuid,
+    pub conversation: NativeId,
     /// Whether it runs a turn or a subagent.
     pub working: bool,
 }

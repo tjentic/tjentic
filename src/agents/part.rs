@@ -6,7 +6,6 @@ use std::{error::Error, path::Path, process::ExitCode};
 use newtype_uuid::TypedUuid;
 use serde_json::{Map, Value};
 use url::Url;
-use uuid::Uuid;
 
 use super::{
     notices::Transport,
@@ -14,7 +13,7 @@ use super::{
 };
 use crate::{
     domain::{
-        agent::{Agent, Known},
+        agent::{Agent, Known, NativeId},
         lane::{Lane, Setting},
         owner::{Owner, ProfileError as OwnerError},
         review::ports::Passes,
@@ -83,7 +82,7 @@ pub trait Part: Send + Sync {
         folder: &Path,
         since: i64,
         launch: TypedUuid<Launch>,
-    ) -> Result<Option<Uuid>, Cause> {
+    ) -> Result<Option<NativeId>, Cause> {
         let _ = (folder, since, launch);
         Ok(None)
     }
@@ -123,7 +122,7 @@ impl dyn Part + '_ {
     }
 
     /// Its conversation `id`, in the profile `folders` names.
-    pub fn owner(&self, id: Uuid, folders: &Folders) -> Result<Owner, OwnerProfileError> {
+    pub fn owner(&self, id: NativeId, folders: &Folders) -> Result<Owner, OwnerProfileError> {
         let profile = self.profile(folders)?.to_path_buf();
         Ok(Owner::new(self.agent().clone(), profile, id)?)
     }

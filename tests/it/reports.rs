@@ -131,7 +131,7 @@ fn a_damaged_report_is_an_error_naming_its_column_not_a_panic() {
     std::fs::create_dir_all(root).unwrap();
     let store = open(root);
     store.record(&in_session()).unwrap();
-    sql_query("UPDATE reports SET native_id='not-a-uuid'")
+    sql_query("UPDATE reports SET native_id=''")
         .execute(&mut sql(root))
         .unwrap();
 

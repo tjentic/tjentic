@@ -5,13 +5,12 @@ use diesel::{
     sqlite::{Sqlite, SqliteConnection},
 };
 use thiserror::Error;
-use uuid::Uuid;
 
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, Store, StrExt, schema::reports, worker::Worker,
 };
 use crate::domain::{
-    agent::Agent,
+    agent::{Agent, NativeId},
     id::Id,
     report::{
         Failure, Report,
@@ -67,7 +66,7 @@ impl TryFrom<ReportRow> for Report {
         let session = match (&row.host, &row.native_id) {
             (Some(host), Some(native_id)) => Some(Handle::new(
                 Agent::parse(host).map_err(|e| ReadError::invalid("host", e))?,
-                Uuid::parse_str(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
+                NativeId::parse(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
             )),
             _ => None,
         };

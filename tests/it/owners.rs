@@ -60,7 +60,7 @@ const FIELDS: [&str; 15] = [
 /// Record that `agent`'s session `id` runs in `folder` in a tab named `title`. This process
 /// stands in for its `tj`.
 pub(super) fn running(state: &Path, agent: Agent, id: &str, folder: &Path, title: &str) -> Handle {
-    let handle = Handle::new(agent.clone(), id.parse().unwrap());
+    let handle = Handle::new(agent.clone(), id.parse::<uuid::Uuid>().unwrap());
     launched(state, agent, Some(handle.clone()), folder, title);
     handle
 }
@@ -279,7 +279,7 @@ fn a_session_that_keeps_the_item_it_files_is_told_nothing() {
 
     assert_eq!(filed["owner"], format!("claude:{FILER}"));
     assert_eq!(filed["told"], json!(null));
-    let filer = Handle::new(Agent::named("claude"), FILER.parse().unwrap());
+    let filer = Handle::new(Agent::named("claude"), FILER.parse::<uuid::Uuid>().unwrap());
     assert_eq!(waiting(&project, &filer), 0);
 }
 
@@ -472,7 +472,7 @@ fn a_codex_session_is_offered_only_while_a_codex_outside_tj_may_have_it_open() {
     ] {
         store
             .register_discovered(
-                Handle::new(Agent::named("codex"), thread.parse().unwrap()),
+                Handle::new(Agent::named("codex"), thread.parse::<uuid::Uuid>().unwrap()),
                 &folder,
                 recorded,
             )
@@ -515,7 +515,7 @@ fn a_session_that_lost_an_item_while_it_was_being_told_is_not_told_later() {
 
     assert!(store.claim_message(&message).unwrap());
     let item = Reference::parse("https://github.com/paper/widget/issues/1", None).unwrap();
-    let other = Handle::new(Agent::named("claude"), FILER.parse().unwrap());
+    let other = Handle::new(Agent::named("claude"), FILER.parse::<uuid::Uuid>().unwrap());
     store.link(&other, item, Role::owner(), Utc::now()).unwrap();
     store.finish_message(&message, &not_started()).unwrap();
 
@@ -526,7 +526,7 @@ fn a_session_that_lost_an_item_while_it_was_being_told_is_not_told_later() {
 fn an_item_that_lost_its_owner_goes_to_another_session_by_filing_it_again() {
     let (project, owner) = project();
     let _reaper = Reaper(project.root.path());
-    let filer = Handle::new(Agent::named("claude"), FILER.parse().unwrap());
+    let filer = Handle::new(Agent::named("claude"), FILER.parse::<uuid::Uuid>().unwrap());
     let give = |session: Handle| {
         let named = session.to_string();
         json(&project.run(&[&FIELDS[..], &["--owner", &named]].concat()))
@@ -664,7 +664,10 @@ fn a_codex_session_is_told_of_an_item_in_its_first_prompt_when_next_opened() {
     let work = bench.path("work");
     fs::create_dir(&work).unwrap();
     bench.thread(sessions::CODEX, &work, "Fix the parser", 1_800_000_000);
-    let codex = Handle::new(Agent::named("codex"), sessions::CODEX.parse().unwrap());
+    let codex = Handle::new(
+        Agent::named("codex"),
+        sessions::CODEX.parse::<uuid::Uuid>().unwrap(),
+    );
     let created = Created::new(
         Reference::parse("https://github.com/paper/widget/issues/8", None).unwrap(),
         None,

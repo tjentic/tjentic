@@ -19,7 +19,7 @@ use crate::{
         prepare::{self, OpenError, Opening},
     },
     domain::{
-        agent::Known,
+        agent::{Known, NativeId},
         session::{Caller, Handle, Launch},
     },
     folders::Folders,
@@ -115,14 +115,14 @@ impl Part for Codex {
         folder: &Path,
         since: i64,
         launch: TypedUuid<Launch>,
-    ) -> Result<Option<Uuid>, Cause> {
+    ) -> Result<Option<NativeId>, Cause> {
         let program = Program::find()?;
         let mut server = Server::start(program.command(), env!("CARGO_PKG_VERSION"))
             .map_err(FirstError::Server)?;
         let first =
             binding::first(&mut server, folder, since, launch).map_err(FirstError::Threads)?;
         server.close();
-        Ok(first)
+        Ok(first.map(NativeId::from))
     }
 
     fn reviews(&self) -> Result<(), &'static str> {

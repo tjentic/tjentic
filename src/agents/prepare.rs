@@ -25,7 +25,6 @@ use chrono::{DateTime, TimeDelta, Utc};
 use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
-use uuid::Uuid;
 
 use super::{
     Agents,
@@ -35,7 +34,7 @@ use super::{
 use crate::{
     awake::{self, Sleeps, turns::Turns},
     domain::{
-        agent::{Agent, Known},
+        agent::{Agent, Known, NativeId},
         delivery::{Failure as Undelivered, Receipt, Submission},
         item::handoff::{State, TabTitle, Transfer},
         lane,
@@ -365,7 +364,7 @@ impl Opening {
         if part.transport().can_tell().is_ok() {
             return Ok(Held::default());
         }
-        let owner = part.owner(handle.native_id(), folders)?;
+        let owner = part.owner(handle.native_id().clone(), folders)?;
         let Claimed { notices, messages } =
             runtime.block_on(worker.run(move |store| store.claim_all(&owner)))??;
         let (mut texts, notices): (Vec<String>, Vec<Claim>) = notices
@@ -1409,13 +1408,13 @@ impl Opened<'_> {
                 return;
             }
             let activity = profile.activity(pid, since);
-            let working = activity.map(|activity| activity.working);
+            let working = activity.as_ref().map(|activity| activity.working);
             let due = turns.look(Instant::now(), sleeps.slept(), working);
             let Some(activity) = activity.filter(|_| due) else {
                 continue;
             };
             let told = || -> Result<bool, Cause> {
-                if !profile.turn_failed(activity.conversation)? {
+                if !profile.turn_failed(&activity.conversation)? {
                     return Ok(false);
                 }
                 let body = Body::new(SLEPT.to_owned())?;
@@ -1668,8 +1667,8 @@ impl Holder {
 
     /// Whether `id` is the first conversation of `part` the launch started: no subagent, fork or
     /// later `/new` thread of it is.
-    pub fn started(&self, part: &dyn Part, id: Uuid) -> Result<bool, Cause> {
-        Ok(part.first(&self.folder, self.since, self.launch)? == Some(id))
+    pub fn started(&self, part: &dyn Part, id: &NativeId) -> Result<bool, Cause> {
+        Ok(part.first(&self.folder, self.since, self.launch)?.as_ref() == Some(id))
     }
 }
 

@@ -11,10 +11,9 @@ use std::{
 use chrono::{DateTime, TimeDelta, Utc};
 use newtype_uuid::{TypedUuid, TypedUuidKind, TypedUuidTag};
 use thiserror::Error;
-use uuid::Uuid;
 
 use super::{
-    agent::{self, Agent, Known, Marker},
+    agent::{self, Agent, Known, Marker, NativeId},
     lane,
     note::Briefing,
     plugin::{Identity, replica::Replica},
@@ -24,14 +23,14 @@ use super::{
 };
 use ports::{ProcessTableError, Processes};
 
-/// A native conversation: `agent:uuid`, where the agent assigned the UUID.
+/// A native conversation: `agent:id`, where the agent assigned the ID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Handle {
     agent: Agent,
-    native_id: Uuid,
+    native_id: NativeId,
 }
 
-/// The text is not `agent:uuid` for an agent TJ drives.
+/// The text is not `agent:id`.
 #[derive(Debug, Error)]
 pub enum HandleError {
     /// The text has no `agent:` prefix.
@@ -40,24 +39,27 @@ pub enum HandleError {
     /// The text before the `:` can't be an agent's name.
     #[error(transparent)]
     Agent(#[from] agent::ParseError),
-    /// The native id is not a UUID.
-    #[error("`{0}` is not a native session UUID")]
-    Id(String),
+    /// The text after the first `:` can't be a conversation's ID.
+    #[error(transparent)]
+    Id(#[from] agent::NativeIdError),
 }
 
 impl Handle {
     /// Identify one native conversation.
-    pub fn new(agent: Agent, native_id: Uuid) -> Self {
-        Self { agent, native_id }
+    pub fn new(agent: Agent, native_id: impl Into<NativeId>) -> Self {
+        Self {
+            agent,
+            native_id: native_id.into(),
+        }
     }
 
-    /// Parse `agent:uuid`.
+    /// Parse `agent:id`, split at the first `:`, which an agent's name can't hold.
     pub fn parse(text: &str) -> Result<Self, HandleError> {
         let (agent, id) = text
             .split_once(':')
             .ok_or_else(|| HandleError::Shape(text.to_owned()))?;
         let agent = Agent::parse(agent)?;
-        let native_id = Uuid::parse_str(id).map_err(|_| HandleError::Id(id.to_owned()))?;
+        let native_id = NativeId::parse(id)?;
         Ok(Self { agent, native_id })
     }
 
@@ -66,9 +68,9 @@ impl Handle {
         &self.agent
     }
 
-    /// The agent's conversation UUID.
-    pub fn native_id(&self) -> Uuid {
-        self.native_id
+    /// The agent's ID for the conversation.
+    pub fn native_id(&self) -> &NativeId {
+        &self.native_id
     }
 }
 
@@ -1126,7 +1128,7 @@ pub struct Screen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     agent: Option<Agent>,
-    conversation: Option<Uuid>,
+    conversation: Option<NativeId>,
 }
 
 /// The markers don't say which one agent is calling.
@@ -1190,7 +1192,7 @@ impl Caller {
         };
         let conversation = id
             .map(|id| {
-                Uuid::parse_str(&id).map_err(|_| CallerError::Conversation {
+                known.id(&id).map_err(|_| CallerError::Conversation {
                     variable: marker,
                     value: id,
                 })
@@ -1209,7 +1211,7 @@ impl Caller {
 
     /// The conversation that runs the command, when its agent names it.
     pub fn conversation(&self) -> Option<Handle> {
-        Some(Handle::new(self.agent.clone()?, self.conversation?))
+        Some(Handle::new(self.agent.clone()?, self.conversation.clone()?))
     }
 }
 
@@ -1219,6 +1221,7 @@ mod tests {
     use chrono::TimeZone;
     use newtype_uuid::GenericUuid;
     use std::collections::HashMap;
+    use uuid::Uuid;
 
     fn at(second: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 8, 12, 0, second).unwrap()
@@ -1279,7 +1282,7 @@ mod tests {
     }
 
     #[test]
-    fn handle_requires_an_agent_and_a_uuid() {
+    fn a_handle_is_an_agent_and_an_id_split_at_the_first_colon() {
         let parsed = handle();
         assert_eq!(parsed.agent(), &Agent::named("claude"));
         assert_eq!(
@@ -1287,7 +1290,9 @@ mod tests {
             "claude:019a0000-0000-7000-8000-000000000001"
         );
         assert!(Handle::parse("claude").is_err());
-        assert!(Handle::parse("claude:abc").is_err());
+        assert!(Handle::parse("claude:").is_err());
+        let nested = Handle::parse("other:a:b").unwrap();
+        assert_eq!(nested.native_id().as_str(), "a:b");
     }
 
     #[test]
@@ -1543,7 +1548,10 @@ mod tests {
     mod caller {
         use std::borrow::Cow;
 
+        use uuid::Uuid;
+
         use super::super::*;
+        use crate::domain::agent::Ids;
 
         const ID: &str = "019a0000-0000-7000-8000-000000000001";
 
@@ -1554,6 +1562,7 @@ mod tests {
                 product: Cow::Borrowed(name),
                 profile: None,
                 has_settings: false,
+                ids: Ids::Uuid,
                 files: &[],
                 markers,
                 models: &[],

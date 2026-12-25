@@ -10,12 +10,11 @@ use diesel::{
 };
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::folders::{NotUnicodeError, PathExt as _};
 use crate::{
     domain::{
-        agent::Agent,
+        agent::{Agent, NativeId},
         session::{
             self, ClaimOwner, ClaimPath, EndReason, Handle, LaunchState, Placement, Role, Saved,
             State, Terminal, Title, Wrapper,
@@ -60,7 +59,7 @@ impl HandleColumns {
     fn parse(host: &str, native_id: &str) -> Result<Handle, ReadError> {
         Ok(Handle::new(
             Agent::parse(host).map_err(|e| ReadError::invalid("host", e))?,
-            Uuid::parse_str(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
+            NativeId::parse(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
         ))
     }
 

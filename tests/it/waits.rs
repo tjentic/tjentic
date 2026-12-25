@@ -344,8 +344,8 @@ fn a_recipient_owns_the_items_no_other_session_has_and_it_has_not_finished() {
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
     let now = chrono::Utc::now();
-    let [recipient, other] =
-        [THREAD, NEXT].map(|thread| Handle::new(Agent::named("codex"), thread.parse().unwrap()));
+    let [recipient, other] = [THREAD, NEXT]
+        .map(|thread| Handle::new(Agent::named("codex"), thread.parse::<uuid::Uuid>().unwrap()));
     for session in [recipient.clone(), other.clone()] {
         store.register_discovered(session, root, now).unwrap();
     }

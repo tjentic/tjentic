@@ -8,12 +8,11 @@ use std::{
 use display_full_error::DisplayFullErrorExt as _;
 use serde::Serialize;
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::{
     agents::{self, Agents},
     domain::{
-        agent::Agent,
+        agent::{Agent, NativeId},
         session::{Handle, Session, ports::ProcessTableError},
     },
     folders::{Folders, UnknownError},
@@ -38,11 +37,11 @@ pub enum SavedError {
         /// The agent.
         agent: Agent,
         /// The ID.
-        id: Uuid,
+        id: NativeId,
     },
     /// No agent saved one with this ID.
     #[error("no saved session has the ID {0}")]
-    Unknown(Uuid),
+    Unknown(NativeId),
     /// The agent's program, which reads its saved conversations, isn't installed.
     #[error("{0} is required to find its saved sessions")]
     Missing(Agent),
@@ -50,7 +49,7 @@ pub enum SavedError {
     #[error("cannot open session {id}: the folder it was recorded in, {}, is gone", .folder.display())]
     Gone {
         /// The conversation.
-        id: Uuid,
+        id: NativeId,
         /// The folder.
         folder: PathBuf,
     },
@@ -58,7 +57,7 @@ pub enum SavedError {
     #[error("cannot open session {id}: {product} process {pid} has it open")]
     Open {
         /// The conversation.
-        id: Uuid,
+        id: NativeId,
         /// The agent's product name.
         product: String,
         /// Its process.
@@ -104,7 +103,7 @@ pub struct Candidate {
     /// The agent that saved it.
     pub provider: String,
     /// Its ID.
-    pub id: Uuid,
+    pub id: String,
     /// The folder it ran in.
     pub cwd: PathBuf,
     /// The agent's name for it, or its first prompt.
@@ -124,7 +123,7 @@ impl Candidate {
         let handle = conversation.handle();
         Self {
             provider: handle.agent().to_string(),
-            id: handle.native_id(),
+            id: handle.native_id().to_string(),
             cwd: conversation.directory().to_path_buf(),
             title: conversation.title().to_owned(),
             updated_at: conversation.updated_at().timestamp(),
@@ -147,7 +146,7 @@ impl Candidate {
 /// Refused when the folder is gone, or while a process of its agent has it open, where that can be
 /// told.
 pub fn saved(
-    id: Uuid,
+    id: &NativeId,
     agent: Option<&Agent>,
     agents: &Agents,
     folders: &Folders,
@@ -157,22 +156,26 @@ pub fn saved(
         if agent.is_some_and(|agent| agent != part.agent()) {
             continue;
         }
+        // An ID of a form the agent doesn't give is none of its own.
+        let Ok(id) = part.known().id(id.as_str()) else {
+            continue;
+        };
         let Some(mut history) = part.history(folders)? else {
             continue;
         };
-        let Some(conversation) = history.find(id)? else {
+        let Some(conversation) = history.find(&id)? else {
             continue;
         };
         let folder = conversation.directory();
         if !folder.is_dir() {
             return Err(SavedError::Gone {
-                id,
+                id: id.clone(),
                 folder: folder.to_path_buf(),
             });
         }
-        if let Some(pid) = history.holder(id)? {
+        if let Some(pid) = history.holder(&id)? {
             return Err(SavedError::Open {
-                id,
+                id: id.clone(),
                 product: part.product().to_owned(),
                 pid,
             });
@@ -182,9 +185,9 @@ pub fn saved(
     Err(match agent {
         Some(agent) => SavedError::NotOf {
             agent: agent.clone(),
-            id,
+            id: id.clone(),
         },
-        None => SavedError::Unknown(id),
+        None => SavedError::Unknown(id.clone()),
     })
 }
 

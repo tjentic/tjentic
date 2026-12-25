@@ -7,7 +7,7 @@ use newtype_uuid::{TypedUuid, TypedUuidKind, TypedUuidTag};
 use thiserror::Error;
 
 use crate::domain::{
-    agent::Agent,
+    agent::{Agent, NativeId},
     lane::{Lane, Setting},
     session::{self, Handle},
 };
@@ -200,7 +200,7 @@ pub enum OfferError {
         /// The item.
         name: String,
         /// Its owner's conversation ID.
-        owner: uuid::Uuid,
+        owner: NativeId,
     },
     /// The item runs on another agent.
     #[error("{0} runs on another agent: hand it off from that agent, or pass its --host")]
@@ -270,7 +270,7 @@ impl Transfer {
                 Some(caller) if caller == *owner => OfferError::OwnItem(name),
                 _ => OfferError::Owned {
                     name,
-                    owner: owner.native_id(),
+                    owner: owner.native_id().clone(),
                 },
             });
         }

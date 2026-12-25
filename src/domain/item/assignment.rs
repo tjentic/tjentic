@@ -24,7 +24,7 @@ pub enum Assignee {
 
 /// Text names no assignee.
 #[derive(Debug, Error)]
-#[error("`{text}` names no owner: give `self`, `none` or a session such as claude:UUID")]
+#[error("`{text}` names no owner: give `self`, `none` or a session, as `agent:id`")]
 pub struct AssigneeError {
     text: String,
     #[source]

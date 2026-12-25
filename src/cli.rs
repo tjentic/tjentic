@@ -30,6 +30,7 @@ use std::{
 use tj::{
     agents::{Agents, notices::Transport, part::Part, prepare::RecipientClaim},
     domain::{
+        agent::NativeId,
         forge::IssueRef,
         owner::Owner,
         session::{Caller, Handle, Role},
@@ -46,7 +47,6 @@ use tj::{
     update::program,
     worktree::Worktree,
 };
-use uuid::Uuid;
 
 /// How long the poller waits between rounds at first, and at most.
 const FIRST_INTERVAL: Duration = Duration::from_secs(15);
@@ -106,7 +106,7 @@ struct Address {
     host: Option<String>,
     /// The session's conversation ID [default: the conversation that runs tj]
     #[arg(long)]
-    thread: Option<Uuid>,
+    thread: Option<NativeId>,
 }
 
 impl Address {
@@ -118,8 +118,12 @@ impl Address {
             .caller
             .conversation()
             .filter(|conversation| conversation.agent() == agent)
-            .map(|conversation| conversation.native_id());
-        let thread = match (calling, self.thread) {
+            .map(|conversation| conversation.native_id().clone());
+        let named = self
+            .thread
+            .map(|thread| part.known().id(thread.as_str()))
+            .transpose()?;
+        let thread = match (calling, named) {
             (Some(calling), Some(named)) if calling != named => bail!(
                 "tj runs in {agent} conversation {calling}, so --thread {named} names another"
             ),
@@ -620,7 +624,7 @@ impl Service {
     fn watch(&self, db: &mut Store, part: &dyn Part, owner: &Owner, once: bool) -> Result<()> {
         let subscription = self.subscription(owner)?;
         subscription.lock_shared()?;
-        let session = Handle::new(owner.agent().clone(), owner.thread());
+        let session = owner.handle();
         let mut round = || -> Result<bool> {
             let given = deliver(db, part, Some(owner), once)?;
             if once && given {
@@ -650,7 +654,7 @@ impl Service {
         name: &ItemName,
         tree: &Worktree,
     ) -> Result<()> {
-        let recipient = Handle::new(owner.agent().clone(), owner.thread());
+        let recipient = owner.handle();
         let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
             return Ok(());
         };
@@ -688,7 +692,7 @@ impl Service {
 
     /// Record that `owner`, which waits to finish `issue`, owns it now, whoever did before.
     fn own(db: &mut Store, owner: &Owner, issue: &IssueRef, directory: &Path) -> Result<()> {
-        let session = Handle::new(owner.agent().clone(), owner.thread());
+        let session = owner.handle();
         let item = Reference::parse(&issue.to_string(), None)?;
         let now = chrono::Utc::now();
         db.register_discovered(session.clone(), directory, now)?;
@@ -721,7 +725,7 @@ impl Service {
                 bail!("{issue} is not one of the items {item}");
             }
             // The wait goes under the issue's own name, so the name of them all is checked here.
-            let owner = Handle::new(owner.agent().clone(), owner.thread());
+            let owner = owner.handle();
             let handed = db.handoff_item(tree.root(), name.as_str())?;
             if handed.is_some_and(|handed| handed.owner() != Some(&owner)) {
                 return Err(BindError::Owner.into());

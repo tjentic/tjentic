@@ -20,7 +20,7 @@ use super::{
     sessions::{LinkError, Tables},
 };
 use crate::domain::{
-    agent::{Agent, Effort, Model},
+    agent::{Agent, Effort, Model, NativeId},
     delivery,
     item::handoff::{AnswerError, Decision, State, TabTitle, Transfer, Work},
     lane::{Lane, Setting},
@@ -175,7 +175,7 @@ fn thread(agent: &Agent, thread: &str) -> Result<Option<Handle>, ReadError> {
     if thread.is_empty() {
         return Ok(None);
     }
-    let id = Uuid::parse_str(thread).map_err(|error| invalid("thread", error))?;
+    let id = NativeId::parse(thread).map_err(|error| invalid("thread", error))?;
     Ok(Some(Handle::new(agent.clone(), id)))
 }
 

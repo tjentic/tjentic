@@ -42,12 +42,15 @@ const OLD_SPELLING: &str = "019a0000-0000-7000-8000-00000000a009";
 
 /// The session handle of the Claude conversation [`CLAUDE`].
 fn claude() -> Handle {
-    Handle::new(Agent::named("claude"), CLAUDE.parse().unwrap())
+    Handle::new(
+        Agent::named("claude"),
+        CLAUDE.parse::<uuid::Uuid>().unwrap(),
+    )
 }
 
 /// The session handle of the Codex thread [`CODEX`].
 fn codex() -> Handle {
-    Handle::new(Agent::named("codex"), CODEX.parse().unwrap())
+    Handle::new(Agent::named("codex"), CODEX.parse::<uuid::Uuid>().unwrap())
 }
 
 fn launch_id(text: &str) -> TypedUuid<Launch> {
@@ -528,7 +531,10 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
     bench
         .open(ONE, Agent::named("claude"), one, Some(claude()), &work)
         .unwrap();
-    let rival_handle = Handle::new(Agent::named("claude"), second.parse().unwrap());
+    let rival_handle = Handle::new(
+        Agent::named("claude"),
+        second.parse::<uuid::Uuid>().unwrap(),
+    );
     bench
         .open(
             TWO,

@@ -1,15 +1,15 @@
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use chrono::DateTime;
 use clap::Args;
 use easy_ext::ext;
 use serde_json::json;
 use tj::{
     agents::prepare::Opening,
+    domain::agent::NativeId,
     terminal::recover::{self, Candidate},
 };
-use uuid::Uuid;
 
 use super::{Invocation, arguments::GitHubApi};
 
@@ -97,9 +97,8 @@ pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<ExitCode> {
 /// it reopens in the folder that history recorded. A session whose folder is gone, or that a
 /// live process holds, is refused, saying why.
 fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> {
-    let id = Uuid::parse_str(text)
-        .with_context(|| format!("{text} is not a session ID, which is a UUID"))?;
-    let conversation = recover::saved(id, None, &invocation.agents, &invocation.folders)?;
+    let id = NativeId::parse(text)?;
+    let conversation = recover::saved(&id, None, &invocation.agents, &invocation.folders)?;
     let part = invocation.agents.of(conversation.handle().agent())?;
     Ok(part.open(Opening::resume(conversation), api.from(invocation))?)
 }

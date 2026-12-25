@@ -57,7 +57,12 @@ impl Screens for Option<Open> {
         let Some(screens) = self else {
             return Some(Shown::Unknown);
         };
-        if screens.naming(session.id().native_id()).next().is_some() {
+        if session
+            .id()
+            .native_id()
+            .uuid()
+            .is_some_and(|id| screens.naming(id).next().is_some())
+        {
             return Some(Shown::Open);
         }
         // A new Codex session is bound to its `tj` only once its screen exits.

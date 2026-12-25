@@ -94,9 +94,9 @@ pub(crate) struct Owner {
 }
 
 impl Owner {
-    fn parse(&self) -> Result<ClaimOwner> {
+    fn parse(&self, agents: &Agents) -> Result<ClaimOwner> {
         Ok(ClaimOwner {
-            session: Handle::parse(&self.session)?,
+            session: agents.handle(&self.session)?,
             launch: self.launch_id.map(TypedUuid::from_untyped_uuid),
         })
     }
@@ -110,7 +110,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             item: text,
             role,
         } => {
-            let handle = Handle::parse(&session)?;
+            let handle = invocation.agents.handle(&session)?;
             if store.session(&handle)?.is_none() {
                 let conversation = recover::find(&handle, &invocation.agents, &invocation.folders)?
                     .with_context(|| {
@@ -124,7 +124,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             format!("linked {handle} to {item} as {}", role.as_str())
         }
         Command::Show { session } => {
-            let handle = Handle::parse(&session)?;
+            let handle = invocation.agents.handle(&session)?;
             let found = store
                 .session(&handle)?
                 .with_context(|| format!("session {handle} is not registered"))?;
@@ -136,7 +136,8 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             linked(&reference, &store.linked(&reference)?)
         }
         Command::Claim(claim) => {
-            let claim = store.claim(&claim.owner.parse()?, &claim.path()?, now)?;
+            let claim =
+                store.claim(&claim.owner.parse(&invocation.agents)?, &claim.path()?, now)?;
             format!(
                 "claimed {} for {}",
                 claim.path().as_str(),
@@ -145,10 +146,10 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
         }
         Command::Release { owner, path } => {
             let path = ClaimPath::new(&path)?;
-            store.release(&owner.parse()?, &path)?;
+            store.release(&owner.parse(&invocation.agents)?, &path)?;
             format!("released {}", path.as_str())
         }
-        Command::Claims { owner } => claims(&store.claims(&owner.parse()?)?),
+        Command::Claims { owner } => claims(&store.claims(&owner.parse(&invocation.agents)?)?),
     };
     println!("{}", output.for_terminal());
     Ok(())

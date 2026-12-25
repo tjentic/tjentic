@@ -317,6 +317,8 @@ impl Driver {
             // The session list and cross-session messages show the tab's name. The `=` form
             // keeps a title that starts with `-` a value.
             arguments.push(format!("--name={}", title.as_str()).into());
+        }
+        if start.tab_named {
             // The tab keeps the title TJ gave it.
             environment.push(("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()));
         }
@@ -493,6 +495,7 @@ mod tests {
                 }),
                 setting: None,
                 title: None,
+                tab_named: false,
                 prompt: None,
                 scratch: self.path("scratch"),
             }
@@ -641,6 +644,13 @@ mod tests {
             Effort::new("high".to_owned()).unwrap(),
         ));
         start.title = Some(Title::parse("-fix the tabs").unwrap());
+        // As on Windows, where a recovered session's tab keeps the title Claude gives it.
+        let titles = |screen: &Screen| {
+            let set = ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into());
+            !screen.environment.contains(&set)
+        };
+        assert!(titles(&rig.screen(&start)));
+        start.tab_named = true;
 
         let screen = rig.screen(&start);
 
@@ -648,11 +658,7 @@ mod tests {
         assert_eq!(after(&arguments, "--model"), "opus");
         assert_eq!(after(&arguments, "--effort"), "high");
         assert!(arguments.contains(&"--name=-fix the tabs".to_owned()));
-        assert!(
-            screen
-                .environment
-                .contains(&("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()))
-        );
+        assert!(!titles(&screen));
     }
 
     #[test]

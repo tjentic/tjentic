@@ -1092,8 +1092,10 @@ pub struct Start {
     /// The model family and effort a delegation's lane gives it; `None` keeps the client's
     /// default.
     pub setting: Option<lane::Setting>,
-    /// The title TJ gave the session's tab, if it gave one.
+    /// What TJ calls the session, if it names it.
     pub title: Option<Title>,
+    /// Whether TJ also gave the session's tab that title, which the client then leaves alone.
+    pub tab_named: bool,
     /// The first prompt, which the client submits as it opens, as a handoff's assignment.
     pub prompt: Option<String>,
     /// A folder of this launch's own, for files the screen reads, which TJ removes once the

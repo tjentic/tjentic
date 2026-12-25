@@ -359,10 +359,9 @@ impl Handoff {
                 }
                 // Another session may have come to own an item while the offer waited.
                 let item = &handoff.item;
-                let tracked = sessions::items_named(item.name(), item.worktree());
                 Self::refuse_owned(
                     &mut store,
-                    &tracked.unwrap_or_default(),
+                    &sessions::offered(&handoff.transfer, item),
                     item.worktree(),
                     caller,
                 )?;
@@ -374,10 +373,10 @@ impl Handoff {
             .handoff(id)?
             .with_context(|| format!("no transfer {id}"))?;
         let item = &handoff.item;
-        let items = sessions::items_named(item.name(), item.worktree()).unwrap_or_default();
+        let items = sessions::offered(&handoff.transfer, item);
         let items = Items::new(&items, sessions::tracker(item.worktree()).as_ref());
         let title = item.title().map_or(item.name(), handoff::TabTitle::as_str);
-        let title = items.name(title, &items);
+        let title = items.name(title, &items, &Items::default());
         let program = super::runtime::Upgrade::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
@@ -584,6 +583,18 @@ impl Handoff {
         // Only an item's name comes with --next, so a mix there is a mistake, not a task's text.
         let tracked = match sessions::items_named(&name, tree.root()) {
             Err(error) if named_item && existing.is_none() => return Err(error),
+            Ok(items) if items.is_empty() && named_item => {
+                let at = |text| sessions::item_at(text, tree.root());
+                let mut words = name.split(|c: char| c.is_whitespace() || c == ',');
+                if at(&name).is_none() && existing.is_none() && words.any(|word| at(word).is_some())
+                {
+                    bail!(
+                        "{name:?} names an item of another tracker beside other words: only GitHub \
+                         and Azure Boards items can be handed over together, so give it alone"
+                    );
+                }
+                at(&name).into_iter().collect()
+            }
             tracked => tracked.unwrap_or_default(),
         };
         Self::refuse_owned(store, &tracked, tree.root(), caller)?;
@@ -596,7 +607,7 @@ impl Handoff {
         };
         let item = if linked { item.released() } else { item };
         for (offer, other) in store.waiting_offers()? {
-            let theirs = sessions::items_named(other.name(), other.worktree()).unwrap_or_default();
+            let theirs = sessions::offered(&offer, &other);
             if other.key() != item.key()
                 && let Some(shared) = theirs.iter().find(|theirs| tracked.contains(theirs))
             {

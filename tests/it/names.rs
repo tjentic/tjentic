@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::{
     Reaper,
     claude::{EXIT, Rig, after, eventually},
-    scratch, state,
+    owners, scratch, state,
 };
 
 /// Kitty's remote control for one tab, whose name is the file `tab`, or while that is empty what
@@ -106,6 +106,11 @@ fn recipient(rig: &Rig, transfer: &str) -> Command {
 
 /// `tj recover session`, from a plain shell.
 fn recover(rig: &Rig, session: &str) -> Output {
+    recovering(rig, session).output().unwrap()
+}
+
+/// The command [`recover`] runs.
+fn recovering(rig: &Rig, session: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
     scratch(&mut command, rig.root.path());
     let path = std::env::var_os("PATH").unwrap();
@@ -120,9 +125,8 @@ fn recover(rig: &Rig, session: &str) -> Output {
         .current_dir(&rig.project)
         .env("PATH", std::env::join_paths(path).unwrap())
         .env("HOME", rig.path("home"))
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(Stdio::null());
+    command
 }
 
 /// The name the stand-in client was last given.
@@ -323,8 +327,7 @@ fn a_name_the_user_gives_the_tab_stays_after_its_items_and_at_the_end() {
         called("#620 Release")
     });
     fs::write(rig.path("window"), "* Test the parser").unwrap();
-    // Long enough for TJ to look again.
-    std::thread::sleep(std::time::Duration::from_secs(6));
+    another_look();
     assert!(called("#620 Release"));
 
     // The last name given keeps the item, and the session ends before TJ sees it.
@@ -335,6 +338,194 @@ fn a_name_the_user_gives_the_tab_stays_after_its_items_and_at_the_end() {
         "{:?}",
         fs::read_to_string(rig.path("tab"))
     );
+}
+
+/// Another session that runs in the tab, which this process stands in for, and owns `item`.
+fn neighbour(rig: &Rig, item: &Reference) {
+    let state = state(rig.root.path());
+    let session = Uuid::new_v4().to_string();
+    let other = owners::running(&state, Client::Claude, &session, &rig.project, "Other");
+    Store::open(&state)
+        .unwrap()
+        .link(other, item.clone(), Role::owner(), Utc::now())
+        .unwrap();
+}
+
+/// Long enough for TJ to look at the tab's name again.
+fn another_look() {
+    std::thread::sleep(std::time::Duration::from_secs(6));
+}
+
+#[test]
+fn a_tab_two_sessions_share_keeps_both_items_and_follows_the_client_once_one_has_left() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let running = with_an_item(&rig);
+    let called = |name: &str| fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == name);
+    // An item of another tracker, which only the store tells from any other word.
+    neighbour(
+        &rig,
+        &Reference::parse("https://tracker.example/browse/KEY-3", None).unwrap(),
+    );
+
+    fs::write(rig.path("tab"), "KEY-3 #620 Fix the parser").unwrap();
+    fs::write(rig.path("window"), "* Test the parser").unwrap();
+    another_look();
+    assert!(called("KEY-3 #620 Fix the parser"));
+
+    // The other session ends and takes its item out.
+    fs::write(rig.path("tab"), "#620 Fix the parser").unwrap();
+    eventually("the tab never followed its client again", || {
+        called("#620 Test the parser")
+    });
+    close(&rig, running);
+    assert!(called(""), "{:?}", fs::read_to_string(rig.path("tab")));
+}
+
+#[test]
+fn a_session_that_ends_leaves_the_other_one_s_item_in_a_name_the_user_gave() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let running = with_an_item(&rig);
+    neighbour(&rig, &issue(7));
+
+    fs::write(rig.path("tab"), "#7 \u{1f680} Release").unwrap();
+    eventually("the item never came back to the tab's name", || {
+        fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == "#620 #7 \u{1f680} Release")
+    });
+    close(&rig, running);
+
+    assert_eq!(
+        fs::read_to_string(rig.path("tab")).unwrap(),
+        "#7 \u{1f680} Release"
+    );
+}
+
+#[test]
+fn a_recipient_shows_the_items_it_owns_beside_those_handed_to_it() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    rig.claude(&rig.project, None);
+    let session = after(&rig.arguments(), "--session-id").to_owned();
+    let handle = Handle::new(Client::Claude, session.parse().unwrap());
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    store
+        .link(handle, issue(7), Role::owner(), Utc::now())
+        .unwrap();
+    let transfer = transfer(&rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[
+            "#620",
+            "--next",
+            "Fix it",
+            "--title",
+            "Comment split",
+            "--to",
+            &session,
+            "--lane",
+            "L4",
+            "--reason",
+            "r",
+        ],
+    ));
+
+    recipient(&rig, &transfer).output().unwrap();
+
+    assert_eq!(named(&rig).as_deref(), Some("#7 #620 Comment split"));
+}
+
+#[test]
+fn a_recipient_s_tab_drops_an_item_another_session_took_while_the_offer_waited() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let transfer = transfer(&hand_off(&rig, "#620"));
+    neighbour(&rig, &issue(620));
+    kitty(&rig, "");
+    fs::write(rig.path("tab"), "#620 Comment split").unwrap();
+
+    let running = in_kitty(&mut recipient(&rig, &transfer)).spawn().unwrap();
+
+    eventually("the item it never got stayed in the tab's name", || {
+        fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == "Comment split")
+    });
+    close(&rig, running);
+}
+
+#[test]
+fn an_item_of_any_tracker_that_a_session_owns_is_not_handed_off_by_its_address() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let address = "https://tracker.example/browse/KEY-3";
+    let item = Reference::parse(address, None).unwrap();
+    neighbour(&rig, &item);
+
+    let offered = hand_off(&rig, address);
+
+    assert!(!offered.status.success());
+    let said = String::from_utf8_lossy(&offered.stderr);
+    assert!(said.contains("KEY-3"), "{said}");
+    let two = hand_off(
+        &rig,
+        &format!("{address} https://tracker.example/browse/KEY-4"),
+    );
+    let said = String::from_utf8_lossy(&two.stderr);
+    assert!(said.contains("give it alone"), "{said}");
+
+    // The recipient owns one that no session has, and its tab says so.
+    let free = "https://tracker.example/browse/KEY-4";
+    let transfer = transfer(&hand_off(&rig, free));
+    recipient(&rig, &transfer).output().unwrap();
+    assert_eq!(named(&rig).as_deref(), Some("KEY-4 Comment split"));
+    let session = after(&rig.arguments(), "--session-id").to_owned();
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    assert_eq!(
+        store
+            .item_owner(&Reference::parse(free, None).unwrap())
+            .unwrap(),
+        Some(Handle::new(Client::Claude, session.parse().unwrap()))
+    );
+}
+
+#[test]
+fn a_page_given_as_a_task_is_no_item() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let page = "https://tracker.example/browse/KEY-3";
+    let neighbour_item = Reference::parse(page, None).unwrap();
+    neighbour(&rig, &neighbour_item);
+
+    transfer(&rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[page, "--title", "Read it", "--lane", "L4", "--reason", "r"],
+    ));
+}
+
+#[test]
+fn a_recovered_session_says_what_its_work_is_once_the_session_that_named_the_tab_leaves() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let offered = transfer(&rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &["Task", "--title", "A task", "--lane", "L4", "--reason", "r"],
+    ));
+    recipient(&rig, &offered).output().unwrap();
+    let session = after(&rig.arguments(), "--session-id").to_owned();
+    neighbour(&rig, &issue(7));
+    kitty(&rig, "* Fix the parser");
+    fs::write(rig.path("tab"), "#7 Fix the parser").unwrap();
+    fs::remove_file(rig.path("pid")).ok();
+    let called = |name: &str| fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == name);
+
+    let running = in_kitty(&mut recovering(&rig, &session)).spawn().unwrap();
+    eventually("the client never started", || rig.path("pid").exists());
+    another_look();
+    assert!(called("#7 Fix the parser"));
+    // The other session ends, and releases the name it took from its client.
+    fs::write(rig.path("tab"), "").unwrap();
+
+    eventually("the tab never said what the work is", || called("A task"));
+    close(&rig, running);
+    assert!(called(""), "{:?}", fs::read_to_string(rig.path("tab")));
 }
 
 #[test]

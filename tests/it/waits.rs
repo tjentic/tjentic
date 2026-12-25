@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use super::{ISSUE, MERGE, NEXT, PR, SHA, THREAD, sql};
 
-fn owner(host: Client, profile: &Path, thread: &str) -> Owner {
+pub(super) fn owner(host: Client, profile: &Path, thread: &str) -> Owner {
     Owner::new(
         host,
         profile.to_path_buf(),
@@ -57,7 +57,7 @@ fn bind_revision(store: &mut Store, root: &Path, owner: &Owner, revision: &str) 
     register(store, root, owner, ISSUE, PR, revision).unwrap()
 }
 
-fn register(
+pub(super) fn register(
     store: &mut Store,
     root: &Path,
     owner: &Owner,
@@ -78,7 +78,7 @@ fn register(
     })
 }
 
-fn links(state: State, revision: &str) -> Links {
+pub(super) fn links(state: State, revision: &str) -> Links {
     pull(PR, state, revision)
 }
 
@@ -90,7 +90,7 @@ fn pull(pr: &str, state: State, revision: &str) -> Links {
     ))
 }
 
-fn merged() -> State {
+pub(super) fn merged() -> State {
     State::Merged(Oid::parse(MERGE).unwrap())
 }
 

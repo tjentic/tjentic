@@ -267,11 +267,11 @@ Every comment with an open finding offers a box to waive it and, where TJ can fi
 
 After a failing round, `tj review` prints the range that holds only your fixes from then on, and how to check them. Do that, and fix what it finds, before the next round:
 
-- **Each kind of file** gets the skill the `[review]` table names for it, such as `design:review` for a design.
+- **Each kind of file** gets the skill the `[review]` table names for it, such as `design:review` for a design. Run your client's built-in review too where that skill doesn't run it.
 - **A kind with no skill**, or a repository that names none, gets your client's built-in review.
 
 ```text
-Before the next tj review, check 1f0c2d9a7b3e..HEAD, your fixes alone, and fix what that finds: a new blocker in a fix costs another round. Check each kind of file the fixes change with:
+Before the next tj review, check 1f0c2d9a7b3e..HEAD, your fixes alone, and fix what that finds: a new blocker in a fix costs another round. Check each kind of file the fixes change as follows, and run your client's built-in review too where a skill doesn't run it:
 - critical code: dev:review
 - code: dev:review
 - documents: documentation:review

@@ -1746,7 +1746,8 @@ fn a_failing_round_names_the_review_of_each_kind_of_file_a_fix_may_change() {
     // Critical code takes code's skill, and no path here is a design.
     let said = format!(
         "check {}..HEAD, your fixes alone, and fix what that finds: a new blocker in a fix costs \
-         another round. Check each kind of file the fixes change with:\n\
+         another round. Check each kind of file the fixes change as follows, and run your client's \
+         built-in review too where a skill doesn't run it:\n\
          - critical code: example:review\n\
          - code: example:review\n\
          - documents: your client's built-in review\n",

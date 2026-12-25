@@ -540,7 +540,8 @@ impl fmt::Display for Recheck<'_> {
             f,
             "Before the next tj review, check {head}..HEAD, your fixes alone, and fix what that \
              finds: a new blocker in a fix costs another round. Check each kind of file the \
-             fixes change with:"
+             fixes change as follows, and run your client's built-in review too where a skill \
+             doesn't run it:"
         )?;
         for subject in Subject::iter().filter(|subject| settings.paths.hold(*subject)) {
             match settings.procedures.of(subject) {

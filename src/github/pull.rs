@@ -22,7 +22,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use self::comment::{Comment, Note, Pages, Tail};
-use super::api::{RequestError, Response, Stop, api, read, read_in};
+use super::api::{RequestError, Response, State, Stop, api, pages, read, read_in};
 use crate::{
     domain::{
         forge::{Oid, OidError, PullRef, ReferenceError, Repository, RepositoryError},
@@ -48,8 +48,6 @@ pub const CHECKOUT: &str = "<checkout>";
 const CONTEXT: &str = "review";
 /// GitHub's limit for a commit status's description, in characters.
 const DESCRIPTION_LIMIT: usize = 140;
-/// The most comments GitHub lists on one page.
-const PAGE: usize = 100;
 /// The permissions that let a user write to a repository, as GitHub names them.
 const WRITERS: [&str; 2] = ["admin", "write"];
 
@@ -551,25 +549,8 @@ impl Pull {
             self.reference.number()
         );
         let mut comments = Vec::new();
-        for page in 1.. {
-            let page = format!("page={page}");
-            let listed: Vec<Listed> = read(
-                &[
-                    "--method",
-                    "GET",
-                    &path,
-                    "-f",
-                    &format!("per_page={PAGE}"),
-                    "-f",
-                    &page,
-                ],
-                Stop::Apart(&AtomicBool::new(false)),
-            )?;
-            let last = listed.len() < PAGE;
-            comments.extend(listed);
-            if last {
-                break;
-            }
+        for page in pages(&path, &[], Stop::Apart(&AtomicBool::new(false))) {
+            comments.extend(page?);
         }
         Ok(comments)
     }
@@ -763,7 +744,7 @@ impl Forge for Pull {
             let pages = Note::new(*settlement, &self.hidden, &tail).pages();
             self.post(&pages)?.url().to_owned()
         } else {
-            settlement.previous().map_or_else(
+            settlement.ledger().read().map_or_else(
                 || self.reference.to_string(),
                 |comment| comment.url().to_owned(),
             )
@@ -908,14 +889,6 @@ struct Returned {
     merged: bool,
     base: Side,
     head: Side,
-}
-
-/// Whether a pull request is open, as GitHub says it.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum State {
-    Open,
-    Closed,
 }
 
 /// One side of a pull request.

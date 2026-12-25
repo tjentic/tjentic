@@ -6,14 +6,14 @@ use std::{
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use http::StatusCode;
+use http::{Method, StatusCode};
 use serde::{
     Deserialize, Serialize,
     de::{DeserializeOwned, IgnoredAny},
 };
 use thiserror::Error;
 
-use super::api::{self, Failure, Rejection, RequestError, Response};
+use super::api::{self, Failure, Rejection, RequestError};
 use crate::domain::{
     forge::Repository,
     item::{
@@ -103,11 +103,6 @@ impl Issues {
         format!("repos/{}/issues", self.repository)
     }
 
-    /// Run the GitHub API request `args` with `input` and read its reply.
-    fn api(&self, args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
-        api::api(args, input, self.stop.as_deref().into())
-    }
-
     /// The id of the owner's Priority field, whose options must be P1, P2 and P3.
     fn priority_field(&self) -> Result<u64, PriorityFieldError> {
         if let Some(id) = self.field.get() {
@@ -171,16 +166,6 @@ impl Issues {
         Ok(*self.field.get_or_init(|| field.id))
     }
 
-    /// The labels `item` carries here: its marks, and its priority where issues keep it as a
-    /// label.
-    fn labels(&self, item: &Item) -> Vec<String> {
-        let mut marks = item.marks();
-        if self.priority.is_label() {
-            marks.push(Mark::Priority(item.priority()));
-        }
-        marks.iter().map(ToString::to_string).collect()
-    }
-
     /// Create each of `labels` the repository lacks, so GitHub doesn't drop it.
     fn ensure_labels(&self, labels: &[String]) -> Result<(), LabelError> {
         let existing: BTreeSet<String> = api::pages::<Named>(
@@ -202,18 +187,13 @@ impl Issues {
                 name: label,
                 color: LABEL_COLOUR,
             };
-            let response = self
-                .api(
-                    &[
-                        "--method",
-                        "POST",
-                        &format!("repos/{}/labels", self.repository),
-                        "--input",
-                        "-",
-                    ],
-                    Some(&serde_json::to_string(&body).expect("a label serializes")),
-                )
-                .map_err(LabelError::Exchange)?;
+            let response = api::send(
+                &Method::POST,
+                &format!("repos/{}/labels", self.repository),
+                &body,
+                self.stop.as_deref().into(),
+            )
+            .map_err(LabelError::Exchange)?;
             // Another caller may have just created it.
             if !response.status.is_success() && response.status != StatusCode::UNPROCESSABLE_ENTITY
             {
@@ -454,10 +434,10 @@ impl Tracker for Issues {
                 source,
             })
         };
-        let labels = self.labels(item);
+        let labels = item.labels(self.priority);
         self.ensure_labels(&labels)
             .map_err(|error| unsent(error.into()))?;
-        let body = NewIssue {
+        let body = IssueBody {
             title: item.title().as_str(),
             body: &item.description().render(),
             kind: item.kind().as_str(),
@@ -468,9 +448,10 @@ impl Tracker for Issues {
         };
         // Never stopped by the flag, so a stop during it keeps the issue it creates.
         let never = AtomicBool::new(false);
-        let response = api::api(
-            &["--method", "POST", &self.path(), "--input", "-"],
-            Some(&serde_json::to_string(&body).expect("an issue body serializes")),
+        let response = api::send(
+            &Method::POST,
+            &self.path(),
+            &body,
             self.stop.as_ref().map(|_| &never).into(),
         )
         .map_err(Failure::into_send)?;
@@ -662,51 +643,33 @@ impl Tracker for Issues {
             .map(|label| label.name)
             .filter(|label| !Mark::claims(label, self.priority.is_label(), parts))
             .collect();
-        let wanted = self.labels(to);
+        let wanted = to.labels(self.priority);
         self.ensure_labels(&wanted)
             .map_err(|error| failed(error.into()))?;
         labels.extend(wanted);
-        let body = EditedIssue {
+        let body = IssueBody {
             title: to.title().as_str(),
             body: &to.description().render(),
             kind: to.kind().as_str(),
             labels: &labels,
+            issue_field_values: Vec::new(),
         };
         // The priority first, so a refused value leaves the title, text, type and labels as
         // they were, and the same edit run again composes the same issue.
         if !values.is_empty() {
-            let response = issue
-                .api(
-                    &[
-                        "--method",
-                        "POST",
-                        &format!("{}/issue-field-values", issue.path()),
-                        "--input",
-                        "-",
-                    ],
-                    Some(
-                        &serde_json::to_string(&FieldValues {
-                            issue_field_values: values,
-                        })
-                        .expect("field values serialize"),
-                    ),
+            issue
+                .write(
+                    &Method::POST,
+                    &format!("{}/issue-field-values", issue.path()),
+                    &FieldValues {
+                        issue_field_values: values,
+                    },
                 )
                 .map_err(|error| failed(error.into()))?;
-            if !response.status.is_success() {
-                return Err(failed(response.rejection().into()));
-            }
         }
-        let response = issue
-            .api(
-                &["--method", "PATCH", &issue.path(), "--input", "-"],
-                Some(&serde_json::to_string(&body).expect("an issue edit serializes")),
-            )
-            .map_err(|error| failed(error.into()))?;
-        if response.status.is_success() {
-            Ok(())
-        } else {
-            Err(failed(response.rejection().into()))
-        }
+        issue
+            .write(&Method::PATCH, &issue.path(), &body)
+            .map_err(|error| failed(error.into()))
     }
 
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {
@@ -767,11 +730,6 @@ impl Issue {
         api::read(args, self.stop.as_deref().into())
     }
 
-    /// Run the GitHub API request `args` with `input` and read its reply.
-    fn api(&self, args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
-        api::api(args, input, self.stop.as_deref().into())
-    }
-
     /// The issue as GitHub returns it.
     fn fetch(&self) -> Result<Returned, RequestError> {
         self.read(&[&self.path()])
@@ -792,25 +750,24 @@ impl Issue {
     }
 
     /// Make the issue with database id `id` a sub-issue of this one.
-    fn add_sub_issue(&self, id: u64) -> Result<(), AddError> {
-        let body = SubIssue { sub_issue_id: id };
-        let response = self
-            .api(
-                &[
-                    "--method",
-                    "POST",
-                    &format!("{}/sub_issues", self.path()),
-                    "--input",
-                    "-",
-                ],
-                Some(&serde_json::to_string(&body).expect("a sub-issue body serializes")),
-            )
-            .map_err(AddError::Exchange)?;
-        if response.status.is_success() {
-            Ok(())
-        } else {
-            Err(AddError::Rejected(response.rejection()))
-        }
+    fn add_sub_issue(&self, id: u64) -> Result<(), RequestError> {
+        self.write(
+            &Method::POST,
+            &format!("{}/sub_issues", self.path()),
+            &SubIssue { sub_issue_id: id },
+        )
+    }
+
+    /// Send `body` to `path` with `method`, whose successful reply says nothing more.
+    fn write(
+        &self,
+        method: &Method,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<(), RequestError> {
+        api::send(method, path, body, self.stop.as_deref().into())
+            .map_err(RequestError::Exchange)?
+            .done()
     }
 }
 
@@ -828,17 +785,6 @@ impl Failure {
             })
         }
     }
-}
-
-/// A sub-issue could not be added.
-#[derive(Debug, Error)]
-enum AddError {
-    /// No reply came back.
-    #[error(transparent)]
-    Exchange(Failure),
-    /// GitHub refused the request.
-    #[error(transparent)]
-    Rejected(Rejection),
 }
 
 impl Rejection {
@@ -891,9 +837,9 @@ struct Moved {
 #[error("{0} is not a GitHub issue")]
 struct Foreign(Reference);
 
-/// The body that opens an issue with every field.
+/// The body that opens an issue, or rewrites its fields.
 #[derive(Serialize)]
-struct NewIssue<'a> {
+struct IssueBody<'a> {
     title: &'a str,
     body: &'a str,
     #[serde(rename = "type")]
@@ -901,16 +847,6 @@ struct NewIssue<'a> {
     labels: &'a [String],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     issue_field_values: Vec<FieldValue<'a>>,
-}
-
-/// The body that rewrites an issue's fields.
-#[derive(Serialize)]
-struct EditedIssue<'a> {
-    title: &'a str,
-    body: &'a str,
-    #[serde(rename = "type")]
-    kind: &'a str,
-    labels: &'a [String],
 }
 
 /// The body that sets an issue's field values.

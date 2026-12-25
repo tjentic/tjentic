@@ -9,7 +9,7 @@ use std::{
 
 use serde::Deserialize;
 
-use super::api::{self, RequestError, Stop};
+use super::api::{self, RequestError, State, Stop};
 use crate::domain::note::{
     Progress, Replacement,
     ports::{self, ReadError},
@@ -87,13 +87,6 @@ struct Answer {
     state_reason: Option<String>,
     /// Only a pull request has it.
     pull_request: Option<Pull>,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum State {
-    Open,
-    Closed,
 }
 
 #[derive(Deserialize)]

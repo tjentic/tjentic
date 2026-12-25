@@ -110,10 +110,6 @@ impl Server {
     pub fn url(&self) -> &str {
         self.0.url().as_str()
     }
-
-    pub(super) fn into_collection(self) -> Collection {
-        self.0
-    }
 }
 
 impl fmt::Display for Server {

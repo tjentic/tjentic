@@ -143,7 +143,7 @@ TJ's background runtime follows the PR after the terminal closes. Starting eithe
 
 Before sending a review event, the listener rechecks the item’s owner and accepted revision. It records the claim and releases SQLite before contacting the host. A handoff can take effect while that send is in flight. In `tj item status ITEM`, each review notice shows its receipt: `dispatching` while TJ is sending it; `emitted` once Claude's `tj watch` wrote it; `prompted` once Codex started with it; and `uncertain` when TJ couldn't tell. TJ never sends an uncertain notice again on its own.
 
-Claude’s session plugin runs `tj watch` to receive events. TJ doesn't wake a Codex session yet. It holds the notice and adds it to the session's first prompt when you next open the session with `tj recover SESSION_UUID`, so a notice is never lost and never sent twice. Routine merges and unchanged CI use zero model requests.
+Claude’s session plugin runs `tj watch` to receive events. TJ doesn't wake a Codex session yet. It holds the notice and adds it to the session's first prompt when you next open the session with `tj recover SESSION_UUID`, so a notice is never lost. It is sent twice only if [an update changes TJ's store](../sessions/README.md#when-an-update-changes-the-store) while it is on its way. Routine merges and unchanged CI use zero model requests.
 
 ## Review a pull request
 

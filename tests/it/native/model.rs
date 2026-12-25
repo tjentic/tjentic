@@ -5,6 +5,7 @@
 use std::{
     fmt::Write as _,
     io::{BufRead, BufReader, Read, Write},
+    iter,
     net::{Ipv4Addr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex, PoisonError,
@@ -45,6 +46,23 @@ struct Call {
 }
 
 impl Call {
+    /// Whether `request` offers the tool, where it is TJ's: Codex takes a turn before it has loaded
+    /// those of its tool servers. It gives some models their tools in an item of the conversation.
+    fn is_offered(&self, request: &Value) -> bool {
+        let (name, Some(namespace)) = &self.codex else {
+            return true;
+        };
+        let listed = |holder: &Value, name: &str| {
+            let mut tools = holder["tools"].as_array().into_iter().flatten();
+            tools.find(|tool| tool["name"] == name).cloned()
+        };
+        let items = request["input"].as_array().into_iter().flatten();
+        iter::once(request).chain(items).any(|holder| {
+            listed(holder, &self.claude).is_some()
+                || listed(holder, namespace).is_some_and(|space| listed(&space, name).is_some())
+        })
+    }
+
     /// The call as a Responses `function_call` item, in its namespace if it has one.
     fn codex(&self, id: &str) -> Value {
         let (name, namespace) = &self.codex;
@@ -105,8 +123,21 @@ impl Model {
             .cloned()
     }
 
-    /// Makes the next turn call TJ's tool `name` once with `arguments`, then end. Returns the
-    /// call's ID, which the client's result names.
+    /// How many requests hold `prompt` as [`Self::request_with`] says.
+    pub(super) fn times_asked(&self, prompt: &str) -> usize {
+        let state = self.state();
+        let asked = state.requests.iter();
+        asked.filter(|request| asks(request, prompt)).count()
+    }
+
+    /// Whether a turn made the scripted call `call`.
+    pub(super) fn has_made(&self, call: &str) -> bool {
+        let state = self.state();
+        state.calls.iter().any(|made| made.id == call && made.sent)
+    }
+
+    /// Makes the next turn that is offered TJ's tool `name` call it once with `arguments`, then
+    /// end. Returns the call's ID, which the client's result names.
     pub(super) fn call_tj(&self, name: &str, arguments: Value) -> String {
         self.script(
             format!("mcp__tj__{name}"),
@@ -246,7 +277,7 @@ fn reply(state: &Mutex<State>, request: &Value, scripted: bool) -> Reply {
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
     let next = state.calls.iter_mut().find(|call| {
         let its = call.prompt.as_ref();
-        !call.sent && its.is_none_or(|prompt| asks(request, prompt))
+        !call.sent && its.is_none_or(|prompt| asks(request, prompt)) && call.is_offered(request)
     });
     match next {
         Some(call) if scripted => {

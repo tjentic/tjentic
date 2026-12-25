@@ -1,7 +1,7 @@
 //! A client on a terminal of its own, as the cases drive it.
 
 use std::{
-    fs,
+    fs, iter,
     path::{Path, PathBuf},
     process::Output,
     thread,
@@ -19,6 +19,14 @@ use crate::local_github::GitHub;
 
 /// How long one step of a client may take.
 const STEP: Duration = Duration::from_mins(1);
+
+/// The pause after a key. Codex takes keys that come faster for a paste, and on Windows can drop the
+/// last one of those, or the return after them.
+const KEY: Duration = Duration::from_millis(60);
+
+/// How long a client has to take what was typed before it is typed again, and how many times it is.
+const TAKES: Duration = Duration::from_secs(10);
+const TRIES: usize = 3;
 
 /// `tj claude` or `tj codex` on a terminal of its own.
 pub(super) struct Tab<'a> {
@@ -92,11 +100,7 @@ impl<'a> Tab<'a> {
     }
 
     pub(super) fn until(&self, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + STEP;
-        while !done() {
-            assert!(Instant::now() < deadline, "{what}:\n{}", self.screen());
-            thread::sleep(Duration::from_millis(100));
-        }
+        assert!(within(STEP, done), "{what}:\n{}", self.screen());
     }
 
     /// Wait until the client shows where to type, and nothing on its screen changes.
@@ -126,7 +130,7 @@ impl<'a> Tab<'a> {
 
     /// Run the client's own `command`, such as `/new`, in the folder it is in.
     pub(super) fn runs(&self, command: &str) {
-        self.terminal.press(command);
+        self.types(command);
         self.rests();
         self.terminal.press("\r");
         self.rests();
@@ -138,16 +142,38 @@ impl<'a> Tab<'a> {
 
     /// Send `prompt`, and wait for the turn it starts to begin.
     pub(super) fn send(&self, prompt: &str) {
-        let shown = || self.screen().matches(prompt).count();
-        let before = shown();
-        self.terminal.press(prompt);
-        self.until("the client never took what was typed", || shown() > before);
-        // Codex takes a return that comes at once for part of a paste.
-        thread::sleep(Duration::from_millis(500));
-        self.terminal.press("\r");
-        self.until("the model was never asked", || {
-            self.model.request_with(prompt).is_some()
+        let asked = || self.model.times_asked(prompt);
+        let before = asked();
+        self.types(prompt);
+        self.repeats("the model was never asked", || {
+            thread::sleep(Duration::from_millis(500));
+            self.terminal.press("\r");
+            within(TAKES, || asked() > before)
         });
+    }
+
+    /// Type `text` as a person does, and see it on the screen.
+    fn types(&self, text: &str) {
+        let shown = || self.screen().matches(text).count();
+        let before = shown();
+        self.repeats("the client never took what was typed", || {
+            for key in text.chars() {
+                self.terminal.press(key.encode_utf8(&mut [0; 4]));
+                thread::sleep(KEY);
+            }
+            let taken = within(TAKES, || shown() > before);
+            if !taken {
+                // Ctrl+U clears what it did take.
+                self.terminal.press("\x15");
+            }
+            taken
+        });
+    }
+
+    /// Do `step` until it has worked, a few times at most.
+    fn repeats(&self, what: &str, step: impl FnMut() -> bool) {
+        let worked = iter::repeat_with(step).take(TRIES).any(|worked| worked);
+        assert!(worked, "{what}:\n{}", self.screen());
     }
 
     /// Have the agent call TJ's tool `name` with `arguments`, in a turn that `prompt` starts:
@@ -156,7 +182,10 @@ impl<'a> Tab<'a> {
         let call = self.model.call_tj(name, arguments);
         // A subagent of it may be asking the model something at the same moment.
         self.model.only_when_asked(prompt);
-        self.say(prompt);
+        self.until("the client never offered TJ's tool", || {
+            self.say(prompt);
+            self.model.has_made(&call)
+        });
         self.until("TJ's tool never answered", || {
             self.model.output(&call).is_some()
         });
@@ -173,11 +202,12 @@ impl<'a> Tab<'a> {
     /// Have the agent judge `work`: the arguments that answer with `place`, on L6 unless that names
     /// its lane.
     pub(super) fn answer(&self, work: &str, mut place: Value) -> Value {
-        let asked = self.calls("lane", "Judge the work.", json!({"work": work}));
+        let said = self.calls("lane", "Judge the work.", json!({"work": work}));
         // Codex puts how long the call took before what it said.
-        let asked = asked.find('{').map_or("", |start| &asked[start..]);
+        let asked = said.find('{').map_or("", |start| &said[start..]);
         let mut asked = serde_json::Deserializer::from_str(asked).into_iter::<Value>();
-        let asked = asked.next().expect("the tool said nothing").unwrap();
+        let asked = asked.next().and_then(Result::ok);
+        let asked = asked.unwrap_or_else(|| panic!("nothing to judge by: {said}"));
         place["judgement"] = asked["judgement"].clone();
         if !place["place"].to_string().contains("agents:") {
             place["lane"] = json!("L6");
@@ -215,6 +245,20 @@ impl<'a> Tab<'a> {
     pub(super) fn restart(&self, id: Uuid) -> Output {
         self.profile
             .tj(&self.project, &["restart", &id.to_string()])
+    }
+}
+
+/// Whether `done` is true before `limit` has passed.
+fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
     }
 }
 

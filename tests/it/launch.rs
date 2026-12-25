@@ -917,11 +917,11 @@ fn the_last_session_to_wait_for_an_issue_owns_it() {
     rig.with_codex();
     forge(&rig, "https://github.com/paper/widget/pull/17");
     let mut store = tj::sqlite::Store::open(&state(rig.root.path())).unwrap();
-    let handle = |thread: &str| Handle::new(Agent::Codex, thread.parse().unwrap());
+    let handle = |thread: &str| Handle::new(Agent::named("codex"), thread.parse().unwrap());
     let owner = |store: &mut tj::sqlite::Store| {
         let items = store.items().unwrap();
         assert_eq!(items.len(), 1);
-        items[0].owner().unwrap()
+        items[0].owner().cloned().unwrap()
     };
     let [first, second] = [(); 2].map(|()| Uuid::new_v4().to_string());
 
@@ -1057,7 +1057,7 @@ fn signal(process: u32, name: &str) {
 fn told(rig: &Rig, id: Uuid) -> Vec<String> {
     Store::open(&state(rig.root.path()))
         .unwrap()
-        .pending_messages(Handle::new(Agent::Claude, id))
+        .pending_messages(&Handle::new(Agent::named("claude"), id))
         .unwrap()
         .iter()
         .map(|message| message.body().as_str().to_owned())

@@ -160,8 +160,7 @@ pub struct Screen {
 impl Screen {
     /// The `-c` settings, in order: TJ's tools as dotted keys, so the user's own servers stay.
     pub fn settings(&self) -> Result<Vec<(String, Value)>, NotUnicodeError> {
-        let variables = Folders::VARIABLES
-            .into_iter()
+        let variables = Folders::variables()
             .chain(TOOL_VARIABLES)
             .map(Value::from)
             .collect();

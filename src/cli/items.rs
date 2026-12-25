@@ -15,12 +15,12 @@ use serde::Serialize;
 use thiserror::Error;
 use tj::{
     agents::prepare::{Presence, Snapshot},
+    agents::{self, Agents},
     azure::{
         self, Boards,
         servers::{Approvals, Server},
     },
     domain::{
-        agent::Agent,
         item::{
             Created, Field, FieldError, FieldName, Found, Gap, Incomplete, Item, Kind, Placement,
             Progress, Request, Revision, State, Title,
@@ -29,7 +29,6 @@ use tj::{
             ports::{CheckError, Listed, Requests, Tracker},
             service::{CreateError, Outcome, Resolution, ResolveError},
         },
-        owner::Owner,
         part::{Needs, Part, Parts},
         priority::Priority,
         session::Handle,
@@ -505,7 +504,7 @@ struct Printed<'a> {
     owner: Option<String>,
     /// How that session hears of it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    told: Option<&'static str>,
+    told: Option<&'a str>,
     /// What the caller does next, when the request is not complete or its item lacks a field.
     #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<String>,
@@ -803,7 +802,7 @@ pub(crate) struct Creation {
 struct Recipient {
     handle: Handle,
     /// How it hears of the item; `None` when it files the item itself.
-    told: Option<&'static str>,
+    told: Option<String>,
 }
 
 impl Recipient {
@@ -812,10 +811,11 @@ impl Recipient {
     /// repository.
     fn resolve(
         owner: Option<&str>,
-        filer: Option<Handle>,
+        filer: Option<&Handle>,
         spelling: Spelling,
         store: &mut Store,
         worktree: &Worktree,
+        agents: &Agents,
         folders: &Folders,
     ) -> Result<Option<Self>> {
         let field = match spelling {
@@ -827,52 +827,60 @@ impl Recipient {
                 "nothing was created: say who does this item's work with {field}: `self` for \
                  this session, `none` when no session has it yet, or the session that has it. \
                  Running in this repository:\n{}",
-                sessions::open_here(store, worktree, folders, filer)?
+                sessions::open_here(store, worktree, agents, folders, filer)?
             );
         };
         let handle = match Assignee::parse(owner)? {
             Assignee::Nobody => return Ok(None),
-            Assignee::Caller => filer.with_context(|| {
+            Assignee::Caller => filer.cloned().with_context(|| {
                 format!("nothing was created: no session runs this, so {field} can't be `self`")
             })?,
             Assignee::Session(handle) => handle,
         };
-        if filer == Some(handle) {
+        if filer == Some(&handle) {
             // A new Codex thread is recorded only once it exits, so it may have no record yet.
-            store.register_discovered(handle, worktree.root(), Utc::now())?;
+            store.register_discovered(handle.clone(), worktree.root(), Utc::now())?;
             return Ok(Some(Self { handle, told: None }));
         }
-        let Some(session) = store.session(handle)? else {
+        let Some(session) = store.session(&handle)? else {
             bail!(
-                "nothing was created: TJ has no record of session {handle}. It records a new Codex \
-                 session only once that closes. Running in this repository:\n{}",
-                sessions::open_here(store, worktree, folders, filer)?
+                "nothing was created: TJ has no record of session {handle}. A new session of \
+                 some agents is recorded only once it closes. Running in this repository:\n{}",
+                sessions::open_here(store, worktree, agents, folders, filer)?
             );
         };
-        let told = if watched(handle, folders)? {
-            "TJ shows it in the running session"
+        let part = agents.of(handle.agent())?;
+        let told = if watched(&handle, part, agents, folders)? {
+            "TJ shows it in the running session".to_owned()
         } else {
-            match (handle.agent(), Snapshot::read(folders, filer).of(&session)) {
-                (Agent::Claude, Presence::Running) => {
+            match Snapshot::read(agents, folders, filer.cloned()).of(&session) {
+                Presence::Running if part.transport().watching("").is_some() => {
                     "the session runs without `tj watch`, so it is told only once that runs or it \
                      is next opened with tj recover: tell the user now"
                 }
-                (Agent::Codex, Presence::Running) => {
-                    "TJ can't reach a running Codex session yet: it is told when next opened with \
-                     tj recover, so tell the user now"
+                Presence::Running => {
+                    return Ok(Some(Self {
+                        told: Some(format!(
+                            "TJ can't reach a running {} session yet: it is told when next opened \
+                             with tj recover, so tell the user now",
+                            part.product()
+                        )),
+                        handle,
+                    }));
                 }
-                (_, Presence::Outside) => {
+                Presence::Outside => {
                     "the session is open outside TJ: it is told when next opened with tj recover, \
                      so tell the user now"
                 }
-                (_, Presence::Unknown) => {
+                Presence::Unknown => {
                     "TJ can't tell whether the session runs: it is told when next opened with tj \
                      recover, so tell the user now"
                 }
-                (_, Presence::Closed) => {
+                Presence::Closed => {
                     "the session is closed: it is told when next opened with tj recover"
                 }
             }
+            .to_owned()
         };
         Ok(Some(Self {
             handle,
@@ -886,15 +894,15 @@ impl Recipient {
         &self,
         store: &mut Store,
         request: &Request,
-        filer: Option<Handle>,
+        filer: Option<&Handle>,
         now: DateTime<Utc>,
-    ) -> Result<Option<&'static str>> {
+    ) -> Result<Option<&str>> {
         let Some(created) = request.progress().item() else {
             return Ok(None);
         };
         let title = request.item().title();
         let assignment =
-            assignment::Assignment::filed(request.id(), created, title, self.handle, filer);
+            assignment::Assignment::filed(request.id(), created, title, self.handle.clone(), filer);
         let sent = store.assign(&assignment, now).with_context(|| {
             format!(
                 "{} exists, but TJ couldn't give it to {}: once that is fixed, repeat this \
@@ -906,28 +914,30 @@ impl Recipient {
         // A repeat says it for as long as the message waits: the first answer may be lost.
         let waits = match assignment.message() {
             Some(message) if !sent => store
-                .pending_messages(self.handle)?
+                .pending_messages(&self.handle)?
                 .iter()
                 .any(|pending| pending.id() == message.id()),
             _ => sent,
         };
-        Ok(self.told.filter(|_| waits))
+        Ok(self.told.as_deref().filter(|_| waits))
     }
 }
 
-/// Whether a `tj watch` runs for the Claude session `handle`, on the caller's own Claude profile.
-fn watched(handle: Handle, folders: &Folders) -> Result<bool> {
-    if handle.agent() != Agent::Claude {
+/// Whether a `tj watch` runs for the session `handle` of `part`'s agent, on the caller's own
+/// profile.
+fn watched(
+    handle: &Handle,
+    part: &dyn agents::part::Part,
+    agents: &Agents,
+    folders: &Folders,
+) -> Result<bool> {
+    if part.transport().watching("").is_none() {
         return Ok(false);
     }
-    let Ok(profile) = folders.claude() else {
+    let Ok(owner) = part.owner(handle.native_id(), folders) else {
         return Ok(false);
     };
-    Ok(Service::at(folders.state()?).subscribed(&Owner::new(
-        Agent::Claude,
-        profile.to_path_buf(),
-        handle.native_id(),
-    )?)?)
+    Ok(Service::at(folders.state()?, agents).subscribed(&owner)?)
 }
 
 impl Creation {
@@ -961,10 +971,11 @@ impl Creation {
         let mut store = Store::open(invocation.folders.state()?)?;
         let recipient = Recipient::resolve(
             owner.as_deref(),
-            filer,
+            filer.as_ref(),
             spelling,
             &mut store,
             &place.worktree,
+            &invocation.agents,
             &invocation.folders,
         )?;
         let now = clock();
@@ -983,7 +994,7 @@ impl Creation {
             && let Some(request) = store.request(*request)?
         {
             given = recipient
-                .take(&mut store, &request, filer, now)?
+                .take(&mut store, &request, filer.as_ref(), now)?
                 .map(|told| format!(" {} has the item: {told}.", recipient.handle));
         }
         let Outcome {
@@ -1001,7 +1012,7 @@ impl Creation {
                 None => error.into(),
             })?;
         let told = match &recipient {
-            Some(recipient) => recipient.take(&mut store, &request, filer, now)?,
+            Some(recipient) => recipient.take(&mut store, &request, filer.as_ref(), now)?,
             None => None,
         };
         // Whoever owns it now: a repeat with no owner leaves the one it has.
@@ -1029,7 +1040,10 @@ fn owned(store: &mut Store) -> Result<HashMap<Reference, Handle>> {
     Ok(store
         .items()?
         .into_iter()
-        .filter_map(|linked| linked.owner().map(|owner| (linked.item, owner)))
+        .filter_map(|linked| {
+            let owner = linked.owner().cloned()?;
+            Some((linked.item, owner))
+        })
         .collect())
 }
 
@@ -1039,12 +1053,13 @@ fn owned(store: &mut Store) -> Result<HashMap<Reference, Handle>> {
 fn owners(
     open: &[Listed],
     store: &mut Store,
+    agents: &Agents,
     folders: &Folders,
     caller: Option<Handle>,
     unowned: bool,
 ) -> Result<String> {
     let owned = owned(store)?;
-    let snapshot = Snapshot::read(folders, caller);
+    let snapshot = Snapshot::read(agents, folders, caller);
     let mut table = Table::new();
     table.set_header(["item", "title", "owner", "state", "session"]);
     let mut without = 0;
@@ -1059,10 +1074,10 @@ fn owners(
             None => ["none".to_owned(), String::new(), String::new()],
             Some(handle) => {
                 let session = store
-                    .session(*handle)?
+                    .session(handle)?
                     .with_context(|| format!("session {handle} is not registered"))?;
                 [
-                    sessions::name(&session, folders),
+                    sessions::name(&session, agents, folders),
                     snapshot.of(&session).as_str().to_owned(),
                     handle.to_string(),
                 ]
@@ -1136,6 +1151,7 @@ impl Items {
                 owners(
                     &open,
                     &mut Store::open(state)?,
+                    &invocation.agents,
                     &invocation.folders,
                     invocation.caller.conversation(),
                     unowned,

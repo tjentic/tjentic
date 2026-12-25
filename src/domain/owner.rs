@@ -41,8 +41,8 @@ impl Owner {
         })
     }
     /// The agent that runs this session, which selects the adapter that delivers to it.
-    pub fn agent(&self) -> Agent {
-        self.agent
+    pub fn agent(&self) -> &Agent {
+        &self.agent
     }
     /// Identify the native account directory for operations on this thread.
     pub fn profile(&self) -> &Path {

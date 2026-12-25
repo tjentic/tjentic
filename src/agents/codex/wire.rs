@@ -327,8 +327,8 @@ pub struct Offered {
 impl Offered {
     /// This model's release numbers when it is `gpt-<release>-<model>`, such as `[5, 5]` for
     /// `gpt-5.5-terra`.
-    pub fn release(&self, model: crate::domain::agent::Model) -> Option<Vec<u32>> {
-        let suffix = format!("-{}", model.to_string().to_lowercase());
+    pub fn release(&self, model: &crate::domain::agent::Model) -> Option<Vec<u32>> {
+        let suffix = format!("-{model}");
         let numbers = self.model.strip_prefix("gpt-")?.strip_suffix(&suffix)?;
         numbers.split('.').map(|part| part.parse().ok()).collect()
     }

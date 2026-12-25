@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use super::{DIFF, SINCE_DIFF, WHOLE_DIFF};
+use super::WHOLE_DIFF;
+use crate::review::{DIFF, SINCE_DIFF};
 use crate::{
     domain::review::{
         Candidate, Change, Counted, Part, Procedure, Standards,

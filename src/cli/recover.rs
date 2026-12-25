@@ -7,12 +7,11 @@ use easy_ext::ext;
 use serde_json::json;
 use tj::{
     agents::prepare::Opening,
-    domain::agent::Agent,
     terminal::recover::{self, Candidate},
 };
 use uuid::Uuid;
 
-use super::{Invocation, arguments::GitHubApi, codex};
+use super::{Invocation, arguments::GitHubApi};
 
 /// `tj recover`: resume a session by its ID, or list conversations newest first, or search their
 /// text: the current folder's project's, or with `--all` every project's. Outside Git, the
@@ -100,13 +99,9 @@ pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<ExitCode> {
 fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> {
     let id = Uuid::parse_str(text)
         .with_context(|| format!("{text} is not a session ID, which is a UUID"))?;
-    let conversation = recover::saved(id, None, &invocation.folders)?;
-    let handle = conversation.handle();
-    let opening = Opening::resume(conversation);
-    match handle.agent() {
-        Agent::Claude => super::claude(invocation, opening, api),
-        Agent::Codex => codex::run(invocation, opening, api),
-    }
+    let conversation = recover::saved(id, None, &invocation.agents, &invocation.folders)?;
+    let part = invocation.agents.of(conversation.handle().agent())?;
+    Ok(part.open(Opening::resume(conversation), api.from(invocation))?)
 }
 
 /// List the scope's conversations, or those whose text holds the search.
@@ -124,12 +119,13 @@ fn list(args: &Recover, invocation: &Invocation) -> Result<()> {
         scope,
         args.search.as_deref(),
         args.limit,
+        &invocation.agents,
         &invocation.folders,
     )?;
     if args.json {
         println!("{}", json!(candidates));
     } else if candidates.is_empty() {
-        println!("No matching Claude or Codex sessions.");
+        println!("No matching sessions.");
     } else {
         for candidate in &candidates {
             show(candidate);

@@ -33,6 +33,7 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::{
+    agents,
     command::Reading,
     domain::part::{self, NameError, Parts},
     domain::review::{
@@ -44,14 +45,12 @@ use crate::{
     worktree::CommandExt as _,
 };
 
-/// The variables by which TJ and the clients recognise a session. A reviewer started with
-/// them would act as the developer's session.
-const SESSION_VARIABLES: [&str; 4] = [
-    "CLAUDE_CODE_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "CLAUDECODE",
-    "TJ_HOST",
-];
+/// Where a checkout holds the change's diff, relative to its root, for a pass that has no
+/// shell. It is inside `.git`, so it is never part of the checkout's status.
+pub const DIFF: &str = ".git/tj-review.diff";
+/// Where a checkout holds the diff of the change since an earlier review, relative to its root,
+/// for a later review, which reads that change in full and the whole [`DIFF`] for context.
+pub const SINCE_DIFF: &str = ".git/tj-review-since.diff";
 /// GitHub tokens and the Azure DevOps token TJ files with, which a reviewer the pull request
 /// steers could print into a finding.
 const TOKEN_VARIABLES: [&str; 5] = [
@@ -253,7 +252,10 @@ impl Pass {
         if let Ok(path) = env::join_paths(absolute) {
             command.env("PATH", path);
         }
-        for variable in SESSION_VARIABLES.into_iter().chain(TOKEN_VARIABLES) {
+        // The variables by which TJ and the agents recognise a session, since a reviewer started
+        // with them would act as the developer's session.
+        let sessions = agents::markers().chain(["TJ_HOST"]);
+        for variable in sessions.chain(TOKEN_VARIABLES) {
             command.env_remove(variable);
         }
         command.without_repository();

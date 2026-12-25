@@ -16,8 +16,11 @@ use serde_with::{DefaultOnError, serde_as};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{Conversation, Query};
-use crate::domain::{agent::Agent, session::Handle};
+use super::{Conversation, History, ProfileError, Query};
+use crate::{
+    agents::codex::{AGENT, screens::Open},
+    domain::session::Handle,
+};
 
 const TIMEOUT: Duration = Duration::from_mins(1);
 const PAGE: u64 = 50;
@@ -190,7 +193,7 @@ impl TryFrom<Member<Thread>> for Conversation {
             .find(|title| !title.is_empty())
             .unwrap_or_default();
         Ok(Conversation::new(
-            Handle::new(Agent::Codex, id),
+            Handle::new(AGENT, id),
             cwd,
             title,
             name,
@@ -402,6 +405,27 @@ impl AppServer {
             }
             (Some(_), Some(_)) => Err(ServerError::Invalid("unique thread")),
         }
+    }
+}
+
+impl History for AppServer {
+    fn find(&mut self, id: Uuid) -> Result<Option<Conversation>, ProfileError> {
+        Self::find(self, id).map_err(ProfileError::read)
+    }
+
+    fn conversations(
+        &mut self,
+        query: Option<&Query>,
+        limit: usize,
+        keep: &dyn Fn(&Conversation) -> bool,
+    ) -> Result<Vec<Conversation>, ProfileError> {
+        Self::conversations(self, query, limit, keep).map_err(ProfileError::read)
+    }
+
+    // Codex records no process for a thread, so a plain `codex resume <id>` shows only in the
+    // process table.
+    fn holder(&self, id: Uuid) -> Result<Option<u32>, ProfileError> {
+        Open::holding(id).map_err(ProfileError::read)
     }
 }
 

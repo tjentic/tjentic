@@ -173,7 +173,7 @@ mod tests {
             PullRef::parse("https://github.com/paper/widget/pull/14").unwrap(),
             Oid::parse(&"a".repeat(40)).unwrap(),
             "Checks failed on".to_owned(),
-            Owner::new(Agent::Codex, profile, Uuid::nil()).unwrap(),
+            Owner::new(Agent::named("codex"), profile, Uuid::nil()).unwrap(),
         );
         let text = notice.to_string();
         assert_eq!(

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fs::DirBuilder,
@@ -9,6 +10,8 @@ use std::{
 use strum::Display;
 use thiserror::Error;
 
+use crate::{agents, domain::agent::Profile};
+
 /// TJ's own folders and the clients' profiles, as this process's environment names them. `main`
 /// resolves them once, from the variables a scratch profile sets, so no command takes a folder
 /// as a flag.
@@ -17,8 +20,8 @@ pub struct Folders {
     state: Option<PathBuf>,
     config: Option<PathBuf>,
     cache: Option<PathBuf>,
-    claude: Option<PathBuf>,
-    codex: Option<PathBuf>,
+    /// Each agent's own folder that is known, by the variable that names it.
+    profiles: BTreeMap<&'static str, PathBuf>,
     home: Option<PathBuf>,
 }
 
@@ -34,12 +37,9 @@ pub enum Folder {
     /// TJ's cache folder.
     #[strum(to_string = "TJ's cache folder")]
     Cache,
-    /// Claude Code's profile.
-    #[strum(to_string = "Claude Code's profile folder")]
-    Claude,
-    /// Codex's profile.
-    #[strum(to_string = "Codex's profile folder")]
-    Codex,
+    /// An agent's profile.
+    #[strum(to_string = "{0}'s profile folder")]
+    Profile(Profile),
 }
 
 /// No variable names the folder as an absolute one, and no absolute home folder is known.
@@ -57,15 +57,17 @@ impl Folders {
     /// Every variable that decides the folders, on any platform, apart from the home folder's
     /// own: a client that passes a process only the variables it is told to, as Codex does with
     /// its MCP servers, passes these so that process finds the same folders.
-    pub const VARIABLES: [&str; 7] = [
-        "XDG_STATE_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "CLAUDE_CONFIG_DIR",
-        "CODEX_HOME",
-    ];
+    pub fn variables() -> impl Iterator<Item = &'static str> {
+        let own = [
+            "XDG_STATE_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "LOCALAPPDATA",
+            "APPDATA",
+        ];
+        let profiles = agents::profiles().map(|profile| profile.variable);
+        own.into_iter().chain(profiles)
+    }
 
     /// The folders this process's environment names.
     #[must_use]
@@ -76,29 +78,25 @@ impl Folders {
     /// TJ's state folder: `$XDG_STATE_HOME/tjentic`, or `~/.local/state/tjentic` when that is
     /// unset, and `%LOCALAPPDATA%\tjentic` on Windows.
     pub fn state(&self) -> Result<&Path, UnknownError> {
-        Self::known(self.state.as_deref(), Folder::State)
+        Self::or_unknown(self.state.as_deref(), Folder::State)
     }
 
     /// TJ's settings folder: `$XDG_CONFIG_HOME/tjentic`, or `~/.config/tjentic` when that is
     /// unset, and `%APPDATA%\tjentic` on Windows.
     pub fn config(&self) -> Result<&Path, UnknownError> {
-        Self::known(self.config.as_deref(), Folder::Config)
+        Self::or_unknown(self.config.as_deref(), Folder::Config)
     }
 
     /// TJ's cache folder: `$XDG_CACHE_HOME/tjentic`, or `~/.cache/tjentic` when that is unset,
     /// and `%LOCALAPPDATA%\tjentic\cache` on Windows.
     pub fn cache(&self) -> Result<&Path, UnknownError> {
-        Self::known(self.cache.as_deref(), Folder::Cache)
+        Self::or_unknown(self.cache.as_deref(), Folder::Cache)
     }
 
-    /// Claude Code's profile: `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
-    pub fn claude(&self) -> Result<&Path, UnknownError> {
-        Self::known(self.claude.as_deref(), Folder::Claude)
-    }
-
-    /// Codex's profile: `$CODEX_HOME`, or `~/.codex`.
-    pub fn codex(&self) -> Result<&Path, UnknownError> {
-        Self::known(self.codex.as_deref(), Folder::Codex)
+    /// An agent's own folder: the one its variable names, or its usual one in the home folder.
+    pub fn profile(&self, profile: Profile) -> Result<&Path, UnknownError> {
+        let folder = self.profiles.get(profile.variable).map(PathBuf::as_path);
+        Self::or_unknown(folder, Folder::Profile(profile))
     }
 
     /// The user's home folder, when it is known and absolute.
@@ -106,7 +104,7 @@ impl Folders {
         self.home.as_deref()
     }
 
-    fn known(folder: Option<&Path>, which: Folder) -> Result<&Path, UnknownError> {
+    fn or_unknown(folder: Option<&Path>, which: Folder) -> Result<&Path, UnknownError> {
         folder.ok_or(UnknownError {
             folder: which,
             variable: which.variable(),
@@ -123,8 +121,7 @@ impl Folder {
             (Self::State, false) => "XDG_STATE_HOME",
             (Self::Config, false) => "XDG_CONFIG_HOME",
             (Self::Cache, false) => "XDG_CACHE_HOME",
-            (Self::Claude, _) => "CLAUDE_CONFIG_DIR",
-            (Self::Codex, _) => "CODEX_HOME",
+            (Self::Profile(profile), _) => profile.variable,
         }
     }
 }
@@ -153,8 +150,9 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             state: self.state(),
             config: self.config(),
             cache: self.cache(),
-            claude: self.profile("CLAUDE_CONFIG_DIR", ".claude"),
-            codex: self.profile("CODEX_HOME", ".codex"),
+            profiles: agents::profiles()
+                .filter_map(|each| Some((each.variable, self.profile(each.variable, each.folder)?)))
+                .collect(),
             home: self.home().map(Path::to_path_buf),
         }
     }
@@ -274,6 +272,7 @@ pub struct NotUnicodeError(PathBuf);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::{claude::PROFILE as CLAUDE, codex::PROFILE as CODEX};
 
     fn environment(
         windows: bool,
@@ -318,8 +317,8 @@ mod tests {
         assert_eq!(set.state(), Ok(path("/state/tjentic")));
         assert_eq!(set.config(), Ok(path("/config/tjentic")));
         assert_eq!(set.cache(), Ok(path("/cache/tjentic")));
-        assert_eq!(set.claude(), Ok(path("/claude")));
-        assert_eq!(set.codex(), Ok(path("/codex")));
+        assert_eq!(set.profile(CLAUDE), Ok(path("/claude")));
+        assert_eq!(set.profile(CODEX), Ok(path("/codex")));
         // Relative or empty variables count as unset.
         let unset = environment(
             false,
@@ -335,8 +334,8 @@ mod tests {
         assert_eq!(unset.state(), Ok(path("/home/me/.local/state/tjentic")));
         assert_eq!(unset.config(), Ok(path("/home/me/.config/tjentic")));
         assert_eq!(unset.cache(), Ok(path("/home/me/.cache/tjentic")));
-        assert_eq!(unset.claude(), Ok(path("/home/me/.claude")));
-        assert_eq!(unset.codex(), Ok(path("/home/me/.codex")));
+        assert_eq!(unset.profile(CLAUDE), Ok(path("/home/me/.claude")));
+        assert_eq!(unset.profile(CODEX), Ok(path("/home/me/.codex")));
         let tilde = environment(
             false,
             &[
@@ -346,8 +345,8 @@ mod tests {
             "/home/me",
         )
         .folders();
-        assert_eq!(tilde.claude(), Ok(path("/home/me/profiles/work")));
-        assert_eq!(tilde.codex(), Ok(path("/home/me/profiles/codex")));
+        assert_eq!(tilde.profile(CLAUDE), Ok(path("/home/me/profiles/work")));
+        assert_eq!(tilde.profile(CODEX), Ok(path("/home/me/profiles/codex")));
     }
 
     #[test]
@@ -363,8 +362,8 @@ mod tests {
         )
         .folders();
         for (found, variable) in [
-            (relative.claude(), "CLAUDE_CONFIG_DIR"),
-            (relative.codex(), "CODEX_HOME"),
+            (relative.profile(CLAUDE), "CLAUDE_CONFIG_DIR"),
+            (relative.profile(CODEX), "CODEX_HOME"),
         ] {
             assert_eq!(
                 found.unwrap_err().to_string(),
@@ -393,7 +392,7 @@ mod tests {
         assert_eq!(set.state(), Ok(path(r"C:\Local\tjentic")));
         assert_eq!(set.config(), Ok(path(r"C:\Roaming\tjentic")));
         assert_eq!(set.cache(), Ok(path(r"C:\Local\tjentic\cache")));
-        assert_eq!(set.codex(), Ok(path(r"C:\Users\me\.codex")));
+        assert_eq!(set.profile(CODEX), Ok(path(r"C:\Users\me\.codex")));
         let unset = environment(true, &[], r"C:\Users\me").folders();
         assert_eq!(
             unset.state(),
@@ -416,8 +415,8 @@ mod tests {
             (relative.state(), Folder::State),
             (relative.config(), Folder::Config),
             (relative.cache(), Folder::Cache),
-            (relative.claude(), Folder::Claude),
-            (relative.codex(), Folder::Codex),
+            (relative.profile(CLAUDE), Folder::Profile(CLAUDE)),
+            (relative.profile(CODEX), Folder::Profile(CODEX)),
         ] {
             let error = found.unwrap_err();
 
@@ -447,7 +446,7 @@ mod tests {
             .folders();
 
             for name in read.into_inner() {
-                assert!(Folders::VARIABLES.contains(&name.as_str()), "{name}");
+                assert!(Folders::variables().any(|each| each == name), "{name}");
             }
         }
     }

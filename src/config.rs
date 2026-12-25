@@ -5,17 +5,22 @@
 
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fmt, fs, io,
+    marker::PhantomData,
     path::{Path, PathBuf},
 };
 
 use easy_ext::ext;
-use serde::{Deserialize, de::IgnoredAny};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
+};
 use thiserror::Error;
 
 use crate::{
+    agents::{self, Agents},
     domain::{
-        agent::{self, Agent},
+        agent::Agent,
         lane::{self, Ladder, Lane, Override, OverrideError},
     },
     terminal::template::{self, Template},
@@ -154,8 +159,8 @@ pub enum LanesError {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TableError {
     /// The table names an agent TJ doesn't drive.
-    #[error("invalid client table")]
-    Agent(#[source] agent::ParseError),
+    #[error("invalid agent table")]
+    Agent(#[source] agents::UnknownError),
     /// The table names no lane.
     #[error("cannot override a {agent} lane")]
     Lane {
@@ -186,59 +191,58 @@ struct Entry {
     effort: Option<String>,
 }
 
-/// Why the user's `config.toml` gives no `[claude]` settings.
+/// A table of the user's `config.toml` that another module checks couldn't be read.
 #[derive(Debug, Error)]
-pub enum ClaudeError {
+pub enum FileTableError {
     /// The file is there, or should be, and cannot be read.
-    #[error("cannot read {}", .path.display())]
-    Read {
-        /// The settings file.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        source: ReadError,
-    },
-    /// The file is not TOML, or it holds a table, or `[claude]` a key, that TJ doesn't know, or
-    /// a value of the wrong kind.
-    #[error("cannot parse {} for its [claude] table; a newer TJ may know a key this one doesn't", .path.display())]
-    Parse {
-        /// The settings file.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        source: toml::de::Error,
-    },
-    /// `permission_mode` is empty.
-    #[error("claude.permission_mode in {} is empty: give a mode, such as plan, or remove the key", .path.display())]
-    EmptyMode {
-        /// The settings file.
-        path: PathBuf,
-    },
+    #[error(transparent)]
+    Read(ReadError),
+    /// The file is not TOML, or it holds a table, or this table a key, that TJ doesn't know, or a
+    /// value of the wrong kind.
+    #[error(transparent)]
+    Parse(toml::de::Error),
 }
 
-/// The file as [`File::claude`] reads it. A misspelled table or a key outside its table is
-/// refused, so a mode the user asked for is never dropped unsaid.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ClaudeDocument {
-    #[serde(default)]
-    claude: Claude,
-    /// Another feature's table, which that feature checks.
-    #[serde(default, rename = "lanes")]
-    _lanes: IgnoredAny,
-    #[serde(default, rename = "terminal")]
-    _terminal: IgnoredAny,
+/// Reads the file's table `name` as a `T`, with the others left to the features that check them.
+/// A misspelled table or a key outside its table is refused, so nothing the user asked for is
+/// dropped unsaid.
+struct Named<'n, T> {
+    name: &'n str,
+    table: PhantomData<T>,
 }
 
-/// The `[claude]` table: how TJ starts Claude Code, for `tj claude`, `tj recover` and a
-/// handoff's recipient. A plain `claude` keeps its own settings.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Claude {
-    /// The permission mode each session opens in, as Claude's `--permission-mode` takes it,
-    /// such as `bypassPermissions`. Claude checks the name, so a mode a later Claude adds
-    /// needs no change here. `None` keeps Claude's own default.
-    pub permission_mode: Option<String>,
+impl<'de, T: Deserialize<'de>> DeserializeSeed<'de> for Named<'_, T> {
+    type Value = Option<T>;
+
+    fn deserialize<D: Deserializer<'de>>(self, file: D) -> Result<Option<T>, D::Error> {
+        file.deserialize_map(self)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Named<'_, T> {
+    type Value = Option<T>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "TJ's settings")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut tables: A) -> Result<Option<T>, A::Error> {
+        let mut found = None;
+        while let Some(name) = tables.next_key::<String>()? {
+            if name == self.name {
+                found = Some(tables.next_value()?);
+            } else if File::tables().any(|table| table == name) {
+                tables.next_value::<IgnoredAny>()?;
+            } else {
+                let known: Vec<_> = File::tables().map(|table| format!("`{table}`")).collect();
+                return Err(A::Error::custom(format!(
+                    "unknown field `{name}`, expected one of {}",
+                    known.join(", ")
+                )));
+            }
+        }
+        Ok(found)
+    }
 }
 
 /// Why the user's `config.toml` gives no `[terminal]` settings.
@@ -274,19 +278,6 @@ pub enum TerminalError {
     },
 }
 
-/// The file as [`File::terminal`] reads it, refusing a misspelled table as [`ClaudeDocument`]
-/// does.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TerminalDocument {
-    terminal: Option<TerminalTable>,
-    /// Other features' tables, which those features check.
-    #[serde(default, rename = "lanes")]
-    _lanes: IgnoredAny,
-    #[serde(default, rename = "claude")]
-    _claude: IgnoredAny,
-}
-
 /// The `[terminal]` table.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -295,24 +286,25 @@ struct TerminalTable {
     command: Vec<String>,
 }
 
-impl TryFrom<Document> for Ladder {
-    type Error = TableError;
-
-    fn try_from(document: Document) -> Result<Self, TableError> {
+impl Document {
+    /// The defaults of `agents` with this document's overrides.
+    fn ladder(self, agents: &Agents) -> Result<Ladder, TableError> {
         let mut overrides = Vec::new();
-        for (name, lanes) in document.lanes {
+        for (name, lanes) in self.lanes {
             // Parsed for each table, so that one holding no lane is checked too.
-            let agent = Agent::parse(&name).map_err(TableError::Agent)?;
+            let known = agents.find(&name).map_err(TableError::Agent)?.known();
             for (name, entry) in lanes {
-                let lane =
-                    Lane::parse(&name).map_err(|source| TableError::Lane { agent, source })?;
+                let lane = Lane::parse(&name).map_err(|source| TableError::Lane {
+                    agent: known.agent.clone(),
+                    source,
+                })?;
                 overrides.push(
-                    Override::parse(agent, lane, entry.model.as_deref(), entry.effort)
+                    Override::parse(known, lane, entry.model.as_deref(), entry.effort)
                         .map_err(TableError::Override)?,
                 );
             }
         }
-        Ok(Ladder::default().with_overrides(overrides))
+        Ok(Ladder::new(agents.known()).with_overrides(overrides))
     }
 }
 
@@ -322,13 +314,13 @@ impl File {
         Self(folder.join("config.toml"))
     }
 
-    /// The default ladder with this file's overrides. A missing file gives the defaults, but a
+    /// The default ladder of `agents` with this file's overrides. A missing file gives the defaults, but a
     /// symbolic link to a missing target in its place, or in place of any folder above it, is
     /// refused, as is a file in place of such a folder.
-    pub fn ladder(&self) -> Result<Ladder, LanesError> {
+    pub fn ladder(&self, agents: &Agents) -> Result<Ladder, LanesError> {
         let text = match self.0.read_if_present() {
             Ok(Some(text)) => text,
-            Ok(None) => return Ok(Ladder::default()),
+            Ok(None) => return Ok(Ladder::new(agents.known())),
             Err(ReadError::Io(source)) => {
                 return Err(LanesError::Read {
                     path: self.0.clone(),
@@ -352,7 +344,7 @@ impl File {
             path: self.0.clone(),
             source,
         })?;
-        Ladder::try_from(document).map_err(|source| LanesError::Table {
+        document.ladder(agents).map_err(|source| LanesError::Table {
             path: self.0.clone(),
             source,
         })
@@ -360,37 +352,26 @@ impl File {
 }
 
 impl File {
-    /// The `[claude]` table, or its defaults where the file or the table is missing. A link
-    /// to nothing or a file where a folder belongs is refused, as [`Self::ladder`] refuses it.
-    pub fn claude(&self) -> Result<Claude, ClaudeError> {
-        let Some(text) = self
-            .0
-            .read_if_present()
-            .map_err(|source| ClaudeError::Read {
-                path: self.0.clone(),
-                source,
-            })?
-        else {
-            return Ok(Claude::default());
+    /// The tables the file may hold.
+    fn tables() -> impl Iterator<Item = &'static str> {
+        ["lanes", "terminal"].into_iter().chain(agents::tables())
+    }
+
+    /// The table `name`, or `None` where the file or the table is missing. A link to nothing or a
+    /// file where a folder belongs is refused, as [`Self::ladder`] refuses it.
+    pub fn table<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, FileTableError> {
+        let Some(text) = self.0.read_if_present().map_err(FileTableError::Read)? else {
+            return Ok(None);
         };
-        let document: ClaudeDocument =
-            toml::from_str(text.without_byte_order_mark()).map_err(|source| {
-                ClaudeError::Parse {
-                    path: self.0.clone(),
-                    source,
+        toml::Deserializer::parse(text.without_byte_order_mark())
+            .and_then(|file| {
+                Named {
+                    name,
+                    table: PhantomData,
                 }
-            })?;
-        if document
-            .claude
-            .permission_mode
-            .as_deref()
-            .is_some_and(|mode| mode.trim().is_empty())
-        {
-            return Err(ClaudeError::EmptyMode {
-                path: self.0.clone(),
-            });
-        }
-        Ok(document.claude)
+                .deserialize(file)
+            })
+            .map_err(FileTableError::Parse)
     }
 }
 
@@ -405,25 +386,17 @@ impl File {
     /// it.
     pub fn terminal(&self) -> Result<Option<Template>, TerminalError> {
         let path = || self.0.clone();
-        let Some(text) = self
-            .0
-            .read_if_present()
-            .map_err(|source| TerminalError::Read {
+        let table: Option<TerminalTable> = self.table("terminal").map_err(|error| match error {
+            FileTableError::Read(source) => TerminalError::Read {
                 path: path(),
                 source,
-            })?
-        else {
-            return Ok(None);
-        };
-        let document: TerminalDocument =
-            toml::from_str(text.without_byte_order_mark()).map_err(|source| {
-                TerminalError::Parse {
-                    path: path(),
-                    source,
-                }
-            })?;
-        document
-            .terminal
+            },
+            FileTableError::Parse(source) => TerminalError::Parse {
+                path: path(),
+                source,
+            },
+        })?;
+        table
             .map(|table| Template::parse(table.command))
             .transpose()
             .map_err(|source| TerminalError::Command {
@@ -441,7 +414,7 @@ mod tests {
     fn refused(text: &str) -> TableError {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("config.toml"), text).unwrap();
-        match File::new(folder.path()).ladder() {
+        match File::new(folder.path()).ladder(&Agents::built_in()) {
             Err(LanesError::Table { source, .. }) => source,
             other => panic!("{other:?}"),
         }
@@ -451,7 +424,7 @@ mod tests {
     fn an_unknown_client_is_refused_even_when_its_table_holds_no_lane() {
         assert_eq!(
             refused("[lanes.gemini]\n"),
-            TableError::Agent(Agent::parse("gemini").unwrap_err())
+            TableError::Agent(Agents::built_in().find("gemini").err().unwrap())
         );
     }
 
@@ -460,8 +433,8 @@ mod tests {
         for (text, message, cause) in [
             (
                 "[lanes.gemini]\n",
-                "invalid client table",
-                Agent::parse("gemini").unwrap_err().to_string(),
+                "invalid agent table",
+                Agents::built_in().find("gemini").err().unwrap().to_string(),
             ),
             (
                 "[lanes.codex.L7]\n",
@@ -471,9 +444,14 @@ mod tests {
             (
                 "[lanes.codex.L3]\nmodel = \"opus\"\n",
                 "invalid lane table",
-                Override::parse(Agent::Codex, Lane::L3, Some("opus"), None)
-                    .unwrap_err()
-                    .to_string(),
+                Override::parse(
+                    Agents::built_in().find("codex").unwrap().known(),
+                    Lane::L3,
+                    Some("opus"),
+                    None,
+                )
+                .unwrap_err()
+                .to_string(),
             ),
         ] {
             let error = refused(text);
@@ -482,57 +460,6 @@ mod tests {
             let source = std::error::Error::source(&error).map(ToString::to_string);
             assert_eq!(source, Some(cause), "{text}");
         }
-    }
-
-    /// The `[claude]` table of a `config.toml` holding `text`.
-    fn claude(text: &str) -> Result<Claude, ClaudeError> {
-        let folder = tempfile::tempdir().unwrap();
-        fs::write(folder.path().join("config.toml"), text).unwrap();
-        File::new(folder.path()).claude()
-    }
-
-    #[test]
-    fn the_claude_table_gives_its_permission_mode() {
-        let table = claude("[claude]\npermission_mode = \"bypassPermissions\"\n").unwrap();
-
-        assert_eq!(table.permission_mode.as_deref(), Some("bypassPermissions"));
-        // Some Windows editors start a file with a byte order mark.
-        assert_eq!(
-            claude("\u{feff}[claude]\npermission_mode = \"bypassPermissions\"\n").unwrap(),
-            table
-        );
-    }
-
-    #[test]
-    fn no_file_or_no_claude_table_keeps_claude_s_own_mode() {
-        let folder = tempfile::tempdir().unwrap();
-        assert_eq!(
-            File::new(folder.path()).claude().unwrap(),
-            Claude::default()
-        );
-        // Another feature's table doesn't stand in for it.
-        assert_eq!(
-            claude("[lanes.claude.L3]\neffort = \"high\"\n").unwrap(),
-            Claude::default()
-        );
-    }
-
-    #[test]
-    fn an_unknown_field_or_an_empty_mode_is_refused() {
-        for text in [
-            "[claude]\npermissions = \"bypassPermissions\"\n",
-            "[Claude]\npermission_mode = \"plan\"\n",
-            "permission_mode = \"plan\"\n",
-        ] {
-            assert!(
-                matches!(claude(text), Err(ClaudeError::Parse { .. })),
-                "{text}"
-            );
-        }
-        assert!(matches!(
-            claude("[claude]\npermission_mode = \" \"\n"),
-            Err(ClaudeError::EmptyMode { .. })
-        ));
     }
 
     /// The `[terminal]` command of a `config.toml` holding `text`.

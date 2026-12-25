@@ -631,7 +631,7 @@ impl Attendant {
         session: Option<tj::domain::session::Handle>,
         leaving: &mut watch::Receiver<bool>,
     ) -> Result<()> {
-        if let Some(session) = session {
+        if let Some(session) = &session {
             for message in self.worker.pending(session).await? {
                 peer.deliver(&message).await?;
             }
@@ -641,6 +641,7 @@ impl Attendant {
                 request = peer.request() => match request {
                     Ok(Request::Received(id)) => {
                         let session = session
+                            .as_ref()
                             .ok_or_else(|| anyhow!("a session that named no conversation sent a receipt"))?;
                         self.worker.record_receipt(session, id).await?;
                     }

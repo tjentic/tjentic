@@ -340,7 +340,10 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
     };
     let mut trial = Trial::new("codex");
     let mut store = Store::open(&super::state(trial.root.path())).unwrap();
-    let notice = store.notices(Agent::Codex, None).unwrap().remove(0);
+    let notice = store
+        .notices(&Agent::named("codex"), None)
+        .unwrap()
+        .remove(0);
     let claim = store.begin_submission(&notice).unwrap().unwrap();
     trial
         .db

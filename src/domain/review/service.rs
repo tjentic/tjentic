@@ -58,12 +58,12 @@ pub struct Concluded {
 
 /// What a review runs on: GitHub, the agent's passes, the checkout they run in, and where
 /// findings are filed.
-#[derive(Debug, Clone, Copy)]
-pub struct Ports<'a, F, P, C, B> {
+#[derive(Clone, Copy)]
+pub struct Ports<'a, F, C, B> {
     /// The pull request on GitHub.
     pub forge: &'a F,
     /// The agent's passes.
-    pub passes: &'a P,
+    pub passes: &'a dyn Passes,
     /// The checkout the passes run in.
     pub checkout: &'a C,
     /// Where findings are filed.
@@ -100,8 +100,8 @@ fn follows_up(backlog: &impl Backlog, ledger: &Ledger) -> bool {
 /// for the terminal. When another review posted a newer record first, this one posts nothing
 /// and leaves that record's status; boxes ticked meanwhile on the comment it read are applied
 /// before it posts.
-pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
-    ports: &Ports<'_, F, P, C, B>,
+pub fn review<F: Forge, C: Checkout, B: Backlog>(
+    ports: &Ports<'_, F, C, B>,
     candidate: &Candidate,
     change: &Change,
     standards: &Standards,
@@ -118,7 +118,7 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         let _ = forge.abandon(candidate.head(), &error.to_string());
         return Err(ReviewError::Start(error));
     }
-    let mut attempt = |passes: &P| {
+    let mut attempt = |passes: &dyn Passes| {
         run(
             passes,
             checkout,
@@ -136,9 +136,9 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         _ => None,
     };
     if let Some(stand_in) = &stand_in {
-        passed = attempt(stand_in);
+        passed = attempt(stand_in.as_ref());
     }
-    let reviewer = stand_in.as_ref().unwrap_or(passes).reviewer();
+    let reviewer = stand_in.as_deref().unwrap_or(passes).reviewer();
     // Just before posting: a newer record wins, and boxes ticked on the comment read while the
     // review ran are applied to the merged record, counting as if ticked before the round, so
     // no tick is lost.
@@ -339,7 +339,7 @@ fn yielded(
 /// findings outside the change filed once the reviewer has read all of it. A review that
 /// didn't read all of it merges nothing.
 fn run(
-    passes: &impl Passes,
+    passes: &dyn Passes,
     checkout: &impl Checkout,
     backlog: &impl Backlog,
     candidate: &Candidate,
@@ -480,9 +480,9 @@ mod tests {
                 verdicts: Vec::new(),
                 unread: Vec::new(),
                 reviewer: Reviewer::new(
-                    Agent::Claude,
+                    Agent::named("claude"),
                     Lane::L4,
-                    Model::Sonnet,
+                    Model::named("sonnet"),
                     Effort::new("high".to_owned()).unwrap(),
                 ),
             }
@@ -494,7 +494,7 @@ mod tests {
             &self.reviewer
         }
 
-        fn stand_in(&self) -> Option<Self> {
+        fn stand_in(&self) -> Option<Box<dyn Passes>> {
             None
         }
 

@@ -168,8 +168,8 @@ fn a_client_started_inside_the_other_without_tj_is_refused_naming_both_markers()
         assert_eq!(output.status.code(), Some(1), "{arguments:?}");
         assert!(
             stderr(&output).starts_with(
-                "tj: both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set, so a client was \
-                 started inside the other without TJ"
+                "tj: both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set, so an agent was \
+                 started inside another without TJ"
             ),
             "{arguments:?}: {}",
             stderr(&output)
@@ -197,7 +197,7 @@ fn a_watch_is_for_the_calling_session_and_a_shell_names_one() {
         );
     };
 
-    refused(&[], &[], "no client's session runs tj, so pass --host");
+    refused(&[], &[], "no agent's session runs tj, so pass --host");
     refused(
         &["--host", "claude"],
         &[],
@@ -206,7 +206,7 @@ fn a_watch_is_for_the_calling_session_and_a_shell_names_one() {
     refused(
         &["--host", "codex"],
         CLAUDE,
-        "tj runs in a Claude Code session, so --host codex names another client",
+        "tj runs in a Claude Code session, so --host codex names another agent",
     );
     refused(
         &["--thread", super::NEXT],

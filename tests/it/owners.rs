@@ -60,8 +60,8 @@ const FIELDS: [&str; 15] = [
 /// Record that `agent`'s session `id` runs in `folder` in a tab named `title`. This process
 /// stands in for its `tj`.
 pub(super) fn running(state: &Path, agent: Agent, id: &str, folder: &Path, title: &str) -> Handle {
-    let handle = Handle::new(agent, id.parse().unwrap());
-    launched(state, agent, Some(handle), folder, title);
+    let handle = Handle::new(agent.clone(), id.parse().unwrap());
+    launched(state, agent, Some(handle.clone()), folder, title);
     handle
 }
 
@@ -103,13 +103,25 @@ fn project() -> (Project, Handle) {
     let project = Project::new(Some(SELECTION));
     let state = super::state(project.root.path());
     let folder = project.root.path().join("checkout");
-    running(&state, Agent::Claude, FILER, &folder, "Build priority");
-    let owner = running(&state, Agent::Claude, OWNER, &folder, "Fix review faults");
+    running(
+        &state,
+        Agent::named("claude"),
+        FILER,
+        &folder,
+        "Build priority",
+    );
+    let owner = running(
+        &state,
+        Agent::named("claude"),
+        OWNER,
+        &folder,
+        "Fix review faults",
+    );
     (project, owner)
 }
 
 /// What is waiting for `session`, by the store.
-fn waiting(project: &Project, session: Handle) -> usize {
+fn waiting(project: &Project, session: &Handle) -> usize {
     Store::open(&super::state(project.root.path()))
         .unwrap()
         .pending_messages(session)
@@ -123,7 +135,13 @@ fn an_item_without_an_owner_is_refused_with_the_sessions_running_here() {
     let elsewhere = tempfile::tempdir().unwrap();
     let state = super::state(project.root.path());
     let away = "019a0000-0000-7000-8000-0000000000e1";
-    running(&state, Agent::Claude, away, elsewhere.path(), "Elsewhere");
+    running(
+        &state,
+        Agent::named("claude"),
+        away,
+        elsewhere.path(),
+        "Elsewhere",
+    );
 
     let error = failure(&file(&project, &[]));
 
@@ -166,7 +184,7 @@ fn an_item_filed_for_a_running_session_reaches_it_once() {
         json(&file(&project, &["--owner", &named]))["outcome"],
         "recorded"
     );
-    assert_eq!(waiting(&project, owner), 1);
+    assert_eq!(waiting(&project, &owner), 1);
     let output = super::tj(project.root.path())
         .args(["watch", "--once"])
         .env("CLAUDECODE", "1")
@@ -182,11 +200,11 @@ fn an_item_filed_for_a_running_session_reaches_it_once() {
     ] {
         assert!(text.contains(part), "{text}");
     }
-    assert_eq!(waiting(&project, owner), 0);
+    assert_eq!(waiting(&project, &owner), 0);
     // Told once, it isn't told again by a repeat.
     let repeated = json(&file(&project, &["--owner", &named]));
     assert_eq!(repeated["told"], json!(null));
-    assert_eq!(waiting(&project, owner), 0);
+    assert_eq!(waiting(&project, &owner), 0);
     // An owned item doesn't move to another session.
     let error = failure(&file(&project, &["--owner", "self"]));
     assert!(
@@ -261,8 +279,8 @@ fn a_session_that_keeps_the_item_it_files_is_told_nothing() {
 
     assert_eq!(filed["owner"], format!("claude:{FILER}"));
     assert_eq!(filed["told"], json!(null));
-    let filer = Handle::new(Agent::Claude, FILER.parse().unwrap());
-    assert_eq!(waiting(&project, filer), 0);
+    let filer = Handle::new(Agent::named("claude"), FILER.parse().unwrap());
+    assert_eq!(waiting(&project, &filer), 0);
 }
 
 #[test]
@@ -271,7 +289,7 @@ fn a_filer_is_told_that_a_running_codex_session_hears_of_it_later() {
     let state = super::state(project.root.path());
     let folder = project.root.path().join("checkout");
     let thread = "019a0000-0000-7000-8000-0000000000c1";
-    let codex = running(&state, Agent::Codex, thread, &folder, "Merge five");
+    let codex = running(&state, Agent::named("codex"), thread, &folder, "Merge five");
 
     let filed = json(&file(&project, &["--owner", &codex.to_string()]));
 
@@ -280,11 +298,11 @@ fn a_filer_is_told_that_a_running_codex_session_hears_of_it_later() {
         told.contains("can't reach a running Codex session"),
         "{told}"
     );
-    assert_eq!(waiting(&project, codex), 1);
+    assert_eq!(waiting(&project, &codex), 1);
     // The answer may have been lost, so a repeat says it too while the message waits.
     let repeated = json(&file(&project, &["--owner", &codex.to_string()]));
     assert_eq!(repeated["told"], told);
-    assert_eq!(waiting(&project, codex), 1);
+    assert_eq!(waiting(&project, &codex), 1);
 }
 
 #[test]
@@ -379,9 +397,9 @@ fn an_item_that_could_not_be_finished_still_reaches_its_owner() {
 
     assert!(error.contains("widget:8"), "{error}");
     assert!(error.contains(&format!("{owner} has the item")), "{error}");
-    assert_eq!(waiting(&project, owner), 1);
+    assert_eq!(waiting(&project, &owner), 1);
     assert_eq!(json(&file(&project, &filing))["owner"], owner.to_string());
-    assert_eq!(waiting(&project, owner), 1);
+    assert_eq!(waiting(&project, &owner), 1);
 }
 
 #[test]
@@ -389,7 +407,7 @@ fn a_new_codex_session_is_listed_as_running_though_it_has_no_name_yet() {
     let (project, _) = project();
     let state = super::state(project.root.path());
     let folder = project.root.path().join("checkout");
-    launched(&state, Agent::Codex, None, &folder, "Merge five");
+    launched(&state, Agent::named("codex"), None, &folder, "Merge five");
 
     let error = failure(&file(&project, &[]));
 
@@ -454,7 +472,7 @@ fn a_codex_session_is_offered_only_while_a_codex_outside_tj_may_have_it_open() {
     ] {
         store
             .register_discovered(
-                Handle::new(Agent::Codex, thread.parse().unwrap()),
+                Handle::new(Agent::named("codex"), thread.parse().unwrap()),
                 &folder,
                 recorded,
             )
@@ -487,28 +505,28 @@ fn a_session_that_lost_an_item_while_it_was_being_told_is_not_told_later() {
     let _reaper = Reaper(project.root.path());
     file(&project, &["--owner", &owner.to_string()]);
     let mut store = Store::open(&super::state(project.root.path())).unwrap();
-    let message = store.pending_messages(owner).unwrap().remove(0);
+    let message = store.pending_messages(&owner).unwrap().remove(0);
     let not_started = || Err::<Receipt, _>(Failure::Unsubmitted(std::io::Error::other("no")));
 
     assert!(store.claim_message(&message).unwrap());
     store.finish_message(&message, &not_started()).unwrap();
     // It still owns the item.
-    assert_eq!(waiting(&project, owner), 1);
+    assert_eq!(waiting(&project, &owner), 1);
 
     assert!(store.claim_message(&message).unwrap());
     let item = Reference::parse("https://github.com/paper/widget/issues/1", None).unwrap();
-    let other = Handle::new(Agent::Claude, FILER.parse().unwrap());
-    store.link(other, item, Role::owner(), Utc::now()).unwrap();
+    let other = Handle::new(Agent::named("claude"), FILER.parse().unwrap());
+    store.link(&other, item, Role::owner(), Utc::now()).unwrap();
     store.finish_message(&message, &not_started()).unwrap();
 
-    assert_eq!(waiting(&project, owner), 0);
+    assert_eq!(waiting(&project, &owner), 0);
 }
 
 #[test]
 fn an_item_that_lost_its_owner_goes_to_another_session_by_filing_it_again() {
     let (project, owner) = project();
     let _reaper = Reaper(project.root.path());
-    let filer = Handle::new(Agent::Claude, FILER.parse().unwrap());
+    let filer = Handle::new(Agent::named("claude"), FILER.parse().unwrap());
     let give = |session: Handle| {
         let named = session.to_string();
         json(&project.run(&[&FIELDS[..], &["--owner", &named]].concat()))
@@ -522,16 +540,16 @@ fn an_item_that_lost_its_owner_goes_to_another_session_by_filing_it_again() {
             .unwrap();
         assert!(unlinked.status.success());
     };
-    let first = give(owner);
+    let first = give(owner.clone());
 
-    review(owner);
+    review(owner.clone());
     // It isn't told of an item it no longer owns.
-    assert_eq!(waiting(&project, owner), 0);
-    let again = give(filer);
+    assert_eq!(waiting(&project, &owner), 0);
+    let again = give(filer.clone());
 
     assert_eq!(again["request"], first["request"]);
     assert_eq!(again["owner"], filer.to_string());
-    assert_eq!(waiting(&project, filer), 1);
+    assert_eq!(waiting(&project, &filer), 1);
     assert_eq!(project.calls(POST), 1);
     // One that had it, heard of it and lost it is told when it has it again.
     let watched = super::tj(project.root.path())
@@ -541,10 +559,10 @@ fn an_item_that_lost_its_owner_goes_to_another_session_by_filing_it_again() {
         .output()
         .unwrap();
     assert!(watched.status.success());
-    assert_eq!(waiting(&project, filer), 0);
-    review(filer);
-    assert!(give(filer)["told"].is_string());
-    assert_eq!(waiting(&project, filer), 1);
+    assert_eq!(waiting(&project, &filer), 0);
+    review(filer.clone());
+    assert!(give(filer.clone())["told"].is_string());
+    assert_eq!(waiting(&project, &filer), 1);
 }
 
 #[test]
@@ -594,7 +612,13 @@ fn sessions_of_another_bare_repository_are_not_offered() {
             "work",
             &format!("../{tree}"),
         ]);
-        running(&state, Agent::Claude, session, &root.join(&tree), name);
+        running(
+            &state,
+            Agent::named("claude"),
+            session,
+            &root.join(&tree),
+            name,
+        );
         sessions.push(session);
     }
 
@@ -613,7 +637,7 @@ fn sessions_of_another_bare_repository_are_not_offered() {
 fn a_session_is_not_told_of_an_item_that_its_pull_request_already_finished() {
     let (project, owner) = project();
     json(&file(&project, &["--owner", &owner.to_string()]));
-    assert_eq!(waiting(&project, owner), 1);
+    assert_eq!(waiting(&project, &owner), 1);
     let root = project.root.path().join("finished");
     fs::create_dir(&root).unwrap();
     let mut store = Store::open(&super::state(project.root.path())).unwrap();
@@ -622,7 +646,7 @@ fn a_session_is_not_told_of_an_item_that_its_pull_request_already_finished() {
         "https://github.com/paper/widget/issues/{}",
         item.native_id().as_str()
     );
-    let waiter = waits::owner(Agent::Claude, &root, OWNER);
+    let waiter = waits::owner(Agent::named("claude"), &root, OWNER);
     let mut wait =
         waits::register(&mut store, &root, &waiter, &issue, super::PR, super::SHA).unwrap();
 
@@ -631,7 +655,7 @@ fn a_session_is_not_told_of_an_item_that_its_pull_request_already_finished() {
     store.save(&mut wait).unwrap();
 
     assert_eq!(store.item_owner(&item).unwrap(), None);
-    assert_eq!(waiting(&project, owner), 0);
+    assert_eq!(waiting(&project, &owner), 0);
 }
 
 #[test]
@@ -640,15 +664,17 @@ fn a_codex_session_is_told_of_an_item_in_its_first_prompt_when_next_opened() {
     let work = bench.path("work");
     fs::create_dir(&work).unwrap();
     bench.thread(sessions::CODEX, &work, "Fix the parser", 1_800_000_000);
-    let codex = Handle::new(Agent::Codex, sessions::CODEX.parse().unwrap());
+    let codex = Handle::new(Agent::named("codex"), sessions::CODEX.parse().unwrap());
     let created = Created::new(
         Reference::parse("https://github.com/paper/widget/issues/8", None).unwrap(),
         None,
     );
     let title = tj::domain::item::Title::parse("Review never settles").unwrap();
-    let assignment = Assignment::filed(TypedUuid::new_v4(), &created, &title, codex, None);
+    let assignment = Assignment::filed(TypedUuid::new_v4(), &created, &title, codex.clone(), None);
     let mut store = bench.store();
-    store.register_discovered(codex, &work, Utc::now()).unwrap();
+    store
+        .register_discovered(codex.clone(), &work, Utc::now())
+        .unwrap();
     store.assign(&assignment, Utc::now()).unwrap();
 
     let opened = bench.resume(sessions::CODEX);
@@ -660,7 +686,7 @@ fn a_codex_session_is_told_of_an_item_in_its_first_prompt_when_next_opened() {
     );
     let arguments = fs::read_to_string(bench.path("codex-args")).unwrap();
     assert!(arguments.contains("Review never settles"), "{arguments}");
-    assert!(store.pending_messages(codex).unwrap().is_empty());
+    assert!(store.pending_messages(&codex).unwrap().is_empty());
     assert_eq!(
         bench.count("SELECT count(*) FROM receipts WHERE state='delivered'"),
         1
@@ -679,7 +705,13 @@ fn an_address_is_read_by_every_tracker_the_project_lists_and_any_other_is_kept()
     let project = Project::new(Some(&trackers));
     let root = project.root.path();
     let folder = root.join("checkout");
-    let owner = running(&super::state(root), Agent::Claude, OWNER, &folder, "Keys");
+    let owner = running(
+        &super::state(root),
+        Agent::named("claude"),
+        OWNER,
+        &folder,
+        "Keys",
+    );
     let link = |item: &str| {
         super::tj(root)
             .args(["sessions", "link", "--session", &owner.to_string()])

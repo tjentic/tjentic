@@ -118,7 +118,7 @@ impl Connector {
     /// given half a second to answer. Two sessions starting at once both start one; one wins the
     /// lock, the other exits, and both connect to the winner.
     /// A runtime that is retiring for a newer build is waited out the same way.
-    pub async fn connect(&self, session: Option<Handle>) -> Result<Link, ConnectError> {
+    pub async fn connect(&self, session: Option<&Handle>) -> Result<Link, ConnectError> {
         let mut started = None;
         let link = self.attempt(session, &mut started).await;
         // The runtime this started outlives the call, or exits when it loses the lock. A thread
@@ -133,7 +133,7 @@ impl Connector {
     /// `connect`'s tries, leaving the last runtime it started in `started`.
     async fn attempt(
         &self,
-        session: Option<Handle>,
+        session: Option<&Handle>,
         started: &mut Option<Box<dyn ChildWrapper>>,
     ) -> Result<Link, ConnectError> {
         let deadline = Instant::now() + PATIENCE;
@@ -174,7 +174,7 @@ impl Connector {
     }
 
     /// Try this endpoint's socket, then the one the runtime recorded, if that is another.
-    async fn answer(&self, session: Option<Handle>) -> Answer {
+    async fn answer(&self, session: Option<&Handle>) -> Answer {
         match self.answer_at(self.endpoint.socket(), session).await {
             Answer::Absent => match self.endpoint.recorded() {
                 Some(recorded) => self.answer_at(&recorded, session).await,
@@ -184,7 +184,7 @@ impl Connector {
         }
     }
 
-    async fn answer_at(&self, socket: &SocketPath, session: Option<Handle>) -> Answer {
+    async fn answer_at(&self, socket: &SocketPath, session: Option<&Handle>) -> Answer {
         let Ok(name) = socket.as_path().to_fs_name::<GenericFilePath>() else {
             return Answer::Absent;
         };
@@ -204,7 +204,7 @@ impl Connector {
         let hello = Up::Hello {
             protocol: PROTOCOL,
             build: BUILD.to_owned(),
-            session: session.map(|session| session.to_string()),
+            session: session.map(ToString::to_string),
         };
         if writer.send(&hello).await.is_err() {
             return Answer::Absent;
@@ -217,7 +217,7 @@ impl Connector {
                     Answer::Connected(Link {
                         frames,
                         writer,
-                        session,
+                        session: session.cloned(),
                         process,
                     })
                 } else {
@@ -386,12 +386,12 @@ impl Link {
             Ok(frame) => frame,
             Err(error) => return Some(Err(MessageError::Frame(error))),
         };
-        Some(match (frame, self.session) {
+        Some(match (frame, &self.session) {
             (Down::Retiring, _) => return None,
             (Down::Deliver { id, body }, Some(session)) => match id.parse::<TypedUuid<Message>>() {
                 Err(source) => Err(MessageError::Id { id, source }),
                 Ok(id) => Body::new(body)
-                    .map(|body| Message::new(id, session, body))
+                    .map(|body| Message::new(id, session.clone(), body))
                     .map_err(MessageError::Body),
             },
             (

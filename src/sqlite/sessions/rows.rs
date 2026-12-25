@@ -491,7 +491,7 @@ impl TryFrom<Claim> for session::Claim {
 #[derive(Insertable)]
 #[diesel(table_name = sessions)]
 pub(in crate::sqlite) struct NewSession<'a> {
-    host: &'static str,
+    host: &'a str,
     native_id: String,
     cwd: &'a str,
     worktree: Option<&'a str>,
@@ -524,7 +524,7 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
             wrapper_pid: session.wrapper().map(|w| i64::from(w.pid())),
             wrapper_started_at: session.wrapper().map(|w| w.started_at().stamp()),
             title: session.title().map(Title::as_str),
-            parent: session.parent().map(|p| p.to_string()),
+            parent: session.parent().map(ToString::to_string),
             launch_id: session.launch().map(|id| id.to_string()),
             started_at: session.started_at().stamp(),
             closing_requested_at: state.closing_requested_at.map(|t| t.stamp()),
@@ -540,7 +540,7 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
 #[diesel(table_name = launches)]
 pub(in crate::sqlite) struct NewLaunch<'a> {
     launch_id: String,
-    host: &'static str,
+    host: &'a str,
     title: Option<&'a str>,
     cwd: &'a str,
     worktree: Option<&'a str>,
@@ -576,7 +576,7 @@ impl<'a> NewLaunch<'a> {
             wrapper_pid: i64::from(launch.wrapper().pid()),
             wrapper_started_at: launch.wrapper().started_at().stamp(),
             reference,
-            parent: placement.parent.map(|p| p.to_string()),
+            parent: placement.parent.as_ref().map(ToString::to_string),
             created_at: launch.created_at().stamp(),
             closing_requested_at: state.lifecycle.closing_requested_at.map(|t| t.stamp()),
             ended_at: state.lifecycle.ended_at.map(|t| t.stamp()),

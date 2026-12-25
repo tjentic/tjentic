@@ -14,7 +14,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    agent::{self, Agent},
+    agent::{self, Agent, Known, Marker},
     lane,
     note::Briefing,
     plugin::{Identity, replica::Replica},
@@ -25,7 +25,7 @@ use super::{
 use ports::{ProcessTableError, Processes};
 
 /// A native conversation: `agent:uuid`, where the agent assigned the UUID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Handle {
     agent: Agent,
     native_id: Uuid,
@@ -35,9 +35,9 @@ pub struct Handle {
 #[derive(Debug, Error)]
 pub enum HandleError {
     /// The text has no `agent:` prefix.
-    #[error("`{0}` is not `client:session-id`")]
+    #[error("`{0}` is not `agent:session-id`")]
     Shape(String),
-    /// The agent is not Claude or Codex.
+    /// The text before the `:` can't be an agent's name.
     #[error(transparent)]
     Agent(#[from] agent::ParseError),
     /// The native id is not a UUID.
@@ -62,12 +62,12 @@ impl Handle {
     }
 
     /// The agent that owns the conversation.
-    pub fn agent(self) -> Agent {
-        self.agent
+    pub fn agent(&self) -> &Agent {
+        &self.agent
     }
 
     /// The agent's conversation UUID.
-    pub fn native_id(self) -> Uuid {
+    pub fn native_id(&self) -> Uuid {
         self.native_id
     }
 }
@@ -506,17 +506,17 @@ impl Launch {
     /// Record the native session this launch started. Recording the same session again is a
     /// retry and succeeds.
     pub fn bind(&mut self, session: Handle) -> Result<(), BindError> {
-        if session.agent() != self.placement.agent {
+        if session.agent != self.placement.agent {
             return Err(BindError::Agent {
                 launch: self.id,
-                expected: self.placement.agent,
-                actual: session.agent(),
+                expected: self.placement.agent.clone(),
+                actual: session.agent,
             });
         }
-        match self.session {
-            Some(bound) if bound != session => Err(BindError::Bound {
+        match &self.session {
+            Some(bound) if *bound != session => Err(BindError::Bound {
                 launch: self.id,
-                bound,
+                bound: bound.clone(),
             }),
             _ => {
                 self.session = Some(session);
@@ -547,10 +547,10 @@ impl Launch {
     }
 
     /// Whether `request` repeats this launch: the same wrapper and host, binding `session`.
-    pub fn is_repeated_by(&self, request: &Launch, session: Option<Handle>) -> bool {
+    pub fn is_repeated_by(&self, request: &Launch, session: Option<&Handle>) -> bool {
         self.wrapper == request.wrapper
             && self.placement.agent == request.placement.agent
-            && self.session == session
+            && self.session.as_ref() == session
     }
 
     /// The id the launcher chose before any native session id was known.
@@ -574,8 +574,8 @@ impl Launch {
     }
 
     /// The native session bound to the launch, once known.
-    pub fn session(&self) -> Option<Handle> {
-        self.session
+    pub fn session(&self) -> Option<&Handle> {
+        self.session.as_ref()
     }
 
     /// The recorded lifecycle.
@@ -691,7 +691,7 @@ impl Session {
             terminal: launch.placement.terminal.clone(),
             wrapper: Some(launch.wrapper),
             title: launch.placement.title.clone(),
-            parent: launch.placement.parent,
+            parent: launch.placement.parent.clone(),
             launch: Some(launch.id),
             started_at: now,
             state: State::Active,
@@ -756,7 +756,7 @@ impl Session {
     pub fn is_bound_to(&self, launch: &Launch) -> bool {
         self.launch.as_ref() == Some(&launch.id)
             && self.wrapper == Some(launch.wrapper)
-            && launch.session == Some(self.handle)
+            && launch.session.as_ref() == Some(&self.handle)
     }
 
     /// Move the conversation into a new TJ launch after its previous wrapper stopped.
@@ -773,12 +773,12 @@ impl Session {
         if launch.placement.agent != self.handle.agent {
             return Err(TakeOverError::Agent {
                 launch: launch.id,
-                expected: self.handle.agent,
-                actual: launch.placement.agent,
+                expected: self.handle.agent.clone(),
+                actual: launch.placement.agent.clone(),
             });
         }
         if let State::Closing { .. } = self.state {
-            return Err(TakeOverError::Closing(self.handle));
+            return Err(TakeOverError::Closing(self.handle.clone()));
         }
         // An ended session's wrapper saw its native process exit; only an active one can be busy.
         if let Some(previous) = self.wrapper
@@ -786,10 +786,10 @@ impl Session {
             && self.launch.as_ref() != Some(&launch.id)
             && previous
                 .is_running(processes)
-                .map_err(|e| TakeOverError::Liveness(self.handle, e))?
+                .map_err(|e| TakeOverError::Liveness(self.handle.clone(), e))?
         {
             return Err(TakeOverError::Busy {
-                session: self.handle,
+                session: self.handle.clone(),
                 pid: previous.pid,
             });
         }
@@ -801,13 +801,13 @@ impl Session {
         if launch.placement.title.is_some() {
             self.title.clone_from(&launch.placement.title);
         }
-        self.parent = launch.placement.parent;
+        self.parent.clone_from(&launch.placement.parent);
         self.state = State::Active;
         if let Some(item) = &launch.placement.item {
             self.link_if_absent(item.clone(), Role::owner(), now);
         }
         Ok(source.map(|source| Resume {
-            session: self.handle,
+            session: self.handle.clone(),
             source,
             destination: launch.id,
         }))
@@ -818,7 +818,7 @@ impl Session {
     pub fn adopt(&mut self, launch: &Launch, processes: &impl Processes) -> Result<(), AdoptError> {
         if let Some(owner) = &self.launch {
             return Err(AdoptError::Owned {
-                session: self.handle,
+                session: self.handle.clone(),
                 owner: *owner,
             });
         }
@@ -877,7 +877,7 @@ impl Session {
     /// Record that the session stopped.
     pub fn end(&mut self, reason: EndReason, now: DateTime<Utc>) -> Result<(), AlreadyEnded> {
         if let State::Ended { .. } = self.state {
-            return Err(AlreadyEnded(self.handle));
+            return Err(AlreadyEnded(self.handle.clone()));
         }
         self.state = State::Ended { at: now, reason };
         Ok(())
@@ -922,14 +922,14 @@ impl Session {
             && self.launch == launch.map(Launch::id)
             && launch.is_none_or(|launch| {
                 launch.placement.agent == self.handle.agent
-                    && launch.session == Some(self.handle)
+                    && launch.session.as_ref() == Some(&self.handle)
                     && matches!(launch.state, LaunchState::Open | LaunchState::Detached)
             })
     }
 
     /// The native conversation.
-    pub fn id(&self) -> Handle {
-        self.handle
+    pub fn id(&self) -> &Handle {
+        &self.handle
     }
 
     /// Where the session last ran under TJ.
@@ -958,8 +958,8 @@ impl Session {
     }
 
     /// The session that started this one.
-    pub fn parent(&self) -> Option<Handle> {
-        self.parent
+    pub fn parent(&self) -> Option<&Handle> {
+        self.parent.as_ref()
     }
 
     /// The launch that currently owns the session.
@@ -1053,7 +1053,7 @@ impl Claim {
 }
 
 /// Which conversation a launch opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Conversation {
     /// A new one, which the driver names if its agent takes a name before it starts.
     New,
@@ -1132,16 +1132,19 @@ pub struct Caller {
 /// The markers don't say which one agent is calling.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CallerError {
-    /// Both agents' markers are set, so one agent was started inside the other without TJ,
-    /// which would have removed the parent's.
+    /// Two agents' markers are set, so one was started inside the other without TJ, which would
+    /// have removed the parent's.
     #[error(
-        "both {claude} and {codex} are set, so a client was started inside the other without TJ; \
-         start it with tj claude or tj codex",
-        codex = Caller::CODEX_THREAD
+        "both {one} and {other} are set, so an agent was started inside another without TJ; \
+         start it with {start}"
     )]
-    BothClients {
-        /// The Claude marker that is set.
-        claude: &'static str,
+    Both {
+        /// The marker of one that is set.
+        one: &'static str,
+        /// The other's.
+        other: &'static str,
+        /// The commands that start either.
+        start: String,
     },
     /// A marker that names the conversation doesn't hold a conversation ID.
     #[error("{variable} is {value:?}, which isn't a conversation ID")]
@@ -1154,63 +1157,59 @@ pub enum CallerError {
 }
 
 impl Caller {
-    /// The ID of the Claude Code conversation a process runs in.
-    pub const CLAUDE_SESSION: &str = "CLAUDE_CODE_SESSION_ID";
-    /// `1` in every process Claude Code starts.
-    pub const CLAUDE_CODE: &str = "CLAUDECODE";
-    /// The ID of the Codex thread a process runs in.
-    pub const CODEX_THREAD: &str = "CODEX_THREAD_ID";
-    /// Every agent's markers, which TJ removes from each agent it starts, so a TJ session
-    /// carries only its own.
-    pub const MARKERS: [&str; 3] = [Self::CLAUDE_SESSION, Self::CLAUDE_CODE, Self::CODEX_THREAD];
-
-    /// The caller the markers name, where `variable` gives each marker's value. An empty marker
-    /// counts as unset.
-    pub fn new(variable: impl Fn(&str) -> Option<String>) -> Result<Self, CallerError> {
+    /// The caller that the markers of the agents `known` name, where `variable` gives each
+    /// marker's value. An empty marker counts as unset.
+    pub fn new<'a>(
+        known: impl IntoIterator<Item = &'a Known>,
+        variable: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, CallerError> {
         let set = |name| variable(name).filter(|value| !value.is_empty());
-        let claude_session = set(Self::CLAUDE_SESSION);
-        let claude_code = set(Self::CLAUDE_CODE).is_some_and(|value| value == "1");
-        let codex_thread = set(Self::CODEX_THREAD);
-        let (agent, conversation) = match (claude_session, claude_code, codex_thread) {
-            (Some(_), _, Some(_)) => {
-                return Err(CallerError::BothClients {
-                    claude: Self::CLAUDE_SESSION,
+        let mut calling: Option<(&Known, &'static str, Option<String>)> = None;
+        for known in known {
+            let found = known.markers.iter().find_map(|&marker| match marker {
+                Marker::Conversation(name) => Some((name, Some(set(name)?))),
+                Marker::Session(name) => (set(name)? == "1").then_some((name, None)),
+            });
+            let Some((marker, id)) = found else {
+                continue;
+            };
+            if let Some((one, first, _)) = calling {
+                return Err(CallerError::Both {
+                    one: first,
+                    other: marker,
+                    start: format!("tj {} or tj {}", one.agent, known.agent),
                 });
             }
-            (None, true, Some(_)) => {
-                return Err(CallerError::BothClients {
-                    claude: Self::CLAUDE_CODE,
-                });
-            }
-            (Some(id), _, None) => (
-                Some(Agent::Claude),
-                Some(Self::conversation_id(Self::CLAUDE_SESSION, id)?),
-            ),
-            (None, true, None) => (Some(Agent::Claude), None),
-            (None, false, Some(id)) => (
-                Some(Agent::Codex),
-                Some(Self::conversation_id(Self::CODEX_THREAD, id)?),
-            ),
-            (None, false, None) => (None, None),
+            calling = Some((known, marker, id));
+        }
+        let Some((known, marker, id)) = calling else {
+            return Ok(Self {
+                agent: None,
+                conversation: None,
+            });
         };
+        let conversation = id
+            .map(|id| {
+                Uuid::parse_str(&id).map_err(|_| CallerError::Conversation {
+                    variable: marker,
+                    value: id,
+                })
+            })
+            .transpose()?;
         Ok(Self {
-            agent,
+            agent: Some(known.agent.clone()),
             conversation,
         })
     }
 
-    fn conversation_id(variable: &'static str, value: String) -> Result<Uuid, CallerError> {
-        Uuid::parse_str(&value).map_err(|_| CallerError::Conversation { variable, value })
-    }
-
     /// The agent whose session runs the command, or `None` from a plain shell.
-    pub fn agent(&self) -> Option<Agent> {
-        self.agent
+    pub fn agent(&self) -> Option<&Agent> {
+        self.agent.as_ref()
     }
 
     /// The conversation that runs the command, when its agent names it.
     pub fn conversation(&self) -> Option<Handle> {
-        Some(Handle::new(self.agent?, self.conversation?))
+        Some(Handle::new(self.agent.clone()?, self.conversation?))
     }
 }
 
@@ -1266,7 +1265,7 @@ mod tests {
         Launch::start(
             launch_id(id),
             Placement {
-                agent: Agent::Claude,
+                agent: Agent::named("claude"),
                 cwd: format!("/work/{id}").into(),
                 worktree: None,
                 terminal: None,
@@ -1280,16 +1279,15 @@ mod tests {
     }
 
     #[test]
-    fn handle_requires_a_supported_host_and_a_uuid() {
+    fn handle_requires_an_agent_and_a_uuid() {
         let parsed = handle();
-        assert_eq!(parsed.agent(), Agent::Claude);
+        assert_eq!(parsed.agent(), &Agent::named("claude"));
         assert_eq!(
             parsed.to_string(),
             "claude:019a0000-0000-7000-8000-000000000001"
         );
         assert!(Handle::parse("claude").is_err());
         assert!(Handle::parse("claude:abc").is_err());
-        assert!(Handle::parse("gemini:019a0000-0000-7000-8000-000000000001").is_err());
     }
 
     #[test]
@@ -1389,7 +1387,7 @@ mod tests {
         ));
         session.state = State::Active;
         let mut codex = launch("c", 9, None);
-        codex.placement.agent = Agent::Codex;
+        codex.placement.agent = Agent::named("codex");
         assert!(matches!(
             session.take_over(&codex, &none, at(2)),
             Err(TakeOverError::Agent { .. })
@@ -1543,12 +1541,34 @@ mod tests {
 
     /// `Caller`, from each set of markers.
     mod caller {
+        use std::borrow::Cow;
+
         use super::super::*;
 
         const ID: &str = "019a0000-0000-7000-8000-000000000001";
 
+        /// An agent `name` that marks what it starts with `markers`.
+        const fn known(name: &'static str, markers: &'static [Marker]) -> Known {
+            Known {
+                agent: Agent::named(name),
+                product: Cow::Borrowed(name),
+                profile: None,
+                has_settings: false,
+                files: &[],
+                markers,
+                models: &[],
+                lanes: None,
+            }
+        }
+
+        const GRACE: Known = known(
+            "grace",
+            &[Marker::Conversation("GRACE_ID"), Marker::Session("GRACE")],
+        );
+        const ADA: Known = known("ada", &[Marker::Conversation("ADA_THREAD")]);
+
         fn caller(markers: &[(&str, &str)]) -> Result<Caller, CallerError> {
-            Caller::new(|name| {
+            Caller::new([&GRACE, &ADA], |name| {
                 markers
                     .iter()
                     .find(|(each, _)| *each == name)
@@ -1556,13 +1576,13 @@ mod tests {
             })
         }
 
-        fn handle(agent: Agent) -> Handle {
-            Handle::new(agent, Uuid::parse_str(ID).unwrap())
+        fn handle(agent: &Agent) -> Handle {
+            Handle::new(agent.clone(), Uuid::parse_str(ID).unwrap())
         }
 
         #[test]
         fn no_marker_is_a_plain_shell() {
-            for markers in [&[][..], &[("CLAUDECODE", ""), ("CODEX_THREAD_ID", "")]] {
+            for markers in [&[][..], &[("GRACE", ""), ("ADA_THREAD", "")]] {
                 let shell = caller(markers).unwrap();
 
                 assert_eq!(shell.agent(), None);
@@ -1571,54 +1591,40 @@ mod tests {
         }
 
         #[test]
-        fn claudes_markers_name_claude_and_its_session() {
-            for markers in [
-                &[("CLAUDE_CODE_SESSION_ID", ID), ("CLAUDECODE", "1")][..],
-                &[("CLAUDE_CODE_SESSION_ID", ID)],
+        fn a_conversation_marker_names_the_agent_and_its_conversation() {
+            for (markers, known) in [
+                (&[("GRACE_ID", ID), ("GRACE", "1")][..], &GRACE),
+                (&[("GRACE_ID", ID)], &GRACE),
+                (&[("ADA_THREAD", ID)], &ADA),
             ] {
-                let claude = caller(markers).unwrap();
+                let calling = caller(markers).unwrap();
 
-                assert_eq!(claude.agent(), Some(Agent::Claude));
-                assert_eq!(claude.conversation(), Some(handle(Agent::Claude)));
+                assert_eq!(calling.agent(), Some(&known.agent));
+                assert_eq!(calling.conversation(), Some(handle(&known.agent)));
             }
         }
 
         #[test]
-        fn claudecode_alone_names_claude_without_a_conversation() {
-            let claude = caller(&[("CLAUDECODE", "1")]).unwrap();
+        fn a_session_marker_alone_names_the_agent_without_a_conversation() {
+            let grace = caller(&[("GRACE", "1")]).unwrap();
 
-            assert_eq!(claude.agent(), Some(Agent::Claude));
-            assert_eq!(claude.conversation(), None);
+            assert_eq!(grace.agent(), Some(&GRACE.agent));
+            assert_eq!(grace.conversation(), None);
         }
 
         #[test]
-        fn codexs_marker_names_codex_and_its_thread() {
-            let codex = caller(&[("CODEX_THREAD_ID", ID)]).unwrap();
-
-            assert_eq!(codex.agent(), Some(Agent::Codex));
-            assert_eq!(codex.conversation(), Some(handle(Agent::Codex)));
-        }
-
-        #[test]
-        fn both_clients_markers_are_refused_naming_both() {
-            for (markers, claude) in [
-                (
-                    &[("CLAUDE_CODE_SESSION_ID", ID), ("CODEX_THREAD_ID", ID)][..],
-                    "CLAUDE_CODE_SESSION_ID",
-                ),
-                (
-                    &[("CLAUDECODE", "1"), ("CODEX_THREAD_ID", ID)],
-                    "CLAUDECODE",
-                ),
+        fn two_agents_markers_are_refused_naming_both() {
+            for (markers, one) in [
+                (&[("GRACE_ID", ID), ("ADA_THREAD", ID)][..], "GRACE_ID"),
+                (&[("GRACE", "1"), ("ADA_THREAD", ID)], "GRACE"),
             ] {
                 let error = caller(markers).unwrap_err();
 
-                assert_eq!(error, CallerError::BothClients { claude });
                 assert_eq!(
                     error.to_string(),
                     format!(
-                        "both {claude} and CODEX_THREAD_ID are set, so a client was started inside \
-                         the other without TJ; start it with tj claude or tj codex"
+                        "both {one} and ADA_THREAD are set, so an agent was started inside \
+                         another without TJ; start it with tj grace or tj ada"
                     )
                 );
             }
@@ -1626,7 +1632,7 @@ mod tests {
 
         #[test]
         fn a_marker_that_isnt_a_conversation_id_is_refused_by_name() {
-            for variable in ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"] {
+            for variable in ["GRACE_ID", "ADA_THREAD"] {
                 let error = caller(&[(variable, "not-an-id")]).unwrap_err();
 
                 assert_eq!(

@@ -517,7 +517,7 @@ mod unix {
                 if let Ok(None) = Table.started_at(leader.pid()) {
                     wrong.push("partly read, the leader isn't running".to_owned());
                 }
-                if let Ok(None) = Table.codex_holding(CONVERSATION) {
+                if let Ok(None) = tj::agents::codex::screens::Open::holding(CONVERSATION) {
                     wrong.push("partly read, nothing holds the conversation".to_owned());
                 }
             }
@@ -530,7 +530,7 @@ mod unix {
         wrong.dedup();
         assert!(wrong.is_empty(), "{wrong:#?}");
         assert_eq!(
-            Table.codex_holding(CONVERSATION).unwrap(),
+            tj::agents::codex::screens::Open::holding(CONVERSATION).unwrap(),
             Some(leader.pid())
         );
     }

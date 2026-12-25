@@ -349,7 +349,7 @@ pub(super) struct Scan {
 impl Scan {
     pub(super) fn read(
         db: &mut SqliteConnection,
-        host: Option<Agent>,
+        host: Option<&Agent>,
         owner: Option<&Owner>,
     ) -> Result<Self, ReadError> {
         // A wait's pending review notice, when the wait is eligible: its decision for the wait's
@@ -386,7 +386,11 @@ impl Scan {
             .into_boxed();
         if let Some(host) = host {
             query = query
-                .filter(NOTICES.field(pr_decisions::host).eq(host.as_str()))
+                .filter(
+                    NOTICES
+                        .field(pr_decisions::host)
+                        .eq(host.as_str().to_owned()),
+                )
                 .order_by(NOTICES.field(pr_decisions::id));
         }
         if let Some(owner) = owner {

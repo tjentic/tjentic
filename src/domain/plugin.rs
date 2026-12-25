@@ -629,7 +629,7 @@ pub enum SelectError {
     },
     /// The two clients would load different plugins.
     #[error(
-        "{plugin}@tommystandards is enabled in {present_in} but not in {missing_from}: enable it for both clients or for neither"
+        "{plugin}@tommystandards is enabled in {present_in} but not in {missing_from}: enable it for both agents or for neither"
     )]
     Differ {
         /// The plugin one client lacks.
@@ -1177,7 +1177,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "example@tommystandards is enabled in claude but not in codex: \
-             enable it for both clients or for neither"
+             enable it for both agents or for neither"
         );
 
         let error = Selection::from_settings(

@@ -157,9 +157,9 @@ fn a_tab_for_items_starts_with_each_when_handed_off_and_when_recovered() {
     );
     assert_eq!(named(&rig).as_deref(), Some(name));
     let session = after(&rig.arguments(), "--session-id").to_owned();
-    let handle = Handle::new(Agent::Claude, session.parse().unwrap());
+    let handle = Handle::new(Agent::named("claude"), session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
-    assert_eq!(store.item_owner(&issue(620)).unwrap(), Some(handle));
+    assert_eq!(store.item_owner(&issue(620)).unwrap(), Some(handle.clone()));
 
     // Claude's own title for it doesn't take the place of the recorded one.
     let recovered = recover(&rig, &session);
@@ -175,7 +175,7 @@ fn a_tab_for_items_starts_with_each_when_handed_off_and_when_recovered() {
     let kept = fs::read_to_string(&history).unwrap();
     fs::write(&history, format!("{kept}{renamed}\n")).unwrap();
     store
-        .link(handle, issue(622), Role::owner(), Utc::now())
+        .link(&handle, issue(622), Role::owner(), Utc::now())
         .unwrap();
     drop(store);
     let ran = recover(&rig, &session);
@@ -264,7 +264,7 @@ fn a_running_tab_keeps_its_items_first_whoever_renames_it_or_links_another() {
     });
     let link = |store: &mut Store, number, role| {
         store
-            .link(owner.unwrap(), issue(number), role, Utc::now())
+            .link(owner.as_ref().unwrap(), issue(number), role, Utc::now())
             .unwrap();
     };
     link(&mut store, 622, Role::owner());
@@ -287,10 +287,10 @@ fn with_an_item(rig: &Rig) -> std::process::Child {
         .unwrap();
     eventually("the client never started", || rig.path("pid").exists());
     let session = after(&rig.arguments(), "--session-id").to_owned();
-    let handle = Handle::new(Agent::Claude, session.parse().unwrap());
+    let handle = Handle::new(Agent::named("claude"), session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     store
-        .link(handle, issue(620), Role::owner(), Utc::now())
+        .link(&handle, issue(620), Role::owner(), Utc::now())
         .unwrap();
     eventually("the item never reached the tab's name", || {
         fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == "#620 Fix the parser")
@@ -344,10 +344,16 @@ fn a_name_the_user_gives_the_tab_stays_after_its_items_and_at_the_end() {
 fn neighbour(rig: &Rig, item: &Reference) {
     let state = state(rig.root.path());
     let session = Uuid::new_v4().to_string();
-    let other = owners::running(&state, Agent::Claude, &session, &rig.project, "Other");
+    let other = owners::running(
+        &state,
+        Agent::named("claude"),
+        &session,
+        &rig.project,
+        "Other",
+    );
     Store::open(&state)
         .unwrap()
-        .link(other, item.clone(), Role::owner(), Utc::now())
+        .link(&other, item.clone(), Role::owner(), Utc::now())
         .unwrap();
 }
 
@@ -407,10 +413,10 @@ fn a_recipient_shows_the_items_it_owns_beside_those_handed_to_it() {
     let _reaper = Reaper(rig.root.path());
     rig.claude(&rig.project, None);
     let session = after(&rig.arguments(), "--session-id").to_owned();
-    let handle = Handle::new(Agent::Claude, session.parse().unwrap());
+    let handle = Handle::new(Agent::named("claude"), session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     store
-        .link(handle, issue(7), Role::owner(), Utc::now())
+        .link(&handle, issue(7), Role::owner(), Utc::now())
         .unwrap();
     let transfer = transfer(&rig.handoff(
         &Uuid::new_v4().to_string(),
@@ -485,7 +491,10 @@ fn an_item_of_any_tracker_that_a_session_owns_is_not_handed_off_by_its_address()
         store
             .item_owner(&Reference::parse(free, None).unwrap())
             .unwrap(),
-        Some(Handle::new(Agent::Claude, session.parse().unwrap()))
+        Some(Handle::new(
+            Agent::named("claude"),
+            session.parse().unwrap()
+        ))
     );
 }
 
@@ -561,10 +570,10 @@ fn a_finished_item_stays_out_of_the_name_of_a_recovered_session_whose_title_star
     );
     let kept = fs::read_to_string(&history).unwrap();
     fs::write(&history, format!("{kept}{title}\n")).unwrap();
-    let handle = Handle::new(Agent::Claude, session.parse().unwrap());
+    let handle = Handle::new(Agent::named("claude"), session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     let link = |store: &mut Store, role| {
-        store.link(handle, issue(620), role, Utc::now()).unwrap();
+        store.link(&handle, issue(620), role, Utc::now()).unwrap();
     };
     link(&mut store, Role::owner());
     kitty(&rig, "");
@@ -596,10 +605,10 @@ fn an_item_a_session_owns_is_not_handed_off_however_it_is_written() {
     let _reaper = Reaper(rig.root.path());
     let sender = Uuid::new_v4().to_string();
     let waiting = transfer(&hand_off_from(&rig, &sender, "#620"));
-    let owner = Handle::new(Agent::Claude, Uuid::new_v4());
+    let owner = Handle::new(Agent::named("claude"), Uuid::new_v4());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     store
-        .register_discovered(owner, &rig.project, Utc::now())
+        .register_discovered(owner.clone(), &rig.project, Utc::now())
         .unwrap();
     let refused = |offered: &Output, why: &[&str]| {
         assert!(!offered.status.success());
@@ -612,7 +621,7 @@ fn an_item_a_session_owns_is_not_handed_off_however_it_is_written() {
     refused(&again, &["#620 has an offer waiting", &waiting]);
 
     store
-        .link(owner, issue(620), Role::owner(), Utc::now())
+        .link(&owner, issue(620), Role::owner(), Utc::now())
         .unwrap();
     let session = owner.native_id().to_string();
     let again = hand_off(&rig, "#7, https://github.com/paper/widget/issues/620");

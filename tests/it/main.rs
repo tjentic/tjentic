@@ -81,7 +81,6 @@ use tj::{
         },
         part::{Name, Parts},
         priority::Priority,
-        session::Caller,
     },
 };
 use url::Url;
@@ -139,7 +138,7 @@ fn tj(root: &Path) -> Command {
 /// own: TJ's state folder is [`state`], its settings folder [`settings`], Claude's profile
 /// `root/claude` and Codex's `root/codex`.
 fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
-    for marker in Caller::MARKERS {
+    for marker in tj::agents::markers() {
         command.env_remove(marker);
     }
     // Nor the terminal tab the tests run in, which `tj` would name.

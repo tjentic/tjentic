@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use super::{Handle, Screen, Start};
-use crate::domain::{agent::Agent, plugin::replica::Place};
+use crate::domain::plugin::replica::Place;
 
 /// The process table could not be read, so liveness is unknown; it never means "stopped".
 #[derive(Debug, Error)]
@@ -24,9 +24,6 @@ pub trait Processes {
     reason = "TJ runs tokio's single-threaded runtime, so no caller needs a Send future"
 )]
 pub trait Driver {
-    /// The agent it drives.
-    const CLIENT: Agent;
-
     /// Why the screen can't be started.
     type StartError: std::error::Error + Send + Sync + 'static;
 

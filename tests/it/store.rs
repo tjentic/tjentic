@@ -364,7 +364,12 @@ fn an_unknown_wait_condition_is_never_dispatched_or_closed() {
     db.batch_execute("UPDATE pr_decisions SET delivery='pending'")
         .unwrap();
     let mut store = Store::open(root).unwrap();
-    assert!(store.notices(Agent::Codex, None).unwrap().is_empty());
+    assert!(
+        store
+            .notices(&Agent::named("codex"), None)
+            .unwrap()
+            .is_empty()
+    );
     assert!(store.waits().unwrap().is_empty());
     db.batch_execute("UPDATE pr_waits SET condition='unknown later',last_error=NULL")
         .unwrap();
@@ -420,7 +425,7 @@ fn signed_issue_numbers_reconcile_and_an_invalid_record_only_blocks_its_own_item
     ).unwrap();
 
     let mut store = Store::open(root).unwrap();
-    let notices = store.notices(Agent::Codex, None).unwrap();
+    let notices = store.notices(&Agent::named("codex"), None).unwrap();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].item_key().as_str(), "signed");
     let waits = store.waits().unwrap();
@@ -457,7 +462,12 @@ fn signed_issue_numbers_reconcile_and_an_invalid_record_only_blocks_its_own_item
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(store.notices(Agent::Codex, None).unwrap().is_empty());
+    assert!(
+        store
+            .notices(&Agent::named("codex"), None)
+            .unwrap()
+            .is_empty()
+    );
     assert!(store.waits().unwrap().is_empty());
 
     // Repairing the source field makes that one item eligible again.
@@ -563,9 +573,9 @@ fn a_held_codex_notice_is_prompted_once_or_pending_again_when_codex_never_starte
             .unwrap()
     };
     let mut store = Store::open(root).unwrap();
-    let owner = Owner::new(Agent::Codex, root.clone(), THREAD.parse().unwrap()).unwrap();
+    let owner = Owner::new(Agent::named("codex"), root.clone(), THREAD.parse().unwrap()).unwrap();
     let notice = store
-        .notices(Agent::Codex, Some(&owner))
+        .notices(&Agent::named("codex"), Some(&owner))
         .unwrap()
         .pop()
         .unwrap();
@@ -587,7 +597,7 @@ fn a_held_codex_notice_is_prompted_once_or_pending_again_when_codex_never_starte
     assert_eq!(delivery(&mut db), "prompted");
     assert!(
         store
-            .notices(Agent::Codex, Some(&owner))
+            .notices(&Agent::named("codex"), Some(&owner))
             .unwrap()
             .is_empty()
     );
@@ -614,7 +624,7 @@ fn a_session_s_notices_are_claimed_together_or_left_pending() {
             .unwrap()
     };
     let mut store = Store::open(root).unwrap();
-    let owner = Owner::new(Agent::Codex, root.clone(), THREAD.parse().unwrap()).unwrap();
+    let owner = Owner::new(Agent::named("codex"), root.clone(), THREAD.parse().unwrap()).unwrap();
     // Only the second claim is refused, and it takes the first back with it.
     db.batch_execute(
         "CREATE TRIGGER refuse_claim BEFORE UPDATE OF delivery ON pr_decisions \

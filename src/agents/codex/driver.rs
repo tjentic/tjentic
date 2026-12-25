@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     domain::{
-        agent::{Agent, Model},
+        agent::Model,
         plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
@@ -188,7 +188,6 @@ impl Driver {
 }
 
 impl Port for Driver {
-    const CLIENT: Agent = Agent::Codex;
     type StartError = StartError;
     type BindError = BindError;
 
@@ -207,8 +206,8 @@ impl Port for Driver {
         if let Err(refused @ StartError::TooLong(_)) = &screen {
             let failure = Failure {
                 at: Utc::now(),
-                session: match start.conversation {
-                    Conversation::Resume(handle) => Some(handle),
+                session: match &start.conversation {
+                    Conversation::Resume(handle) => Some(handle.clone()),
                     Conversation::New => None,
                 },
                 tj_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -265,7 +264,7 @@ impl Driver {
     fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
         let first = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
-        if let Conversation::Resume(handle) = start.conversation {
+        if let Conversation::Resume(handle) = &start.conversation {
             self.check_free(&first, handle.native_id(), &start.folder)?;
         }
         let mut server = self.server(&first)?;
@@ -319,7 +318,7 @@ impl Driver {
         }
         arguments.extend(settings::arguments(&loading.settings()?));
         arguments.extend(settings::arguments(&screen.settings()?));
-        let conversation = match start.conversation {
+        let conversation = match &start.conversation {
             Conversation::New => {
                 arguments.extend(["--cd".into(), start.folder.clone().into_os_string()]);
                 self.launched = Some(Launched {
@@ -354,7 +353,7 @@ impl Driver {
             program: self.program.path().to_path_buf(),
             arguments,
             environment: Vec::new(),
-            conversation,
+            conversation: conversation.cloned(),
         })
     }
 
@@ -373,7 +372,7 @@ impl Driver {
         )?;
         server.close();
         match found {
-            Found::One(thread) => Ok(Some(Handle::new(Agent::Codex, thread))),
+            Found::One(thread) => Ok(Some(Handle::new(super::AGENT, thread))),
             // Codex was closed before its first message, so it started no thread.
             Found::Nothing => Ok(None),
             Found::Several => Err(BindError::Several),
@@ -383,7 +382,7 @@ impl Driver {
 
 /// The newest release of `model` Codex offers, as `-m` takes it: `gpt-<release>-<model>`, the
 /// highest release by its numbers.
-fn newest(server: &mut Server, model: Model) -> Result<String, ModelError> {
+fn newest(server: &mut Server, model: &Model) -> Result<String, ModelError> {
     let mut models = Vec::new();
     let mut cursor = None;
     let mut seen = std::collections::HashSet::new();
@@ -399,14 +398,16 @@ fn newest(server: &mut Server, model: Model) -> Result<String, ModelError> {
             Some(next) => cursor = Some(next),
         }
     }
-    models.newest(model).ok_or(ModelError::NoModel(model))
+    models
+        .newest(model)
+        .ok_or_else(|| ModelError::NoModel(model.clone()))
 }
 
 /// The models Codex lists.
 #[ext(SliceExt)]
 impl [Offered] {
     /// The name of `model`'s highest release.
-    fn newest(&self, model: Model) -> Option<String> {
+    fn newest(&self, model: &Model) -> Option<String> {
         self.iter()
             .filter_map(|offered| Some((offered.release(model)?, offered)))
             .max_by(|(left, _), (right, _)| left.cmp(right))
@@ -437,16 +438,19 @@ mod tests {
         ]);
 
         assert_eq!(
-            offered.newest(Model::Terra).as_deref(),
+            offered.newest(&Model::named("terra")).as_deref(),
             Some("gpt-5.10-terra")
         );
-        assert_eq!(offered.newest(Model::Sol).as_deref(), Some("gpt-6-sol"));
+        assert_eq!(
+            offered.newest(&Model::named("sol")).as_deref(),
+            Some("gpt-6-sol")
+        );
     }
 
     #[test]
     fn a_family_codex_doesnt_offer_has_no_model() {
         assert_eq!(
-            models(&["gpt-5.5-terra", "gpt-x-luna"]).newest(Model::Luna),
+            models(&["gpt-5.5-terra", "gpt-x-luna"]).newest(&Model::named("luna")),
             None
         );
     }

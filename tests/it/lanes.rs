@@ -8,7 +8,6 @@ use std::{
 };
 
 use tempfile::TempDir;
-use tj::domain::session::Caller;
 
 /// The folder under home that the settings variable names.
 const SETTINGS: &str = "settings";
@@ -21,7 +20,7 @@ const UNDER_HOME: &str = if cfg!(windows) {
 };
 
 const DEFAULTS: &str = "\
-lane  client  model   effort
+lane  agent   model   effort
 L1    claude  fable   xhigh
 L1    codex   astra   xhigh
 L2    claude  opus    xhigh
@@ -66,7 +65,7 @@ impl Profile {
     fn command(&self, variable: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         // Run as from a plain shell, whichever client runs the tests.
-        for marker in Caller::MARKERS {
+        for marker in tj::agents::markers() {
             command.env_remove(marker);
         }
         command
@@ -132,23 +131,20 @@ fn a_bad_lanes_table_is_refused_naming_the_file_and_what_is_wrong() {
         ),
         (
             "[lanes.codex.L3]\nmodel = \"\"\n",
-            &[
-                "model of codex lane L3",
-                r#""" is not a codex model family"#,
-            ],
+            &["model of codex lane L3", r#""" is not a codex model"#],
         ),
         (
             "[lanes.codex.L3]\nmodel = \"gpt-6.1-sol\"\n",
             &[
                 "model of codex lane L3",
-                r#""gpt-6.1-sol" is not a codex model family: expected one of astra, sol, terra, luna"#,
+                r#""gpt-6.1-sol" is not a codex model: expected one of astra, sol, terra, luna"#,
             ],
         ),
         (
             "[lanes.claude.L2]\nmodel = \"sol\"\n",
             &[
                 "model of claude lane L2",
-                r#""sol" is not a claude model family: expected one of opus, sonnet, haiku, fable"#,
+                r#""sol" is not a claude model: expected one of opus, sonnet, haiku, fable"#,
             ],
         ),
         (
@@ -157,9 +153,9 @@ fn a_bad_lanes_table_is_refused_naming_the_file_and_what_is_wrong() {
         ),
         (
             "[lanes.gemini.L1]\nmodel = \"pro\"\n",
-            &[r#"unknown client "gemini""#],
+            &[r#"unknown agent "gemini""#],
         ),
-        ("[lanes.gemini]\n", &[r#"unknown client "gemini""#]),
+        ("[lanes.gemini]\n", &[r#"unknown agent "gemini""#]),
         (
             "[lanes.codex.L3]\ntier = \"sol\"\n",
             &["cannot parse the lanes", "tier"],

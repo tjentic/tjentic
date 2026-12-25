@@ -1166,9 +1166,9 @@ mod tests {
             Self {
                 candidate: Candidate::new("main".to_owned(), oid('a'), oid('b')),
                 reviewer: Reviewer::new(
-                    Agent::Claude,
+                    Agent::named("claude"),
                     Lane::L4,
-                    Model::Sonnet,
+                    Model::named("sonnet"),
                     Effort::new("high".to_owned()).unwrap(),
                 ),
                 standards: Standards::new(

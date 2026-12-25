@@ -337,7 +337,7 @@ impl Store {
 
     fn pending(
         &mut self,
-        host: Option<Agent>,
+        host: Option<&Agent>,
         owner: Option<&Owner>,
     ) -> Result<Vec<Pending>, ReadError> {
         let first = Scan::read(&mut self.connection, host, owner)?;
@@ -463,7 +463,7 @@ impl Store {
     /// Snapshot eligible pending notices so one rejected preflight cannot starve other items.
     pub fn notices(
         &mut self,
-        host: Agent,
+        host: &Agent,
         owner: Option<&Owner>,
     ) -> Result<Vec<Notice>, ReadError> {
         if owner.is_some_and(|o| o.agent() != host) {
@@ -491,7 +491,7 @@ impl Store {
             .notices(owner.agent(), Some(owner))
             .map_err(ClaimError::Read)?;
         let messages = self
-            .pending_messages(Handle::new(owner.agent(), owner.thread()))
+            .pending_messages(&Handle::new(owner.agent().clone(), owner.thread()))
             .map_err(ClaimError::Messages)?;
         if notices.is_empty() && messages.is_empty() {
             return Ok(Claimed::default());

@@ -5,9 +5,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    agents::codex::{FindError, Program},
-    domain::{agent::Agent, session::Handle},
-    folders::{Folders, UnknownError},
+    domain::session::{Handle, Session},
+    folders::UnknownError,
 };
 
 /// Claude Code transcripts and its live-session records.
@@ -43,8 +42,8 @@ impl Conversation {
     }
 
     /// The native conversation.
-    pub fn handle(&self) -> Handle {
-        self.handle
+    pub fn handle(&self) -> &Handle {
+        &self.handle
     }
 
     /// The working directory the host recorded for the conversation.
@@ -73,76 +72,73 @@ impl Conversation {
 pub enum ProfileError {
     /// The agent's profile isn't known.
     #[error(transparent)]
-    Folder(UnknownError),
-    /// Codex's program couldn't be found.
+    Folder(#[from] UnknownError),
+    /// Its program or its files couldn't be read.
     #[error(transparent)]
-    Program(FindError),
-    /// Codex's app server failed.
-    #[error(transparent)]
-    Server(codex::ServerError),
-    /// Claude's history couldn't be read.
-    #[error(transparent)]
-    Claude(claude::ReadError),
-    /// No Codex is on PATH to ask for this session.
-    #[error("Codex is required to find Codex session {0}")]
-    NoCodex(Uuid),
+    Read(Box<dyn std::error::Error + Send + Sync>),
 }
 
-/// Where each agent keeps its saved conversations: its profile, as `main` resolved it, and the
-/// `codex` on PATH, whose app server reads Codex's.
-pub struct Profiles<'a> {
-    folders: &'a Folders,
+impl ProfileError {
+    fn read(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Read(Box::new(error))
+    }
 }
 
-impl<'a> Profiles<'a> {
-    /// The profiles `folders` names.
-    pub fn new(folders: &'a Folders) -> Self {
-        Self { folders }
-    }
+/// One agent's saved conversations.
+pub trait History {
+    /// The saved conversation with this exact ID, if the agent has it.
+    fn find(&mut self, id: Uuid) -> Result<Option<Conversation>, ProfileError>;
 
-    /// Claude's profile.
-    pub fn claude(&self) -> Result<claude::Profile, ProfileError> {
-        let profile = self.folders.claude().map_err(ProfileError::Folder)?;
-        Ok(claude::Profile::new(profile.to_path_buf()))
-    }
+    /// Those whose title or messages hold `query`, or all of them, that `keep` accepts. An agent
+    /// that lists the newest first may stop after `limit`.
+    fn conversations(
+        &mut self,
+        query: Option<&Query>,
+        limit: usize,
+        keep: &dyn Fn(&Conversation) -> bool,
+    ) -> Result<Vec<Conversation>, ProfileError>;
 
-    /// Codex's app server on the Codex profile `main` resolved, or `None` when no `codex` is on
-    /// PATH.
-    pub fn codex(&self) -> Result<Option<codex::AppServer>, ProfileError> {
-        let profile = self.folders.codex().map_err(ProfileError::Folder)?;
-        // Found as `tj codex` finds it, so Windows' npm install starts its program, not `codex.cmd`.
-        let program = match Program::find() {
-            Ok(program) => program,
-            Err(FindError::Missing) => return Ok(None),
-            Err(error) => return Err(ProfileError::Program(error)),
-        };
-        match codex::AppServer::start(
-            &[program.path().as_os_str().to_owned()],
-            profile,
-            env!("CARGO_PKG_VERSION"),
-        ) {
-            Ok(server) => Ok(Some(server)),
-            // The caller says what it does without Codex's history.
-            Err(codex::ServerError::Start(error))
-                if error.kind() == std::io::ErrorKind::NotFound =>
-            {
-                Ok(None)
-            }
-            Err(error) => Err(ProfileError::Server(error)),
-        }
-    }
+    /// A running process of the agent that has the conversation `id` open, other than this one
+    /// and those it was started under.
+    fn holder(&self, id: Uuid) -> Result<Option<u32>, ProfileError>;
+}
 
-    /// The saved conversation for an exact handle.
-    pub fn find(&self, handle: Handle) -> Result<Option<Conversation>, ProfileError> {
-        let id = handle.native_id();
-        match handle.agent() {
-            Agent::Claude => self.claude()?.find(id).map_err(ProfileError::Claude),
-            Agent::Codex => match self.codex()? {
-                Some(mut server) => server.find(id).map_err(ProfileError::Server),
-                None => Err(ProfileError::NoCodex(id)),
-            },
-        }
-    }
+/// What an agent writes of its conversations as it runs.
+pub trait Record: Send + Sync {
+    /// When the conversation `id` last changed, or `None` for one that isn't saved.
+    fn changed_at(&self, id: Uuid) -> Result<Option<DateTime<Utc>>, ProfileError>;
+
+    /// What the agent's process `pid`, started at or after `since`, does now. `None` when the
+    /// record doesn't say.
+    fn activity(&self, pid: u32, since: DateTime<Utc>) -> Option<Activity>;
+
+    /// Whether an error ended the last turn of the conversation `id`, and nothing was said since.
+    fn turn_failed(&self, id: Uuid) -> Result<bool, ProfileError>;
+}
+
+/// What a running agent does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Activity {
+    /// The conversation it has open now, which a command such as `/clear` changes.
+    pub conversation: Uuid,
+    /// Whether it runs a turn or a subagent.
+    pub working: bool,
+}
+
+/// What an agent has open at one moment, read once for all the sessions a command shows.
+pub trait Screens {
+    /// Whether the agent has `session`, which no `tj` is known to run, open: `None` when it
+    /// doesn't.
+    fn shows(&self, session: &Session) -> Option<Shown>;
+}
+
+/// What tells that an agent may have a session open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// The agent has it open.
+    Open,
+    /// It can't be told.
+    Unknown,
 }
 
 /// Text to find in a conversation, compared without regard to case.

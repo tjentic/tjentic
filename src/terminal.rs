@@ -29,8 +29,7 @@ use process_wrap::std::CommandWrap;
 use thiserror::Error;
 
 use crate::{
-    command::Group, domain::session::Caller, excerpt::StrExt as _, processes::Ancestor,
-    worktree::LOCATION_VARIABLES,
+    agents, command::Group, excerpt::StrExt as _, processes::Ancestor, worktree::LOCATION_VARIABLES,
 };
 
 use self::{ghostty::Ghostty, kitty::Kitty, script::Script, system::System, tmux::Tmux};
@@ -213,9 +212,8 @@ pub fn open(
     let environment: Vec<(OsString, OsString)> = environment
         .iter()
         .filter(|(name, _)| {
-            !Caller::MARKERS
-                .iter()
-                .chain(&LOCATION_VARIABLES)
+            !agents::markers()
+                .chain(LOCATION_VARIABLES)
                 .any(|dropped| name == dropped)
         })
         .cloned()

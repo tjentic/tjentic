@@ -59,7 +59,7 @@ impl TryFrom<MessageRow> for Message {
 #[diesel(table_name = messages)]
 struct NewMessage<'a> {
     id: String,
-    host: &'static str,
+    host: &'a str,
     native_id: String,
     body: &'a str,
 }
@@ -197,7 +197,7 @@ impl Store {
     }
 
     /// The messages for `session` without a receipt, in the order they were first sent.
-    pub fn pending_messages(&mut self, session: Handle) -> Result<Vec<Message>, PendingError> {
+    pub fn pending_messages(&mut self, session: &Handle) -> Result<Vec<Message>, PendingError> {
         messages::table
             .filter(messages::host.eq(session.agent().as_str()))
             .filter(messages::native_id.eq(session.native_id().to_string()))
@@ -215,7 +215,7 @@ impl Store {
 
     pub(super) fn record_receipt(
         &mut self,
-        session: Handle,
+        session: &Handle,
         id: TypedUuid<Message>,
     ) -> Result<(), RecordReceiptError> {
         let key = id.to_string();
@@ -258,18 +258,20 @@ impl Messages for Worker {
             .map_err(|e| SendError::Unavailable(Box::new(e)))?
     }
 
-    async fn pending(&self, session: Handle) -> Result<Vec<Message>, PendingError> {
-        self.run(move |store| store.pending_messages(session))
+    async fn pending(&self, session: &Handle) -> Result<Vec<Message>, PendingError> {
+        let session = session.clone();
+        self.run(move |store| store.pending_messages(&session))
             .await
             .map_err(|e| PendingError::Unavailable(Box::new(e)))?
     }
 
     async fn record_receipt(
         &self,
-        session: Handle,
+        session: &Handle,
         id: TypedUuid<Message>,
     ) -> Result<(), RecordReceiptError> {
-        self.run(move |store| store.record_receipt(session, id))
+        let session = session.clone();
+        self.run(move |store| store.record_receipt(&session, id))
             .await
             .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))?
     }

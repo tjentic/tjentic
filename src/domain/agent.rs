@@ -1,166 +1,196 @@
-//! The agents TJ drives, and the models and efforts each one is asked for.
+//! The agents TJ drives: an agent's name, what TJ knows of it before it starts one, and the models
+//! and efforts it is asked for. Only an agent's own files say what is true of it.
 
-use enum_map::Enum;
-use strum::{Display, VariantArray};
+use std::{borrow::Cow, fmt};
+
+use strum::VariantArray as _;
 use thiserror::Error;
 
 use super::lane::{Lane, Setting};
 
-/// An agent TJ drives. Its name is its key in settings and in TJ's output.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Display,
-    VariantArray,
-    strum::VariantNames,
-    strum::IntoStaticStr,
-    Enum,
-)]
-#[strum(serialize_all = "lowercase")]
-pub enum Agent {
-    /// Claude Code.
-    Claude,
-    /// The Codex CLI.
-    Codex,
-}
+/// An agent's name, its key in settings, in the store and in TJ's output: lowercase letters,
+/// digits and hyphens, starting with a letter.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Agent(Cow<'static, str>);
 
-/// The text does not name an agent.
+/// The text can't be an agent's name.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error(
-    "unknown client {name:?}: expected one of {}",
-    <Agent as strum::VariantNames>::VARIANTS.join(", ")
-)]
-pub struct ParseError {
-    name: String,
-}
+#[error("{0:?} is not an agent's name: lowercase letters, digits and hyphens, a letter first")]
+pub struct ParseError(String);
 
 impl Agent {
-    /// Accept an agent's exact name. Any other text is an error, never a default agent.
-    /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
-    /// `TryFrom<&str>` that no caller needs.
+    /// The agent whose name is written in TJ's code.
+    ///
+    /// # Panics
+    ///
+    /// For text that can't be a name, which a constant finds when it is compiled.
+    pub const fn named(name: &'static str) -> Self {
+        assert!(Self::is_name(name), "not an agent's name");
+        Self(Cow::Borrowed(name))
+    }
+
+    /// Accept any text that can be a name. Whether TJ drives that agent is for the list of agents
+    /// to say, since the store may name one that this build or this machine doesn't.
     pub fn parse(name: &str) -> Result<Self, ParseError> {
-        Self::VARIANTS
-            .iter()
-            .copied()
-            .find(|agent| agent.to_string() == name)
-            .ok_or_else(|| ParseError {
-                name: name.to_owned(),
-            })
-    }
-
-    /// The agent's name, as settings, the store and TJ's output spell it.
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-
-    /// The product's name, as people know it.
-    pub fn product(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude Code",
-            Self::Codex => "Codex",
+        if Self::is_name(name) {
+            Ok(Self(Cow::Owned(name.to_owned())))
+        } else {
+            Err(ParseError(name.to_owned()))
         }
     }
 
-    /// What a lane gets on this agent when no setting overrides it.
-    pub(crate) fn default_setting(self, lane: Lane) -> Setting {
-        let (model, effort) = match (self, lane) {
-            (Self::Claude, Lane::L1) => (Model::Fable, "xhigh"),
-            (Self::Claude, Lane::L2) => (Model::Opus, "xhigh"),
-            (Self::Claude, Lane::L3) => (Model::Opus, "high"),
-            (Self::Claude, Lane::L4) => (Model::Sonnet, "high"),
-            (Self::Claude, Lane::L5) => (Model::Sonnet, "medium"),
-            (Self::Claude, Lane::L6) => (Model::Sonnet, "low"),
-            (Self::Codex, Lane::L1) => (Model::Astra, "xhigh"),
-            (Self::Codex, Lane::L2) => (Model::Sol, "xhigh"),
-            (Self::Codex, Lane::L3) => (Model::Sol, "high"),
-            (Self::Codex, Lane::L4) => (Model::Terra, "high"),
-            (Self::Codex, Lane::L5) => (Model::Luna, "high"),
-            (Self::Codex, Lane::L6) => (Model::Luna, "medium"),
-        };
-        Setting::new(
-            model,
-            Effort::new(effort.to_owned()).expect("a built-in effort is a lowercase word"),
-        )
+    const fn is_name(name: &str) -> bool {
+        let bytes = name.as_bytes();
+        if bytes.is_empty() || !bytes[0].is_ascii_lowercase() {
+            return false;
+        }
+        let mut at = 1;
+        while at < bytes.len() {
+            if !matches!(bytes[at], b'a'..=b'z' | b'0'..=b'9' | b'-') {
+                return false;
+            }
+            at += 1;
+        }
+        true
     }
 
-    fn models(self) -> impl Iterator<Item = Model> {
-        Model::VARIANTS
-            .iter()
-            .copied()
-            .filter(move |model| model.agent() == self)
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
-/// A model, offered by one agent. It names no release: its newest is meant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, VariantArray)]
-#[strum(serialize_all = "lowercase")]
-pub enum Model {
-    /// Claude Opus.
-    Opus,
-    /// Claude Sonnet.
-    Sonnet,
-    /// Claude Haiku.
-    Haiku,
-    /// Claude Fable.
-    Fable,
-    /// Codex's Astra.
-    Astra,
-    /// Codex's Sol.
-    Sol,
-    /// Codex's Terra.
-    Terra,
-    /// Codex's Luna.
-    Luna,
+impl fmt::Display for Agent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&self.0)
+    }
 }
 
-/// The text names no model of the agent.
+/// What TJ knows of an agent before it starts one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Known {
+    /// Its name.
+    pub agent: Agent,
+    /// Its product's name, as people know it.
+    pub product: Cow<'static, str>,
+    /// Where it keeps its own settings and conversations, if TJ reads them.
+    pub profile: Option<Profile>,
+    /// Whether the user's `config.toml` holds a table of its own settings, named after it.
+    pub has_settings: bool,
+    /// What it loads by itself from the folder it starts in or one above it.
+    pub files: &'static [&'static str],
+    /// The variables it sets in every process it starts.
+    pub markers: &'static [Marker],
+    /// Its models, by the names `config.toml` gives them. Empty when TJ can't know them.
+    pub models: &'static [&'static str],
+    /// The model and effort each lane gets, from L1 to L6, when no setting overrides it. `None`
+    /// when only the user's settings can say.
+    pub lanes: Option<[(&'static str, &'static str); Lane::VARIANTS.len()]>,
+}
+
+/// An agent's own folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Profile {
+    /// Its agent's product name.
+    pub product: &'static str,
+    /// The variable that names it.
+    pub variable: &'static str,
+    /// Its name in the home folder when the variable is unset.
+    pub folder: &'static str,
+}
+
+impl fmt::Display for Profile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.product)
+    }
+}
+
+/// A variable by which a process learns which agent started it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Marker {
+    /// It holds the conversation's ID.
+    Conversation(&'static str),
+    /// It holds `1`, whichever conversation it is.
+    Session(&'static str),
+}
+
+impl Marker {
+    /// The variable's name.
+    pub fn variable(self) -> &'static str {
+        match self {
+            Self::Conversation(name) | Self::Session(name) => name,
+        }
+    }
+}
+
+/// The agent has no model of that name.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error(
-    "{name:?} is not a {agent} model family: expected one of {}",
-    .agent.models().map(|model| model.to_string()).collect::<Vec<_>>().join(", ")
-)]
+#[error("{name:?} is not a {agent} model: expected one of {}", .models.join(", "))]
 pub struct ModelError {
     agent: Agent,
     name: String,
+    models: &'static [&'static str],
 }
 
+impl Known {
+    /// Accept the exact name of one of the agent's models, or any name when TJ can't know them.
+    pub(crate) fn model(&self, name: &str) -> Result<Model, ModelError> {
+        let refused = || ModelError {
+            agent: self.agent.clone(),
+            name: name.to_owned(),
+            models: self.models,
+        };
+        if !self.models.is_empty() && !self.models.contains(&name) {
+            return Err(refused());
+        }
+        Model::parse(name).map_err(|_| refused())
+    }
+
+    /// What `lane` gets when no setting overrides it.
+    pub(crate) fn setting(&self, lane: Lane) -> Option<Setting> {
+        let at = Lane::VARIANTS.iter().position(|&each| each == lane)?;
+        let (model, effort) = self.lanes?[at];
+        Some(Setting::new(
+            Model::named(model),
+            Effort::new(effort.to_owned()).expect("a built-in effort is a lowercase word"),
+        ))
+    }
+}
+
+/// A model, by the name its agent's settings give it. Claude's and Codex's name no release: the
+/// newest is meant.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Model(Cow<'static, str>);
+
+/// The text can't name a model.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("{0:?} can't name a model")]
+pub struct ModelNameError(String);
+
 impl Model {
-    /// Accept the exact name of one of the agent's models.
-    /// Looked up among them, because `strum`'s `EnumString` would add a public `FromStr` and
-    /// `TryFrom<&str>` that no caller needs and that accept any agent's model.
-    pub(crate) fn parse(name: &str, agent: Agent) -> Result<Self, ModelError> {
-        agent
-            .models()
-            .find(|model| model.to_string() == name)
-            .ok_or_else(|| ModelError {
-                agent,
-                name: name.to_owned(),
-            })
+    /// The model whose name is written in TJ's code.
+    pub const fn named(name: &'static str) -> Self {
+        Self(Cow::Borrowed(name))
     }
 
-    /// The model that does this one's work while its usage or spend limit is reached, if any.
-    pub(crate) fn stand_in(self) -> Option<Self> {
-        match self {
-            Self::Fable => Some(Self::Opus),
-            Self::Opus
-            | Self::Sonnet
-            | Self::Haiku
-            | Self::Astra
-            | Self::Sol
-            | Self::Terra
-            | Self::Luna => None,
+    /// Accept any text on one line, without spaces around it. Which models an agent has is for
+    /// that agent's part to say.
+    pub(crate) fn parse(name: &str) -> Result<Self, ModelNameError> {
+        if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+            return Err(ModelNameError(name.to_owned()));
         }
+        Ok(Self(Cow::Owned(name.to_owned())))
     }
 
-    fn agent(self) -> Agent {
-        match self {
-            Self::Opus | Self::Sonnet | Self::Haiku | Self::Fable => Agent::Claude,
-            Self::Astra | Self::Sol | Self::Terra | Self::Luna => Agent::Codex,
-        }
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Model {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&self.0)
     }
 }
 
@@ -204,64 +234,60 @@ impl Effort {
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_client_parses_from_its_name() {
-        for &agent in Agent::VARIANTS {
-            assert_eq!(Agent::parse(&agent.to_string()), Ok(agent));
-        }
-    }
+    const GRACE: Known = Known {
+        agent: Agent::named("grace"),
+        product: Cow::Borrowed("Grace"),
+        profile: None,
+        has_settings: false,
+        files: &[],
+        markers: &[],
+        models: &["large", "small"],
+        lanes: None,
+    };
 
     #[test]
-    fn an_unknown_client_is_refused_by_name_with_the_known_ones() {
-        for text in ["Codex", "codex\0", ""] {
+    fn a_name_is_a_letter_then_letters_digits_and_hyphens() {
+        for name in ["claude", "codex", "a", "open-code2"] {
+            assert_eq!(Agent::parse(name).unwrap().as_str(), name);
+        }
+        for text in ["", "Codex", "codex\0", "2go", "-a", "a:b", "a b", "é"] {
             let error = Agent::parse(text).unwrap_err();
 
+            assert!(
+                error.to_string().starts_with(&format!("{text:?}")),
+                "{error}"
+            );
+        }
+        assert_eq!(Agent::parse("codex").unwrap(), Agent::named("codex"));
+    }
+
+    #[test]
+    fn a_model_the_agent_does_not_have_is_refused_with_those_it_has() {
+        assert_eq!(GRACE.model("small"), Ok(Model::named("small")));
+        for text in ["Small", " small", "", "a\0b"] {
+            let error = GRACE.model(text).unwrap_err();
+
             assert_eq!(
                 error.to_string(),
-                format!("unknown client {text:?}: expected one of claude, codex")
+                format!("{text:?} is not a grace model: expected one of large, small")
             );
         }
     }
 
     #[test]
-    fn a_family_parses_from_its_name_on_its_own_client_only() {
-        for &model in Model::VARIANTS {
-            for &agent in Agent::VARIANTS {
-                let parsed = Model::parse(&model.to_string(), agent);
+    fn an_agent_whose_models_are_unknown_takes_any_name_on_one_line() {
+        let known = Known {
+            models: &[],
+            ..GRACE
+        };
 
-                assert_eq!(parsed.ok(), (model.agent() == agent).then_some(model));
-            }
-        }
+        assert_eq!(known.model("lab/large 3").unwrap().as_str(), "lab/large 3");
+        assert!(known.model("a\nb").is_err());
     }
 
     #[test]
-    fn a_release_or_unknown_name_is_refused_with_the_clients_families() {
-        for text in ["gpt-6.1-sol", "opus", "Sol", " sol", "", "a\0b"] {
-            let error = Model::parse(text, Agent::Codex).unwrap_err();
-
-            assert_eq!(
-                error.to_string(),
-                format!(
-                    "{text:?} is not a codex model family: expected one of astra, sol, terra, luna"
-                )
-            );
-        }
-        let error = Model::parse("claude-opus-4-8", Agent::Claude).unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "\"claude-opus-4-8\" is not a claude model family: \
-             expected one of opus, sonnet, haiku, fable"
-        );
-    }
-
-    #[test]
-    fn every_built_in_lane_uses_a_family_of_its_client() {
-        for &agent in Agent::VARIANTS {
-            for &lane in Lane::VARIANTS {
-                assert_eq!(agent.default_setting(lane).model().agent(), agent);
-            }
-        }
+    fn a_lane_no_setting_can_fill_gets_none() {
+        assert_eq!(GRACE.setting(Lane::L4), None);
     }
 
     #[test]

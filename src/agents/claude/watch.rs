@@ -1,15 +1,13 @@
 use serde::Serialize;
 use std::{
-    convert::Infallible,
     io::{self, Write},
     path::Path,
 };
 use thiserror::Error;
 
 use crate::{
-    agents::notices::Transport,
+    agents::notices::{Transport, TransportError},
     domain::{
-        agent::Agent,
         delivery::{Failure, Notice, Receipt, Submission},
         message::Message,
     },
@@ -39,15 +37,15 @@ struct Told<'a> {
 
 impl Monitor {
     /// Write `event` as one line of JSON and flush it.
-    fn emit(event: &impl Serialize) -> Submission<SendError> {
-        let mut line =
-            serde_json::to_vec(event).map_err(|e| Failure::Unsubmitted(SendError::Encode(e)))?;
+    fn emit(event: &impl Serialize) -> Submission<TransportError> {
+        let mut line = serde_json::to_vec(event)
+            .map_err(|e| Failure::Unsubmitted(TransportError::new(SendError::Encode(e))))?;
         line.push(b'\n');
         let mut stdout = io::stdout().lock();
         stdout
             .write_all(&line)
             .and_then(|()| stdout.flush())
-            .map_err(|e| Failure::Uncertain(SendError::Write(e)))?;
+            .map_err(|e| Failure::Uncertain(TransportError::new(SendError::Write(e))))?;
         Ok(Receipt::Emitted)
     }
 }
@@ -64,15 +62,11 @@ pub enum SendError {
 }
 
 impl Transport for Monitor {
-    const HOST: Agent = Agent::Claude;
-    type PreflightError = Infallible;
-    type SendError = SendError;
-
-    fn prepare(&self, _: &Notice) -> Result<(), Infallible> {
+    fn prepare(&self, _: &Notice) -> Result<(), TransportError> {
         Ok(())
     }
 
-    fn send(&self, notice: &Notice) -> Submission<SendError> {
+    fn send(&self, notice: &Notice) -> Submission<TransportError> {
         Self::emit(&Event {
             id: notice.id().get(),
             item: notice.item().as_str(),
@@ -84,14 +78,20 @@ impl Transport for Monitor {
         })
     }
 
-    fn can_tell(&self) -> Result<(), Infallible> {
+    fn can_tell(&self) -> Result<(), TransportError> {
         Ok(())
     }
 
-    fn tell(&self, message: &Message) -> Submission<SendError> {
+    fn tell(&self, message: &Message) -> Submission<TransportError> {
         Self::emit(&Told {
             message: message.id().to_string(),
             text: message.body().as_str(),
         })
+    }
+
+    fn watching(&self, command: &str) -> Option<String> {
+        Some(format!(
+            "start native Bash with run_in_background=true and command `{command}`"
+        ))
     }
 }

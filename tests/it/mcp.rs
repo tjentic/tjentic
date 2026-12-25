@@ -226,7 +226,7 @@ fn a_server_that_cant_tell_its_client_fails_before_serving() {
     assert_eq!(output.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&output.stderr)
-            .contains("no client's session runs tj, so pass --host"),
+            .contains("no agent's session runs tj, so pass --host"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -507,7 +507,10 @@ fn a_codex_wait_needs_the_calling_thread_and_records_nothing_without_it() {
     let (failed, text) = server.call("watch_pull_request", &json!({"issue": ISSUE}), None);
 
     assert!(failed, "{text}");
-    assert_eq!(text, "Codex did not supply the calling thread ID");
+    assert_eq!(
+        text,
+        "Codex gave this server no conversation ID, so TJ can't tell which session waits"
+    );
     assert!(!super::state(root.path()).join("store.sqlite3").exists());
 }
 
@@ -573,7 +576,7 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
         let name = name.to_str().unwrap();
         assert!(
             value.is_none()
-                || Folders::VARIABLES.contains(&name)
+                || Folders::variables().any(|variable| variable == name)
                 || ["PATH", "XDG_RUNTIME_DIR"].contains(&name),
             "{name}"
         );

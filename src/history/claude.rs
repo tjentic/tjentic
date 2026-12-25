@@ -12,13 +12,14 @@ use serde_with::{DefaultOnError, VecSkipError, serde_as};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{Conversation, Query};
-use crate::domain::{
-    agent::Agent,
-    session::{
-        Handle,
+use super::{Activity, Conversation, History, ProfileError, Query, Record, Screens, Shown};
+use crate::{
+    agents::claude::AGENT,
+    domain::session::{
+        Handle, Session,
         ports::{ProcessTableError, Processes},
     },
+    processes::Table,
 };
 
 /// A Claude Code profile directory (`CLAUDE_CONFIG_DIR`, normally `~/.claude`).
@@ -153,15 +154,6 @@ struct LiveProcess {
 /// The status Claude records while a turn or a subagent runs. A session at rest reads `shell`
 /// rather than `idle` while `tj watch` runs beside it, so only this one means work.
 const BUSY: &str = "busy";
-
-/// What a running Claude process does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Activity {
-    /// The conversation it has open now, which `/clear` changes.
-    pub conversation: Uuid,
-    /// Whether it runs a turn or a subagent.
-    pub working: bool,
-}
 
 impl LiveProcess {
     /// Whether the process still runs. One that started after the record was written reuses the
@@ -308,7 +300,7 @@ impl Profile {
             return Ok(None);
         }
         Ok(Some(Conversation::new(
-            Handle::new(Agent::Claude, id),
+            Handle::new(AGENT, id),
             cwd,
             title,
             name,
@@ -423,6 +415,56 @@ impl Profile {
             }
         }
         Ok(None)
+    }
+}
+
+impl History for Profile {
+    fn find(&mut self, id: Uuid) -> Result<Option<Conversation>, ProfileError> {
+        Self::find(self, id).map_err(ProfileError::read)
+    }
+
+    fn conversations(
+        &mut self,
+        query: Option<&Query>,
+        _: usize,
+        keep: &dyn Fn(&Conversation) -> bool,
+    ) -> Result<Vec<Conversation>, ProfileError> {
+        let mut found = Self::conversations(self, query).map_err(ProfileError::read)?;
+        found.retain(keep);
+        Ok(found)
+    }
+
+    fn holder(&self, id: Uuid) -> Result<Option<u32>, ProfileError> {
+        self.running(id, &Table).map_err(ProfileError::read)
+    }
+}
+
+impl Record for Profile {
+    fn changed_at(&self, id: Uuid) -> Result<Option<DateTime<Utc>>, ProfileError> {
+        let found = Self::find(self, id).map_err(ProfileError::read)?;
+        Ok(found.map(|conversation| conversation.updated_at()))
+    }
+
+    fn activity(&self, pid: u32, since: DateTime<Utc>) -> Option<Activity> {
+        Self::activity(self, pid, since)
+    }
+
+    fn turn_failed(&self, id: Uuid) -> Result<bool, ProfileError> {
+        Self::turn_failed(self, id).map_err(ProfileError::read)
+    }
+}
+
+/// The conversations Claude has open, by its own record, each with whether its process could be
+/// read. `None` when the record couldn't be.
+pub struct Open(pub Option<HashMap<Uuid, bool>>);
+
+impl Screens for Open {
+    fn shows(&self, session: &Session) -> Option<Shown> {
+        let Some(open) = &self.0 else {
+            return Some(Shown::Unknown);
+        };
+        open.get(&session.id().native_id())
+            .map(|read| if *read { Shown::Open } else { Shown::Unknown })
     }
 }
 

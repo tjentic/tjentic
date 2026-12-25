@@ -52,13 +52,13 @@ pub trait Messages {
     async fn send(&self, message: &Message) -> Result<(), SendError>;
 
     /// The session's messages without a receipt, in the order they were first sent.
-    async fn pending(&self, session: Handle) -> Result<Vec<Message>, PendingError>;
+    async fn pending(&self, session: &Handle) -> Result<Vec<Message>, PendingError>;
 
     /// Record that the session's driver delivered the message, so it is not pending again.
     /// Recording it again changes nothing.
     async fn record_receipt(
         &self,
-        session: Handle,
+        session: &Handle,
         id: TypedUuid<Message>,
     ) -> Result<(), RecordReceiptError>;
 }

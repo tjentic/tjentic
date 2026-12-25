@@ -90,7 +90,7 @@ impl TryFrom<ReportRow> for Report {
 #[diesel(table_name = reports)]
 struct NewReport<'a> {
     recorded_at: String,
-    host: Option<&'static str>,
+    host: Option<&'a str>,
     native_id: Option<String>,
     tj_version: &'a str,
     client_version: Option<&'a str>,
@@ -102,9 +102,13 @@ impl<'a> From<&'a Failure> for NewReport<'a> {
     fn from(failure: &'a Failure) -> Self {
         Self {
             recorded_at: failure.at.stamp(),
-            host: failure.session.map(|session| session.agent().as_str()),
+            host: failure
+                .session
+                .as_ref()
+                .map(|session| session.agent().as_str()),
             native_id: failure
                 .session
+                .as_ref()
                 .map(|session| session.native_id().to_string()),
             tj_version: &failure.tj_version,
             client_version: failure.client_version.as_deref(),

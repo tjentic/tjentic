@@ -171,15 +171,15 @@ fn invalid(
 }
 
 /// The handle of `thread` on `agent`, or `None` for the empty thread a shell records.
-fn thread(agent: Agent, thread: &str) -> Result<Option<Handle>, ReadError> {
+fn thread(agent: &Agent, thread: &str) -> Result<Option<Handle>, ReadError> {
     if thread.is_empty() {
         return Ok(None);
     }
     let id = Uuid::parse_str(thread).map_err(|error| invalid("thread", error))?;
-    Ok(Some(Handle::new(agent, id)))
+    Ok(Some(Handle::new(agent.clone(), id)))
 }
 
-fn thread_text(handle: Option<Handle>) -> String {
+fn thread_text(handle: Option<&Handle>) -> String {
     handle.map_or_default(|handle| handle.native_id().to_string())
 }
 
@@ -201,11 +201,12 @@ fn item(tx: &mut SqliteConnection, row: ItemRow) -> Result<Work, ReadError> {
         .get_result::<i64>(tx)
         .map_err(StorageError::from)?
         > 0;
+    let owner = thread(&agent, &owner)?;
     Ok(Work::restore(
         key,
         name,
         agent,
-        thread(agent, &owner)?,
+        owner,
         PathBuf::from(worktree),
         title
             .map(|title| TabTitle::new(&title))
@@ -246,7 +247,7 @@ type TransferRow = (
     String,
 );
 
-fn transfer(agent: Agent, row: TransferRow) -> Result<Transfer, ReadError> {
+fn transfer(agent: &Agent, row: TransferRow) -> Result<Transfer, ReadError> {
     let (id, item, sender, requested, receiver, next_action, state) = row;
     let id = Uuid::parse_str(&id).map_err(|error| invalid("transfer", error))?;
     let optional = |text: Option<String>| -> Result<Option<Handle>, ReadError> {
@@ -287,11 +288,10 @@ fn transfer_columns() -> (
 }
 
 fn decision(
-    agent: Agent,
     (lane, model, effort, reason): (String, String, String, String),
 ) -> Result<Decision, ReadError> {
     let lane = Lane::parse(&lane).map_err(|error| invalid("lane", error))?;
-    let model = Model::parse(&model, agent).map_err(|error| invalid("model", error))?;
+    let model = Model::parse(&model).map_err(|error| invalid("model", error))?;
     let effort = Effort::new(effort).map_err(|error| invalid("effort", error))?;
     Ok(Decision {
         lane,
@@ -302,7 +302,6 @@ fn decision(
 
 fn decision_of(
     tx: &mut SqliteConnection,
-    agent: Agent,
     id: &str,
 ) -> Result<Option<(Decision, String)>, ReadError> {
     let row: Option<(String, String, String, String, String)> = lane_decisions::table
@@ -318,7 +317,7 @@ fn decision_of(
         .optional()
         .map_err(StorageError::from)?;
     row.map(|(lane, model, effort, reason, hash)| {
-        Ok((decision(agent, (lane, model, effort, reason))?, hash))
+        Ok((decision((lane, model, effort, reason))?, hash))
     })
     .transpose()
 }
@@ -344,7 +343,7 @@ impl Store {
     pub fn waiting_offer(
         &mut self,
         key: &str,
-        agent: Agent,
+        agent: &Agent,
     ) -> Result<Option<Transfer>, ReadError> {
         let row: Option<TransferRow> = transfers::table
             .filter(transfers::item.eq(key))
@@ -436,7 +435,7 @@ impl Store {
             };
             let item = item(tx, item_row)?;
             let transfer = transfer(item.agent(), transfer_row)?;
-            let decided = decision_of(tx, item.agent(), &id)?;
+            let decided = decision_of(tx, &id)?;
             let launch: Option<(String, String)> = recipient_launches::table
                 .find(&id)
                 .select((recipient_launches::prompt, recipient_launches::directory))
@@ -482,7 +481,7 @@ impl Store {
     pub fn accept_transfer(
         &mut self,
         id: TypedUuid<Transfer>,
-        receiver: Handle,
+        receiver: &Handle,
         tracked: &[Reference],
         now: DateTime<Utc>,
     ) -> Result<Vec<Reference>, AcceptError> {
@@ -503,7 +502,7 @@ impl Store {
                 if transfer.state() == State::Accepted && transfer.receiver() == Some(receiver) {
                     return Ok(Vec::new());
                 }
-                transfer.accept(receiver)?;
+                transfer.accept(receiver.clone())?;
                 let moved = diesel::update(
                     items::table
                         .find(item.key())
@@ -569,7 +568,7 @@ impl Store {
                     .map_err(StorageError::from)?
                     .ok_or(CancelError::Unknown(id))?;
                 let mut transfer = transfer(
-                    Agent::parse(&host).map_err(|error| invalid("host", error))?,
+                    &Agent::parse(&host).map_err(|error| invalid("host", error))?,
                     transfer_row,
                 )?;
                 transfer.cancel()?;
@@ -614,8 +613,8 @@ impl Store {
             let mut transfers = Vec::new();
             for row in rows {
                 let transfer = transfer(agent, row)?;
-                let decision = decision_of(tx, agent, &transfer.id().to_string())?
-                    .map(|(decision, _)| decision);
+                let decision =
+                    decision_of(tx, &transfer.id().to_string())?.map(|(decision, _)| decision);
                 transfers.push((transfer, decision));
             }
             let waits = pr_waits::table

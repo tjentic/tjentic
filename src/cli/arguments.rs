@@ -3,7 +3,7 @@
 use anyhow::Result;
 use clap::Args;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
-use tj::agents::prepare::Opening;
+use tj::agents::{part::From, prepare::Opening};
 use url::Url;
 
 use super::Invocation;
@@ -21,9 +21,18 @@ impl GitHubApi {
     pub(super) fn url(&self) -> Option<&Url> {
         self.github_api.as_ref()
     }
+
+    /// What an agent's screen opens from, read through this address.
+    pub(super) fn from<'a>(&'a self, invocation: &'a Invocation) -> From<'a> {
+        From {
+            caller: &invocation.caller,
+            folders: &invocation.folders,
+            api: self.url(),
+        }
+    }
 }
 
-/// `tj claude`'s and `tj codex`'s arguments.
+/// The arguments of the command that opens an agent, such as `tj claude`.
 #[derive(Args)]
 pub(super) struct Launch {
     #[command(flatten)]

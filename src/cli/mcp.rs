@@ -23,14 +23,14 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
+    agents::part::Part,
     agents::{self, trust::Trust},
     domain::{
-        agent::Agent,
         item::{FieldName, Kind, Request},
         note::{self, Note, Replacement},
         part::Parts,
         priority::Priority,
-        session::{Caller, Handle},
+        session::Handle,
     },
     github::replacements::Replacements,
     ipc::runtime::tokio,
@@ -39,10 +39,9 @@ use tj::{
     sqlite::Store,
     worktree::Worktree,
 };
-use uuid::Uuid;
 
 use super::{
-    Address, Invocation, Service, agent, credential,
+    Address, Invocation, Service, credential,
     items::{Creation, DesignArg, Given, Spelling},
 };
 
@@ -51,8 +50,8 @@ use super::{
 pub(crate) struct Mcp {
     /// The agent that starts the server, when its environment doesn't say. Codex passes its
     /// servers only the variables it is told to, and none of its session's markers.
-    #[arg(long, value_parser = Agent::parse)]
-    host: Option<Agent>,
+    #[arg(long)]
+    host: Option<String>,
 }
 
 impl Mcp {
@@ -60,11 +59,12 @@ impl Mcp {
     pub(crate) fn run(self, service: Service, invocation: &Invocation) -> Result<()> {
         // A server that can't tell its agent fails here, where the agent shows it, rather
         // than on the first call.
-        let agent = agent(&invocation.caller, self.host)?;
+        let agent = invocation.agent(self.host.as_deref())?;
         let server = Server(Arc::new(Tools {
             agent,
             service,
             invocation: Invocation {
+                agents: invocation.agents.clone(),
                 caller: invocation.caller.clone(),
                 folders: invocation.folders.clone(),
                 directory: Ok(invocation.directory()?.to_path_buf()),
@@ -89,7 +89,7 @@ struct Server(Arc<Tools>);
 /// TJ's tools for one session: who they act for, and how.
 struct Tools {
     /// The agent that started the server.
-    agent: Agent,
+    agent: &'static dyn Part,
     service: Service,
     invocation: Invocation,
 }
@@ -353,13 +353,6 @@ impl NoteArguments {
     }
 }
 
-/// What Codex says of its session in a request's `_meta`.
-#[derive(Deserialize)]
-struct CodexMeta {
-    #[serde(rename = "threadId")]
-    thread: Option<Uuid>,
-}
-
 impl CreateArguments {
     /// The item these describe, filed by the session `filer`.
     fn into_creation(self, filer: Option<Handle>) -> Result<Creation> {
@@ -413,38 +406,26 @@ impl Tools {
 
     /// The calling conversation, where the agent names it.
     fn conversation(&self, meta: &JsonObject) -> Result<Option<Handle>> {
-        Ok(match self.agent {
-            Agent::Codex => CodexMeta::deserialize(meta)
-                .context("Codex's thread ID isn't a UUID")?
-                .thread
-                .map(|thread| Handle::new(Agent::Codex, thread)),
-            Agent::Claude => self.invocation.caller.conversation(),
-        })
+        self.agent
+            .calling(meta, &self.invocation.caller)
+            .map_err(|error| anyhow::anyhow!(error))
     }
 
-    /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
-    /// the request's `_meta` and Claude in the server's environment, and say what happened.
+    /// Run `tool` with `arguments` for the calling session, and say what happened.
     fn call(&self, tool: Name, arguments: Option<JsonObject>, meta: &JsonObject) -> Result<String> {
         match tool {
             Name::Watch => {
                 let WatchArguments { issue, item } = tool.decode(arguments)?;
-                let thread = match self.agent {
-                    Agent::Codex => Some(
-                        CodexMeta::deserialize(meta)
-                            .context("Codex's thread ID isn't a UUID")?
-                            .thread
-                            .context("Codex did not supply the calling thread ID")?,
-                    ),
-                    // Without it, the command's error would name a `--thread` the tool hasn't.
-                    Agent::Claude if self.invocation.caller.conversation().is_none() => bail!(
-                        "Claude gave this server no conversation ID ({}), so TJ can't tell which conversation waits",
-                        Caller::CLAUDE_SESSION
-                    ),
-                    Agent::Claude => None,
-                };
+                // Without it, the command's error would name a `--thread` the tool hasn't.
+                let calling = self.conversation(meta)?.with_context(|| {
+                    format!(
+                        "{} gave this server no conversation ID, so TJ can't tell which session waits",
+                        self.agent.product()
+                    )
+                })?;
                 let owner = Address {
-                    host: Some(self.agent),
-                    thread,
+                    host: Some(self.agent.agent().to_string()),
+                    thread: Some(calling.native_id()),
                 }
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);

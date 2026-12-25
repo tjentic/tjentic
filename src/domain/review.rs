@@ -1145,31 +1145,31 @@ impl Reviewer {
         }
     }
 
-    /// This reviewer on the model that [stands in](Model::stand_in) for its own, which reached
-    /// its limit, at the same effort. None where no model does.
-    pub(crate) fn stand_in(&self) -> Option<Self> {
-        Some(Self {
-            model: self.model.stand_in()?,
-            limited: Some(self.model),
+    /// This reviewer on `model`, which stands in for its own, which reached its limit, at the
+    /// same effort.
+    pub(crate) fn on(&self, model: Model) -> Self {
+        Self {
+            model,
+            limited: Some(self.model.clone()),
             ..self.clone()
-        })
+        }
     }
 
-    pub(crate) fn agent(&self) -> Agent {
-        self.agent
+    pub(crate) fn agent(&self) -> &Agent {
+        &self.agent
     }
 
     pub(crate) fn lane(&self) -> Lane {
         self.lane
     }
 
-    pub(crate) fn model(&self) -> Model {
-        self.model
+    pub(crate) fn model(&self) -> &Model {
+        &self.model
     }
 
     /// The lane's model, when it reached its limit and [`Self::model`] stands in for it.
-    pub(crate) fn limited(&self) -> Option<Model> {
-        self.limited
+    pub(crate) fn limited(&self) -> Option<&Model> {
+        self.limited.as_ref()
     }
 
     pub(crate) fn effort(&self) -> &Effort {
@@ -1689,9 +1689,9 @@ mod tests {
     fn a_review_that_did_not_finish_says_why() {
         let candidate = candidate();
         let reviewer = Reviewer::new(
-            Agent::Claude,
+            Agent::named("claude"),
             Lane::L4,
-            Model::Sonnet,
+            Model::named("sonnet"),
             Effort::new("high".to_owned()).unwrap(),
         );
         let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());

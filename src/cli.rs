@@ -1,5 +1,4 @@
 mod arguments;
-mod codex;
 mod handoff;
 mod items;
 mod lanes;
@@ -13,7 +12,7 @@ mod sessions;
 mod trust;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgMatches, Args, FromArgMatches, Parser, Subcommand};
 use comfy_table::{Table, presets};
 use easy_ext::ext;
 use std::{
@@ -29,14 +28,8 @@ use std::{
     time::Duration,
 };
 use tj::{
-    agents::{
-        claude::watch::Monitor,
-        codex::watch::{PrepareError, Queue},
-        notices::Transport,
-        prepare::{self, Opening, RecipientClaim},
-    },
+    agents::{Agents, notices::Transport, part::Part, prepare::RecipientClaim},
     domain::{
-        agent::Agent,
         forge::IssueRef,
         owner::Owner,
         session::{Caller, Handle, Role},
@@ -71,6 +64,8 @@ pub(crate) struct Cli {
 
 /// What every command runs with, which `main` resolves once.
 pub(crate) struct Invocation {
+    /// The agents TJ drives, the only list a command finds one in.
+    pub(crate) agents: Agents,
     /// Who runs the command.
     pub(crate) caller: Caller,
     /// TJ's folders and the agents' profiles.
@@ -86,14 +81,29 @@ impl Invocation {
             .as_deref()
             .map_err(|error| anyhow::anyhow!("cannot read the current folder: {error}"))
     }
+
+    /// The agent a command acts for: the caller's, or the one `named` from a plain shell.
+    pub(crate) fn agent(&self, named: Option<&str>) -> Result<&'static dyn Part> {
+        let named = named.map(|name| self.agents.find(name)).transpose()?;
+        let calling = self.caller.agent().map(|agent| self.agents.of(agent));
+        match (calling.transpose()?, named) {
+            (Some(calling), Some(named)) if calling.agent() != named.agent() => bail!(
+                "tj runs in a {} session, so --host {} names another agent",
+                calling.product(),
+                named.agent()
+            ),
+            (Some(part), _) | (None, Some(part)) => Ok(part),
+            (None, None) => bail!("no agent's session runs tj, so pass --host"),
+        }
+    }
 }
 
 /// The session a wait or a watch is for: the caller's own, unless a plain shell names one.
 #[derive(Args)]
 struct Address {
     /// The session's agent [default: the agent whose session runs tj]
-    #[arg(long, value_parser = Agent::parse)]
-    host: Option<Agent>,
+    #[arg(long)]
+    host: Option<String>,
     /// The session's conversation ID [default: the conversation that runs tj]
     #[arg(long)]
     thread: Option<Uuid>,
@@ -102,12 +112,13 @@ struct Address {
 impl Address {
     /// The session these arguments and the caller name, in its agent's profile.
     fn owner(self, invocation: &Invocation) -> Result<Owner> {
-        let agent = agent(&invocation.caller, self.host)?;
+        let part = invocation.agent(self.host.as_deref())?;
+        let agent = part.agent();
         let calling = invocation
             .caller
             .conversation()
             .filter(|conversation| conversation.agent() == agent)
-            .map(tj::domain::session::Handle::native_id);
+            .map(|conversation| conversation.native_id());
         let thread = match (calling, self.thread) {
             (Some(calling), Some(named)) if calling != named => bail!(
                 "tj runs in {agent} conversation {calling}, so --thread {named} names another"
@@ -117,23 +128,7 @@ impl Address {
                 bail!("no {agent} conversation runs tj, so pass --thread with the session's ID")
             }
         };
-        let profile = match agent {
-            Agent::Claude => invocation.folders.claude()?,
-            Agent::Codex => invocation.folders.codex()?,
-        };
-        Ok(Owner::new(agent, profile.to_path_buf(), thread)?)
-    }
-}
-
-/// The agent a command acts for: the caller's, or the one `named` from a plain shell.
-fn agent(caller: &Caller, named: Option<Agent>) -> Result<Agent> {
-    match (caller.agent(), named) {
-        (Some(calling), Some(named)) if calling != named => bail!(
-            "tj runs in a {} session, so --host {named} names another client",
-            calling.product()
-        ),
-        (Some(agent), _) | (None, Some(agent)) => Ok(agent),
-        (None, None) => bail!("no client's session runs tj, so pass --host"),
+        Ok(part.owner(thread, &invocation.folders)?)
     }
 }
 
@@ -163,24 +158,6 @@ impl Table {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Open Claude Code in the current folder, with the project's plugins at their pins and TJ's
-    /// tools.
-    ///
-    /// The plugins are the ones the project and the clone's personal layer select, the
-    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its
-    /// own. TJ asks once whether you trust the repository, for every agent, and starts nothing
-    /// until you do. A plugin that can't be had at its pin stops the start, naming it. Exits with
-    /// Claude Code's own exit code. Resume a session with `tj recover`.
-    Claude(arguments::Launch),
-    /// Open Codex in the current folder, with the project's plugins at their pins and TJ's
-    /// tools.
-    ///
-    /// The plugins are the ones the project and the clone's personal layer select, the
-    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its
-    /// own. TJ asks once whether you trust the repository, for every agent, and starts nothing
-    /// until you do. A plugin that can't be had at its pin stops the start, naming it. Exits with
-    /// Codex's own exit code. Resume a session with `tj recover`.
-    Codex(arguments::Launch),
     /// Say whether you trust a repository or folder, for every agent TJ starts.
     ///
     /// TJ starts no agent in a repository you haven't trusted, because what it holds can run
@@ -241,6 +218,66 @@ enum Action {
     Mcp(mcp::Mcp),
     #[command(flatten)]
     Workflow(Workflow),
+    #[command(flatten)]
+    Launch(Launching),
+}
+
+/// Opening an agent's screen: `tj <agent>`, one command for each agent TJ drives.
+struct Launching {
+    agent: String,
+    arguments: arguments::Launch,
+}
+
+impl Launching {
+    /// `tj <agent>`, for the agent of `part`.
+    fn command(part: &'static dyn Part) -> clap::Command {
+        let product = part.product();
+        let about = format!(
+            "Open {product} in the current folder, with the project's plugins at their pins and \
+             TJ's tools"
+        );
+        let more = format!(
+            "The plugins are the ones the project and the clone's personal layer select, the \
+             tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of \
+             its own. TJ asks once whether you trust the repository, for every agent, and starts \
+             nothing until you do. A plugin that can't be had at its pin stops the start, naming \
+             it. Exits with {product}'s own exit code. Resume a session with `tj recover`."
+        );
+        arguments::Launch::augment_args(clap::Command::new(part.agent().as_str()))
+            .long_about(format!("{about}.\n\n{more}"))
+            .about(about)
+    }
+}
+
+impl FromArgMatches for Launching {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        let (agent, matches) = matches
+            .subcommand()
+            .ok_or_else(|| clap::Error::new(clap::error::ErrorKind::MissingSubcommand))?;
+        Ok(Self {
+            agent: agent.to_owned(),
+            arguments: arguments::Launch::from_arg_matches(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl Subcommand for Launching {
+    fn augment_subcommands(command: clap::Command) -> clap::Command {
+        command.subcommands(Agents::built_in().iter().map(Self::command))
+    }
+
+    fn augment_subcommands_for_update(command: clap::Command) -> clap::Command {
+        Self::augment_subcommands(command)
+    }
+
+    fn has_subcommand(name: &str) -> bool {
+        Agents::built_in().find(name).is_ok()
+    }
 }
 
 #[derive(Subcommand)]
@@ -276,15 +313,11 @@ enum Workflow {
     },
 }
 
-fn deliver<T: Transport>(
-    db: &mut Store,
-    adapter: &T,
-    owner: Option<&Owner>,
-    once: bool,
-) -> Result<bool> {
+fn deliver(db: &mut Store, part: &dyn Part, owner: Option<&Owner>, once: bool) -> Result<bool> {
+    let adapter = part.transport();
     let mut delivered = false;
     let mut last_failure = None;
-    for notice in db.notices(T::HOST, owner)? {
+    for notice in db.notices(part.agent(), owner)? {
         // A notice remains pending during the read-only preflight, including across crashes.
         let failure = if let Err(error) = adapter.prepare(&notice) {
             anyhow::Error::new(error)
@@ -328,7 +361,7 @@ fn deliver<T: Transport>(
 
 /// Give `session` each message waiting for it, and say whether it was given any; only the first
 /// when `once`. Nothing is claimed where `adapter` can't reach a running session.
-fn tell<T: Transport>(db: &mut Store, adapter: &T, session: Handle, once: bool) -> Result<bool> {
+fn tell(db: &mut Store, adapter: &dyn Transport, session: &Handle, once: bool) -> Result<bool> {
     let mut told = false;
     for message in db.pending_messages(session)? {
         adapter.can_tell()?;
@@ -379,15 +412,17 @@ struct Service {
     /// The background runtime of the state folder.
     runtime: Runtime,
     github: github::Client,
+    agents: Agents,
 }
 
 impl Service {
-    /// The service of the state folder `state`.
-    fn at(state: &Path) -> Self {
+    /// The service of the state folder `state`, for `agents`.
+    fn at(state: &Path, agents: &Agents) -> Self {
         Self {
             state: state.to_path_buf(),
             runtime: Runtime::of(state),
             github: github::Client,
+            agents: agents.clone(),
         }
     }
 
@@ -415,7 +450,7 @@ impl Service {
             .open(self.state.join(name))
     }
 
-    /// Poll the waits and deliver review notices to Codex sessions, every 15 seconds while
+    /// Poll the waits and deliver the review notices of each agent TJ wakes itself, every 15 seconds while
     /// waits remain and doubling to two minutes, until told to stop.
     fn poll(&self, signals: &mpsc::Receiver<Signal>) -> Result<()> {
         // One poller polls a state folder's waits: a leaving runtime's poller finishes its round
@@ -453,11 +488,19 @@ impl Service {
             Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
         let mut db = Store::open(&self.state)?;
-        if !Queue::CHECKS_THREADS {
-            eprintln!(
-                "Codex review notices stay pending: {}",
-                PrepareError::Unchecked
-            );
+        let mut woken = Vec::new();
+        for part in self.agents.iter() {
+            if part.transport().watching("").is_some() {
+                continue;
+            }
+            match part.transport().can_tell() {
+                Ok(()) => woken.push(part),
+                Err(error) => eprintln!(
+                    "{} review notices stay pending: {:#}",
+                    part.product(),
+                    anyhow::Error::from(error)
+                ),
+            }
         }
         let held = &Mutex::new(HashSet::new());
         thread::scope(|scope| {
@@ -468,14 +511,13 @@ impl Service {
                     eprintln!("{error:#}");
                 }
                 sending.retain(|_, worker| !worker.is_finished());
-                let notices = if Queue::CHECKS_THREADS {
-                    db.notices(Agent::Codex, None)
-                } else {
-                    Ok(Vec::new())
-                };
+                let notices: Result<Vec<_>, _> = woken
+                    .iter()
+                    .map(|part| db.notices(part.agent(), None))
+                    .collect();
                 match notices {
                     Ok(notices) => {
-                        for notice in notices {
+                        for notice in notices.into_iter().flatten() {
                             if let Entry::Vacant(slot) = sending.entry(notice.owner().clone()) {
                                 let owner = slot.key().clone();
                                 let worker =
@@ -505,7 +547,7 @@ impl Service {
                         }
                     }
                     Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        // A delivery can wait on a Codex session without end, so the next
+                        // A delivery can wait on a session without end, so the next
                         // runtime's poller starts now; each notice's claim keeps it from sending
                         // one this poller is still sending.
                         drop(polling);
@@ -552,7 +594,7 @@ impl Service {
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
         let mut db = Store::open(&self.state)?;
-        deliver(&mut db, &Queue, Some(owner), false)?;
+        deliver(&mut db, self.agents.of(owner.agent())?, Some(owner), false)?;
         Ok(())
     }
 
@@ -575,22 +617,16 @@ impl Service {
         }
     }
 
-    fn watch<T: Transport>(
-        &self,
-        db: &mut Store,
-        adapter: &T,
-        owner: &Owner,
-        once: bool,
-    ) -> Result<()> {
+    fn watch(&self, db: &mut Store, part: &dyn Part, owner: &Owner, once: bool) -> Result<()> {
         let subscription = self.subscription(owner)?;
         subscription.lock_shared()?;
-        let session = Handle::new(owner.agent(), owner.thread());
+        let session = Handle::new(owner.agent().clone(), owner.thread());
         let mut round = || -> Result<bool> {
-            let given = deliver(db, adapter, Some(owner), once)?;
+            let given = deliver(db, part, Some(owner), once)?;
             if once && given {
                 return Ok(true);
             }
-            Ok(tell(db, adapter, session, once)? && once)
+            Ok(tell(db, part.transport(), &session, once)? && once)
         };
         // A session whose watch ends hears of nothing more, so a locked store never ends it. Any
         // other failure, such as an output nobody reads any more, does.
@@ -600,12 +636,12 @@ impl Service {
         Ok(())
     }
 
-    /// A Codex thread isn't known until its screen exits, so a handoff's recipient hasn't taken
+    /// A new Codex thread isn't known until its screen exits, so a handoff's recipient hasn't taken
     /// its item while it runs, and its own wait on the item would be refused as another
-    /// owner's. When `owner` is a Codex session whose process runs under a launch that still
-    /// holds the claim of a waiting offer of the item `name` in `tree`, and its thread is the
-    /// first that launch's Codex started, it is that recipient, and takes the item here, as its
-    /// launch does again once Codex exits. Another session's wait, a subagent's, a fork's or a
+    /// owner's. When `owner` is a session whose process runs under a launch that still holds the
+    /// claim of a waiting offer of the item `name` in `tree`, and it is the first conversation
+    /// that launch's agent started, it is that recipient, and takes the item here, as its
+    /// launch does again once the agent exits. Another session's wait, a subagent's, a fork's or a
     /// later thread's, and a recipient named at the offer, change nothing.
     fn take_the_offer_opening(
         &self,
@@ -614,17 +650,14 @@ impl Service {
         name: &ItemName,
         tree: &Worktree,
     ) -> Result<()> {
-        let recipient = Handle::new(owner.agent(), owner.thread());
+        let recipient = Handle::new(owner.agent().clone(), owner.thread());
         let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
             return Ok(());
         };
-        if owner.agent() != Agent::Codex
-            || item.agent() != Agent::Codex
-            || item.owner() == Some(recipient)
-        {
+        if item.agent() != owner.agent() || item.owner() == Some(&recipient) {
             return Ok(());
         }
-        let Some(offer) = db.waiting_offer(item.key(), Agent::Codex)? else {
+        let Some(offer) = db.waiting_offer(item.key(), owner.agent())? else {
             return Ok(());
         };
         if offer.requested().is_some() {
@@ -635,13 +668,14 @@ impl Service {
         let Some(holder) = RecipientClaim::holder(&self.state, offer.id()) else {
             return Ok(());
         };
-        if !holder.started(owner.thread())? {
+        let started = holder.started(self.agents.of(owner.agent())?, owner.thread());
+        if !started.map_err(|error| anyhow::anyhow!(error))? {
             return Ok(());
         }
         let items = tj::project::items::offered(&offer, &item);
         let now = chrono::Utc::now();
-        db.register_discovered(recipient, item.worktree(), now)?;
-        db.accept_transfer(offer.id(), recipient, &items, now)
+        db.register_discovered(recipient.clone(), item.worktree(), now)?;
+        db.accept_transfer(offer.id(), &recipient, &items, now)
             .with_context(|| {
                 format!(
                     "{} couldn't take the item {}",
@@ -654,11 +688,11 @@ impl Service {
 
     /// Record that `owner`, which waits to finish `issue`, owns it now, whoever did before.
     fn own(db: &mut Store, owner: &Owner, issue: &IssueRef, directory: &Path) -> Result<()> {
-        let session = Handle::new(owner.agent(), owner.thread());
+        let session = Handle::new(owner.agent().clone(), owner.thread());
         let item = Reference::parse(&issue.to_string(), None)?;
         let now = chrono::Utc::now();
-        db.register_discovered(session, directory, now)?;
-        db.link(session, item, Role::owner(), now)?;
+        db.register_discovered(session.clone(), directory, now)?;
+        db.link(&session, item, Role::owner(), now)?;
         Ok(())
     }
 
@@ -687,9 +721,9 @@ impl Service {
                 bail!("{issue} is not one of the items {item}");
             }
             // The wait goes under the issue's own name, so the name of them all is checked here.
-            let owner = Handle::new(owner.agent(), owner.thread());
+            let owner = Handle::new(owner.agent().clone(), owner.thread());
             let handed = db.handoff_item(tree.root(), name.as_str())?;
-            if handed.is_some_and(|handed| handed.owner() != Some(owner)) {
+            if handed.is_some_and(|handed| handed.owner() != Some(&owner)) {
                 return Err(BindError::Owner.into());
             }
             (issue.as_str(), ItemName::parse(issue.as_str())?)
@@ -717,31 +751,31 @@ impl Service {
         let unowned = Self::own(db, owner, &issue, directory).err();
         let unreached = self.runtime.ensure().err().map(anyhow::Error::from);
         let mut lines = Vec::new();
-        if owner.agent() == Agent::Claude && !self.subscribed(owner)? {
-            // The running program, which may not be the `tj` on PATH.
-            let program = program::installed().map_or_else(
-                |_| "tj".to_owned(),
-                |path| path.to_string_lossy().shell_word(),
-            );
-            let watch = [
-                program.as_str(),
-                "watch",
-                "--host",
-                "claude",
-                "--thread",
-                &owner.thread().to_string(),
-                "--once",
-            ]
-            .join(" ");
+        let part = self.agents.of(owner.agent())?;
+        // The running program, which may not be the `tj` on PATH.
+        let program = program::installed().map_or_else(
+            |_| "tj".to_owned(),
+            |path| path.to_string_lossy().shell_word(),
+        );
+        let watching = part.transport().watching(&format!(
+            "{program} watch --host {} --thread {} --once",
+            owner.agent(),
+            owner.thread()
+        ));
+        let watches = watching.is_some();
+        if let Some(watching) = watching
+            && !self.subscribed(owner)?
+        {
             lines.push(format!(
-                "For this session, start native Bash with run_in_background=true and command `{watch}` to receive an event if the PR needs attention or an item is filed for this session. It ends after one event: start it again after one that isn't about this PR."
+                "For this session, {watching} to receive an event if the PR needs attention or an item is filed for this session. It ends after one event: start it again after one that isn't about this PR."
             ));
             // The watch finds its profile and store from the session's environment, which a
             // shell can't see, so a shell says which ones the wait is in.
             if from_shell {
                 lines.push(format!(
-                    "The wait is in TJ's state folder {} for Claude's profile {}: the session's watch finds it only where it finds those too.",
+                    "The wait is in TJ's state folder {} for {}'s profile {}: the session's watch finds it only where it finds those too.",
                     self.state.display(),
+                    part.product(),
                     owner.profile().display()
                 ));
             }
@@ -751,9 +785,10 @@ impl Service {
             candidate.revision().as_str(),
             candidate.pr()
         ));
-        if owner.agent() == Agent::Codex && !Queue::CHECKS_THREADS {
+        if !watches && part.transport().can_tell().is_err() {
             lines.push(format!(
-                "TJ can't wake a Codex session yet: it gives the session any notice when you next open it with tj recover {}.",
+                "TJ can't wake a {} session yet: it gives the session any notice when you next open it with tj recover {}.",
+                part.product(),
                 owner.thread()
             ));
         }
@@ -797,7 +832,11 @@ impl Service {
             }
             Workflow::Reconcile => {
                 self.observe(&mut db)?;
-                deliver(&mut db, &Queue, None, false)?;
+                for part in self.agents.iter() {
+                    if part.transport().watching("").is_none() {
+                        deliver(&mut db, part, None, false)?;
+                    }
+                }
                 Ok(())
             }
             Workflow::Register { owner, item, issue } => {
@@ -820,10 +859,7 @@ impl Service {
                 reached
                     .or_else(|_| self.runtime.ensure())
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
-                match owner.agent() {
-                    Agent::Claude => self.watch(&mut db, &Monitor, &owner, once),
-                    Agent::Codex => self.watch(&mut db, &Queue, &owner, once),
-                }
+                self.watch(&mut db, self.agents.of(owner.agent())?, &owner, once)
             }
         }
     }
@@ -851,18 +887,17 @@ impl Cli {
     /// Run the command, with what `main` resolved.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         let state = || invocation.folders.state();
-        let service = || -> Result<Service> { Ok(Service::at(state()?)) };
+        let service = || -> Result<Service> { Ok(Service::at(state()?, &invocation.agents)) };
         let done = |()| ExitCode::SUCCESS;
         match self.command {
             Action::Review(review) => Ok(review.run(invocation, &credential())),
-            Action::Claude(arguments) => {
-                claude(invocation, arguments.opening(invocation)?, &arguments.api)
-            }
-            Action::Codex(arguments) => {
-                codex::run(invocation, arguments.opening(invocation)?, &arguments.api)
+            Action::Launch(Launching { agent, arguments }) => {
+                let part = invocation.agents.find(&agent)?;
+                let opening = arguments.opening(invocation)?;
+                Ok(part.open(opening, arguments.api.from(invocation))?)
             }
             Action::Handoff(handoff) => handoff.run(invocation),
-            Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
+            Action::Lanes => lanes::run(invocation.folders.config()?, &invocation.agents).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),
             Action::Trust(trusting) => trusting.run(invocation).map(done),
@@ -879,33 +914,13 @@ impl Cli {
     }
 }
 
-/// Open `opening` in Claude Code, and pass on how it exited.
-fn claude(
-    invocation: &Invocation,
-    opening: Opening,
-    api: &arguments::GitHubApi,
-) -> Result<ExitCode> {
-    let make = |_| -> Result<_> {
-        let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
-        Ok(tj::agents::claude::Driver::locate(
-            &program::installed()?,
-            invocation.folders.claude()?,
-            invocation.folders.cache()?,
-        )?
-        .with_permission_mode(settings.permission_mode))
-    };
-    Ok(prepare::open(
-        make,
-        opening,
-        "claude",
-        &invocation.caller,
-        &invocation.folders,
-        api.url(),
-    )?)
-}
-
 #[cfg(test)]
 mod tests {
+    use tj::{
+        agents::notices::TransportError,
+        domain::delivery::{Notice, Submission},
+    };
+
     use super::*;
 
     #[test]
@@ -922,29 +937,23 @@ mod tests {
     struct Locking(PathBuf);
 
     impl Transport for Locking {
-        const HOST: Agent = Agent::Claude;
-        type PreflightError = std::convert::Infallible;
-        type SendError = std::convert::Infallible;
-
-        fn prepare(&self, _: &tj::domain::delivery::Notice) -> Result<(), Self::PreflightError> {
+        fn prepare(&self, _: &Notice) -> Result<(), TransportError> {
             Ok(())
         }
 
-        fn send(
-            &self,
-            _: &tj::domain::delivery::Notice,
-        ) -> tj::domain::delivery::Submission<Self::SendError> {
+        fn send(&self, _: &Notice) -> Submission<TransportError> {
             unreachable!("nothing but a message waits")
         }
 
-        fn can_tell(&self) -> Result<(), Self::PreflightError> {
+        fn can_tell(&self) -> Result<(), TransportError> {
             Ok(())
         }
 
-        fn tell(
-            &self,
-            _: &tj::domain::message::Message,
-        ) -> tj::domain::delivery::Submission<Self::SendError> {
+        fn watching(&self, _: &str) -> Option<String> {
+            None
+        }
+
+        fn tell(&self, _: &tj::domain::message::Message) -> Submission<TransportError> {
             use diesel::{Connection as _, connection::SimpleConnection as _};
             let file = self.0.join("store.sqlite3");
             let mut other = diesel::SqliteConnection::establish(file.to_str().unwrap()).unwrap();
@@ -964,14 +973,14 @@ mod tests {
         let session = Handle::parse("claude:019a0000-0000-7000-8000-0000000000a1").unwrap();
         let now = chrono::Utc::now();
         store
-            .register_discovered(session, state.path(), now)
+            .register_discovered(session.clone(), state.path(), now)
             .unwrap();
         let item = "https://github.com/paper/widget/issues/8";
         let assignment = tj::domain::item::assignment::Assignment::filed(
             newtype_uuid::TypedUuid::new_v4(),
             &tj::domain::item::Created::new(Reference::parse(item, None).unwrap(), None),
             &tj::domain::item::Title::parse("Review never settles").unwrap(),
-            session,
+            session.clone(),
             None,
         );
         assert!(store.assign(&assignment, now).unwrap());
@@ -979,12 +988,12 @@ mod tests {
         let told = tell(
             &mut store,
             &Locking(state.path().to_path_buf()),
-            session,
+            &session,
             true,
         );
 
         assert!(told.unwrap());
-        assert!(store.pending_messages(session).unwrap().is_empty());
+        assert!(store.pending_messages(&session).unwrap().is_empty());
         // Delivered, so its receipt isn't the claim any more.
         let message = assignment.message().unwrap();
         assert!(!store.claim_message(message).unwrap());

@@ -2,10 +2,15 @@
 
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
+/// Claude Code's part.
+pub mod part;
+/// The `[claude]` table of the user's `config.toml`.
+pub mod settings;
 /// A session's notices and messages as events of its monitor.
 pub mod watch;
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     convert::Infallible,
     ffi::OsString,
@@ -19,7 +24,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{
-        agent::Agent,
+        agent::{Agent, Known, Marker, Profile},
         item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
@@ -52,8 +57,37 @@ const PROJECT_SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
 #[error("Claude Code's `claude` is not on PATH: install Claude Code")]
 pub struct MissingError(#[source] which::Error);
 
-/// What Claude Code loads by itself from the folder it starts in or one above it.
-pub const FILES: &[&str] = &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md"];
+/// Claude Code's name.
+pub const AGENT: Agent = Agent::named("claude");
+
+/// Claude Code's own folder.
+pub const PROFILE: Profile = Profile {
+    product: "Claude Code",
+    variable: "CLAUDE_CONFIG_DIR",
+    folder: ".claude",
+};
+
+/// What TJ knows of Claude Code before it starts it.
+pub static KNOWN: Known = Known {
+    agent: AGENT,
+    product: Cow::Borrowed(PROFILE.product),
+    profile: Some(PROFILE),
+    has_settings: true,
+    files: &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md"],
+    markers: &[Marker::Conversation(SESSION), Marker::Session("CLAUDECODE")],
+    models: &["opus", "sonnet", "haiku", "fable"],
+    lanes: Some([
+        ("fable", "xhigh"),
+        ("opus", "xhigh"),
+        ("opus", "high"),
+        ("sonnet", "high"),
+        ("sonnet", "medium"),
+        ("sonnet", "low"),
+    ]),
+};
+
+/// The ID of the conversation a process runs in.
+pub const SESSION: &str = "CLAUDE_CODE_SESSION_ID";
 
 /// Claude's screen can't be made ready.
 #[derive(Debug, Error)]
@@ -269,8 +303,6 @@ impl Driver {
 }
 
 impl ports::Driver for Driver {
-    const CLIENT: Agent = Agent::Claude;
-
     type StartError = StartError;
     type BindError = Infallible;
 
@@ -292,9 +324,9 @@ impl ports::Driver for Driver {
 impl Driver {
     /// Claude's own screen for `start`, as [`ports::Driver::start`] gives it.
     fn screen(&self, start: &Start) -> Result<Screen, StartError> {
-        let (flag, conversation) = match start.conversation {
-            Conversation::New => ("--session-id", Handle::new(Agent::Claude, Uuid::new_v4())),
-            Conversation::Resume(handle) => ("--resume", handle),
+        let (flag, conversation) = match &start.conversation {
+            Conversation::New => ("--session-id", Handle::new(AGENT, Uuid::new_v4())),
+            Conversation::Resume(handle) => ("--resume", handle.clone()),
         };
         let mut arguments: Vec<OsString> = vec![
             flag.into(),
@@ -621,9 +653,9 @@ mod tests {
     #[test]
     fn a_resumed_conversation_keeps_its_id() {
         let rig = Rig::new("");
-        let handle = Handle::new(Agent::Claude, Uuid::new_v4());
+        let handle = Handle::new(AGENT, Uuid::new_v4());
 
-        let screen = rig.screen(&rig.start(Conversation::Resume(handle)));
+        let screen = rig.screen(&rig.start(Conversation::Resume(handle.clone())));
 
         assert_eq!(
             after(&texts(&screen), "--resume"),
@@ -637,7 +669,7 @@ mod tests {
         let rig = Rig::new("");
         let mut start = rig.start(Conversation::New);
         start.setting = Some(Setting::new(
-            Model::Opus,
+            Model::named("opus"),
             Effort::new("high".to_owned()).unwrap(),
         ));
         start.title = Some(Title::parse("-fix the tabs").unwrap());

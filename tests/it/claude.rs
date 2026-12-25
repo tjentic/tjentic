@@ -300,7 +300,10 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         .filter(|(flag, _)| *flag == "--plugin-dir")
         .map(|(_, folder)| folder)
         .collect();
-    let revisions = state(rig.root.path()).join("revisions");
+    // The runtime names its copies without links, and macOS's temporary folder is behind one.
+    let revisions = fs::canonicalize(state(rig.root.path()))
+        .unwrap()
+        .join("revisions");
     let loads = |plugin: &str| {
         folders
             .iter()
@@ -804,8 +807,12 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
 
     let said = fs::read_to_string(rig.path("said"))
         .unwrap_or_else(|_| String::from_utf8_lossy(&ran.stderr).into_owned());
-    let given = fs::read_to_string(rig.path("given")).unwrap_or_else(|_| panic!("{said}"));
-    assert_eq!(given, "a b|||\n".repeat(3), "{said}");
+    // `tj handoff` doesn't wait for the terminal it starts.
+    let given = || fs::read_to_string(rig.path("given")).unwrap_or_default();
+    eventually(&format!("three terminals to start: {said}"), || {
+        given().lines().count() == 3
+    });
+    assert_eq!(given(), "a b|||\n".repeat(3), "{said}");
 }
 
 #[test]

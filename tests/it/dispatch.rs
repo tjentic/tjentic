@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
+use uuid::Uuid;
 
 use super::{ISSUE, MERGE, PR, Reaper, SHA, THREAD};
 
@@ -370,7 +371,9 @@ fn the_runtime_holds_back_a_delivery_while_another_runtime_sends_to_that_session
     let folder = super::state(trial.root.path()).join("deliveries");
     fs::create_dir_all(&folder).unwrap();
     // A leaving runtime's poller still sending to that session holds this.
-    let sending = fs::File::create(folder.join(format!("codex-{conversation}.lock"))).unwrap();
+    let files = Uuid::from_u128(0x3f0b_8a51_9c2e_4d67_b1a4_52f8_0e6d_79c3);
+    let name = Uuid::new_v5(&files, format!("codex:{conversation}").as_bytes());
+    let sending = fs::File::create(folder.join(format!("{name}.lock"))).unwrap();
     sending.lock().unwrap();
     let mut runtime = trial.command("runtime", "ok").spawn().unwrap();
 

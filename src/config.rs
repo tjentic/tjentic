@@ -151,7 +151,7 @@ pub enum LanesError {
         path: PathBuf,
         /// Which table, and why.
         #[source]
-        source: TableError,
+        source: Box<TableError>,
     },
 }
 
@@ -346,7 +346,7 @@ impl File {
         })?;
         document.ladder(agents).map_err(|source| LanesError::Table {
             path: self.0.clone(),
-            source,
+            source: Box::new(source),
         })
     }
 }
@@ -415,7 +415,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("config.toml"), text).unwrap();
         match File::new(folder.path()).ladder(&Agents::built_in()) {
-            Err(LanesError::Table { source, .. }) => source,
+            Err(LanesError::Table { source, .. }) => *source,
             other => panic!("{other:?}"),
         }
     }

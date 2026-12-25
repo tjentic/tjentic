@@ -206,7 +206,7 @@ TJ keeps sessions, tracker links, managed launches, worktree claims, items, hand
 
 Restart each when it suits you. Until then:
 
-- Its conversation carries on, and `tj` commands in its shell work, but its built-in `tj` tools refuse, saying "tj was updated: restart this session with tj recover".
+- Its conversation carries on, and `tj` commands in its shell work, but its built-in `tj` tools refuse, saying "tj was updated: restart this session with tj recover, or update this tj if it is older".
 - Its `tj watch` ends. Started again, it listens to the new store.
 - `tj sessions outdated` lists it, whichever project it is in.
 

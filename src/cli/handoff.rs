@@ -178,7 +178,7 @@ impl Handoff {
                 .handoff(id)?
                 .with_context(|| format!("no transfer {id}"))?;
             if let Some(session) = &session
-                && !session.sent(&handoff.transfer, folders, &mut store)?
+                && !session.offered(&handoff.transfer, folders, &mut store)?
             {
                 bail!("only the session that offered transfer {id} can cancel it");
             }
@@ -203,7 +203,7 @@ impl Handoff {
                     );
                 }
                 if let Some(session) = &session
-                    && !session.sent(&handoff.transfer, folders, &mut store)?
+                    && !session.offered(&handoff.transfer, folders, &mut store)?
                 {
                     bail!("only the session that offered transfer {id} can retry it");
                 }

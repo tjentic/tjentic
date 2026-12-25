@@ -72,6 +72,14 @@ CREATE TABLE subagents(
 ) STRICT;
 CREATE INDEX subagents_waiting ON subagents(tab, tab_started_at) WHERE state = 'waiting';
 
+-- Each conversation that called TJ from a tab, which is the `tj` process that runs its client. What
+-- one began there goes on in the conversation the tab has open next, as after `/clear`.
+CREATE TABLE callers(
+    tab INTEGER NOT NULL, tab_started_at TEXT NOT NULL,
+    host TEXT NOT NULL, native_id TEXT NOT NULL,
+    PRIMARY KEY(tab, tab_started_at, host, native_id)
+) STRICT;
+
 -- The conversation, as `host:id`, that a launch opened a copy of, and that an offer's tab will.
 ALTER TABLE launches ADD COLUMN copy_of TEXT;
 ALTER TABLE recipient_launches ADD COLUMN copy_of TEXT;

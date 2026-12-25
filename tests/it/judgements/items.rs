@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{
     super::{
-        ISSUE, PR, Reaper,
+        PR, Reaper,
         claude::{EXIT, Rig, after, compiled, eventually, git, in_kitty},
         forks::{open, saved},
         github::SELECTION,
@@ -45,6 +45,10 @@ const CREATE: [&str; 17] = [
     "--owner",
 ];
 const ITEM: &str = "github:github.com/paper/widget:1";
+
+/// Waits for the pull request of [`ISSUE`].
+const WAITS: &str =
+    r#""$TJ" register --item widget --issue https://github.com/paper/widget/issues/1"#;
 
 /// The item [`CREATE`] describes, filed for `owner`.
 fn create(owner: &str) -> Vec<&str> {
@@ -213,17 +217,20 @@ fn a_session_that_links_an_item_to_itself_judges_it_first() {
     assert_eq!(owner(&rig), Some(named));
 }
 
-/// A script that tells the client's record that it has the conversation `id` open, as after
-/// `/clear`.
-fn clear(id: &str) -> String {
-    let record = json!({"pid": 0, "sessionId": id, "startedAt": 32_503_680_000_000_u64});
+/// A script that records, as Claude does, that the client `process` has the conversation `id` open.
+fn opens(process: &str, id: &str) -> String {
     format!(
         r#"
         mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
-        printf '%s' '{record}' | sed "s/\"pid\":0/\"pid\":$CLIENT/" > "$out/record"
-        mv "$out/record" "$CLAUDE_CONFIG_DIR/sessions/$CLIENT.json"
+        printf '{{"pid":%s,"sessionId":"%s","startedAt":32503680000000}}' "{process}" "{id}" > "$out/record"
+        mv "$out/record" "$CLAUDE_CONFIG_DIR/sessions/{process}.json"
         "#
     )
+}
+
+/// A script after which the tab's client has the conversation `id` open, as after `/clear`.
+fn clear(id: &str) -> String {
+    opens("$CLIENT", id)
 }
 
 /// An item given to the conversation a tab opened with, or to one it had open since when `later`,
@@ -405,11 +412,8 @@ fn a_tab_hears_what_waits_for_each_conversation_it_has_had_open() {
     running.wait().unwrap();
 }
 
-#[test]
-fn what_a_tab_had_before_clear_is_the_conversation_s_it_has_open_now() {
-    let rig = rig();
-    let _reaper = Reaper(rig.root.path());
-    let now = saved(&rig, &rig.project);
+/// Have the stand-in GitHub show the project's head in an open pull request that closes the issue.
+fn proposed(rig: &Rig) {
     let head = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(&rig.project)
@@ -422,31 +426,93 @@ fn what_a_tab_had_before_clear_is_the_conversation_s_it_has_open_now() {
     let forge =
         json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": links}}}});
     fs::write(rig.path("bin/forge.json"), forge.to_string()).unwrap();
+}
+
+/// The conversations that wait for a pull request.
+fn waiting(rig: &Rig) -> Vec<String> {
+    let store = store_file(&state(rig.root.path()));
+    dsl::sql::<Text>("SELECT thread FROM pr_waits")
+        .load(&mut read_only(&store))
+        .unwrap()
+}
+
+#[test]
+fn what_a_tab_had_before_clear_is_the_conversation_s_it_has_open_now() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let now = saved(&rig, &rig.project);
+    proposed(&rig);
     let script = format!(
         r#"
-        offer() {{ "$TJ" handoff 'Read the parser' --title 'Parser review' "$@"; }}
-        judgement="$(offer | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
-        transfer="$(offer --judgement "$judgement" --lane L6 --reason 'an inventory' |
-            sed 's/.*"transfer":"\([^"]*\)".*/\1/')"
-        "$TJ" register --item widget --issue {ISSUE}
+        offer() {{ work="$1"; shift; "$TJ" handoff "$work" --title "$work" "$@"; }}
+        offered() {{
+            judgement="$(offer "$1" | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
+            offer "$1" --judgement "$judgement" --lane L6 --reason 'an inventory' |
+                sed 's/.*"transfer":"\([^"]*\)".*/\1/'
+        }}
+        goes_on() {{ {WAITS}; "$TJ" handoff --cancel "$first"; }}
+        first="$(offered 'Read the parser')"
+        {WAITS}
         {clear}
-        "$TJ" register --item widget --issue {ISSUE}
-        "$TJ" handoff --cancel "$transfer"
+        sleep 60 > /dev/null 2>&1 & elsewhere="$!"
+        {resumed}
+        goes_on > "$out/while-open" 2>&1
+        kill "$elsewhere"; wait "$elsewhere"
+        goes_on
+        offered 'Read the lexer' > "$out/offered"
         "#,
         clear = clear(&now),
+        resumed = opens("$elsewhere", "$CLAUDE_CODE_SESSION_ID"),
     );
-
     rig.kitten();
     let mut tab = agent_command(&rig, &rig.project, &script);
     in_kitty(&mut tab);
-    assert_eq!(tab.output().unwrap().status.code(), Some(EXIT));
-    let told = fs::read_to_string(rig.path("agent")).unwrap();
 
+    assert_eq!(tab.output().unwrap().status.code(), Some(EXIT));
+
+    let told = fs::read_to_string(rig.path("agent")).unwrap();
     assert_eq!(told.matches("Registered widget").count(), 2, "{told}");
     assert!(told.contains("Cancelled transfer"), "{told}");
-    let store = store_file(&state(rig.root.path()));
-    let threads: Vec<String> = dsl::sql::<Text>("SELECT thread FROM pr_waits")
-        .load(&mut read_only(&store))
-        .unwrap();
-    assert_eq!(threads, [now]);
+    let refused = |told: &str| {
+        told.contains("belongs to a different owner")
+            && told.contains("only the session that offered transfer")
+    };
+    let open = fs::read_to_string(rig.path("while-open")).unwrap();
+    assert!(refused(&open), "it is open elsewhere: {open}");
+
+    let other = format!(r#"{WAITS}; "$TJ" handoff --cancel "$(cat "$out/offered")""#);
+    let other = agent(&rig, &rig.project, &other);
+    assert!(refused(&other), "another tab took it: {other}");
+    assert_eq!(waiting(&rig), [now]);
+}
+
+#[test]
+fn an_item_handed_to_a_tab_is_the_conversation_s_after_clear_though_none_called_tj_before() {
+    const TASK: &str = "Review the parser change";
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let sender = saved(&rig, &rig.project);
+    let now = saved(&rig, &rig.project);
+    proposed(&rig);
+    let lane = ["--title", "Parser", "--lane", "L4", "--reason", "Ordinary"];
+    let offered = rig.handoff(&sender, &[&[TASK], &lane[..]].concat());
+    assert!(offered.status.success(), "{}", stderr(&offered));
+    let script = format!(
+        r#"
+        cd {project:?}
+        for try in $(seq 100); do
+            "$TJ" item status '{TASK}' --json | grep -q "$CLAUDE_CODE_SESSION_ID" && break
+            sleep 0.1
+        done
+        {clear}
+        "$TJ" register --item '{TASK}' --issue https://github.com/paper/widget/issues/1
+        "#,
+        project = rig.project,
+        clear = clear(&now),
+    );
+
+    open(&rig, &script);
+
+    let told = fs::read_to_string(rig.path("agent")).unwrap();
+    assert_eq!(waiting(&rig), [now], "{told}");
 }

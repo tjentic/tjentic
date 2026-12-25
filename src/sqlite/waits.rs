@@ -114,6 +114,8 @@ pub struct Binding<'a> {
     pub owner: &'a Owner,
     /// The Git directory and filesystem identity verified at registration.
     pub worktree: &'a Worktree,
+    /// Items of conversations that `owner` goes on with, which become `owner`'s with it.
+    pub passed: &'a [Work],
 }
 
 /// Exclusive right to finish a single submission attempt.
@@ -173,34 +175,32 @@ pub enum SaveOutcome {
 }
 
 impl Store {
-    /// Make `item`, with its wait, `to`'s, whose tab had its owner's conversation open before.
-    pub fn pass_on(&mut self, item: &Work, to: &Owner) -> Result<(), StorageError> {
+    /// Make `item`, with its wait, `to`'s, unless it has another owner by now.
+    fn pass_on(tx: &mut SqliteConnection, item: &Work, to: &Owner) -> Result<(), StorageError> {
         let from = item.owner().map(|owner| owner.native_id().to_string());
         let (host, thread) = (to.client().as_str(), to.thread().to_string());
-        self.connection.write(StorageError::from, |tx| {
-            diesel::update(
-                schema::items::table
-                    .find(item.key())
-                    .filter(schema::items::thread.nullable().eq(&from)),
-            )
-            .set((
-                schema::items::host.eq(host),
-                schema::items::thread.eq(&thread),
-            ))
-            .execute(tx)?;
-            diesel::update(
-                pr_waits::table
-                    .find(item.key())
-                    .filter(pr_waits::thread.nullable().eq(&from)),
-            )
-            .set((
-                pr_waits::host.eq(host),
-                pr_waits::profile.eq(to.profile_str()),
-                pr_waits::thread.eq(&thread),
-            ))
-            .execute(tx)?;
-            Ok(())
-        })
+        diesel::update(
+            schema::items::table
+                .find(item.key())
+                .filter(schema::items::thread.nullable().eq(&from)),
+        )
+        .set((
+            schema::items::host.eq(host),
+            schema::items::thread.eq(&thread),
+        ))
+        .execute(tx)?;
+        diesel::update(
+            pr_waits::table
+                .find(item.key())
+                .filter(pr_waits::thread.nullable().eq(&from)),
+        )
+        .set((
+            pr_waits::host.eq(host),
+            pr_waits::profile.eq(to.profile_str()),
+            pr_waits::thread.eq(&thread),
+        ))
+        .execute(tx)?;
+        Ok(())
     }
 
     /// Register this exact item, owner, checkout, and accepted Git revision.
@@ -214,6 +214,9 @@ impl Store {
         self.connection.write(
             |e| BindError::Storage(e.into()),
             |tx| {
+                for item in b.passed {
+                    Self::pass_on(tx, item, b.owner)?;
+                }
                 diesel::insert_into(schema::items::table)
                     .values((
                         schema::items::id.eq(lower(hex(randomblob(16_i64)))),

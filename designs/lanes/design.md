@@ -249,7 +249,7 @@ src/
 ├── terminal/stay.rs, stay/unix.rs, stay/windows.rs   # starts a terminal under no session
 ├── project/lanes.rs           # reads `[lanes] skill` at the default branch's tip
 └── sqlite/judgements.rs, subagents.rs, restarts.rs   # a table each
-migrations/2026-12-25-000000_lanes/   # the three tables, and what a launch or a handoff copies
+migrations/2026-12-25-000000_lanes/   # the three tables, which conversations called from a tab, and what a launch or a handoff copies
 docs/lanes/README.md           # how it works, written from the code as built
 ```
 
@@ -329,6 +329,7 @@ Each is decided. Tommy accepted the design on 25 Dec 2026. The subagent's permis
 - Nor does a tab's new session: its handoff was judged.
 - An answer counts only at the door that asked. Any other door refuses it and names the call to repeat. The repeat holds the first call's arguments. The answer's own fields, from `judgement` to `fork`, don't count, and nor do a lane and reason given too early. A tab's title and `fork` are the answer's too, except at `tj handoff` and `tj fork`, whose arguments already say them.
 - Each door takes its caller from the client's live record, not from the ID the client started with. So an item taken after `/clear` belongs to the conversation that took it. `watch_pull_request` does the same, and takes over an item and wait that the tab had before. The tab can also still cancel or retry an offer it made then.
+- To know what a tab had before, TJ saves each conversation that calls it from there, and counts the one the tab opened with. Another tab can't take over, cancel or retry any of it, and nor can this one while the old conversation is open somewhere else.
 - `tj watch` serves every conversation its tab has had open, so nothing already waiting is lost after `/clear`. It leaves one that another tab has open now to that tab. TJ's own message to go on after a sleep goes to the one open now.
 - TJ saves which conversation a copy was made from. It refuses a copy the items of every conversation it descends from, at every door and in `watch_pull_request`.
 - A conversation you open inside Codex with its own `/resume` or `/fork` isn't one TJ opened. The doors and `tj restart` are refused there, and name `tj recover`.

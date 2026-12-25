@@ -22,7 +22,7 @@ use tj::{
     config,
     domain::{
         client::Client,
-        item::handoff::{Decision, TabTitle, Transfer},
+        item::handoff::{Decision, TabTitle},
         lane::{
             self, Lane,
             judgement::{Answer, Call, Context, Judgement, Outcome, Place, Reason, State, Work},
@@ -105,33 +105,20 @@ pub(super) impl Session {
         self.told(store, &asked, &next(judged.work()))
     }
 
-    /// Whether it offered `transfer`, or a conversation its tab had open before did.
-    fn sent(&self, transfer: &Transfer, folders: &Folders, store: &mut Store) -> Result<bool> {
-        let own = self.conversation();
-        Ok(match transfer.sender() {
-            Some(sender) if sender == own.native_id() => true,
-            Some(sender) => self.left(Handle::new(own.client(), sender), folders, store)?,
-            None => false,
-        })
-    }
-
-    /// Whether its tab had `conversation` open before: its client opened with that one, or opened
-    /// it itself since, as `/clear` does, which TJ knows by having opened it in no tab, and by no
-    /// client having it open now. One that is open inside a client that TJ opened on another has
-    /// left none.
+    /// Whether its tab had `conversation`, whose notice its agent read, open before: its client
+    /// opened with that one, or opened it itself since, as `/clear` does, which TJ knows by having
+    /// opened it in no tab, and by no client having it open now.
     fn left(&self, conversation: Handle, folders: &Folders, store: &mut Store) -> Result<bool> {
         let Some(launch) = self.launch() else {
             return Ok(false);
         };
-        if self.refuse_inside(folders).is_err() {
-            return Ok(false);
+        if launch.session() != Some(conversation) {
+            let recorded = store.session(conversation)?;
+            if recorded.is_some_and(|session| session.launch().is_some()) {
+                return Ok(false);
+            }
         }
-        if launch.session() == Some(conversation) {
-            return Ok(true);
-        }
-        let recorded = store.session(conversation)?;
-        let launched = recorded.is_some_and(|session| session.launch().is_some());
-        Ok(!launched && Self::showing(conversation, folders, store)?.is_none())
+        Ok(Self::showing(conversation, folders, store)?.is_none())
     }
 
     /// Where its launch loaded what it judges by.

@@ -11,6 +11,7 @@ use tj::{
         client::Client,
         delivery::Receipt,
         forge::{IssueRef, Links, Oid, Pull, PullRef, State},
+        item::handoff::Work,
         owner::Owner,
         session::{Handle, Role},
         tracker::Reference,
@@ -65,6 +66,19 @@ pub(super) fn register(
     pr: &str,
     revision: &str,
 ) -> Result<Wait, BindError> {
+    register_passed(store, root, owner, issue, pr, revision, &[])
+}
+
+/// As [`register`], where `owner` goes on with the conversation that has `passed`.
+fn register_passed(
+    store: &mut Store,
+    root: &Path,
+    owner: &Owner,
+    issue: &str,
+    pr: &str,
+    revision: &str,
+    passed: &[Work],
+) -> Result<Wait, BindError> {
     store.bind(&Binding {
         item: &ItemName::parse("widget").unwrap(),
         issue: &IssueRef::parse(issue).unwrap(),
@@ -75,6 +89,7 @@ pub(super) fn register(
         .unwrap(),
         owner,
         worktree: &checkout(root),
+        passed,
     })
 }
 
@@ -92,6 +107,37 @@ fn pull(pr: &str, state: State, revision: &str) -> Links {
 
 pub(super) fn merged() -> State {
     State::Merged(Oid::parse(MERGE).unwrap())
+}
+
+#[test]
+fn a_wait_passes_to_a_tab_s_next_conversation_whole_or_not_at_all() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut store = Store::open(root).unwrap();
+    let mut db = sql(root);
+    bind(&mut store, root, &owner(Client::Claude, root, THREAD));
+    let next = Uuid::new_v4().to_string();
+    let to = owner(Client::Claude, root, &next);
+    let had = store.handoff_item(checkout(root).root(), "widget").unwrap();
+    let passed = [had.unwrap()];
+    let wait = || -> (String, String) {
+        dsl::sql::<(Text, Text)>("SELECT thread, state FROM pr_waits")
+            .get_result(&mut sql(root))
+            .unwrap()
+    };
+    offer(&mut db, "first");
+
+    let refused = register_passed(&mut store, root, &to, ISSUE, PR, SHA, &passed);
+
+    assert!(matches!(refused, Err(BindError::Offered(_))), "{refused:?}");
+    assert_eq!(wait(), (THREAD.to_owned(), "pending".to_owned()));
+    sql_query("UPDATE transfers SET state='cancelled'")
+        .execute(&mut db)
+        .unwrap();
+
+    register_passed(&mut store, root, &to, ISSUE, PR, SHA, &passed).unwrap();
+
+    assert_eq!(wait(), (next, "pending".to_owned()));
 }
 
 #[test]

@@ -10,6 +10,7 @@ use super::records::{self, Last};
 use crate::{
     domain::{
         client::Client,
+        item::handoff::Transfer,
         lane::Setting,
         session::{
             Handle, Launch,
@@ -22,7 +23,7 @@ use crate::{
     },
     folders::Folders,
     processes::{Ancestor, Table},
-    sqlite::{ReadError, Store},
+    sqlite::{ReadError, StorageError, Store},
 };
 
 /// A session a client has open, as it is now.
@@ -41,6 +42,9 @@ pub enum FindError {
     /// What its client has open couldn't be read.
     #[error(transparent)]
     Records(#[from] records::ReadError),
+    /// Which conversations called TJ from its tab couldn't be read or noted.
+    #[error("cannot tell which conversations this session's tab has had")]
+    Callers(#[from] StorageError),
 }
 
 /// No `tj` of this version runs the session's tab, so nothing can be done there.
@@ -137,10 +141,56 @@ impl Session {
         let open = records::of(client, folders)
             .map_err(records::ReadError::from)?
             .open_in(&pids);
-        Ok(Self {
+        let session = Self {
             conversation: open.map_or(named, |id| Handle::new(client, id)),
             launch: Self::launches(store)?.under(&above),
-        })
+        };
+        if let Some(launch) = session.own_launch() {
+            store.note_caller(launch.wrapper(), session.conversation)?;
+        }
+        Ok(session)
+    }
+
+    /// Whether it goes on with what `conversation` began: that is its own, or one that its tab
+    /// opened with or that called TJ from there, and that no client has open any more, as after
+    /// `/clear`. A subagent, or a conversation opened inside a client that TJ opened on another,
+    /// goes on with none but its own.
+    pub fn follows(
+        &self,
+        conversation: Handle,
+        folders: &Folders,
+        store: &mut Store,
+    ) -> Result<bool, FindError> {
+        if conversation == self.conversation {
+            return Ok(true);
+        }
+        let Some(launch) = self.own_launch().filter(|_| !self.is_subagent()) else {
+            return Ok(false);
+        };
+        let had = launch.session() == Some(conversation)
+            || store.has_called(launch.wrapper(), conversation)?;
+        if !had {
+            return Ok(false);
+        }
+        match self.refuse_inside(folders) {
+            Ok(()) => Ok(Self::showing(conversation, folders, store)?.is_none()),
+            Err(InsideError::Inside { .. }) => Ok(false),
+            Err(InsideError::Records(error)) => Err(error.into()),
+        }
+    }
+
+    /// Whether it offered `transfer`, or goes on with the conversation that did.
+    pub fn offered(
+        &self,
+        transfer: &Transfer,
+        folders: &Folders,
+        store: &mut Store,
+    ) -> Result<bool, FindError> {
+        let Some(sender) = transfer.sender() else {
+            return Ok(false);
+        };
+        let sender = Handle::new(self.conversation.client(), sender);
+        self.follows(sender, folders, store)
     }
 
     /// The session whose client has the conversation `id` open, if one does. Of Codex's, only

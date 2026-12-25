@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use diesel::{
     ExpressionMethods, JoinOnDsl, NullableExpressionMethods, OptionalExtension, QueryDsl,
     RunQueryDsl, SelectableHelper,
-    dsl::auto_type,
+    dsl::{auto_type, exists, select},
     expression_methods::SqliteExpressionMethods,
     result::Error as DieselError,
     sqlite::{Sqlite, SqliteConnection},
@@ -21,8 +21,8 @@ use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
     rows::ReferenceColumns,
     schema::{
-        item_requests, launches, session_links, session_resumes, sessions, tracker_references,
-        worktree_claims,
+        callers, item_requests, launches, session_links, session_resumes, sessions,
+        tracker_references, worktree_claims,
     },
     upgrade::Stores,
 };
@@ -31,7 +31,7 @@ use crate::domain::{
     message::{Message, ports::SendError},
     session::{
         self, AdoptError, Claim, ClaimOwner, ClaimPath, EndReason, Handle, Launch, LaunchEnded,
-        Link, Resume, Role, Session, TakeOverError, ports::Processes,
+        Link, Resume, Role, Session, TakeOverError, Wrapper, ports::Processes,
     },
     tracker::Reference,
 };
@@ -1012,6 +1012,35 @@ impl Store {
                     .into_boxed(),
             )
         })
+    }
+
+    /// Note that `conversation` called TJ from the tab of the `tj` process `tab`.
+    pub fn note_caller(&mut self, tab: Wrapper, conversation: Handle) -> Result<(), StorageError> {
+        // Most calls aren't the first, and those needn't wait for whoever writes.
+        if self.has_called(tab, conversation)? {
+            return Ok(());
+        }
+        diesel::insert_into(callers::table)
+            .values((
+                callers::tab.eq(i64::from(tab.pid())),
+                callers::tab_started_at.eq(tab.started_at().stamp()),
+                callers::host.eq(conversation.client().as_str()),
+                callers::native_id.eq(conversation.native_id().to_string()),
+            ))
+            .on_conflict_do_nothing()
+            .execute(&mut self.connection)?;
+        Ok(())
+    }
+
+    /// Whether `conversation` has called TJ from the tab of the `tj` process `tab`.
+    pub fn has_called(&mut self, tab: Wrapper, conversation: Handle) -> Result<bool, StorageError> {
+        let called = callers::table.find((
+            i64::from(tab.pid()),
+            tab.started_at().stamp(),
+            conversation.client().as_str(),
+            conversation.native_id().to_string(),
+        ));
+        Ok(select(exists(called)).get_result(&mut self.connection)?)
     }
 
     /// Every launch that hasn't recorded its end and was recorded before the store was last

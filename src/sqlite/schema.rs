@@ -1,6 +1,15 @@
 // @generated automatically by Diesel CLI.
 
 diesel::table! {
+    callers (tab, tab_started_at, host, native_id) {
+        tab -> BigInt,
+        tab_started_at -> Text,
+        host -> Text,
+        native_id -> Text,
+    }
+}
+
+diesel::table! {
     copies (generation) {
         generation -> Nullable<BigInt>,
         plugin -> Text,
@@ -373,6 +382,7 @@ diesel::joinable!(worktree_claims -> sessions (session));
 diesel::joinable!(worktree_ids -> items (item));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    callers,
     copies,
     copy_files,
     item_requests,

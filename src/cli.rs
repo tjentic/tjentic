@@ -63,8 +63,6 @@ use tj::{
 };
 use uuid::Uuid;
 
-use self::lane::SessionExt as _;
-
 /// How long the poller waits between rounds at first, and at most.
 const FIRST_INTERVAL: Duration = Duration::from_secs(15);
 const LAST_INTERVAL: Duration = Duration::from_mins(2);
@@ -802,42 +800,42 @@ impl Service {
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
         self.take_the_offer_opening(db, owner, &name, &tree)?;
-        if let Some(caller) = &caller {
-            // The item of several has its own name beside theirs.
-            for name in [name.as_str(), issue.as_str()] {
-                let Some(had) = db.handoff_item(tree.root(), name)? else {
-                    continue;
-                };
-                if let Some(before) = had.owner()
-                    && before != caller.conversation()
-                    && caller.left(before, folders, db)?
-                {
-                    db.pass_on(&had, owner)?;
-                }
-            }
-        }
-        // A handoff of several items has one name, and each item's own pull request finishes it.
+        // A handoff of several items has one name, and each item's own pull request finishes it. The
+        // wait goes under the issue's own name.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
-        let (item, name) = if several.len() > 1 {
+        let (item, names) = if several.len() > 1 {
             if !several.contains(&Reference::parse(issue.as_str(), None)?) {
                 bail!("{issue} is not one of the items {item}");
             }
-            // The wait goes under the issue's own name, so the name of them all is checked here.
-            let owner = Handle::new(owner.client(), owner.thread());
-            let handed = db.handoff_item(tree.root(), name.as_str())?;
-            if handed.is_some_and(|handed| handed.owner() != Some(owner)) {
+            (issue.as_str(), vec![ItemName::parse(issue.as_str())?, name])
+        } else {
+            (item, vec![name])
+        };
+        let own = Handle::new(owner.client(), owner.thread());
+        let mut passed = Vec::new();
+        for name in &names {
+            let Some(had) = db.handoff_item(tree.root(), name.as_str())? else {
+                continue;
+            };
+            if had.owner() == Some(own) {
+                continue;
+            }
+            let follows = match (&caller, had.owner()) {
+                (Some(caller), Some(before)) => caller.follows(before, folders, db)?,
+                _ => false,
+            };
+            if !follows {
                 return Err(BindError::Owner.into());
             }
-            (issue.as_str(), ItemName::parse(issue.as_str())?)
-        } else {
-            (item, name)
-        };
+            passed.push(had);
+        }
         let mut wait = db.bind(&Binding {
-            item: &name,
+            item: &names[0],
             issue: &issue,
             candidate: &candidate,
             owner,
             worktree: &tree,
+            passed: &passed,
         })?;
         wait.observe(&links)?;
         db.save(&mut wait)?;

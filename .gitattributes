@@ -1,4 +1,5 @@
 *.rs text eol=lf
+*.sh text eol=lf
 
 # The test plugin tree keeps LF line endings on every platform, as a publisher's tarball holds
 # it, and so does the conventions text expected from it.

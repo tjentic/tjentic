@@ -28,22 +28,22 @@ config:
     wrappingWidth: 400
 ---
 flowchart TB
-    start(["Work is about to start#58; a<br>session takes a work item, an<br>item reaches its next stage,<br>an agent wants a subagent, or<br>work goes to a new tab"])
-    judge["TJ puts the named skill in<br>front of the agent, which<br>judges where the work<br>runs, its lane and why"]
-    place{"Where does the work run?"}
-    own{"Is it on the<br>conversation's own lane?"}
-    subagent("TJ starts a subagent on the<br>lane's model and effort")
-    tab("TJ opens a tab on the<br>lane's model and effort")
-    stay("The conversation carries on")
-    move("TJ moves the conversation<br>to the lane's model and<br>effort, in the same tab")
+    start(["An agent has new work, such as<br>three long issues to read or a<br>design you accepted to build"])
+    judge["TJ, the program running the<br>agent, shows it your project's<br>rules for choosing who does<br>the work and how capable a<br>model the work needs"]
+    place{"Who does the agent<br>choose to do the work?"}
+    own{"Does the work need a<br>different model from the<br>one the agent runs on?"}
+    subagent("TJ starts a subagent on<br>the model the work needs,<br>and the subagent reports<br>back to the agent")
+    tab("TJ opens a new terminal<br>tab on the model the<br>work needs, where you<br>follow the job yourself")
+    move("TJ restarts the same<br>conversation, with<br>its history, on the<br>model the work needs")
+    stay("The agent carries on")
 
     start --> judge
     judge --> place
-    place -->|"here"| own
-    place -->|"subagent"| subagent
-    place -->|"tab"| tab
-    own -->|"yes"| stay
-    own -->|"no"| move
+    place -->|"itself"| own
+    place -->|"a subagent, for part<br>of the same job"| subagent
+    place -->|"a new tab, for<br>a separate job"| tab
+    own -->|"yes"| move
+    own -->|"no"| stay
 ```
 
 <details>
@@ -51,14 +51,14 @@ flowchart TB
 
 ```toml
 kind = "decision-flow"
-start = { text = "Work is about to start: a session takes a work item, an item reaches its next stage, an agent wants a subagent, or work goes to a new tab", then = "judge" }
-steps.judge = { text = "TJ puts the named skill in front of the agent, which judges where the work runs, its lane and why", then = "place" }
-questions.place = { text = "Where does the work run?", answers = { here = "own", subagent = "subagent", tab = "tab" } }
-questions.own = { text = "Is it on the conversation's own lane?", answers = { yes = "stay", no = "move" } }
-outcomes.stay = { text = "The conversation carries on" }
-outcomes.move = { text = "TJ moves the conversation to the lane's model and effort, in the same tab" }
-outcomes.subagent = { text = "TJ starts a subagent on the lane's model and effort" }
-outcomes.tab = { text = "TJ opens a tab on the lane's model and effort" }
+start = { text = "An agent has new work, such as three long issues to read or a design you accepted to build", then = "judge" }
+steps.judge = { text = "TJ, the program running the agent, shows it your project's rules for choosing who does the work and how capable a model the work needs", then = "place" }
+questions.place = { text = "Who does the agent choose to do the work?", answers = { "itself" = "own", "a subagent, for part of the same job" = "subagent", "a new tab, for a separate job" = "tab" } }
+questions.own = { text = "Does the work need a different model from the one the agent runs on?", answers = { yes = "move", no = "stay" } }
+outcomes.stay = { text = "The agent carries on" }
+outcomes.move = { text = "TJ restarts the same conversation, with its history, on the model the work needs" }
+outcomes.subagent = { text = "TJ starts a subagent on the model the work needs, and the subagent reports back to the agent" }
+outcomes.tab = { text = "TJ opens a new terminal tab on the model the work needs, where you follow the job yourself" }
 ```
 
 </details>

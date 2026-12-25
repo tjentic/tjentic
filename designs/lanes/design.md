@@ -21,25 +21,24 @@
 
 ```mermaid
 sequenceDiagram
-    participant A as Agent
-    participant T as TJ
-    participant W as New run
-    A->>T: I need three long issues read
-    T-->>A: Read this lanes skill, then tell me where it runs and on which lane
-    A->>T: A subagent, on L6, because it only lists what the issues say
-    Note over T: Saves place, lane and reason, for tj status to show
-    alt The agent said subagent
-        T->>W: Start a subagent on L6's model
-        W-->>A: What the issues say
-    else The agent said a new tab
-        T->>W: Open a tab on that lane's model
-    else The agent said here, on the lane it is already on
-        T-->>A: Carry on
-    else The agent said here, on another lane
-        T-->>A: End your turn
-        Note over A,T: TJ restarts this conversation on that lane's model, in the same tab
-    end
+    participant T as Tommy,<br/>the developer
+    participant A as The agent<br/>in Tommy's tab
+    participant J as TJ, the program<br/>running the agent
+    participant H as A subagent,<br/>a second agent
+    T->>A: Asks for the design<br/>of a new command
+    Note over A: Runs on Fable, the most<br/>capable and costly model
+    A->>J: Asks for three long issues to be read,<br/>because only TJ can start another agent
+    J-->>A: Shows the project's rules for choosing who<br/>does work, and how capable a model it needs,<br/>from L1 (most) to L6 (least)
+    A->>J: Chooses a subagent at L6, because the<br/>reading only lists what the issues say
+    J->>H: Starts the subagent on the cheap<br/>model Tommy set for L6
+    H-->>A: Reports what the three issues say
+    T->>J: Tells TJ the finished design is accepted
+    J->>A: Shows the same rules again, because<br/>an accepted design is ready to build
+    A->>J: Chooses to build the design itself at L4,<br/>because the design already decides how
+    J->>A: Restarts the same conversation, with its history,<br/>on the cheaper model Tommy set for L4
 ```
+
+The agent can also choose a new tab, or carry on as it is: [every choice](./requirements.md#1-what-happens).
 
 ### 1.1 Key code
 

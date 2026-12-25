@@ -3027,6 +3027,39 @@ fn a_head_that_moved_is_refused_before_any_status() {
 }
 
 #[test]
+fn a_head_github_reports_late_is_read_again_and_reviewed() {
+    let forge = Forge::new();
+    let author = forge.author();
+    git(&author, &["checkout", "--quiet", "feature"]);
+    commit(&author, &[("app.txt", "x = 9\n")], "Moved");
+    git(
+        &author,
+        &[
+            "push",
+            "--quiet",
+            "--force",
+            &forge.bare(),
+            "feature:refs/pull/7/head",
+        ],
+    );
+    let moved = git(&author, &["rev-parse", "HEAD"]);
+    // The first read reports the old head, and each later one the head the ref holds.
+    fs::write(forge.path().join("gh/pushed"), moved.trim()).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let statuses = forge.statuses();
+    assert!(
+        statuses
+            .iter()
+            .all(|status| status["commit"].as_str() == Some(moved.trim())),
+        "{statuses:?}"
+    );
+    assert_eq!(statuses.len(), 2, "{statuses:?}");
+}
+
+#[test]
 fn a_branch_whose_name_ends_like_the_pull_request_s_ref_is_not_its_head() {
     let forge = Forge::new();
     let author = forge.author();

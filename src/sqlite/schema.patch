@@ -97,12 +97,3 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -274,7 +274,7 @@
-     trusted_folders (profile, path) {
-         profile -> Text,
-         path -> Text,
--        trusted -> Integer,
-+        trusted -> Bool,
-         answered_at -> Text,
-     }
- }

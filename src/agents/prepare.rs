@@ -29,7 +29,10 @@ use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
 
-use super::codex::{self, Program, binding, server::Server};
+use super::{
+    codex::{self, Program, binding, server::Server},
+    trust::{AdmitError, Trust},
+};
 use crate::{
     awake::{self, Sleeps, turns::Turns},
     domain::{
@@ -136,7 +139,7 @@ pub enum OpenError {
     Claimed(TypedUuid<Transfer>),
     /// What it opens couldn't be read from the store, or can't be opened.
     #[error(transparent)]
-    Resolve(#[from] ResolveError),
+    Resolve(ResolveError),
     /// Whether its folder is in a Git worktree couldn't be told.
     #[error("cannot identify the Git worktree of {}", .folder.display())]
     Worktree {
@@ -145,7 +148,10 @@ pub enum OpenError {
         /// Why.
         source: DiscoverError,
     },
-    /// The client's driver couldn't be made, or couldn't tell whether the folder is trusted.
+    /// You haven't trusted its folder, or whether you have couldn't be told.
+    #[error(transparent)]
+    Trust(#[from] AdmitError),
+    /// The client's driver couldn't be made.
     #[error(transparent)]
     Driver(Cause),
     /// What the project selects couldn't be read.
@@ -411,7 +417,7 @@ impl Opening {
         client: Client,
     ) -> Result<Self, ResolveError> {
         let Some(id) = self.transfer else {
-            return self.recorded(runtime, worker);
+            return Ok(self);
         };
         let handoff = runtime
             .block_on(worker.run(move |store| store.handoff(id)))
@@ -478,13 +484,13 @@ impl Opening {
 
     /// This opening of a saved conversation with the items its session owns, and named when TJ
     /// named it before or it has any: by the name it was given, or else the title TJ recorded, or
-    /// else the start of what its client calls it.
+    /// else the start of what its client calls it. A handoff's has all of it from the offer.
     fn recorded(
         mut self,
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
     ) -> Result<Self, ResolveError> {
-        let Conversation::Resume(handle) = self.conversation else {
+        let (None, Conversation::Resume(handle)) = (self.transfer, self.conversation) else {
             return Ok(self);
         };
         let Some(session) = Self::session(runtime, worker, handle)? else {
@@ -838,15 +844,14 @@ impl Naming {
     }
 }
 
-/// Open `opening` in the client of the driver `make` builds on the launch's store and the flag
-/// that says this process was asked to end, from the command `command` (`tj <command>`), which
-/// `caller` runs with `folders`, reading GitHub through `api` where a development build is given
-/// one: make sure this build is current, reach the runtime,
-/// hold the selected plugins at their pins, record the launch, and run the client's own screen
-/// in the foreground until it exits, ending everything it started. Returns the client's exit
-/// code, or 128 plus the signal that ended it.
+/// Open `opening` in the client of the driver `make` builds on the launch's store, from the
+/// command `command` (`tj <command>`), which `caller` runs with `folders`, reading GitHub through
+/// `api` where a development build is given one: make sure this build is current, reach the
+/// runtime, ask for each yes the folder still needs, hold the selected plugins at their pins,
+/// record the launch, and run the client's own screen in the foreground until it exits, ending
+/// everything it started. Returns the client's exit code, or 128 plus the signal that ended it.
 pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
-    make: impl FnOnce(Arc<Worker>, Arc<AtomicBool>) -> Result<D, E>,
+    make: impl FnOnce(Arc<Worker>) -> Result<D, E>,
     opening: Opening,
     command: &str,
     caller: &Caller,
@@ -892,13 +897,26 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
                 .ok_or(OpenError::Claimed(id))
         })
         .transpose()?;
-    let opening = opening.resolve(&runtime, &worker, D::CLIENT)?;
+    let opening = opening
+        .resolve(&runtime, &worker, D::CLIENT)
+        .map_err(OpenError::Resolve)?;
     if !opening.folder.is_dir() {
         return Err(OpenError::NotFolder {
             client: D::CLIENT,
             folder: opening.folder,
         });
     }
+    // Before any Git command runs in the folder, or anything there is read.
+    let trust = Trust::new(state, folders.home(), super::files());
+    let admitted = trust.admit(&opening.folder, endings.flag());
+    // Asked to end while it waited for the answer: nothing has started that needs ending.
+    if endings.asked() {
+        return Ok(ExitCode::from(ENDED));
+    }
+    admitted?;
+    let opening = opening
+        .recorded(&runtime, &worker)
+        .map_err(OpenError::Resolve)?;
     let launch = TypedUuid::<Launch>::new_v4();
     // Which launch and folder hold the claim, so only the client's first conversation takes the
     // item before the launch binds it.
@@ -913,20 +931,11 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             folder: opening.folder.clone(),
             source,
         })?;
-    let mut driver = make(Arc::clone(&worker), endings.shared_flag())
-        .map_err(|error| OpenError::Driver(error.into()))?;
-    let admitted = runtime
-        .block_on(driver.admits(&opening.folder))
-        .map_err(|error| OpenError::Driver(Box::new(error)))?;
-    // Asked to end while starting: nothing has started that needs ending.
-    if endings.asked() {
-        return Ok(ExitCode::from(ENDED));
-    }
+    let mut driver = make(Arc::clone(&worker)).map_err(|error| OpenError::Driver(error.into()))?;
     let selection = match &worktree {
-        Some(tree) if admitted => Checkout::new(tree.clone()).selection()?,
-        // Outside Git, or where the client won't load the repository's own selection, a session
-        // loads no plugin of TJ's selection.
-        _ => Selection::default(),
+        Some(tree) => Checkout::new(tree.clone()).selection()?,
+        // Outside Git a session loads no plugin of TJ's selection.
+        None => Selection::default(),
     };
     print_notes(&selection)?;
     let personal = selection
@@ -987,7 +996,6 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         worktree.as_ref(),
         &opening.folder,
         folders,
-        admitted,
         &runtime,
         &endings,
     )?;

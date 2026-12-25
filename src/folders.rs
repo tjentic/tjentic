@@ -19,6 +19,7 @@ pub struct Folders {
     cache: Option<PathBuf>,
     claude: Option<PathBuf>,
     codex: Option<PathBuf>,
+    home: Option<PathBuf>,
 }
 
 /// One of the folders [`Folders`] resolves.
@@ -100,6 +101,11 @@ impl Folders {
         Self::known(self.codex.as_deref(), Folder::Codex)
     }
 
+    /// The user's home folder, when it is known and absolute.
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
     fn known(folder: Option<&Path>, which: Folder) -> Result<&Path, UnknownError> {
         folder.ok_or(UnknownError {
             folder: which,
@@ -149,6 +155,7 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             cache: self.cache(),
             claude: self.profile("CLAUDE_CONFIG_DIR", ".claude"),
             codex: self.profile("CODEX_HOME", ".codex"),
+            home: self.home().map(Path::to_path_buf),
         }
     }
 

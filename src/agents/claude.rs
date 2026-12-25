@@ -52,6 +52,9 @@ const PROJECT_SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
 #[error("Claude Code's `claude` is not on PATH: install Claude Code")]
 pub struct MissingError(#[source] which::Error);
 
+/// What Claude Code loads by itself from the folder it starts in or one above it.
+pub const FILES: &[&str] = &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md"];
+
 /// Claude's screen can't be made ready.
 #[derive(Debug, Error)]
 pub enum StartError {
@@ -268,18 +271,12 @@ impl Driver {
 impl ports::Driver for Driver {
     const CLIENT: Client = Client::Claude;
 
-    type AdmitError = Infallible;
     type StartError = StartError;
     type BindError = Infallible;
 
     /// TJ's own folder of revisions, which `--plugin-dir` reads.
     fn place(&self) -> Place {
         Place::Own
-    }
-
-    /// Claude asks nothing before loading a repository's plugins.
-    fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, Infallible>> {
-        std::future::ready(Ok(true))
     }
 
     fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, StartError>> {

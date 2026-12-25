@@ -42,7 +42,6 @@ const TABLES: [&str; 25] = [
     "sessions",
     "tracker_references",
     "transfers",
-    "trusted_folders",
     "worktree_claims",
     "worktree_ids",
 ];
@@ -147,7 +146,7 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
     let mut db = sql(root);
     db.batch_execute(
         "INSERT INTO __diesel_schema_migrations(version) VALUES('99990101000000');
-         INSERT INTO trusted_folders VALUES('/profile','/folder',1,'2026-12-04T00:00:00Z');",
+         INSERT INTO process_groups VALUES(1,'2026-12-04T00:00:00Z',2,'2026-12-04T00:00:00Z',NULL);",
     )
     .unwrap();
 
@@ -156,7 +155,7 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
         matches!(&refused, OpenError::Newer(version) if version.to_string() == "99990101000000")
     );
     assert!(refused.to_string().contains("99990101000000"), "{refused}");
-    assert_eq!(count(&mut db, "SELECT count(*) FROM trusted_folders"), 1);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM process_groups"), 1);
     assert_eq!(copies(root), Vec::<PathBuf>::new());
     let output = init(root);
     assert!(!output.status.success());

@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
@@ -29,9 +27,6 @@ pub trait Driver {
     /// The client it drives.
     const CLIENT: Client;
 
-    /// Why the folder's trust can't be told.
-    type AdmitError: std::error::Error + Send + Sync + 'static;
-
     /// Why the screen can't be started.
     type StartError: std::error::Error + Send + Sync + 'static;
 
@@ -40,11 +35,6 @@ pub trait Driver {
 
     /// Where the client loads plugin copies from, which TJ holds at their pins there.
     fn place(&self) -> Place;
-
-    /// Whether the repository's own plugin selection may load in `folder`. When not, the
-    /// session loads no selected plugin. Codex asks the trust question here, on the
-    /// terminal, when neither Codex nor TJ's record answers it (R14).
-    async fn admits(&mut self, folder: &Path) -> Result<bool, Self::AdmitError>;
 
     /// The client's own screen for `start`: its program, arguments and environment, with TJ's
     /// plugins, instructions and tools, and the conversation it opens when the driver names it

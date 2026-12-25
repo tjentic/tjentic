@@ -11,8 +11,6 @@ pub mod instructions;
 pub mod server;
 /// The `-c` settings TJ passes.
 pub mod settings;
-/// Which folders Codex's own settings trust.
-pub mod trust;
 /// A session's notices and messages through `codex queue`.
 pub mod watch;
 /// The app-server calls TJ makes, written by hand.
@@ -26,6 +24,9 @@ use std::{
 use thiserror::Error;
 
 use crate::{domain::session::Caller, worktree::CommandExt as _};
+
+/// What Codex loads by itself from the folder it starts in or one above it.
+pub const FILES: &[&str] = &[".codex", ".agents", "AGENTS.md", "AGENTS.override.md"];
 
 /// Codex couldn't be found.
 #[derive(Debug, Error)]

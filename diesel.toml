@@ -9,7 +9,7 @@
 file = "src/sqlite/schema.rs"
 # Row ids are 64-bit; Diesel otherwise maps `INTEGER PRIMARY KEY` to a 32-bit `Integer`.
 sqlite_integer_primary_key_is_bigint = true
-# SQLite's `INTEGER` is 64-bit and the `open`, `new_item` and `trusted` markers are booleans.
+# SQLite's `INTEGER` is 64-bit and the `open` and `new_item` markers are booleans.
 # Without the patch, `print-schema` maps `INTEGER` to a 32-bit `Integer`.
 patch_file = "src/sqlite/schema.patch"
 

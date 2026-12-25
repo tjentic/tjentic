@@ -21,8 +21,6 @@ mod rows;
 mod schema;
 /// Native sessions, TJ launches, tracker links and worktree claims.
 pub mod sessions;
-/// The answers to whether Codex may trust a folder that TJ asked for.
-mod trust;
 /// Waits on linked pull requests and the review notices they record.
 pub mod waits;
 pub mod worker;

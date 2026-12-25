@@ -206,14 +206,6 @@ CREATE TABLE reports(
     CHECK((host IS NULL) = (native_id IS NULL))
 ) STRICT;
 
--- Each folder you answered Codex's trust question for, in each Codex profile.
-CREATE TABLE trusted_folders(
-    profile TEXT NOT NULL, path TEXT NOT NULL,
-    trusted INTEGER NOT NULL CHECK(trusted IN (0,1)),
-    answered_at TEXT NOT NULL,
-    PRIMARY KEY(profile, path)
-) STRICT;
-
 -- Each process group a session process started and hasn't yet ended, under that process, so the
 -- runtime ends a group whose session process was killed. Both are named by a process ID and when
 -- that process started, so a reused ID is never taken for either. `session` is the Unix session

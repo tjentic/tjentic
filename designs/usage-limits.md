@@ -82,7 +82,7 @@ Fable is at its limit until 30 Dec, 2am, and Codex isn't signed in.
 - **Tests.** Each "done when" line, with stand-in clients that report limits. A native case reads the limits from each pinned client, so a client that drops the request fails CI.
 - **Neither query is documented for this use.** If one changes, the tab opens on the lane's own model, as today.
 - **A limit reached between the check and the first turn** is the running session's case.
-- **Rust checklist.** A new port reads a client's limits, with an adapter and an error type for each client. The model order stays on the model family. The rest is unchanged.
+- **Rust checklist.** A new port reads a client's limits, with an adapter and an error type for each client. The order of lanes stays on the lane. The rest is unchanged.
 
 ## 6. Delivery
 

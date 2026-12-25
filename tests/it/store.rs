@@ -213,6 +213,11 @@ fn a_store_of_5_dec_keeps_every_row_but_item_requests_while_a_session_has_it_ope
     let root = &super::state(tmp.path());
     let mut older = Older::december_5(root);
     older.db.batch_execute(stores::ROWS).unwrap();
+    // A wait is read back only when its owner's profile is a full path on this system.
+    sql_query("UPDATE pr_waits SET profile = ?")
+        .bind::<Text, _>(tmp.path().to_str().unwrap())
+        .execute(&mut older.db)
+        .unwrap();
     // A row the old store holds only in its log, since this connection never checkpoints.
     older
         .db

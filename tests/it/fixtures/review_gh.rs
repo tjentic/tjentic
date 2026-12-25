@@ -18,7 +18,8 @@
 //! can't read, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
 //! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
 //! as one JSON line, and each new issue to `open-issues`, which lists the open issues, and to
-//! `issue-N.json`. Its owner's Priority field, issue types and labels are those TJ files with.
+//! `issue-N.json`. `close-while-listed` closes the first open issue once the first page of them is
+//! listed. Its owner's Priority field, issue types and labels are those TJ files with.
 //! Each comment is also kept in `comments`, one JSON line each, oldest first, which a test may
 //! edit to tick a box or add another user's comment, listed in pages of 100.
 //! `permission-<login>` holds a user's permission: `admin` for `you` if absent, and a 404 for
@@ -384,15 +385,49 @@ fn main() {
     if path == "user" {
         reply("200 OK", "{\"login\":\"you\"}");
     }
-    if method == "GET" && path.ends_with("/issues") {
-        assert!(fields.iter().any(|field| field == "creator=you"), "{fields:?}");
-        let open = if fields.iter().any(|field| field == "page=1") {
-            fs::read_to_string(folder.join("open-issues")).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let issues: Vec<&str> = open.lines().collect();
-        reply("200 OK", &format!("[{}]", issues.join(",")));
+    // Your open issues with their bodies, oldest first, 100 to a page, each page starting after
+    // the issue the cursor names.
+    if path == "graphql" && fields.iter().any(|field| field.contains("issues(states:OPEN")) {
+        for sent in ["you=you", "bodies=true"] {
+            assert!(fields.iter().any(|field| field == sent), "{fields:?}");
+        }
+        let listing = folder.join("open-issues");
+        let open = fs::read_to_string(&listing).unwrap_or_default();
+        let issues: Vec<Json> = open.lines().map(Json::parse).collect();
+        let number = |issue: &Json| issue.get("number").unwrap().to_string();
+        let start = fields
+            .iter()
+            .find_map(|field| field.strip_prefix("after="))
+            .map_or(0, |cursor| {
+                1 + issues.iter().position(|issue| number(issue) == cursor).unwrap()
+            });
+        let page = &issues[start..issues.len().min(start + 100)];
+        let nodes: Vec<String> = page
+            .iter()
+            .map(|issue| {
+                let field = |name| issue.get(name).unwrap().clone();
+                object([
+                    ("number", field("number")),
+                    ("title", field("title")),
+                    ("url", field("html_url")),
+                    ("body", field("body")),
+                ])
+                .to_string()
+            })
+            .collect();
+        if start == 0 && folder.join("close-while-listed").exists() {
+            let left: String = open.lines().skip(1).map(|line| format!("{line}\n")).collect();
+            fs::write(&listing, left).unwrap();
+        }
+        reply(
+            "200 OK",
+            &format!(
+                r#"{{"data":{{"repository":{{"issues":{{"nodes":[{}],"pageInfo":{{"hasNextPage":{},"endCursor":{}}}}}}}}}}}"#,
+                nodes.join(","),
+                start + page.len() < issues.len(),
+                page.last().map_or("null".to_owned(), |issue| quote(&number(issue))),
+            ),
+        );
     }
     if let Some(commit) = path.split("/statuses/").nth(1) {
         let mut status = format!("{{\"commit\":{}", quote(commit));

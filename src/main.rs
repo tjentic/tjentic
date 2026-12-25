@@ -5,9 +5,7 @@ use std::{env, io::Write, process::ExitCode};
 
 use anyhow::Result;
 use clap::Parser;
-use tj::{
-    development, domain::session::Caller, escape::StrExt, folders::Folders, worktree::Worktree,
-};
+use tj::{domain::session::Caller, escape::StrExt, folders::Folders, worktree::Worktree};
 
 fn main() -> ExitCode {
     // A usage error exits 2 here, before anything is read.
@@ -34,10 +32,6 @@ fn run(arguments: cli::Cli) -> Result<ExitCode> {
     // Before any child starts, so none inherits this process's standard handles.
     #[cfg(windows)]
     tj::processes::withhold_standard_handles()?;
-    let folders = Folders::from_environment();
-    if let Some(code) = development::on_own_profiles(&folders)? {
-        return Ok(code);
-    }
     // Only the commands that use the current folder need it, so a deleted one fails only those.
     let directory = env::current_dir();
     let worktree = directory
@@ -51,7 +45,7 @@ fn run(arguments: cli::Cli) -> Result<ExitCode> {
     )?;
     let invocation = cli::Invocation {
         caller,
-        folders,
+        folders: Folders::from_environment()?,
         directory,
     };
     arguments.run(&invocation)

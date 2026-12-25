@@ -4,7 +4,7 @@
 
 use std::{
     fs::{self, File},
-    io::{BufRead as _, BufReader, ErrorKind},
+    io::{BufRead as _, BufReader},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::{
     Reaper,
     claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
-    copy_of_tj, limits, scratch, state, stores,
+    copy_of_tj, limits, output_of_a_copy, scratch, state, stores,
 };
 
 /// What `tj` printed to standard error.
@@ -510,22 +510,6 @@ fn every_command_runs_while_an_older_build_holds_its_store() {
         );
         assert!(stores::is_sealed(&state), "{name}: {}", stderr(&output));
     }
-}
-
-/// Runs `command`, a program this test has just copied, to completion. Linux refuses to run a
-/// file that a process still has open for writing ("text file busy"), and another test thread
-/// that forks while the copy is being written holds that descriptor until it runs its own
-/// program, so the run is tried again for a moment.
-fn output_of_a_copy(command: &mut Command) -> Output {
-    for _ in 0..50 {
-        match command.output() {
-            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
-                thread::sleep(Duration::from_millis(100));
-            }
-            output => return output.unwrap(),
-        }
-    }
-    command.output().unwrap()
 }
 
 #[test]

@@ -39,4 +39,4 @@ CI installs `check-rust-standards` at the commit `.github/workflows/ci.yml` pins
 
 When implementing a generic requirement, treat named examples as test cases. During review, trace each restriction to the requirement or an upstream contract and exercise a valid case the request never named.
 
-For standards discovery, open two unrelated repositories with different plugin selections using the same native profile. Check the first request from the installed command against each repository’s selected publisher content.
+For standards discovery, open two unrelated repositories with different plugin selections using the same native profile. Check the first request from the installed command, [on scratch folders](docs/architecture/README.md#a-development-builds-folders), against each repository’s selected publisher content.

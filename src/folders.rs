@@ -9,12 +9,12 @@ use std::{
 use strum::Display;
 use thiserror::Error;
 
-use crate::development;
+use crate::{development, update::program};
 
 /// TJ's own folders and the clients' profiles, as this process's environment names them. `main`
 /// resolves them once, from the variables a scratch profile sets, so no command takes a folder
 /// as a flag. A [development build](development) names its own folders `tjentic-development` where
-/// an installed `tj` names them `tjentic`.
+/// an installed `tj` names them `tjentic`, and its clients' profiles are in its state folder.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Folders {
     state: Option<PathBuf>,
@@ -24,6 +24,7 @@ pub struct Folders {
     claude_answers: Option<PathBuf>,
     codex: Option<PathBuf>,
     development_profiles: Vec<(&'static str, PathBuf)>,
+    usual_claude: Option<PathBuf>,
 }
 
 /// One of the folders [`Folders`] resolves.
@@ -72,9 +73,13 @@ impl Folders {
     ];
 
     /// The folders this process's environment names.
-    #[must_use]
-    pub fn from_environment() -> Self {
-        Environment::current().folders()
+    ///
+    /// # Errors
+    ///
+    /// [`program::UnknownError`] when this can't be told to be a development build or not, since
+    /// one must never use the installed `tj`'s folders.
+    pub fn from_environment() -> Result<Self, program::UnknownError> {
+        Ok(Environment::current()?.folders())
     }
 
     /// TJ's state folder: `$XDG_STATE_HOME/tjentic`, or `~/.local/state/tjentic` when that is
@@ -112,8 +117,14 @@ impl Folders {
         Self::known(self.codex.as_deref(), Folder::Codex)
     }
 
+    /// The Claude profile the installed `tj` uses, which holds the notes Claude itself kept: in a
+    /// development build that runs on its own profile, the user's.
+    pub fn usual_claude(&self) -> Result<&Path, UnknownError> {
+        Self::known(self.usual_claude.as_deref(), Folder::Claude)
+    }
+
     /// The profiles that stand in for the user's own in a development build, each by the variable
-    /// that names it: those whose variable is unset. Always empty in an installed `tj`.
+    /// that names it, or its database: those the environment names no profile for. Always empty in an installed `tj`.
     pub fn development_profiles(&self) -> &[(&'static str, PathBuf)] {
         &self.development_profiles
     }
@@ -152,13 +163,13 @@ struct Environment<F> {
 
 impl Environment<fn(&str) -> Option<OsString>> {
     /// This process's.
-    fn current() -> Self {
-        Self {
+    fn current() -> Result<Self, program::UnknownError> {
+        Ok(Self {
             windows: cfg!(windows),
-            development: development::is_running(),
+            development: development::is_running()?,
             variable: |name| env::var_os(name),
             home: env::home_dir(),
-        }
+        })
     }
 }
 
@@ -176,14 +187,33 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
                 )
                 .map(|folder| folder.join(".claude.json")),
             codex: self.profile("CODEX_HOME", ".codex"),
-            development_profiles: [("CLAUDE_CONFIG_DIR", ".claude"), ("CODEX_HOME", ".codex")]
-                .into_iter()
-                .filter(|(variable, _)| self.development && self.named(variable).is_none())
-                .filter_map(|(variable, default)| {
-                    Some((variable, self.profile(variable, default)?))
-                })
-                .collect(),
+            usual_claude: self.usual_claude(),
+            development_profiles: [
+                ("CLAUDE_CONFIG_DIR", ".claude", "CLAUDE_CONFIG_DIR"),
+                ("CODEX_HOME", ".codex", "CODEX_HOME"),
+                // Codex keeps its database in this folder rather than its profile when it is set.
+                ("CODEX_HOME", ".codex", "CODEX_SQLITE_HOME"),
+            ]
+            .into_iter()
+            .filter(|(profile, ..)| self.development && self.named(profile).is_none())
+            .filter_map(|(_, default, variable)| Some((variable, self.stand_in(default)?)))
+            .collect(),
         }
+    }
+
+    /// The user's own Claude profile where a development build uses the one that stands in for it,
+    /// which its variable names in a session that build started.
+    fn usual_claude(&self) -> Option<PathBuf> {
+        let used = self.profile("CLAUDE_CONFIG_DIR", ".claude");
+        if self.development && used == self.stand_in(".claude") {
+            return Some(self.home()?.join(".claude"));
+        }
+        used
+    }
+
+    /// The profile a development build uses in place of the user's `default` one.
+    fn stand_in(&self, default: &str) -> Option<PathBuf> {
+        Some(self.state()?.join("profiles").join(default))
     }
 
     /// What TJ names each of its own folders. A session of the installed `tj` hands its variables
@@ -248,7 +278,7 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
                     Err(_) => Some(value).filter(|path| path.is_absolute()),
                 }
             }
-            None if self.development => Some(self.state()?.join("profiles").join(default)),
+            None if self.development => self.stand_in(default),
             None => Some(self.home()?.join(default)),
         }
     }
@@ -504,8 +534,20 @@ mod tests {
                 [
                     ("CLAUDE_CONFIG_DIR", profiles.join(".claude")),
                     ("CODEX_HOME", profiles.join(".codex")),
+                    ("CODEX_SQLITE_HOME", profiles.join(".codex")),
                 ]
             );
+            // The notes Claude kept for the user are still found, in the session it starts too.
+            assert_eq!(development.usual_claude(), installed.claude());
+            let stand_in = profiles.join(".claude");
+            let started = [
+                variables,
+                &[("CLAUDE_CONFIG_DIR", stand_in.to_str().unwrap())],
+            ]
+            .concat();
+            let mut environment = self::environment(cfg!(windows), &started, home);
+            environment.development = true;
+            assert_eq!(environment.folders().usual_claude(), installed.claude());
         }
 
         let variables = [("CLAUDE_CONFIG_DIR", claude)];
@@ -518,7 +560,8 @@ mod tests {
             .iter()
             .map(|(name, _)| *name)
             .collect();
-        assert_eq!(made, ["CODEX_HOME"]);
+        assert_eq!(made, ["CODEX_HOME", "CODEX_SQLITE_HOME"]);
+        assert_eq!(named.usual_claude(), named.claude());
     }
 
     #[test]

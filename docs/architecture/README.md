@@ -92,12 +92,14 @@ A session process starts each child in a process group of its own on Unix, an in
 
 ### A development build's folders
 
-A `tj` with a new migration updates the store the first time it opens it and seals the old one, which the installed `tj` then refuses. So a development build, a `tj` that runs from the folder Cargo built it in, never uses the installed one's folders.
+A `tj` with a new migration updates the store the first time it opens it and seals the old one, which the installed `tj` then refuses. So a development build, a `tj` that runs from the folder Cargo built it in, never uses the installed one's folders. A build you install yourself does, wherever you install it: before you run one from a branch, point the variables above and `CLAUDE_CONFIG_DIR` and `CODEX_HOME` at empty scratch folders, or it may update your real store.
 
 - **Its own folders** are named `tjentic-development` wherever the table above says `tjentic` for the state, settings or cache folder, whether or not a variable such as `XDG_STATE_HOME` is set. All of a user's development builds share them; set the variables to give one run folders of its own.
-- **Its clients' profiles** are `profiles/.claude` and `profiles/.codex` in that state folder, where you sign in once. Set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` to use another profile.
-- **TJ knows one by Cargo's `.cargo-lock` file** beside the program, which `cargo install` never places in an install's `bin`. A build copied out of Cargo's folder counts as installed.
-- **A repository's own files** stay shared, including the clone's memory notes and personal plugins in its Git folder.
+- **Its clients' profiles** are `profiles/.claude` and `profiles/.codex` in that state folder, where you sign in once. Codex's database goes there too. Set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` to use another profile.
+- **`tj` in a session it starts** is the development build, which comes first on the client's `PATH`.
+- **TJ knows one by what Cargo leaves beside the program:** its `.cargo-lock` file or `examples` folder. A program in a folder named `bin`, where `cargo install` puts every one, always counts as installed, and so does a build copied out of Cargo's folder. A `tj` that can't find its own program refuses to run.
+- **A repository's own files** stay shared, including the clone's memory notes and personal plugins in its Git folder. A development build that makes the notes first copies Claude's own from your usual profile, as an installed `tj` does.
+- **Locks in the state folder** don't hold between the two, so don't review one pull request with both at once.
 
 ---
 
@@ -135,7 +137,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `plugins::revisions`, `plugins::upstream`, `plugins::claude` | A plugin revision's tree on disk, or a client's install of a plugin, and the conventions, task skills and always-on skills read from it; reading the pins and holding the copies for a command; and Claude's record of its installs, which holds the personal layer's plugins from other marketplaces |
 | `review`, `review::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `review::claude` the second pass's brief, its settled decisions and the diff's path |
 | `config` | The user's `config.toml` and its `[lanes]`, `[claude]` and `[terminal]` tables |
-| `development` | Whether this `tj` is a development build, and running its command again on the profiles only such a build uses |
+| `development` | Whether this `tj` is a development build, and starting a client on the profiles only such a build uses |
 | `folders` | `Folders`: TJ's state, settings and cache folders and both clients' profiles, from the platform's variables and the home folder, which `main` resolves once; and folders created for their user alone |
 | `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), and a project's worktrees |
 | `processes`, `command`, `escape`, `excerpt` | The process table and the children a session starts, commands run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |

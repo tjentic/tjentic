@@ -75,7 +75,7 @@ mod write_outcomes;
 use diesel::{Connection, sqlite::SqliteConnection};
 use std::{
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
     time::Duration,
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -141,6 +141,22 @@ const OWN: &str = "tjentic-development";
 fn copy_of_tj(program: &Path) {
     std::fs::write(program.with_file_name(".cargo-lock"), "").expect("write Cargo's lock");
     std::fs::copy(env!("CARGO_BIN_EXE_tj"), program).expect("copy tj");
+}
+
+/// Runs `command`, a program a test has just copied, to completion. Linux refuses to run a
+/// file that a process still has open for writing ("text file busy"), and another test thread
+/// that forks while the copy is being written holds that descriptor until it runs its own
+/// program, so the run is tried again for a moment.
+fn output_of_a_copy(command: &mut Command) -> Output {
+    for _ in 0..50 {
+        match command.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            output => return output.unwrap(),
+        }
+    }
+    command.output().unwrap()
 }
 
 /// `tj` run as from a plain shell on scratch folders under `root`, as [`scratch`] sets them.

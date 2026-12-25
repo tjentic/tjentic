@@ -3,7 +3,6 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
 };
 
 use easy_ext::ext;
@@ -19,43 +18,6 @@ pub struct UnknownError(#[source] io::Error);
 pub fn installed() -> Result<PathBuf, UnknownError> {
     let program = std::env::current_exe().map_err(UnknownError)?;
     Ok(program.to_installed())
-}
-
-/// The command couldn't be run again.
-#[derive(Debug, Error)]
-#[error("can't start {} again", .program.display())]
-pub struct RestartError {
-    program: PathBuf,
-    source: io::Error,
-}
-
-/// Run `program` with this command's arguments and `variables` added to its environment, in place
-/// of this process, or on Windows as a child whose exit code this passes on.
-pub fn restart(
-    program: &Path,
-    variables: &[(&'static str, PathBuf)],
-) -> Result<ExitCode, RestartError> {
-    let failed = |source| RestartError {
-        program: program.to_path_buf(),
-        source,
-    };
-    let mut command = Command::new(program);
-    command
-        .args(std::env::args_os().skip(1))
-        .envs(variables.iter().map(|(name, value)| (name, value)));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        Err(failed(command.exec()))
-    }
-    #[cfg(not(unix))]
-    {
-        let status = command.status().map_err(failed)?;
-        Ok(status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .map_or(ExitCode::FAILURE, ExitCode::from))
-    }
 }
 
 /// The program a process runs, as the system names it.

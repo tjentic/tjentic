@@ -34,6 +34,7 @@ use thiserror::Error;
 
 use crate::{
     command::Reading,
+    development::CommandExt as _,
     domain::part::{self, NameError, Parts},
     domain::review::{
         Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
@@ -243,7 +244,7 @@ impl Pass {
     /// so a `tj` the reviewer runs finds an empty state folder, never the developer's.
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
-        command.current_dir(&self.checkout);
+        command.on_own_profiles().current_dir(&self.checkout);
         // A relative entry would find the program, and anything it starts, among the pull
         // request's files, since the pass runs in its checkout.
         let path = env::var_os("PATH").unwrap_or_default();

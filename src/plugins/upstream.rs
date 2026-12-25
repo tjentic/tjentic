@@ -110,7 +110,7 @@ impl Upstream {
     ) -> Result<Self, AddressError> {
         let api = match api {
             None => Url::parse(Remote::GITHUB).map_err(AddressError::Parse)?,
-            Some(api) if development::is_running() => api.clone(),
+            Some(api) if development::is_running().unwrap_or(false) => api.clone(),
             Some(_) => return Err(AddressError::Development),
         };
         Ok(Self {

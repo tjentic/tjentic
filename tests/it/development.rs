@@ -12,7 +12,7 @@ use std::{
 use tempfile::TempDir;
 use tj::folders::Folders;
 
-use super::{Caller, OWN, Reaper, store_file, stores};
+use super::{Caller, OWN, Reaper, output_of_a_copy, store_file, stores};
 
 /// A scratch home folder, with a stand-in `claude` first on `PATH`.
 struct Home {
@@ -65,23 +65,24 @@ impl Home {
         for name in Folders::VARIABLES.into_iter().chain(Caller::MARKERS) {
             command.env_remove(name);
         }
-        let output = command
+        command
             .args(arguments)
             .current_dir(self.path("project"))
             .env_remove("KITTY_LISTEN_ON")
             .env_remove("TMUX")
+            .env_remove("CODEX_SQLITE_HOME")
             .env("PATH", path)
             .env("HOME", self.path("home"))
             .env("USERPROFILE", self.path("home"))
-            .envs(variables.iter().copied())
-            .output()
-            .unwrap();
+            .envs(variables.iter().copied());
+        let output = output_of_a_copy(&mut command);
         assert!(output.status.success(), "{output:?}");
         output
     }
 
-    /// The Claude and Codex profiles the stand-in client was started on.
-    fn profiles(&self) -> Vec<PathBuf> {
+    /// The Claude and Codex profiles, Codex's database folder and the first folder on `PATH` that
+    /// the stand-in client was started with.
+    fn started(&self) -> Vec<PathBuf> {
         let recorded = fs::read_to_string(self.path("bin/profiles")).unwrap();
         recorded.lines().map(PathBuf::from).collect()
     }
@@ -106,22 +107,28 @@ fn a_development_build_with_no_variable_set_leaves_the_installed_tj_and_the_prof
     drop(stores::Older::december_5(&installed));
     let before = files(&installed);
 
+    // A command that starts no client makes nothing.
+    home.run(built, &["lanes"], &[]);
+    assert!(!home.state(OWN).exists());
+
     home.run(built, &["claude"], &[]);
 
     assert_eq!(files(&installed), before);
     let own = home.state(OWN);
     assert!(store_file(&own).is_file());
     let scratch = own.join("profiles");
+    let codex = scratch.join(".codex");
+    let own_tj = built.parent().unwrap();
     assert_eq!(
-        home.profiles(),
-        [scratch.join(".claude"), scratch.join(".codex")]
+        home.started(),
+        [&scratch.join(".claude"), &codex, &codex, own_tj]
     );
     assert!(!home.path("home/.claude").exists() && !home.path("home/.codex").exists());
 
     let named = home.path("named");
     home.run(built, &["claude"], &[("CLAUDE_CONFIG_DIR", &named)]);
 
-    assert_eq!(home.profiles(), [named, scratch.join(".codex")]);
+    assert_eq!(home.started(), [&named, &codex, &codex, own_tj]);
 
     // The same program opens that store once it is installed.
     let program = home.path("installed/bin").join(format!("tj{EXE_SUFFIX}"));

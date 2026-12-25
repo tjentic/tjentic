@@ -7,6 +7,7 @@
 pub mod ghostty;
 /// Kitty, through its remote control.
 pub mod kitty;
+pub mod recover;
 /// The script a tab runs.
 pub mod script;
 /// The user's default terminal, as the system opens it.

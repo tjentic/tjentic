@@ -29,7 +29,7 @@ use crate::{
         },
         session::{Handle, HandleError},
     },
-    revisions::copies::Archives,
+    plugins::revisions::copies::Archives,
 };
 
 /// Why sessions can no longer reach a listener.

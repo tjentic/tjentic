@@ -8,6 +8,7 @@ mod groups;
 pub mod handoffs;
 /// Requests to create tracker items.
 pub mod items;
+pub mod lock;
 /// Messages to a session and their receipts.
 mod messages;
 /// The marketplace TJ last read, the plugin copies the runtime wrote and who holds each.

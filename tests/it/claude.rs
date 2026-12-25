@@ -113,19 +113,10 @@ impl Rig {
         fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
         let usage = r#"{"type":"control_response","response":{"subtype":"success","response":{"rate_limits":{"limits":[]}}}}"#;
         fs::write(root.path().join("usage.json"), usage).unwrap();
-        // No `gh` login: the launcher asks GitHub without a token. Nor what opens a tab in the
-        // terminal the tests run in, or in the desktop's own.
-        for name in [
-            "gh",
-            "osascript",
-            "open",
-            "xdg-terminal-exec",
-            "x-terminal-emulator",
-        ] {
-            let refuses = bin.join(name);
-            fs::write(&refuses, "#!/bin/sh\nexit 1\n").unwrap();
-            fs::set_permissions(&refuses, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        // No `gh` login: the launcher asks GitHub without a token.
+        let gh = bin.join("gh");
+        fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
         let github = GitHub::start();
         github.marketplace(
             MARKETPLACE,
@@ -329,7 +320,10 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         .filter(|(flag, _)| *flag == "--plugin-dir")
         .map(|(_, folder)| folder)
         .collect();
-    let revisions = state(rig.root.path()).join("revisions");
+    // The runtime names its copies without links, and macOS's temporary folder is behind one.
+    let revisions = fs::canonicalize(state(rig.root.path()))
+        .unwrap()
+        .join("revisions");
     let loads = |plugin: &str| {
         folders
             .iter()
@@ -725,7 +719,6 @@ fn a_handoff_without_a_lane_or_a_screen_is_refused_before_anything_is_recorded()
     assert!(String::from_utf8_lossy(&unlaned.stderr).contains("--lane and --reason"));
     let refused = rig
         .plain_handoff()
-        .env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")
         .env("PATH", rig.path("bin"))
         .output()
         .unwrap();
@@ -748,22 +741,8 @@ judgement="$("$@" | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
 exec "$@" --judgement "$judgement"
 "#;
 
-/// Take from `command` what would have it open tabs in the terminal these tests run in.
-fn in_no_known_terminal(command: &mut Command) {
-    for name in [
-        "TMUX",
-        "KITTY_LISTEN_ON",
-        "GHOSTTY_SURFACE_ID",
-        "TERM_PROGRAM",
-        "TERMINAL",
-        "SSH_CONNECTION",
-    ] {
-        command.env_remove(name);
-    }
-}
-
 impl Rig {
-    /// `tj handoff` of a task from a plain shell, in a terminal TJ has no command for.
+    /// `tj handoff` of a task from a plain shell, with no terminal.
     fn plain_handoff(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         scratch(&mut command, self.root.path());
@@ -775,7 +754,6 @@ impl Rig {
             .current_dir(&self.project)
             .env("HOME", self.path("home"))
             .stdin(Stdio::null());
-        in_no_known_terminal(&mut command);
         command
     }
 
@@ -793,7 +771,6 @@ impl Rig {
             .env("CLAUDECODE", "1")
             .env("CLAUDE_CODE_SESSION_ID", Uuid::new_v4().to_string())
             .stdin(Stdio::null());
-        in_no_known_terminal(&mut command);
         command
     }
 
@@ -826,6 +803,7 @@ fn a_handoff_in_any_other_terminal_opens_the_recipient_in_the_user_s_default() {
     let offered = rig
         .session_handoff()
         .env("PATH", path)
+        .env_remove("SSH_CONNECTION")
         .env("DISPLAY", ":0")
         .output()
         .unwrap();
@@ -896,8 +874,12 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
 
     let said = fs::read_to_string(rig.path("said"))
         .unwrap_or_else(|_| String::from_utf8_lossy(&ran.stderr).into_owned());
-    let given = fs::read_to_string(rig.path("given")).unwrap_or_else(|_| panic!("{said}"));
-    assert_eq!(given, "a b|||\n".repeat(3), "{said}");
+    // `tj handoff` doesn't wait for the terminal it starts.
+    let given = || fs::read_to_string(rig.path("given")).unwrap_or_default();
+    eventually(&format!("three terminals to start: {said}"), || {
+        given().lines().count() == 3
+    });
+    assert_eq!(given(), "a b|||\n".repeat(3), "{said}");
 }
 
 #[test]
@@ -914,6 +896,7 @@ fn a_terminal_that_refuses_is_followed_by_the_default_one_and_one_that_may_have_
         let offered = rig
             .plain_handoff()
             .env("PATH", path)
+            .env_remove("SSH_CONNECTION")
             .env("DISPLAY", ":0")
             .env("KITTY_LISTEN_ON", "unix:/kitty")
             .env("KITTY_WINDOW_ID", "3")
@@ -966,6 +949,42 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
     assert!(script.contains(" claude --handoff "), "{script}");
 }
 
+/// With no terminal of its own, and with one that fails. Every program `tj` opens a tab with, but
+/// tmux, is a stand-in that says it was run.
+#[test]
+fn a_handoff_no_test_gave_a_working_terminal_fails_and_opens_nothing() {
+    for kitten in [None, Some("#!/bin/sh\nexit 1\n")] {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        let path = rig.path_with(
+            &[
+                "osascript",
+                "open",
+                "ghostty",
+                "xdg-terminal-exec",
+                "x-terminal-emulator",
+            ],
+            "#!/bin/sh\necho \"$0\" >> \"$(dirname \"$0\")/../opened\"\n",
+        );
+        let mut handoff = rig.plain_handoff();
+        handoff.env("PATH", path);
+        if let Some(kitten) = kitten {
+            rig.path_with(&["kitten"], kitten);
+            handoff
+                .env("KITTY_LISTEN_ON", "unix:/kitty")
+                .env("KITTY_WINDOW_ID", "3")
+                .env("KITTY_PID", std::process::id().to_string());
+        }
+
+        let offered = handoff.output().unwrap();
+
+        let said = String::from_utf8_lossy(&offered.stderr);
+        let opened = fs::read_to_string(rig.path("opened")).unwrap_or_default();
+        assert_eq!(opened, "", "{said}");
+        assert!(!offered.status.success(), "{said}");
+    }
+}
+
 /// tmux itself runs the sender and the tab, in a server of this test's own.
 #[test]
 fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
@@ -1009,10 +1028,13 @@ fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
         .map(quoted)
         .collect();
     let said = rig.path("said");
+    // The tab waits for a key for ever, so the server ends itself when this test is killed.
     sender.push(format!(
-        "{} > {} 2>&1\necho \"gave $?\" >> {1}\nsleep 60\n",
+        "{} > {} 2>&1\necho \"gave $?\" >> {1}\n\
+         while kill -0 {} 2> /dev/null; do sleep 1; done\ntmux kill-server\n",
         words.join(" "),
-        quoted(said.as_os_str())
+        quoted(said.as_os_str()),
+        std::process::id()
     ));
     let script = rig.path("sender.sh");
     fs::write(&script, sender.join("\n")).unwrap();

@@ -26,18 +26,6 @@ const SAID: &str = "What is the parser for?";
 /// How the first message of a copy starts.
 const COPY: &str = "You are a copy of another conversation";
 
-/// Have every tab TJ opens for `profile` run nothing, so that a case opens it on a terminal it
-/// can see.
-fn open_no_tabs(profile: &Profile) {
-    let command = json!([env!("CARGO_BIN_EXE_tj"), "--version", "{command}"]);
-    for folder in ["config", "roaming"] {
-        let folder = profile.folder(folder).join("tjentic");
-        fs::create_dir_all(&folder).unwrap();
-        let config = format!("[terminal]\ncommand = {command}\n");
-        fs::write(folder.join("config.toml"), config).unwrap();
-    }
-}
-
 /// What TJ holds of the handoff of `item` in `project`: its transfer, and who owns it.
 fn handed(profile: &Profile, project: &Path, item: &str) -> (String, Option<Uuid>) {
     let status = profile.tj(project, &["item", "status", item, "--json"]);
@@ -81,8 +69,8 @@ fn starts_a_copy(client: Client, request: &Value) {
 
 fn a_copy_in_a_tab_knows_what_was_said_and_goes_its_own_way(client: Client) {
     let model = Model::start();
-    let profile = Profile::new(&model);
-    open_no_tabs(&profile);
+    let mut profile = Profile::new(&model);
+    profile.open_no_tabs();
     let (github, project) = (skills::github(), skills::project(&profile));
     let tab = Tab::selecting(client, &profile, &model, &project, &github);
     match client {
@@ -241,8 +229,8 @@ fn agent_s(
 
 fn a_copy_opens_in_another_folder_than_its_original_s(client: Client) {
     let model = Model::start();
-    let profile = Profile::new(&model);
-    open_no_tabs(&profile);
+    let mut profile = Profile::new(&model);
+    profile.open_no_tabs();
     let (github, project) = (skills::github(), skills::project(&profile));
     let elsewhere = profile.project("elsewhere", &[]);
     let original = client.print(&profile, &project, SAID).session;

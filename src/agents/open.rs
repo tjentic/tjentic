@@ -256,7 +256,7 @@ impl Session {
     /// Refuse a conversation the user opened inside the client TJ started on another, as Codex's
     /// own `/resume` and `/fork` do: what the tab's `tj` does would be done to that other one.
     pub fn refuse_inside(&self, folders: &Folders) -> Result<(), InsideError> {
-        let Some(launch) = &self.launch else {
+        let Some(launch) = self.own_launch() else {
             return Ok(());
         };
         let (client, id) = (self.conversation.client(), self.conversation.native_id());
@@ -271,12 +271,18 @@ impl Session {
     /// Its launch, whose `tj` can restart it in its tab and start subagents for it.
     pub fn tab(&self, store: &mut Store) -> Result<&Launch, TabError> {
         let id = self.conversation.native_id();
-        let launch = self.launch.as_ref().ok_or(TabError::Unlaunched(id))?;
+        let launch = self.own_launch().ok_or(TabError::Unlaunched(id))?;
         let mut outdated = store.launches_before_update()?.into_iter();
         if outdated.any(|before| before.id() == launch.id()) {
             return Err(TabError::Outdated(id));
         }
         Ok(launch)
+    }
+
+    /// Its launch, unless that opened another client, whose agent then started this one.
+    fn own_launch(&self) -> Option<&Launch> {
+        let launch = self.launch.as_ref();
+        launch.filter(|launch| launch.placement().client == self.conversation.client())
     }
 
     /// Whether another session's agent started it.

@@ -440,7 +440,7 @@ fn waiting(rig: &Rig) -> Vec<String> {
 fn what_a_tab_had_before_clear_is_the_conversation_s_it_has_open_now() {
     let rig = rig();
     let _reaper = Reaper(rig.root.path());
-    let now = saved(&rig, &rig.project);
+    let [second, now] = [(); 2].map(|()| saved(&rig, &rig.project));
     proposed(&rig);
     let script = format!(
         r#"
@@ -453,15 +453,21 @@ fn what_a_tab_had_before_clear_is_the_conversation_s_it_has_open_now() {
         goes_on() {{ {WAITS}; "$TJ" handoff --cancel "$first"; }}
         first="$(offered 'Read the parser')"
         {WAITS}
-        {clear}
+        {cleared}
         sleep 60 > /dev/null 2>&1 & elsewhere="$!"
         {resumed}
         goes_on > "$out/while-open" 2>&1
         kill "$elsewhere"; wait "$elsewhere"
         goes_on
         offered 'Read the lexer' > "$out/offered"
+        env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID={other} \
+            "$TJ" handoff --cancel "$(cat "$out/offered")" > "$out/codex" 2>&1
+        {cleared_again}
+        {WAITS}
         "#,
-        clear = clear(&now),
+        cleared = clear(&second),
+        cleared_again = clear(&now),
+        other = Uuid::new_v4(),
         resumed = opens("$elsewhere", "$CLAUDE_CODE_SESSION_ID"),
     );
     rig.kitten();
@@ -471,11 +477,13 @@ fn what_a_tab_had_before_clear_is_the_conversation_s_it_has_open_now() {
     assert_eq!(tab.output().unwrap().status.code(), Some(EXIT));
 
     let told = fs::read_to_string(rig.path("agent")).unwrap();
-    assert_eq!(told.matches("Registered widget").count(), 2, "{told}");
+    assert_eq!(told.matches("Registered widget").count(), 3, "{told}");
     assert!(told.contains("Cancelled transfer"), "{told}");
+    let only_its_sender = "only the session that offered transfer";
+    let codex = fs::read_to_string(rig.path("codex")).unwrap();
+    assert!(codex.contains(only_its_sender), "Codex took it: {codex}");
     let refused = |told: &str| {
-        told.contains("belongs to a different owner")
-            && told.contains("only the session that offered transfer")
+        told.contains("belongs to a different owner") && told.contains(only_its_sender)
     };
     let open = fs::read_to_string(rig.path("while-open")).unwrap();
     assert!(refused(&open), "it is open elsewhere: {open}");
@@ -515,4 +523,37 @@ fn an_item_handed_to_a_tab_is_the_conversation_s_after_clear_though_none_called_
 
     let told = fs::read_to_string(rig.path("agent")).unwrap();
     assert_eq!(waiting(&rig), [now], "{told}");
+}
+
+#[test]
+fn a_tab_that_restarted_goes_on_with_the_conversation_it_opened_with() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let now = saved(&rig, &rig.project);
+    proposed(&rig);
+    let script = format!(r#"[ -e "$out/opened" ] && {WAITS}; : > "$out/opened""#);
+    let session = Open::with_agent(&rig, &script);
+    let register = [
+        "register",
+        "--host",
+        "claude",
+        "--thread",
+        &session.id,
+        "--item",
+        "widget",
+        "--issue",
+        "https://github.com/paper/widget/issues/1",
+    ];
+    let registered = rig.tj_in_kitty(&[], &register);
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    assert_eq!(waiting(&rig), [session.id.as_str()]);
+    session.shows(&now, "idle");
+
+    let restarted = session.tj(&["restart", &now]).output().unwrap();
+
+    assert!(restarted.status.success(), "{}", stderr(&restarted));
+    eventually("it never restarted", || session.restarted());
+    let told = fs::read_to_string(rig.path("agent")).unwrap();
+    assert_eq!(waiting(&rig), [now], "{told}");
+    session.end();
 }

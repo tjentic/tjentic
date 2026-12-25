@@ -5,8 +5,8 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use diesel::{
-    ExpressionMethods, JoinOnDsl, NullableExpressionMethods, OptionalExtension, QueryDsl,
-    RunQueryDsl, SelectableHelper,
+    BoolExpressionMethods, ExpressionMethods, JoinOnDsl, NullableExpressionMethods,
+    OptionalExtension, QueryDsl, RunQueryDsl, SelectableHelper,
     dsl::{auto_type, exists, select},
     expression_methods::SqliteExpressionMethods,
     result::Error as DieselError,
@@ -1016,10 +1016,6 @@ impl Store {
 
     /// Note that `conversation` called TJ from the tab of the `tj` process `tab`.
     pub fn note_caller(&mut self, tab: Wrapper, conversation: Handle) -> Result<(), StorageError> {
-        // Most calls aren't the first, and those needn't wait for whoever writes.
-        if self.has_called(tab, conversation)? {
-            return Ok(());
-        }
         diesel::insert_into(callers::table)
             .values((
                 callers::tab.eq(i64::from(tab.pid())),
@@ -1032,15 +1028,20 @@ impl Store {
         Ok(())
     }
 
-    /// Whether `conversation` has called TJ from the tab of the `tj` process `tab`.
-    pub fn has_called(&mut self, tab: Wrapper, conversation: Handle) -> Result<bool, StorageError> {
-        let called = callers::table.find((
-            i64::from(tab.pid()),
-            tab.started_at().stamp(),
-            conversation.client().as_str(),
-            conversation.native_id().to_string(),
-        ));
-        Ok(select(exists(called)).get_result(&mut self.connection)?)
+    /// Whether the tab of the `tj` process `tab` has had `conversation` open: a launch there opened
+    /// with it, before a restart too, or it called TJ from there.
+    pub fn has_had(&mut self, tab: Wrapper, conversation: Handle) -> Result<bool, StorageError> {
+        let (pid, started) = (i64::from(tab.pid()), tab.started_at().stamp());
+        let host = conversation.client().as_str();
+        let native_id = conversation.native_id().to_string();
+        let called = callers::table.find((pid, &started, host, &native_id));
+        let opened = launches::table
+            .inner_join(sessions::table.on(launches::session.eq(sessions::id.nullable())))
+            .filter(launches::wrapper_pid.eq(pid))
+            .filter(launches::wrapper_started_at.eq(&started))
+            .filter(sessions::host.eq(host))
+            .filter(sessions::native_id.eq(&native_id));
+        Ok(select(exists(called).or(exists(opened))).get_result(&mut self.connection)?)
     }
 
     /// Every launch that hasn't recorded its end and was recorded before the store was last

@@ -34,12 +34,12 @@ pub(super) struct Open<'a> {
 }
 
 impl<'a> Open<'a> {
-    fn new(rig: &'a Rig) -> Self {
+    pub(super) fn new(rig: &'a Rig) -> Self {
         Self::with_agent(rig, "")
     }
 
     /// One whose agent runs `script` first, each time its client opens, with `$TJ` as `tj`.
-    fn with_agent(rig: &'a Rig, script: &str) -> Self {
+    pub(super) fn with_agent(rig: &'a Rig, script: &str) -> Self {
         Self::with_subagent(rig, script, "")
     }
 
@@ -80,7 +80,7 @@ impl<'a> Open<'a> {
     }
 
     /// Record, as Claude does, that it is `status` with the conversation `id` open.
-    fn shows(&self, id: &str, status: &str) {
+    pub(super) fn shows(&self, id: &str, status: &str) {
         let records = self.rig.path("claude/sessions");
         fs::create_dir_all(&records).unwrap();
         let record = json!({

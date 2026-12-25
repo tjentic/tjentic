@@ -42,9 +42,9 @@ pub enum FindError {
     /// What its client has open couldn't be read.
     #[error(transparent)]
     Records(#[from] records::ReadError),
-    /// Which conversations called TJ from its tab couldn't be read or noted.
+    /// Which conversations its tab has had couldn't be read or noted.
     #[error("cannot tell which conversations this session's tab has had")]
-    Callers(#[from] StorageError),
+    Had(#[from] StorageError),
 }
 
 /// No `tj` of this version runs the session's tab, so nothing can be done there.
@@ -145,16 +145,27 @@ impl Session {
             conversation: open.map_or(named, |id| Handle::new(client, id)),
             launch: Self::launches(store)?.under(&above),
         };
-        if let Some(launch) = session.own_launch() {
-            store.note_caller(launch.wrapper(), session.conversation)?;
-        }
+        session.note(folders, store)?;
         Ok(session)
     }
 
-    /// Whether it goes on with what `conversation` began: that is its own, or one that its tab
-    /// opened with or that called TJ from there, and that no client has open any more, as after
-    /// `/clear`. A subagent, or a conversation opened inside a client that TJ opened on another,
-    /// goes on with none but its own.
+    /// Note that its tab has its conversation, unless that belongs to another tab. Where that
+    /// can't be told now, a later call notes it.
+    fn note(&self, folders: &Folders, store: &mut Store) -> Result<(), StorageError> {
+        let Some(launch) = self.own_launch() else {
+            return Ok(());
+        };
+        let tab = launch.wrapper();
+        // Most calls aren't the first, and those needn't wait for whoever writes.
+        if store.has_had(tab, self.conversation)? || self.refuse_inside(folders).is_err() {
+            return Ok(());
+        }
+        store.note_caller(tab, self.conversation)
+    }
+
+    /// Whether it goes on with what `conversation` began: that is its own, or one that its tab had
+    /// before and that no client is seen to have open any more, as after `/clear`. A conversation
+    /// opened inside a client that TJ opened on another goes on with none but its own.
     pub fn follows(
         &self,
         conversation: Handle,
@@ -164,12 +175,10 @@ impl Session {
         if conversation == self.conversation {
             return Ok(true);
         }
-        let Some(launch) = self.own_launch().filter(|_| !self.is_subagent()) else {
+        let Some(launch) = self.own_launch() else {
             return Ok(false);
         };
-        let had = launch.session() == Some(conversation)
-            || store.has_called(launch.wrapper(), conversation)?;
-        if !had {
+        if !store.has_had(launch.wrapper(), conversation)? {
             return Ok(false);
         }
         match self.refuse_inside(folders) {

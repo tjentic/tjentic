@@ -97,7 +97,16 @@ When another session is told depends on its client:
 - **A running Codex session** can't be reached yet. It is told when you next open it with `tj recover`, and the result of filing says so.
 - **A closed session** is told when you next open it with `tj recover`.
 
-Repeating a request, from any session or a shell, never tells the owner twice, and never gives an owned item to another session. Until the owner has the message, the result repeats how it will hear of the item. An item that lost its owner goes to the session a repeat names, and a session that loses an item before it was told of it isn't told. An item that was created but couldn't be finished, such as one whose parent couldn't be linked, still goes to its owner.
+You can repeat a request from any session or a shell:
+
+- **The owner is told once.** Until it has the message, the result repeats how it will hear of the item.
+- **An owned item stays with its owner,** whichever session the repeat names.
+- **An item that lost its owner** goes to the session the repeat names.
+
+Two more rules hold for any request:
+
+- **A session that loses an item before it was told of it** isn't told.
+- **An item that was created but couldn't be finished,** such as one whose parent couldn't be linked, still goes to its owner.
 
 ## List open items and their owners
 
@@ -113,9 +122,9 @@ The list is read from the tracker, so it includes items filed outside TJ, such a
 | `running` | Its `tj` runs, or it is the session that asks |
 | `outside TJ` | Claude or Codex has it open without `tj` |
 | `closed` | Nothing has it open |
-| `unknown` | TJ can't read its process, or can't tell whether a Codex that has run since TJ recorded the session still shows it |
+| `unknown` | TJ can't read its process, or it is a Codex session that no `tj` is recorded for, and a Codex runs that may show it: one that has run since TJ recorded the session, or one opened with `codex resume` and no session ID. A new `tj codex` session is one of these until it closes |
 
-Codex doesn't say which session it shows when you pick one inside it, so a closed session you reopen that way still shows as `closed`.
+Codex doesn't say which session it shows when you pick one inside it, so a closed session you reopen that way still shows as `closed`. So does one that `tj` opened before, when you reopen it with a plain `codex resume` and no ID.
 
 Owners are recorded on this machine only. An item has at most one owner. A session becomes it when the item is filed for it, when it takes a handoff of the item, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. The last two take the item from the session that had it, which stays linked as `former-owner`. When the pull request it waits for merges, TJ records that the item has no owner any more. An item `tj review` files shows no owner until one of those happens.
 

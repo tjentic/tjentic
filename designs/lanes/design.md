@@ -5,7 +5,7 @@
 | Status | Accepted by Tommy, 25 Dec 2026, with his two additions the same day: one restart module with `tj restart`, and `tj fork` |
 | Requirements | [Lanes that TJ's code runs](./requirements.md) |
 | Work item | [#703](https://github.com/tjentic/tjentic/issues/703) |
-| Builds on | The core design's [lanes and delegation](../core.md#35-lanes-and-delegation), decisions [D2 and D6](../core.md#decisions-before-building), and the folders of [TJ with any agent, anywhere](https://github.com/tjentic/tjentic/pull/676) |
+| Builds on | The core design's [lanes and delegation](../core.md#35-lanes-and-delegation), decisions [D2 and D6](../core.md#decisions-before-building), and [TJ with any agent, anywhere](../anywhere/design.md), whose folders it uses |
 | Tested | Claude Code 2.1.332 and Codex 0.172.0, on macOS, against a fake model, 24 and 25 Dec 2026. [What was not](#9-open-questions) |
 
 ### In 30 seconds
@@ -587,7 +587,7 @@ One pull request, based on [#732](https://github.com/tjentic/tjentic/pull/732), 
 6. The listing, with what each session's own turns spent.
 7. `docs/lanes/README.md`, the plan's lines, a work item for each way round left open, and one in the lanes skill's publisher for its text on the three places.
 
-Apps come in a second pull request, once TJ's part between an app and the agent is merged ([#676](https://github.com/tjentic/tjentic/pull/676)). Until then an app's chats are as they are today.
+Apps come in a second pull request, once TJ's part between an app and the agent is built, as [that design](../anywhere/design.md) says. Until then an app's chats are as they are today.
 
 ---
 

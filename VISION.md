@@ -9,7 +9,7 @@
 
 ### In 30 seconds
 
-- **TJentic is the one program you start to work with coding agents.** You run `tj claude` or `tj codex`. TJ runs Claude Code or Codex, unmodified, and controls it through the client's own interface.
+- **TJentic is the one program you start to work with coding agents.** You run `tj claude` or `tj codex` in a terminal, or an app starts TJ's program in the agent's place. TJ runs Claude Code, Codex or another agent, unmodified, and controls it through the agent's own interface.
 - **Everything else is automatic.** The repository's plugins load, a publisher's merge reaches running sessions, TJ requires a lane for each delegation and chooses its model and effort, and green pull requests merge where the repository allows it. TJ's code deciding when work is judged is [designed](designs/lanes/design.md), not yet built.
 - **A mistake TJ could prevent is a TJ gap.** TJ fixes it in its own code. Never with a note, an agent memory entry or a report to the client's vendor.
 - **Only a repository chooses its plugins and settings.** Nothing is selected globally, and TJ adds no standards plugin of its own: a Rust project loads only Rust standards, and a repository that selects none loads none.
@@ -19,7 +19,7 @@
 
 ## 1. What TJentic is and who it's for
 
-TJentic is a wrapper around Claude Code and Codex that controls both clients itself, so agents follow each repository's chosen standards without anyone having to remember them. It can grow into a full terminal and harness.
+TJentic is a wrapper around coding agents, Claude Code and Codex first, that controls each one itself, so agents follow each repository's chosen standards without anyone having to remember them. It can grow into a full terminal and harness.
 
 | Who | What TJ gives them |
 | --- | --- |
@@ -33,7 +33,7 @@ TJentic replaces TJ Agents. It keeps TJ Agents' research, incidents, tests and w
 
 ## 2. The experience
 
-You open a terminal in a repository and run `tj claude` or `tj codex`. That is the only thing you start by hand.
+You start an agent in a repository, wherever you like to work: with `tj claude` or `tj codex` in a terminal, or from an app or editor that starts TJ's program in place of the client's. That is the only thing you start by hand.
 
 | You never have to | Because TJ |
 | --- | --- |
@@ -61,7 +61,8 @@ These govern every change. Where TJ doesn't meet one yet, the gap and its next s
 | Principle | Why | Source |
 | --- | --- | --- |
 | TJ controls the clients itself, through interfaces it owns, never through hooks or other workarounds | TJ Agents' hooks and inherited variables broke on cache cleanup, a client upgrade, hook trust and a removed hook | Tommy, 29 Nov 2026 |
-| Full control over both clients: sessions start with `tj claude` and `tj codex` | Claude's interactive terminal accepts no outside control, so TJ drives Claude programmatically and draws the conversation itself | Tommy, 29 Nov 2026 |
+| Full control over every client: a session starts with `tj claude` or `tj codex`, or with TJ's program when an app starts the agent | Claude's interactive terminal accepts no outside control, so TJ drives Claude programmatically and draws the conversation itself | Tommy, 29 Nov 2026; apps and other agents, 24 Dec 2026 |
+| TJ works anywhere an agent can be started: any terminal, app or editor. It behaves the same in each through one shared path, and what differs between agents or apps sits in a part for each. | TJ wraps and extends agents; it isn't a terminal tool. Behaviour tied to one terminal or agent is lost everywhere else, as handoffs are outside Kitty ([#505](https://github.com/tjentic/tjentic/issues/505)). | Tommy, 24 Dec 2026 |
 | A mistake TJ could prevent is a TJ gap. The fix is TJ preventing it, recorded as an acceptance case in the plan. | A note or memory entry only asks an agent to behave, and the next agent doesn't. The client's vendor can't fix TJ's gap. | Tommy, 29 Nov 2026 |
 | Nothing is kept current by hand | Lane rules merged in a standards publisher reached no session, because nobody moved the pin | Tommy, 29 Nov 2026 |
 | TJ requires the agent's lane and reason for each delegation, chooses the model and effort and shows the lane. TJ's code decides when work is judged: when a session takes an item, at an item's next stage, at a subagent and at a new tab. The agent judges where the work runs and its lane, from the skill the repository names, and TJ acts on the answer. | A lane must never depend on an agent remembering a rule. A main conversation read files across several repositories itself and filled its context. | Tommy, 29 Nov 2026; settled 30 Nov 2026 ([D2](designs/core.md#decisions-before-building), [D6](designs/core.md#decisions-before-building)); when work is judged, 25 Dec 2026 ([lanes](designs/lanes/requirements.md)) |
@@ -179,10 +180,10 @@ A publisher's rule wins on its own subject in every repository that selects it.
 | Word | Meaning |
 | --- | --- |
 | Acceptance case | A check a build step must pass, often a real failure that must not happen again |
-| Client | Claude Code or Codex |
+| Client | The agent program TJ runs: Claude Code, Codex, or one that speaks the Agent Client Protocol |
 | Delegate | Hand part of the work to a subagent. The agent states the lane, and TJ sets the model and effort. |
-| Driver | TJ's code that controls one client through that client's own interface |
-| Harness | What both drivers share: sessions, the background runtime, messages and TJ's tools |
+| Driver | TJ's code that controls one client, or every client of one protocol, through that client's own interface |
+| Harness | What every driver shares: sessions, the background runtime, messages and TJ's tools |
 | Hook | Code a client runs at fixed moments, such as session start. TJ uses none. |
 | Lane | A capability rung that sets a subagent's model and effort, from L1 for consequential design to L6 for clerical work |
 | Layer | One of the three `config.toml` files: repository, clone or you |
@@ -193,7 +194,7 @@ A publisher's rule wins on its own subject in every repository that selects it.
 | Reload | Loading a moved pin into a running session, between turns |
 | Required check | A CI job the repository's ruleset says must pass before a merge |
 | Requirements | The what and why of a change; the design is the how |
-| Session | One conversation with Claude or Codex |
+| Session | One conversation with an agent, in a terminal or an app |
 | Standards | A publisher's rules, put in front of the model from the first message |
 | Subagent | A conversation one agent starts to do part of its work |
 | TJ gap | An agent mistake TJ could prevent but doesn't yet |

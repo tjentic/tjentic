@@ -26,7 +26,8 @@ pub(super) enum Presence {
     /// Nothing has it open.
     Closed,
     /// TJ can't tell: its process can't be read, or it is a Codex session no `tj` is recorded for
-    /// and a Codex that ran when TJ recorded it still does.
+    /// and a Codex runs that ran when TJ recorded it, or that was opened with `codex resume` and
+    /// no session ID.
     Unknown,
 }
 

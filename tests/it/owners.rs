@@ -18,8 +18,9 @@ use serde_json::{Value, json};
 use tj::{
     domain::{
         client::Client,
+        delivery::{Failure, Receipt},
         item::{Created, assignment::Assignment},
-        session::{Handle, Launch, Placement, Title, Wrapper},
+        session::{Handle, Launch, Placement, Role, Title, Wrapper},
         tracker::Reference,
     },
     processes::Table,
@@ -487,8 +488,32 @@ fn a_codex_session_is_offered_only_while_a_codex_outside_tj_may_have_it_open() {
 }
 
 #[test]
+fn a_session_that_lost_an_item_while_it_was_being_told_is_not_told_later() {
+    let (project, owner) = project();
+    let _reaper = Reaper(project.root.path());
+    file(&project, &["--owner", &owner.to_string()]);
+    let mut store = Store::open(&super::state(project.root.path())).unwrap();
+    let message = store.pending_messages(owner).unwrap().remove(0);
+    let not_started = || Err::<Receipt, _>(Failure::Unsubmitted(std::io::Error::other("no")));
+
+    assert!(store.claim_message(&message).unwrap());
+    store.finish_message(&message, &not_started()).unwrap();
+    // It still owns the item.
+    assert_eq!(waiting(&project, owner), 1);
+
+    assert!(store.claim_message(&message).unwrap());
+    let item = Reference::parse("https://github.com/paper/widget/issues/1", None).unwrap();
+    let other = Handle::new(Client::Claude, FILER.parse().unwrap());
+    store.link(other, item, Role::owner(), Utc::now()).unwrap();
+    store.finish_message(&message, &not_started()).unwrap();
+
+    assert_eq!(waiting(&project, owner), 0);
+}
+
+#[test]
 fn an_item_that_lost_its_owner_goes_to_another_session_by_filing_it_again() {
     let (project, owner) = project();
+    let _reaper = Reaper(project.root.path());
     let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
     let give = |session: Handle| {
         let named = session.to_string();

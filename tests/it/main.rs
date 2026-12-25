@@ -104,11 +104,13 @@ impl Drop for Reaper<'_> {
                 .with_cwd(UpdateKind::Always),
         );
         let root = self.0.to_string_lossy();
+        // A process's folder has no links in its path, as macOS's temporary folder does.
+        let real = std::fs::canonicalize(self.0).unwrap_or_else(|_| self.0.to_path_buf());
         let own = sysinfo::get_current_pid().ok();
         for (pid, process) in system.processes() {
             let under = process
                 .cwd()
-                .is_some_and(|folder| folder.starts_with(self.0));
+                .is_some_and(|folder| folder.starts_with(self.0) || folder.starts_with(&real));
             let naming = process
                 .cmd()
                 .iter()

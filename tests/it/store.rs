@@ -184,8 +184,9 @@ fn schema(db: &mut SqliteConnection) -> Vec<String> {
     .unwrap()
 }
 
-/// The records of `root`'s own store are those of the copy taken of the store before it, apart
-/// from requests to create tracker items, and so are the numbers it won't use again.
+/// The records of `root`'s own store are those of the copy taken of the store before it, in the
+/// columns that one had, apart from requests to create tracker items, and so are the numbers it
+/// won't use again.
 fn assert_holds_every_row(root: &Path) {
     let mut db = open(&own(root));
     sql_query("ATTACH ? AS old")
@@ -201,12 +202,18 @@ fn assert_holds_every_row(root: &Path) {
             count(&mut db, &format!("SELECT count(*) FROM old.{table}")) > 0,
             "{table} had no row to keep"
         );
+        let columns: Vec<String> = dsl::sql::<Text>(&format!(
+            "SELECT name FROM pragma_table_info('{table}', 'old')"
+        ))
+        .load(&mut db)
+        .unwrap();
+        let columns = columns.join(", ");
         for (from, to) in [("old", "main"), ("main", "old")] {
             assert_eq!(
                 count(
                     &mut db,
                     &format!(
-                        "SELECT count(*) FROM (SELECT * FROM {from}.{table} EXCEPT SELECT * FROM {to}.{table})"
+                        "SELECT count(*) FROM (SELECT {columns} FROM {from}.{table} EXCEPT SELECT {columns} FROM {to}.{table})"
                     )
                 ),
                 0,

@@ -28,7 +28,10 @@ use crate::{
         item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
-        standards::{SkillNameError, TagName, TwiceError, coverage::Covered},
+        standards::{
+            SkillNameError, TagName, TwiceError,
+            coverage::{Covered, SliceExt as _},
+        },
     },
     escape::StrExt as _,
     folders::{NotUnicodeError, PathExt as _},
@@ -261,6 +264,7 @@ impl Driver {
                             source: Box::new(source),
                         })?;
                 listing += found.listing;
+                covered.check_names(&found.covered)?;
                 covered.extend(found.covered);
                 always_on.add(found.always_on)?;
             }

@@ -3,10 +3,11 @@
 
 use std::{fmt, path::PathBuf};
 
+use easy_ext::ext;
 use thiserror::Error;
 
 use super::{
-    SkillNameError, TagName,
+    SkillNameError, TagName, TwiceError,
     step::{Command, Step},
 };
 use crate::domain::review::subject::{PathPatterns, PatternError};
@@ -183,6 +184,25 @@ impl Covered {
     /// What it covers.
     pub fn coverage(&self) -> &Coverage {
         &self.coverage
+    }
+}
+
+/// The covering skills of one session.
+#[ext(SliceExt)]
+pub(crate) impl [Covered] {
+    /// Refuses `found`, the skills of a plugin from another marketplace, when one has the plugin
+    /// and skill names of one here, as [`Skills::add`](super::Skills::add) does.
+    fn check_names(&self, found: &[Covered]) -> Result<(), TwiceError> {
+        let twice = found.iter().find(|new| {
+            self.iter()
+                .any(|had| (&had.plugin, &had.name) == (&new.plugin, &new.name))
+        });
+        twice.map_or(Ok(()), |skill| {
+            Err(TwiceError {
+                plugin: skill.plugin.clone(),
+                name: skill.name.clone(),
+            })
+        })
     }
 }
 

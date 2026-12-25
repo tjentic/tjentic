@@ -29,7 +29,10 @@ use crate::{
         plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
-        standards::{self, SkillNameError, TagName, TwiceError, coverage::Covered},
+        standards::{
+            self, SkillNameError, TagName, TwiceError,
+            coverage::{Covered, SliceExt as _},
+        },
     },
     escape::StrExt as _,
     folders::{NotUnicodeError, PathExt as _},
@@ -400,6 +403,7 @@ impl Driver {
                 plugin: plugin.clone(),
                 source: Box::new(source),
             })?;
+            covered.check_names(&found.covered)?;
             covered.extend(found.covered);
             always_on.add(found.always_on)?;
         }

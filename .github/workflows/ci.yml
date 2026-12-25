@@ -62,7 +62,7 @@ jobs:
           fi
           while IFS= read -r -d '' path; do
             case $path in
-              designs/* | docs/* | plans/* | README.md | VISION.md) ;;
+              designs/* | docs/* | plans/* | README.md) ;;
               *)
                 echo "$path isn't only a document, so every gate runs."
                 exit 0
@@ -89,6 +89,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge commit and the branch it merges into, for the check on migrations.
+          fetch-depth: 2
       - name: Check the tracked migration handoff in the checkout
         run: |
           set -euo pipefail
@@ -108,8 +110,29 @@ jobs:
           set -euo pipefail
           cargo install --locked --git https://github.com/tommystandards/rust.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
           check-rust-standards --root .
-      # `schema.rs` must describe the store the baseline under `migrations/` builds.
-      - name: Check the Diesel schema against a store the baseline built
+      # A store never runs a changed migration again, and runs one dated before its last out of the
+      # order a new store does. This compares with the base this run merged, so it misses one that
+      # merged since.
+      - name: Check that migrations are only added, after the last one
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          changed=$(git diff --no-renames --name-status --diff-filter=a HEAD^1 HEAD -- migrations)
+          if [[ -n $changed ]]; then
+            echo "::error::A merged migration can't change. Add a new one instead of changing:"
+            echo "$changed"
+            exit 1
+          fi
+          last=$(git ls-tree --name-only HEAD^1 migrations/ | sort | tail -n 1)
+          for file in $(git diff --no-renames --name-only HEAD^1 HEAD -- migrations); do
+            migration=$(cut -d/ -f1,2 <<< "$file")
+            if [[ ! $migration > $last ]]; then
+              echo "::error::$migration must be dated after $last, the last migration merged."
+              exit 1
+            fi
+          done
+      # `schema.rs` must describe the store the migrations build.
+      - name: Check the Diesel schema against a store the migrations built
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -124,7 +147,7 @@ jobs:
           version: "0.14.0"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
-        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@5784f85e7fb02a61451de8720e652051e1dbf52c#subdirectory=packages/check-docs" check-docs --root .
+        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@92bea233e369037e9c9c2eaf00269e5527d60ee5#subdirectory=packages/check-docs" check-docs --root .
 
   checks:
     name: checks (${{ matrix.os }})

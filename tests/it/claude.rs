@@ -33,9 +33,13 @@ pub(super) const EXIT: i32 = 7;
 /// to `index`, all in the folder named by its own location's parent. A new conversation, or what it adds to a resumed one, it records in Claude's history,
 /// as Claude does, unless
 /// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
-/// its process ID to `pid` instead and runs until it is ended.
+/// its process ID to `pid` instead and runs until it is ended. Asked for its limits, it only
+/// prints `usage.json` from the same folder, which says it is at none until a test writes another.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/.."
+case " $* " in
+*" --input-format=stream-json "*) cat "$out/usage.json" 2> /dev/null; exit 0 ;;
+esac
 printf '%s\n' "$PWD" > "$out/cwd"
 printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"
 env | grep '^GIT_' | sort > "$out/git-env" || true
@@ -86,6 +90,8 @@ impl Rig {
         let stand_in = bin.join("claude");
         fs::write(&stand_in, STAND_IN).unwrap();
         fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+        let usage = r#"{"type":"control_response","response":{"subtype":"success","response":{"rate_limits":{"limits":[]}}}}"#;
+        fs::write(root.path().join("usage.json"), usage).unwrap();
         // No `gh` login: the launcher asks GitHub without a token.
         let gh = bin.join("gh");
         fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
@@ -760,6 +766,7 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
     // thread TJ hasn't recorded yet, as a new Codex one is, and from a shell that ends first.
     let client = format!(
         "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
+         case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
          while [ \"$1\" != --session-id ]; do shift; done\n\
          export ONLY_THE_CLIENT_S=1\n\
          CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" '{tj}' handoff Task --title 'A task' \
@@ -856,7 +863,15 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
         "{}",
         String::from_utf8_lossy(&offered.stderr)
     );
-    let given = fs::read_to_string(rig.path("given")).unwrap();
+    // `tj` doesn't wait for the terminal it starts.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let given = loop {
+        match fs::read_to_string(rig.path("given")) {
+            Ok(given) if given.lines().count() == 3 => break given,
+            _ => assert!(Instant::now() < deadline, "the terminal never started"),
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
     let script = given.trim().strip_prefix("--\nsh\n").unwrap();
     let script = fs::read_to_string(script).unwrap();
     assert!(script.contains(" claude --handoff "), "{script}");
@@ -923,7 +938,9 @@ fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
     ]);
 
     let output = || fs::read_to_string(&said).unwrap_or_default();
-    eventually("the handoff never ended", || output().contains("gave "));
+    eventually("the handoff never ended", || {
+        output().lines().any(|line| line.starts_with("gave "))
+    });
     let windows = tmux(&["list-windows", "-t", "sender", "-F", "#{window_name}"]);
     assert!(output().contains("gave 0"), "{}", output());
     assert!(windows.lines().any(|name| name == "A task"), "{windows}");

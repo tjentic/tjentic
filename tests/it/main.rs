@@ -12,6 +12,8 @@ mod commands;
 #[cfg(test)]
 mod conventions;
 #[cfg(test)]
+mod development;
+#[cfg(test)]
 mod dispatch;
 #[cfg(test)]
 mod github;
@@ -131,6 +133,16 @@ const PR: &str = "https://github.com/paper/widget/pull/17";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+/// What this build, which runs where Cargo built it, names each of TJ's own folders.
+const OWN: &str = "tjentic-development";
+
+/// A copy of this build's `tj` at `program`, which a test can replace as an update does. Cargo's
+/// lock beside it keeps it a development build, so it uses the folders the build itself does.
+fn copy_of_tj(program: &Path) {
+    std::fs::write(program.with_file_name(".cargo-lock"), "").expect("write Cargo's lock");
+    std::fs::copy(env!("CARGO_BIN_EXE_tj"), program).expect("copy tj");
+}
+
 /// `tj` run as from a plain shell on scratch folders under `root`, as [`scratch`] sets them.
 fn tj(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
@@ -158,10 +170,10 @@ fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
         .env("CODEX_HOME", root.join("codex"))
 }
 
-/// `tj` run as from a plain shell whose state folder is `state`, a folder named `tjentic`, with
+/// `tj` run as from a plain shell whose state folder is `state`, a folder named [`OWN`], with
 /// its other folders under that.
 fn tj_at(state: &Path) -> Command {
-    assert_eq!(state.file_name(), Some("tjentic".as_ref()));
+    assert_eq!(state.file_name(), Some(OWN.as_ref()));
     let mut command = tj(state);
     command
         .env("XDG_STATE_HOME", state.parent().expect("a parent folder"))
@@ -171,12 +183,12 @@ fn tj_at(state: &Path) -> Command {
 
 /// TJ's state folder under a scratch `root`.
 fn state(root: &Path) -> PathBuf {
-    root.join("state").join("tjentic")
+    root.join("state").join(OWN)
 }
 
 /// TJ's settings folder under a scratch `root`.
 fn settings(root: &Path) -> PathBuf {
-    root.join("config").join("tjentic")
+    root.join("config").join(OWN)
 }
 
 /// TJ's cache folder under a scratch `root`: in `LOCALAPPDATA`'s folder on Windows.
@@ -184,7 +196,7 @@ fn cache(root: &Path) -> PathBuf {
     if cfg!(windows) {
         state(root).join("cache")
     } else {
-        root.join("cache").join("tjentic")
+        root.join("cache").join(OWN)
     }
 }
 

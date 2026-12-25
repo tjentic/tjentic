@@ -1,26 +1,11 @@
 //! The update check, which each command it gates runs before anything else.
 
-use std::{
-    error::Error as StdError,
-    io::{self, Write},
-    ops::ControlFlow,
-    path::{Path, PathBuf},
-    process::{Command, ExitCode},
-};
+use std::{error::Error as StdError, io::Write, ops::ControlFlow, process::ExitCode};
 
 use display_full_error::DisplayFullErrorExt as _;
-use thiserror::Error;
 
 use super::{Audience, Check, Next, program};
 use crate::{domain::session::Caller, folders::Folders};
-
-/// The new build couldn't be run.
-#[derive(Debug, Error)]
-#[error("can't start the updated tj at {}", .program.display())]
-struct RestartError {
-    program: PathBuf,
-    source: io::Error,
-}
 
 /// Make sure this build is current before `command` (`tj <command>`), which `caller` runs with
 /// `folders`, starts, updating it first when its branch moved, and then run the command again
@@ -59,7 +44,7 @@ pub fn require_current(
     drop(messages);
     match next {
         Ok(Next::Start) => ControlFlow::Continue(()),
-        Ok(Next::Restart(program)) => match restart(&program) {
+        Ok(Next::Restart(program)) => match program::restart(&program, &[]) {
             Ok(code) => ControlFlow::Break(code),
             Err(error) => refuse(&error, audience.advice()),
         },
@@ -67,29 +52,5 @@ pub fn require_current(
             let advice = error.advice(audience);
             refuse(&error, &advice)
         }
-    }
-}
-
-/// Run `program`, the new build, with this command's arguments in place of this process, or
-/// on Windows as a child whose exit code this passes on.
-fn restart(program: &Path) -> Result<ExitCode, RestartError> {
-    let failed = |source| RestartError {
-        program: program.to_path_buf(),
-        source,
-    };
-    let mut command = Command::new(program);
-    command.args(std::env::args_os().skip(1));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        Err(failed(command.exec()))
-    }
-    #[cfg(not(unix))]
-    {
-        let status = command.status().map_err(failed)?;
-        Ok(status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .map_or(ExitCode::FAILURE, ExitCode::from))
     }
 }

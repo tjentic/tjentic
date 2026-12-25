@@ -180,11 +180,7 @@ impl Forge {
     /// Where the reviews' folders are: in TJ's cache folder, which the test's environment
     /// names.
     fn reviews(&self) -> PathBuf {
-        if cfg!(windows) {
-            self.path().join("state/tjentic/cache/reviews")
-        } else {
-            self.path().join("cache/tjentic/reviews")
-        }
+        super::cache(self.path()).join("reviews")
     }
 
     fn author(&self) -> PathBuf {
@@ -622,7 +618,7 @@ fn windows_lists_the_review_s_hold_while_it_runs_and_not_after() {
     forge.answer("native", "hang");
     let name = "tj-held-probe.exe";
     let program = forge.path().join(name);
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+    super::copy_of_tj(&program);
     let plain = forge.command(&["7", "--host", "claude", "--pass-seconds", "20"]);
     let mut command = Command::new(&program);
     command

@@ -63,7 +63,7 @@ fn two_sessions_starting_at_once_share_one_runtime() {
 fn reading_ensure_s_output_to_its_end_does_not_wait_for_the_runtime_it_started() {
     let root = TempDir::new().unwrap();
     let _reaper = Reaper(root.path());
-    let state = root.path().join("state").join("tjentic");
+    let state = super::state(root.path());
     let runtime = root.path().join("run");
     fs::create_dir(&runtime).unwrap();
 
@@ -228,7 +228,7 @@ mod unix {
             let folder = self.root.path().join("installed");
             fs::create_dir_all(&folder).unwrap();
             let program = folder.join("tj");
-            fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+            crate::copy_of_tj(&program);
             program
         }
     }
@@ -469,7 +469,7 @@ mod unix {
         assert_eq!(same.process(), old);
 
         let next = program.with_extension("next");
-        fs::copy(env!("CARGO_BIN_EXE_tj"), &next).unwrap();
+        crate::copy_of_tj(&next);
         fs::rename(&next, &program).unwrap();
         let upgraded = tokio
             .block_on(rig.connector_from(&program, 30).connect(None))
@@ -513,7 +513,7 @@ mod unix {
             .unwrap()
             .process();
         let next = program.with_extension("next");
-        fs::copy(env!("CARGO_BIN_EXE_tj"), &next).unwrap();
+        crate::copy_of_tj(&next);
         fs::rename(&next, &program).unwrap();
 
         // A later build might name a host this one doesn't know.

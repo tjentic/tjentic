@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::{
     Reaper,
     claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
-    limits, scratch, state, stores,
+    copy_of_tj, limits, scratch, state, stores,
 };
 
 /// What `tj` printed to standard error.
@@ -535,7 +535,7 @@ fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_sti
     let state = state(rig.root.path());
     fs::create_dir(rig.path("installed")).unwrap();
     let program = rig.path("installed/tj");
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+    copy_of_tj(&program);
     forge(&rig, "https://github.com/paper/widget/pull/17");
     let thread = Uuid::new_v4().to_string();
     let registered = output_of_a_copy(&mut registration(&rig, &program, &thread, "Task", 7));
@@ -553,7 +553,7 @@ fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_sti
     // `tj` updates itself, to a build whose store has another name.
     stores::outdate(&state);
     let next = rig.path("installed/tj.next");
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &next).unwrap();
+    copy_of_tj(&next);
     fs::rename(next, &program).unwrap();
     merge(&rig);
     let mut items = items_with_the_forge(&rig, &program);

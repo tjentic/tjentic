@@ -9,9 +9,12 @@ use std::{
 use strum::Display;
 use thiserror::Error;
 
+use crate::development;
+
 /// TJ's own folders and the clients' profiles, as this process's environment names them. `main`
 /// resolves them once, from the variables a scratch profile sets, so no command takes a folder
-/// as a flag.
+/// as a flag. A [development build](development) names its own folders `tjentic-development` where
+/// an installed `tj` names them `tjentic`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Folders {
     state: Option<PathBuf>,
@@ -20,6 +23,7 @@ pub struct Folders {
     claude: Option<PathBuf>,
     claude_answers: Option<PathBuf>,
     codex: Option<PathBuf>,
+    development_profiles: Vec<(&'static str, PathBuf)>,
 }
 
 /// One of the folders [`Folders`] resolves.
@@ -108,6 +112,12 @@ impl Folders {
         Self::known(self.codex.as_deref(), Folder::Codex)
     }
 
+    /// The profiles that stand in for the user's own in a development build, each by the variable
+    /// that names it: those whose variable is unset. Always empty in an installed `tj`.
+    pub fn development_profiles(&self) -> &[(&'static str, PathBuf)] {
+        &self.development_profiles
+    }
+
     fn known(folder: Option<&Path>, which: Folder) -> Result<&Path, UnknownError> {
         folder.ok_or(UnknownError {
             folder: which,
@@ -131,9 +141,11 @@ impl Folder {
     }
 }
 
-/// What decides the folders: the platform, the environment's variables and the home folder.
+/// What decides the folders: the platform, whether this is a development build, the environment's
+/// variables and the home folder.
 struct Environment<F> {
     windows: bool,
+    development: bool,
     variable: F,
     home: Option<PathBuf>,
 }
@@ -143,6 +155,7 @@ impl Environment<fn(&str) -> Option<OsString>> {
     fn current() -> Self {
         Self {
             windows: cfg!(windows),
+            development: development::is_running(),
             variable: |name| env::var_os(name),
             home: env::home_dir(),
         }
@@ -157,9 +170,29 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             cache: self.cache(),
             claude: self.profile("CLAUDE_CONFIG_DIR", ".claude"),
             claude_answers: self
-                .profile("CLAUDE_CONFIG_DIR", "")
+                .profile(
+                    "CLAUDE_CONFIG_DIR",
+                    if self.development { ".claude" } else { "" },
+                )
                 .map(|folder| folder.join(".claude.json")),
             codex: self.profile("CODEX_HOME", ".codex"),
+            development_profiles: [("CLAUDE_CONFIG_DIR", ".claude"), ("CODEX_HOME", ".codex")]
+                .into_iter()
+                .filter(|(variable, _)| self.development && self.named(variable).is_none())
+                .filter_map(|(variable, default)| {
+                    Some((variable, self.profile(variable, default)?))
+                })
+                .collect(),
+        }
+    }
+
+    /// What TJ names each of its own folders. A session of the installed `tj` hands its variables
+    /// to every program run in it, so a development build can't rely on them to keep it apart.
+    fn name(&self) -> &'static str {
+        if self.development {
+            "tjentic-development"
+        } else {
+            "tjentic"
         }
     }
 
@@ -170,7 +203,7 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             self.folder("XDG_STATE_HOME")
                 .or_else(|| Some(self.home()?.join(".local").join("state")))
         };
-        Some(base?.join("tjentic"))
+        Some(base?.join(self.name()))
     }
 
     fn config(&self) -> Option<PathBuf> {
@@ -181,17 +214,17 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             self.folder("XDG_CONFIG_HOME")
                 .or_else(|| Some(self.home()?.join(".config")))
         };
-        Some(base?.join("tjentic"))
+        Some(base?.join(self.name()))
     }
 
     fn cache(&self) -> Option<PathBuf> {
         if self.windows {
-            Some(self.local()?.join("tjentic").join("cache"))
+            Some(self.local()?.join(self.name()).join("cache"))
         } else {
             let base = self
                 .folder("XDG_CACHE_HOME")
                 .or_else(|| Some(self.home()?.join(".cache")))?;
-            Some(base.join("tjentic"))
+            Some(base.join(self.name()))
         }
     }
 
@@ -201,12 +234,13 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             .or_else(|| Some(self.home()?.join("AppData").join("Local")))
     }
 
-    /// A client's profile: the folder `variable` names, or `default` under the home folder. A
+    /// A client's profile: the folder `variable` names, or `default` under the home folder, and
+    /// for a development build under its state folder. A
     /// leading `~/` is the home folder, as a shell would expand it. A relative one names none:
     /// the client resolved it against the folder it started in, which TJ can't know, and two
     /// commands run from different folders would each find another profile.
     fn profile(&self, variable: &str, default: &str) -> Option<PathBuf> {
-        match (self.variable)(variable).filter(|value| !value.is_empty()) {
+        match self.named(variable) {
             Some(value) => {
                 let value = PathBuf::from(value);
                 match value.strip_prefix("~") {
@@ -214,8 +248,14 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
                     Err(_) => Some(value).filter(|path| path.is_absolute()),
                 }
             }
+            None if self.development => Some(self.state()?.join("profiles").join(default)),
             None => Some(self.home()?.join(default)),
         }
+    }
+
+    /// What the variable `name` holds, ignoring an empty one.
+    fn named(&self, name: &str) -> Option<OsString> {
+        (self.variable)(name).filter(|value| !value.is_empty())
     }
 
     /// The absolute folder the variable `name` names, ignoring an empty or relative one as the
@@ -290,6 +330,7 @@ mod tests {
             .collect();
         Environment {
             windows,
+            development: false,
             variable: move |name: &str| {
                 variables
                     .iter()
@@ -416,6 +457,71 @@ mod tests {
     }
 
     #[test]
+    fn a_development_build_shares_no_folder_with_an_installed_tj() {
+        let home = if cfg!(windows) {
+            r"C:\Users\me"
+        } else {
+            "/home/me"
+        };
+        let folder = |name: &str| Path::new(home).join(name);
+        let (base, claude) = (folder("base"), folder("work"));
+        let (base, claude) = (base.to_str().unwrap(), claude.to_str().unwrap());
+        // An installed `tj` and a build started in one of its sessions see the same variables.
+        for variables in [
+            &[][..],
+            &[
+                ("XDG_STATE_HOME", base),
+                ("XDG_CONFIG_HOME", base),
+                ("XDG_CACHE_HOME", base),
+                ("LOCALAPPDATA", base),
+                ("APPDATA", base),
+            ],
+        ] {
+            let mut environment = environment(cfg!(windows), variables, home);
+            let installed = environment.folders();
+            environment.development = true;
+            let development = environment.folders();
+
+            for own in [Folders::state, Folders::config, Folders::cache] {
+                let (theirs, own) = (own(&installed).unwrap(), own(&development).unwrap());
+                assert!(
+                    !own.starts_with(theirs),
+                    "{} is in {}",
+                    own.display(),
+                    theirs.display()
+                );
+            }
+            let profiles = development.state().unwrap().join("profiles");
+            assert_eq!(development.claude(), Ok(&*profiles.join(".claude")));
+            assert_eq!(
+                development.claude_answers(),
+                Ok(&*profiles.join(".claude").join(".claude.json"))
+            );
+            assert_eq!(development.codex(), Ok(&*profiles.join(".codex")));
+            assert_eq!(installed.development_profiles(), []);
+            assert_eq!(
+                development.development_profiles(),
+                [
+                    ("CLAUDE_CONFIG_DIR", profiles.join(".claude")),
+                    ("CODEX_HOME", profiles.join(".codex")),
+                ]
+            );
+        }
+
+        let variables = [("CLAUDE_CONFIG_DIR", claude)];
+        let mut named = environment(cfg!(windows), &variables, home);
+        named.development = true;
+        let named = named.folders();
+        assert_eq!(named.claude(), Ok(Path::new(claude)));
+        let made: Vec<_> = named
+            .development_profiles()
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(made, ["CODEX_HOME"]);
+    }
+
+    #[test]
     fn a_relative_home_folder_gives_no_folder_and_names_the_variable_that_would() {
         let relative = environment(cfg!(windows), &[], "project").folders();
         for (found, folder) in [
@@ -440,10 +546,11 @@ mod tests {
 
     #[test]
     fn the_folders_are_decided_by_the_listed_variables_alone() {
-        for windows in [false, true] {
+        for (windows, development) in [(false, false), (false, true), (true, false), (true, true)] {
             let read = std::cell::RefCell::new(Vec::new());
             Environment {
                 windows,
+                development,
                 variable: |name: &str| {
                     read.borrow_mut().push(name.to_owned());
                     None

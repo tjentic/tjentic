@@ -6,11 +6,8 @@ use diesel::{
     RunQueryDsl, Selectable, SelectableHelper, SqliteConnection, sqlite::Sqlite, upsert::excluded,
 };
 
-use thiserror::Error;
-
 use super::{
-    DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
-    rows::ProcessId,
+    DateTimeExt, Malformed, ReadError, SqliteConnectionExt, StorageError, Store,
     schema::{copies, copy_files, loaded, marketplace},
 };
 use crate::domain::{
@@ -58,11 +55,6 @@ pub struct Hold {
     /// The holding process, by its ID and when it started, so a reused ID holds nothing.
     pub holder: Wrapper,
 }
-
-/// A stored value no domain type takes.
-#[derive(Debug, Error)]
-#[error("{0}")]
-struct Malformed(&'static str);
 
 /// A row of `copies`.
 #[derive(Queryable, Selectable)]
@@ -353,7 +345,8 @@ impl Store {
                     .ok()
                     .and_then(|number| Generation::new(number).ok())
                     .ok_or_else(|| ReadError::invalid("copy", Malformed("not a generation")))?;
-                let process = ProcessId(process).get("process")?;
+                let process =
+                    u32::try_from(process).map_err(|e| ReadError::invalid("process", e))?;
                 let started = DateTime::from_timestamp(started, 0)
                     .ok_or_else(|| ReadError::invalid("started", Malformed("not a time")))?;
                 Ok(Hold {

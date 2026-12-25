@@ -645,11 +645,6 @@ pub enum AdoptError {
     TakeOver(#[from] TakeOverError),
 }
 
-/// A saved session links the same tracker item more than once.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("tracker item {0} is linked more than once")]
-pub struct LinkedTwice(pub Reference);
-
 /// A session's saved values, unchecked until [`Session::restore`] rebuilds the session from them.
 pub(crate) struct Saved {
     pub(crate) handle: Handle,
@@ -728,9 +723,9 @@ impl Session {
         session
     }
 
-    /// Rebuild a saved session. Each item may be linked once, as [`Session::link`] keeps it.
-    pub(crate) fn restore(saved: Saved) -> Result<Self, LinkedTwice> {
-        let mut session = Self {
+    /// Rebuild a saved session. The store keeps each item linked once, as [`Session::link`] does.
+    pub(crate) fn restore(saved: Saved) -> Self {
+        Self {
             handle: saved.handle,
             cwd: saved.cwd,
             worktree: saved.worktree,
@@ -741,15 +736,8 @@ impl Session {
             launch: saved.launch,
             started_at: saved.started_at,
             state: saved.state,
-            links: Vec::with_capacity(saved.links.len()),
-        };
-        for link in saved.links {
-            let item = link.item.clone();
-            if !session.link_if_absent(link.item, link.role, link.linked_at) {
-                return Err(LinkedTwice(item));
-            }
+            links: saved.links,
         }
-        Ok(session)
     }
 
     /// Whether `launch` already owns this session with the same wrapper: an exact retry.

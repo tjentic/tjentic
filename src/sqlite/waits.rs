@@ -287,10 +287,6 @@ impl Store {
                 if wait.generation() != previous {
                     let updated = diesel::update(pr_waits::table)
                         .filter(pr_waits::item.eq(&key))
-                        .filter(
-                            pr_waits::generation
-                                .eq(i64::try_from(previous).map_err(StorageError::from)?),
-                        )
                         .filter(exists(
                             schema::items::table
                                 .filter(schema::items::id.eq(&key))
@@ -347,9 +343,9 @@ impl Store {
         // Recheck after acquiring the writer; another process may have repaired or rebound the item.
         self.connection.write(ReadError::from, |tx| {
             let current = Scan::read(tx, host, owner)?;
-            for (id, error) in current.errors {
+            for (item, error) in current.errors {
                 diesel::update(pr_waits::table)
-                    .filter(rows::ScanRow::wait_id().eq(id))
+                    .filter(pr_waits::item.eq(item))
                     .set(pr_waits::last_error.eq(error))
                     .execute(tx)?;
             }

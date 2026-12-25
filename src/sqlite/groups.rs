@@ -1,8 +1,6 @@
 use diesel::{ExpressionMethods, QueryDsl, Queryable, RunQueryDsl, Selectable, SelectableHelper};
 
-use super::{
-    DateTimeExt, ReadError, StorageError, Store, StrExt, rows::ProcessId, schema::process_groups,
-};
+use super::{DateTimeExt, ReadError, StorageError, Store, StrExt, schema::process_groups};
 use crate::domain::session::{Group, Wrapper};
 
 /// A row of `process_groups`.
@@ -22,15 +20,16 @@ impl TryFrom<GroupRow> for (Wrapper, Group) {
     fn try_from(row: GroupRow) -> Result<Self, Self::Error> {
         Ok((
             Wrapper::new(
-                ProcessId(row.owner).get("owner")?,
+                u32::try_from(row.owner).map_err(|e| ReadError::invalid("owner", e))?,
                 row.owner_started_at.time("owner_started_at")?,
             ),
             Group::new(
-                ProcessId(row.leader).get("leader")?,
+                u32::try_from(row.leader).map_err(|e| ReadError::invalid("leader", e))?,
                 row.leader_started_at.time("leader_started_at")?,
                 row.session
-                    .map(|session| ProcessId(session).get("session"))
-                    .transpose()?,
+                    .map(u32::try_from)
+                    .transpose()
+                    .map_err(|e| ReadError::invalid("session", e))?,
             ),
         ))
     }

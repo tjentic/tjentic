@@ -329,6 +329,11 @@ impl From<DieselError> for ReadError {
     }
 }
 
+/// A stored value no domain type takes.
+#[derive(Debug, Error)]
+#[error("{0}")]
+struct Malformed(&'static str);
+
 /// Timestamps as the store holds them: RFC 3339 UTC text ending in `Z`, with sub-second digits
 /// only when present.
 ///

@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 25 Dec 2026, for one addition: `tj fork`. Tommy accepted the rest that day, with one restart module and `tj restart` |
+| Status | Accepted by Tommy, 25 Dec 2026, with his two additions the same day: one restart module with `tj restart`, and `tj fork` |
 | Requirements | [Lanes that TJ's code runs](./requirements.md) |
 | Work item | [#703](https://github.com/tjentic/tjentic/issues/703) |
 | Builds on | The core design's [lanes and delegation](../core.md#35-lanes-and-delegation), decisions [D2 and D6](../core.md#decisions-before-building), and the folders of [TJ with any agent, anywhere](https://github.com/tjentic/tjentic/pull/676) |

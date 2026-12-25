@@ -103,10 +103,17 @@ pub enum StorageError {
 /// What everything that still uses a sealed store is told. The seal has `SQLite` say it to the
 /// builds before this one, so it holds no quote.
 #[derive(Debug, Clone, Copy, Error)]
-#[error("tj was updated: restart this session with tj recover")]
+#[error("tj was updated: restart this session with tj recover, or update this tj if it is older")]
 pub struct Superseded;
 
 impl Superseded {
+    /// What `causes`, a failure's chain, says of a store that was replaced.
+    pub fn among<'a>(
+        mut causes: impl Iterator<Item = &'a (dyn Error + 'static)>,
+    ) -> Option<&'a Self> {
+        causes.find_map(|cause| cause.downcast_ref())
+    }
+
     /// Whether `information`, `SQLite`'s own of a failure, is what the seal has it say.
     fn is_told_by(self, information: &str) -> bool {
         information.contains(&self.to_string())
@@ -634,6 +641,12 @@ impl Store {
     /// no build ever opens another's.
     pub fn file_in(state: &Path) -> Result<PathBuf, StorageError> {
         Stores::new(state).own()
+    }
+
+    /// When the update that made this build's store in the state folder `state` sealed the one
+    /// it was made from, or `None` when it was made empty or isn't there.
+    pub fn updated_at(state: &Path) -> Result<Option<DateTime<Utc>>, StorageError> {
+        Stores::new(state).updated_at()
     }
 
     /// Copy the store in the state folder `state` before an update replaces `build`, the build

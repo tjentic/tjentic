@@ -68,6 +68,14 @@ pub enum UpgradeError {
     Rename(#[source] io::Error),
 }
 
+/// A file named as a store couldn't be read as one.
+#[derive(Debug, Error)]
+#[error("cannot read {file}")]
+struct UnreadError {
+    file: String,
+    source: StorageError,
+}
+
 /// Why a migrated copy isn't a whole store of this build.
 #[derive(Debug, Error)]
 pub enum CheckError {
@@ -155,6 +163,36 @@ impl StoreFile {
         name == FIRST || schema() == Some(true)
     }
 
+    /// What this file records, or `None` while it holds nothing.
+    fn read(self) -> Result<Option<Kept>, StorageError> {
+        let applied = || {
+            let mut connection = self.0.existing()?;
+            let applied = baseline::applied(&mut connection)?;
+            // An older build makes the file before it makes its tables.
+            let empty = applied.is_empty() && connection.schema()?.is_empty();
+            Ok((!empty).then_some(applied))
+        };
+        match applied() {
+            Ok(applied) => Ok(applied.map(|applied| Kept {
+                file: self,
+                applied,
+            })),
+            Err(source) => Err(StorageError::Database(Box::new(UnreadError {
+                file: self.name(),
+                source,
+            }))),
+        }
+    }
+
+    /// Whether it was sealed for `successor`.
+    fn is_sealed_for(&self, successor: &Self) -> Result<bool, StorageError> {
+        let applied = baseline::applied(&mut self.0.existing()?)?;
+        let successor = successor.name();
+        Ok(applied
+            .iter()
+            .any(|version| version.successor() == Some(&*successor)))
+    }
+
     /// The copy an update migrates before it takes this store's name.
     fn draft(&self) -> Self {
         Self(self.beside(".draft"))
@@ -218,7 +256,14 @@ impl<'a> Stores<'a> {
     pub(super) fn updated_at(&self) -> Result<Option<DateTime<Utc>>, StorageError> {
         let own = Migrations::embedded()?.store_name();
         let mut times = Vec::new();
-        for kept in self.kept()? {
+        for file in self.files()? {
+            // Nothing seals a store for itself, and this one is written to meanwhile.
+            if file.name() == own {
+                continue;
+            }
+            let Some(kept) = file.read()? else {
+                continue;
+            };
             if kept.successor() != Some(&*own) {
                 continue;
             }
@@ -350,24 +395,25 @@ impl<'a> Stores<'a> {
         }
     }
 
-    /// Every store file in the state folder that holds anything.
-    fn kept(&self) -> Result<Vec<Kept>, StorageError> {
+    /// Every file in the state folder with a store's name.
+    fn files(&self) -> Result<Vec<StoreFile>, StorageError> {
         let unread = |error| StorageError::Database(Box::new(error));
-        let mut kept = Vec::new();
+        let mut files = Vec::new();
         for entry in fs::read_dir(self.state).map_err(unread)? {
             let name = entry.map_err(unread)?.file_name();
-            if !name.to_str().is_some_and(StoreFile::is_named) {
-                continue;
-            }
-            let file = StoreFile(self.state.join(name));
-            let mut connection = file.0.existing()?;
-            let applied = baseline::applied(&mut connection)?;
-            // An older build makes the file before it makes its tables.
-            if !applied.is_empty() || !connection.schema()?.is_empty() {
-                kept.push(Kept { file, applied });
+            if name.to_str().is_some_and(StoreFile::is_named) {
+                files.push(StoreFile(self.state.join(name)));
             }
         }
-        Ok(kept)
+        Ok(files)
+    }
+
+    /// Every store file in the state folder that holds anything.
+    fn kept(&self) -> Result<Vec<Kept>, StorageError> {
+        self.files()?
+            .into_iter()
+            .filter_map(|file| file.read().transpose())
+            .collect()
     }
 
     /// The store `kept` was sealed for, when no file has its name.
@@ -492,9 +538,17 @@ impl<'a> Stores<'a> {
         );
         drop(old);
         if let Err(error) = sealed {
-            // The old store stays in use, so its copies are worth nothing.
-            let _ = clear();
-            return Err(failed(error));
+            // A commit can fail once it has taken effect, as when its last sync does. Then the
+            // copies are the only store in use.
+            match store.is_sealed_for(successor) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let _ = clear();
+                    return Err(failed(error));
+                }
+                // The next `tj` reads the store, then clears the copies or finishes with them.
+                Err(_) => return Err(failed(error)),
+            }
         }
         Self::finish(store, successor).map_err(|error| failed(UpgradeError::Rename(error)))
     }
@@ -668,6 +722,62 @@ mod tests {
         fn name(&self) -> &dyn MigrationName {
             self
         }
+    }
+
+    #[test]
+    fn a_store_named_for_its_schema_is_brought_to_a_later_one_and_sealed() {
+        let state = tempfile::tempdir().unwrap();
+        let stores = Stores::new(state.path());
+        let store = stores.current().unwrap().path;
+        let mut old = store.connect().unwrap();
+        old.batch_execute(
+            "INSERT INTO sessions(id, host, native_id, cwd, started_at)
+                 VALUES(1, 'claude', 'one', '/work', '2026-12-25T00:00:00Z')",
+        )
+        .unwrap();
+        let mut later = Migrations::embedded().unwrap().0;
+        later.push(Box::new(Next {
+            sql: "UPDATE sessions SET title = 'migrated'",
+        }));
+
+        let next = stores.current_for(&Migrations(later)).unwrap();
+
+        assert!(next.updated);
+        assert_ne!(next.path, store);
+        let title: String = sql::<Text>("SELECT title FROM sessions")
+            .get_result(&mut next.path.existing().unwrap())
+            .unwrap();
+        assert_eq!(title, "migrated");
+        let refused = old.batch_execute("DELETE FROM sessions").unwrap_err();
+        assert!(matches!(
+            StorageError::from(refused),
+            StorageError::Replaced(_)
+        ));
+        let refused = stores.admit(baseline::applied(&mut old).unwrap());
+        assert!(matches!(
+            refused,
+            Err(OpenError::Storage(StorageError::Replaced(_)))
+        ));
+        assert!(StoreFile(store).backup().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_file_that_is_no_store_is_named_in_the_refusal() {
+        use std::error::Error as _;
+
+        let state = tempfile::tempdir().unwrap();
+        fs::write(
+            state.path().join("store-1-ab.sqlite3"),
+            "not a database, by its first bytes",
+        )
+        .unwrap();
+
+        let refused = Stores::new(state.path()).current().err().unwrap();
+
+        assert_eq!(
+            refused.source().unwrap().to_string(),
+            "cannot read store-1-ab.sqlite3"
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@ use diesel::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Barrier,
+    sync::{Barrier, mpsc},
     thread,
     time::Duration,
 };
@@ -51,7 +51,8 @@ const TABLES: [&str; 25] = [
 ];
 
 /// What a session of an earlier build is told once its store is sealed.
-const MESSAGE: &str = "tj was updated: restart this session with tj recover";
+const MESSAGE: &str =
+    "tj was updated: restart this session with tj recover, or update this tj if it is older";
 
 fn init(root: &Path) -> std::process::Output {
     super::tj_at(root).arg("init").output().unwrap()
@@ -320,6 +321,50 @@ fn an_older_build_refuses_the_sealed_store_even_when_it_was_about_to_reset_it() 
     assert!(a_reset_is_refused(root));
     let kept = count(&mut older.db, "SELECT count(*) FROM reports");
     assert_eq!(kept, 1);
+}
+
+#[test]
+fn a_write_that_succeeds_during_an_update_is_never_lost() {
+    for _ in 0..3 {
+        let root = tempfile::tempdir().unwrap();
+        let older = stores::Older::december_5(root.path());
+        let (writing, written) = mpsc::channel();
+        let kept = thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let mut db = older.db;
+                db.set_busy_timeout(Duration::from_secs(10));
+                let mut kept = 0;
+                loop {
+                    match db.batch_execute(
+                        "INSERT INTO reports(recorded_at, tj_version, command, output)
+                         VALUES('2026-12-25T00:00:00Z', '0', 'x', 'x')",
+                    ) {
+                        Ok(()) => kept += 1,
+                        Err(error) => {
+                            assert!(error.to_string().contains(MESSAGE), "{error}");
+                            return kept;
+                        }
+                    }
+                    // The update has given up.
+                    if writing.send(()).is_err() {
+                        return kept;
+                    }
+                    // SQLite gives a waiting writer no turn, so leave the update a gap to lock in.
+                    thread::sleep(Duration::from_millis(2));
+                }
+            });
+            written.recv().unwrap();
+            let updated = Store::open(root.path());
+            drop(written);
+            updated.unwrap();
+            writer.join().unwrap()
+        });
+
+        let moved: i64 = dsl::sql::<BigInt>("SELECT count(*) FROM reports")
+            .get_result(&mut sql(root.path()))
+            .unwrap();
+        assert_eq!(moved, kept);
+    }
 }
 
 #[test]

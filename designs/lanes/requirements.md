@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 25 Dec 2026, with his addition the same day: one way to restart ([goal 9](#3-goals)) |
+| Status | Proposed, 25 Dec 2026, for one addition: `tj fork` ([goal 10](#3-goals)). Tommy accepted the rest that day, with one way to restart ([goal 9](#3-goals)) |
 | Level | Full, accepted with this page ([blast radius](#7-blast-radius-and-level)) |
-| Work item | [#703](https://github.com/tjentic/tjentic/issues/703). It also answers [#604](https://github.com/tjentic/tjentic/issues/604). [#346](https://github.com/tjentic/tjentic/issues/346) stays open: TJ can't tell from a description that work changes the structure of critical code, so only the named skill holds that floor. |
-| Design | [Lanes that TJ's code runs: design](./design.md), accepted 25 Dec 2026 |
+| Work item | [#703](https://github.com/tjentic/tjentic/issues/703). It also answers [#604](https://github.com/tjentic/tjentic/issues/604) and [#705](https://github.com/tjentic/tjentic/issues/705). [#346](https://github.com/tjentic/tjentic/issues/346) stays open: TJ can't tell from a description that work changes the structure of critical code, so only the named skill holds that floor. |
+| Design | [Lanes that TJ's code runs: design](./design.md) |
 | The rule | TJ's code decides when work is judged: when a session takes an item, at an item's next stage, at a subagent and at a new tab. The agent judges where the work runs and its lane, from the skill the repository names, and TJ acts on the answer. Accepted by Tommy, 25 Dec 2026. |
 | Builds on | Tommy's decisions of 30 Nov 2026, [D2 and D6](../core.md#decisions-before-building), and the core design's [lanes and delegation](../core.md#35-lanes-and-delegation) |
 
@@ -14,6 +14,7 @@
 - TJ gets one command, `tj lane` for now. For a piece of work it settles two things: where the work runs (this conversation, a subagent or a new tab) and its lane, the capability it needs, which TJ turns into a model and effort.
 - The agent that has the work judges both, from the skill the repository names. TJ's code decides when that happens, puts the skill in front of the agent and acts on the answer.
 - TJ's code runs it at four moments: a session takes a work item, an item moves to its next stage, an agent asks for a subagent, and work goes to a new tab.
+- A subagent or a new tab starts with only its task or, with `tj fork`, as a copy of the conversation.
 - No agent names a model. In a TJ session the clients' own subagent tools are off, so TJ's is the only way to start one.
 
 ---
@@ -32,8 +33,8 @@ flowchart TB
     judge["TJ, the program running the<br>agent, shows it your project's<br>rules for choosing who does<br>the work and how capable a<br>model the work needs"]
     place{"Who does the agent<br>choose to do the work?"}
     own{"Does the work need a<br>different model from the<br>one the agent runs on?"}
-    subagent("TJ starts a subagent on<br>the model the work needs,<br>and the subagent reports<br>back to the agent")
-    tab("TJ opens a new terminal<br>tab on the model the<br>work needs, where you<br>follow the job yourself")
+    subagent("TJ starts a subagent on<br>the model the work needs,<br>either new or as a copy of<br>this conversation, and it<br>reports back to the agent")
+    tab("TJ opens a new terminal tab<br>on the model the work needs,<br>either new or as a copy of<br>this conversation, where you<br>follow the job yourself")
     move("TJ restarts the same<br>conversation, with<br>its history, on the<br>model the work needs")
     stay("The agent carries on")
 
@@ -57,11 +58,18 @@ questions.place = { text = "Who does the agent choose to do the work?", answers 
 questions.own = { text = "Does the work need a different model from the one the agent runs on?", answers = { yes = "move", no = "stay" } }
 outcomes.stay = { text = "The agent carries on" }
 outcomes.move = { text = "TJ restarts the same conversation, with its history, on the model the work needs" }
-outcomes.subagent = { text = "TJ starts a subagent on the model the work needs, and the subagent reports back to the agent" }
-outcomes.tab = { text = "TJ opens a new terminal tab on the model the work needs, where you follow the job yourself" }
+outcomes.subagent = { text = "TJ starts a subagent on the model the work needs, either new or as a copy of this conversation, and it reports back to the agent" }
+outcomes.tab = { text = "TJ opens a new terminal tab on the model the work needs, either new or as a copy of this conversation, where you follow the job yourself" }
 ```
 
 </details>
+
+A subagent or a new tab can start in two ways:
+
+| | With only its task | As a copy of this conversation: `tj fork` |
+| --- | --- | --- |
+| **Subagent** | Read three long issues | Try an idea that rests on everything said so far, and report back |
+| **New tab** | Fix an unrelated bug | A side topic that grew out of this conversation, as #703 grew out of #497's |
 
 What an agent calls, and what you see:
 
@@ -90,6 +98,7 @@ skill = "agent:lanes"
 - **24 Dec 2026.** One handoff gave a single session the design of #497, its build and its merge at L1. It read long issues on the most capable model and reached the usage limit before any design was written ([#703](https://github.com/tjentic/tjentic/issues/703)).
 - **19 Dec 2026.** A session on a weaker model, with a full context, was about to write a full design itself. It used an L1 subagent only when Tommy asked ([#604](https://github.com/tjentic/tjentic/issues/604)).
 - **1 Dec 2026.** A session rated a check L4, then sent it to a subagent already running at L1. Another subagent started its own reviewer from its shell, on the client's default model ([plan](../../plans/migration/PLAN.md#core-rebuild)).
+- **24 Dec 2026.** #703 grew out of the session designing #497 and needed what it knew. A new tab would have started cold, so it stayed and filled that session's context. Tommy: "We really should have forked this" ([#705](https://github.com/tjentic/tjentic/issues/705)).
 - **Why.** A lane is judged once, for a whole session, by whichever agent delegates, and only if it delegates and remembers the rule. Nothing judges again when the work changes kind.
 - **Tested 24 Dec 2026.** In a TJ session each client's own subagent tool is still on, and it takes a model from the agent.
 
@@ -110,6 +119,7 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 7. **You can see it.** Each judgement is saved and shown wherever the work appears: the work, where it runs, its lane, model, effort and reason.
 8. **It works anywhere.** Both clients, any repository. Where a repository names no skill, TJ uses its own plain description of the lanes and the three places.
 9. **One way to restart.** A person or an agent restarts a session with one command, and everything in TJ that restarts one uses the same code: same conversation, same tab, between turns, with the skills as they are now. Tommy, 25 Dec 2026: if restarting is "a canonical part" of TJentic, "surely we should have a tj restart" command.
+10. **Work can take the conversation with it.** An agent with a reason to, or a person, forks a conversation: a copy of it does the work, in a new tab or as a subagent, on the work's own lane. The original carries on, unchanged, and keeps its work item. Tommy, 25 Dec 2026: "we should have the command tj fork".
 
 ---
 
@@ -121,6 +131,8 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 - **Deciding when a design is accepted.** That moment belongs to `tj design` ([#497](https://github.com/tjentic/tjentic/issues/497)). This gives it the judgement to run there.
 - **Closing every way round.** An agent can still start a client from its shell through a script, and can describe work so as to get the lane it wants. Each such way is recorded, not hidden ([done when 10](#6-done-when)).
 - **Which model a lane uses.** That table stays yours.
+- **Forking to get away from a full context.** The copy is just as full. A full conversation is summarised in its own tab, as today.
+- **Bringing a copy back into its original.** A subagent reports back. A tab doesn't.
 
 ---
 
@@ -150,6 +162,8 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 | 9 | `tj lane` lists each judgement with its work, place, lane, model, effort and reason, and what each session's own turns spent | 7 |
 | 10 | Each way round that a client leaves open is a work item naming the client, its version and the case that would close it | 6 |
 | 11 | `tj restart` restarts a session between turns, in the same tab with its history, and loads a skill merged since it started. A change of lane goes through the same code | 9 |
+| 12 | `tj fork`, run by an agent in the middle of its turn, opens a tab that knows what the conversation knew, on the judged lane's model. The original finishes its turn, never sees the copy's work and still owns its item | 10 |
+| 13 | The same as a subagent: the copy does the one task it was given and reports back | 10 |
 
 Check 6 is certain once `tj design` supplies the moment a design is accepted. Until then it holds when the agent or a person runs the command at that point.
 
@@ -163,7 +177,7 @@ Full. It adds a command, a tool every session uses and a setting (B2). It reache
 
 ## 8. Open questions
 
-None. Tommy decided these on 25 Dec 2026, each as recommended:
+None. Tommy decided these on 25 Dec 2026, each as recommended, before `tj fork` was added:
 
 - [x] **When work is judged,** the rule at the top of this page. D2 stands: the agent states the lane.
 - [x] **Work an agent does itself** is counted and shown. No code goes inside a client to stop it.

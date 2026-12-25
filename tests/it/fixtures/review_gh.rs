@@ -73,8 +73,9 @@ fn take(folder: &Path, name: &str) -> bool {
 }
 
 /// Fail as the GitHub CLI does when it can't connect, if the scenario's `unreachable` says
-/// `request` can't, taking one of its count.
-fn connect(folder: &Path, request: &str) {
+/// `request` can't, taking one of its count. The CLI reads a field's `@-` from its input before it
+/// connects, so TJ never writes to a closed pipe.
+fn connect(folder: &Path, request: &str, fields: &[String]) {
     let file = folder.join("unreachable");
     let Ok(rules) = fs::read_to_string(&file) else {
         return;
@@ -94,6 +95,9 @@ fn connect(folder: &Path, request: &str) {
         .collect();
     if failed {
         fs::write(file, left).unwrap();
+        if fields.iter().any(|field| field.ends_with("=@-")) {
+            std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+        }
         eprintln!("error connecting to api.github.com");
         eprintln!("check your internet connection or https://githubstatus.com");
         process::exit(1);
@@ -170,7 +174,7 @@ fn main() {
         ("", _) => "POST",
         (method, _) => method,
     };
-    connect(folder, &format!("{sent} {path}"));
+    connect(folder, &format!("{sent} {path}"), fields);
     let repository = fs::read_to_string(folder.join("repository")).unwrap();
     let pull = fs::read_to_string(folder.join("pull")).unwrap();
     let lines: Vec<&str> = pull.lines().collect();

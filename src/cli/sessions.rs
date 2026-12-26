@@ -120,7 +120,10 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             let handle = Handle::parse(&session)?;
             let host = invocation.context.host().filter(|_| caller == Some(handle));
             if let Some(known) = store.session(handle)? {
-                if host.is_some() && known.terminal().is_none() {
+                if host.is_some()
+                    && (known.terminal().is_none()
+                        || matches!(known.state(), session::State::Ended { .. }))
+                {
                     store.register_in_host(handle, known.cwd(), host, now)?;
                 }
             } else {

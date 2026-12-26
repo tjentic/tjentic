@@ -947,7 +947,8 @@ impl Store {
     }
 
     /// Discover a conversation or fill in its missing host when it identifies itself.
-    /// Never replace a recorded host or change launch state, links or timestamps.
+    /// A conversation resumed in an app keeps its links and title. The previous launch
+    /// stays ended and no longer owns the conversation.
     pub fn register_in_host(
         &mut self,
         handle: Handle,
@@ -959,10 +960,31 @@ impl Store {
             &Session::discover(handle, cwd.to_path_buf(), now).in_host(host.cloned()),
         )?;
         if !inserted && let Some(host) = host {
-            diesel::update(
+            let conversation = || {
                 sessions::table
                     .filter(sessions::host.eq(handle.client().as_str()))
                     .filter(sessions::native_id.eq(handle.native_id().to_string()))
+            };
+            let resumed = diesel::update(conversation().filter(sessions::ended_at.is_not_null()))
+                .set((
+                    sessions::terminal_kind.eq(host.kind()),
+                    sessions::terminal_id.eq(host.id()),
+                    sessions::launch_id.eq(None::<String>),
+                    sessions::wrapper_pid.eq(None::<i64>),
+                    sessions::wrapper_started_at.eq(None::<String>),
+                    sessions::closing_requested_at.eq(None::<String>),
+                    sessions::ended_at.eq(None::<String>),
+                    sessions::end_reason.eq(None::<String>),
+                    sessions::started_at.eq(now.stamp()),
+                ))
+                .execute(&mut self.connection)
+                .map_err(WriteError::storage)?;
+            if resumed != 0 {
+                return Ok(());
+            }
+            diesel::update(
+                conversation()
+                    .filter(sessions::ended_at.is_null())
                     .filter(sessions::terminal_kind.is_null())
                     .filter(sessions::terminal_id.is_null()),
             )

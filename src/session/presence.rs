@@ -117,12 +117,6 @@ impl Snapshot {
             },
             Client::Codex => match &self.codex {
                 Some(screens) if screens.name(id) => Some(Presence::Outside),
-                // A new Codex session is bound to its `tj` only once its screen exits.
-                Some(screens)
-                    if active && wrapper.is_none() && screens.may_show(session.started_at()) =>
-                {
-                    Some(Presence::Unknown)
-                }
                 Some(_) => None,
                 None => Some(Presence::Unknown),
             },
@@ -134,6 +128,19 @@ impl Snapshot {
             && (status != Presence::Closed || (open.is_none() && !matches!(ran, Some(Err(_)))))
         {
             return status;
+        }
+        // An unnamed Codex process is only a guess. Use it when no app or named
+        // client can tell us what happened to this particular conversation.
+        if active
+            && wrapper.is_none()
+            && session.id().client() == Client::Codex
+            && open.is_none()
+            && self
+                .codex
+                .as_ref()
+                .is_some_and(|screens| screens.may_show(session.started_at()))
+        {
+            return Presence::Unknown;
         }
         open.unwrap_or(match ran {
             Some(Err(_)) => Presence::Unknown,

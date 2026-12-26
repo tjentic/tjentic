@@ -665,6 +665,88 @@ fn a_t3_thread_without_a_client_id_is_not_a_person_moving_an_item() {
     );
 }
 
+#[test]
+fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
+    use tj::domain::session::{EndReason, State};
+    let (project, owner) = project();
+    let root = project.root.path();
+    let mut store = Store::open(&super::state(root)).unwrap();
+    let launch = store.session(owner).unwrap().unwrap().launch().unwrap();
+    store
+        .end_launch(launch, &EndReason::parse("closed").unwrap(), Utc::now())
+        .unwrap();
+    for thread in ["continued", "resumed"] {
+        let linked = super::tj(root)
+            .args([
+                "sessions",
+                "link",
+                "--item",
+                ITEM,
+                "--session",
+                &owner.to_string(),
+            ])
+            .current_dir(root)
+            .env("T3CODE_THREAD_ID", thread)
+            .env("CLAUDE_CODE_SESSION_ID", OWNER)
+            .output()
+            .unwrap();
+        assert!(linked.status.success(), "{linked:?}");
+        let session = store.session(owner).unwrap().unwrap();
+        assert_eq!(*session.state(), State::Active);
+        assert!(session.wrapper().is_none() && session.launch().is_none());
+        assert_eq!(session.terminal().unwrap().id(), Some("continued"));
+        assert_eq!(session.title().unwrap().as_str(), "Fix review faults");
+        assert_eq!(session.links().len(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_screen_that_might_show_any_session_does_not_override_a_settled_thread() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tj::domain::session::Terminal;
+    let (project, _) = project();
+    let root = project.root.path();
+    let bench = Bench::new();
+    let _screen = Screen(
+        Command::new(&bench.fixture)
+            .args(["wait", "019a0000-0000-7000-8000-0000000000ce"])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let id = uuid::Uuid::new_v4();
+    let mut store = Store::open(&super::state(root)).unwrap();
+    store
+        .register_in_host(
+            Handle::new(Client::Codex, id),
+            &root.join("checkout"),
+            Some(&Terminal::new("t3", Some("done")).unwrap()),
+            Utc::now() + TimeDelta::seconds(5),
+        )
+        .unwrap();
+    let cli = root.join("t3-settled");
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+echo '{"thread":{"threadId":"done","settled":true,"archived":false,"activeRunId":null}}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+    let offered = project
+        .command(&FIELDS)
+        .env("T3CODE_CLI_PATH", cli)
+        .env("CLAUDE_CODE_SESSION_ID", FILER)
+        .output()
+        .unwrap();
+    let error = failure(&offered);
+    assert!(
+        error.contains("--owner") && !error.contains(&id.to_string()),
+        "{error}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_t3_owner_can_give_its_item_to_a_fork_but_the_fork_cannot_take_it() {

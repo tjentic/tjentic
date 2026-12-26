@@ -126,7 +126,34 @@ The list is read from the tracker, so it includes items filed outside TJ, such a
 
 Codex doesn't say which session it shows when you pick one inside it, so a closed session you reopen that way still shows as `closed`. So does one that `tj` opened before, when you reopen it with a plain `codex resume` and no ID.
 
-Owners are recorded on this machine only. An item has at most one owner. A session becomes it when the item is filed for it, when it takes a handoff of the item, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. The last two take the item from the session that had it, which stays linked as `former-owner`. When the pull request it waits for merges, TJ records that the item has no owner any more. An item `tj review` files shows no owner until one of those happens.
+Owners are recorded on this machine only. An item has at most one owner. A session becomes it when the item is filed for it, when it takes a handoff of the item, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. The last two take the item from a session that had it, as far as [the repository lets them](#keep-an-item-with-its-owner), and that session stays linked as `former-owner`. When the pull request it waits for merges, TJ records that the item has no owner any more. An item `tj review` files shows no owner until one of those happens.
+
+## Keep an item with its owner
+
+A repository chooses what happens when a session takes an item from another that has it open. Set it in `.tjentic/config.toml` and merge it: TJ reads it from the main branch, so a branch can't change it.
+
+```toml
+[gates]
+owned-items = "refuse"
+```
+
+| Value | What TJ does |
+| --- | --- |
+| `refuse` | Stops it, changes nothing, and names the session that owns the item |
+| `warn`, the default | Lets it, and names the session it was taken from |
+| `off` | Lets it, and says nothing |
+
+- **What it covers:** `tj sessions link`, a role other than `owner` for the session that owns the item, `watch_pull_request`, and `tj register` when an agent runs it. `tj handoff` and `tj item create` always refuse an item another session owns.
+- **Which owners count as open:** all but `closed` ones. An `unknown` owner may be open, so its item is held too.
+- **What it lets through:** an item its owner gives away, one that passes between a Claude conversation and the one `/clear` opened in its place, and any change you make in your own terminal, outside a session.
+- **Which repository decides:** the one the owner works in. An owner outside any repository gets the default. When TJ can't tell which repository that is, such as after its worktree was removed, or can't read its `[gates]`, a session is refused whatever the value.
+- **What it can't stop:** it catches mistakes. An agent that hides its session from `tj` counts as your own terminal, and a Claude session opened without `tj` in another `CLAUDE_CONFIG_DIR` counts as `closed`.
+
+To move an item between open sessions, run this in your own terminal, or have its owner run it:
+
+```sh
+tj sessions link --session claude:SESSION_UUID --item '#42'
+```
 
 ## Where the fields are kept
 

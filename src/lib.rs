@@ -20,6 +20,7 @@ mod excerpt;
 /// TJ's folders and the clients' profiles, as the environment names them, and folders created for
 /// their user alone.
 pub mod folders;
+pub mod gates;
 /// GitHub's closing pull-request links.
 pub mod github;
 /// Saved native conversations.

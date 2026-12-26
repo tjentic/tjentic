@@ -169,6 +169,33 @@ fn repository(path: &Path) -> String {
     git(&["rev-parse", "HEAD"]).trim().to_owned()
 }
 
+/// The `PATH` with a `gh` first that answers any issue's closing links with one open pull request
+/// at `head`.
+#[cfg(unix)]
+fn forge(root: &Path, head: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixtures = root.join("bin");
+    std::fs::create_dir_all(&fixtures).unwrap();
+    let links = json!({"totalCount": 1, "nodes": [
+        {"url": super::PR, "headRefOid": head, "state": "OPEN", "mergeCommit": null}
+    ]});
+    let forge =
+        json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": links}}}});
+    std::fs::write(fixtures.join("forge.json"), forge.to_string()).unwrap();
+    let gh = fixtures.join("gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\ncat '{}'\n",
+            fixtures.join("forge.json").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{}", fixtures.display(), std::env::var("PATH").unwrap())
+}
+
 #[test]
 fn both_clients_are_offered_the_same_tools() {
     let root = TempDir::new().unwrap();
@@ -555,27 +582,7 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
     let root = TempDir::new().unwrap();
     let _reaper = super::Reaper(root.path());
     let project = root.path().join("project");
-    let head = repository(&project);
-    // A `gh` that answers the issue's closing links with one open pull request at the head.
-    let fixtures = root.path().join("bin");
-    std::fs::create_dir(&fixtures).unwrap();
-    let links = json!({"totalCount": 1, "nodes": [
-        {"url": super::PR, "headRefOid": head, "state": "OPEN", "mergeCommit": null}
-    ]});
-    let forge =
-        json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": links}}}});
-    std::fs::write(fixtures.join("forge.json"), forge.to_string()).unwrap();
-    let gh = fixtures.join("gh");
-    std::fs::write(
-        &gh,
-        format!(
-            "#!/bin/sh\ncat '{}'\n",
-            fixtures.join("forge.json").display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", fixtures.display(), std::env::var("PATH").unwrap());
+    let path = forge(root.path(), &repository(&project));
     let run = root.path().join("run");
     std::fs::create_dir(&run).unwrap();
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -657,4 +664,65 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
         "{hosts:?}"
     );
     assert_eq!(hosts.len(), 2, "{hosts:?}");
+}
+
+/// The gate is the one on the main branch: an edited copy of the settings doesn't loosen it.
+#[cfg(unix)]
+#[test]
+fn a_session_can_not_wait_for_an_issue_another_open_session_owns() {
+    use tj::domain::{
+        client::Client,
+        session::{Handle, Role},
+        tracker::Reference,
+    };
+
+    let root = TempDir::new().unwrap();
+    let _reaper = super::Reaper(root.path());
+    let project = root.path().join("project");
+    repository(&project);
+    let settings = project.join(".tjentic/config.toml");
+    std::fs::create_dir(project.join(".tjentic")).unwrap();
+    std::fs::write(&settings, "[gates]\nowned-items = \"refuse\"\n").unwrap();
+    let git = |arguments: &[&str]| {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(arguments)
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "Set the gate"]);
+    std::fs::write(&settings, "[gates]\nowned-items = \"off\"\n").unwrap();
+    let path = forge(root.path(), git(&["rev-parse", "HEAD"]).trim());
+    let state = super::state(root.path());
+    let owner = super::owners::running(&state, Client::Claude, super::NEXT, &project, "Keys");
+    let item = Reference::parse(ISSUE, None).unwrap();
+    let mut store = Store::open(&state).unwrap();
+    super::link(&mut store, owner, item.clone(), Role::owner());
+    let mut claude = Server::start(
+        mcp(root.path(), &project, &[])
+            .envs(CLAUDE.iter().copied())
+            .env("PATH", &path),
+    );
+
+    let (failed, text) = claude.call("watch_pull_request", &json!({"issue": ISSUE}), None);
+
+    assert!(failed, "{text}");
+    assert!(text.contains(super::NEXT), "{text}");
+    assert_eq!(store.item_owner(&item).unwrap(), Some(owner));
+    assert!(store.waits().unwrap().is_empty());
+
+    std::fs::write(&settings, "[gates]\nowned-items = \"warn\"\n").unwrap();
+    git(&["commit", "-q", "-a", "-m", "Only warn"]);
+    forge(root.path(), git(&["rev-parse", "HEAD"]).trim());
+    let (failed, text) = claude.call("watch_pull_request", &json!({"issue": ISSUE}), None);
+
+    assert!(!failed, "{text}");
+    assert!(text.contains("has taken the issue"), "{text}");
+    assert!(text.contains(super::NEXT), "{text}");
+    let caller = Handle::new(Client::Claude, THREAD.parse().unwrap());
+    assert_eq!(store.item_owner(&item).unwrap(), Some(caller));
 }

@@ -1869,6 +1869,13 @@ impl Snapshot {
         self.with(session, &Table)
     }
 
+    /// Whether the screen this command runs in closed `first` to open `now` in its place.
+    pub fn followed(folders: &Folders, first: &Session, now: Handle) -> bool {
+        folders.claude().is_ok_and(|profile| {
+            ClaudeProfile::new(profile.to_path_buf()).cleared(first, now, &Table)
+        })
+    }
+
     fn with(&self, session: &Session, processes: &impl Processes) -> Presence {
         if self.caller == Some(session.id()) {
             return Presence::Running;

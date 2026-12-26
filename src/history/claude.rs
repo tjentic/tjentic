@@ -13,12 +13,15 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{Conversation, Query};
-use crate::domain::{
-    client::Client,
-    session::{
-        Handle,
-        ports::{ProcessTableError, Processes},
+use crate::{
+    domain::{
+        client::Client,
+        session::{
+            Handle, Session,
+            ports::{ProcessTableError, Processes},
+        },
     },
+    processes::Ancestor,
 };
 
 /// A Claude Code profile directory (`CLAUDE_CONFIG_DIR`, normally `~/.claude`).
@@ -412,6 +415,42 @@ impl Profile {
             }
         }
         Ok(open)
+    }
+
+    /// Whether `/clear` closed `first` to open `now` in the Claude screen this process runs in,
+    /// which the `tj` recorded for `first` opened. An agent that a conversation's own shell
+    /// started is neither, though it runs in that screen too.
+    pub fn cleared(&self, first: &Session, now: Handle, processes: &impl Processes) -> bool {
+        let id = first.id();
+        let screen = first
+            .wrapper()
+            .filter(|wrapper| matches!(wrapper.is_running(processes), Ok(true)));
+        let (Client::Claude, Client::Claude, Some(screen)) = (id.client(), now.client(), screen)
+        else {
+            return false;
+        };
+        let closed = self
+            .open(processes)
+            .is_ok_and(|open| !open.contains_key(&id.native_id()));
+        if !closed {
+            return false;
+        }
+        let ancestors = Ancestor::all();
+        ancestors
+            .iter()
+            .any(|ancestor| ancestor.pid == screen.pid())
+            && self.nearest(&ancestors, processes) == Some(now.native_id())
+    }
+
+    /// The conversation the nearest Claude process of `ancestors` has open now, by its own record.
+    fn nearest(&self, ancestors: &[Ancestor], processes: &impl Processes) -> Option<Uuid> {
+        let recorded = self.recorded().ok()?;
+        ancestors.iter().find_map(|ancestor| {
+            let live = recorded
+                .iter()
+                .find(|live| live.pid == ancestor.pid && live.runs(processes).unwrap_or(false))?;
+            Uuid::parse_str(&live.session_id).ok()
+        })
     }
 
     /// The PID of a running Claude process that has this conversation open, if any.

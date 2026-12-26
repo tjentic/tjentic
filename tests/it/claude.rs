@@ -1048,6 +1048,7 @@ fn closing_a_recipient_s_tab_ends_what_its_claude_left_in_a_group_of_its_own() {
          trap 'sleep 1; exit 0' HUP TERM\n\
          set -m\n\
          sh -c 'trap \"\" HUP; while :; do sleep 0.2; done' &\n\
+         set +m\n\
          echo $! > \"$out/left.part\" && mv \"$out/left.part\" \"$out/left\"\n\
          while :; do sleep 0.1; done\n",
     );

@@ -23,7 +23,7 @@ use tj::{
         session::{Handle, Launch, Placement, Role, Title, Wrapper},
         tracker::Reference,
     },
-    processes::Table,
+    processes::{Ancestor, Table},
     sqlite::Store,
 };
 
@@ -69,12 +69,26 @@ pub(super) fn running(
     title: &str,
 ) -> Handle {
     let handle = Handle::new(client, id.parse().unwrap());
-    launched(state, client, Some(handle), folder, title);
+    launched(
+        state,
+        client,
+        Some(handle),
+        folder,
+        title,
+        std::process::id(),
+    );
     handle
 }
 
 /// As [`running`], for a launch whose `session` may not be known yet.
-fn launched(state: &Path, client: Client, session: Option<Handle>, folder: &Path, title: &str) {
+fn launched(
+    state: &Path,
+    client: Client,
+    session: Option<Handle>,
+    folder: &Path,
+    title: &str,
+    pid: u32,
+) {
     let placement = Placement {
         client,
         cwd: folder.to_path_buf(),
@@ -84,9 +98,7 @@ fn launched(state: &Path, client: Client, session: Option<Handle>, folder: &Path
         item: None,
         parent: None,
     };
-    let wrapper = Wrapper::running(std::process::id(), &Table)
-        .unwrap()
-        .unwrap();
+    let wrapper = Wrapper::running(pid, &Table).unwrap().unwrap();
     let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
     Store::open(state)
         .unwrap()
@@ -475,9 +487,65 @@ fn an_owner_whose_gate_can_not_be_read_keeps_its_item() {
     }
 }
 
+/// Run the link from a nested Claude with its own process record.
+#[test]
+#[ignore = "child process of the Claude ownership test"]
+fn nested_claude() {
+    let Some(root) = std::env::var_os("IT_NESTED_ROOT") else {
+        return;
+    };
+    let root = Path::new(&root);
+    let id = std::env::var("IT_NESTED_ID").unwrap();
+    let profile = std::env::var_os("CLAUDE_CONFIG_DIR").unwrap();
+    let records = Path::new(&profile).join("sessions");
+    fs::create_dir_all(&records).unwrap();
+    let pid = std::process::id();
+    fs::write(
+        records.join(format!("{pid}.json")),
+        json!({
+            "pid": pid, "sessionId": id, "startedAt": Utc::now().timestamp_millis(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let result = super::tj(root)
+        .env("CLAUDE_CONFIG_DIR", profile)
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_SESSION_ID", &id)
+        .current_dir(root)
+        .args([
+            "sessions",
+            "link",
+            "--item",
+            ITEM,
+            "--session",
+            &format!("claude:{id}"),
+        ])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && error.contains(OWNER),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn the_conversations_of_one_claude_screen_keep_its_items() {
-    let (project, cleared) = project();
+    // The test process stands in for Claude, and its parent for the tj that started it.
+    let project = Project::new(Some(SELECTION));
+    let state = super::state(project.root.path());
+    let folder = project.root.path().join("checkout");
+    running(&state, Client::Claude, FILER, &folder, "Build priority");
+    let cleared = Handle::new(Client::Claude, OWNER.parse().unwrap());
+    launched(
+        &state,
+        Client::Claude,
+        Some(cleared),
+        &folder,
+        "Fix review faults",
+        Ancestor::all()[1].pid,
+    );
     json(&file(&project, &["--owner", &cleared.to_string()]));
     fs::write(
         project.root.path().join("checkout/.tjentic/config.toml"),
@@ -518,7 +586,20 @@ fn the_conversations_of_one_claude_screen_keep_its_items() {
 
     // This process stands in for the screen the commands run in. An agent the owner's own shell
     // started, such as a headless Claude, which has no record, isn't another conversation of it.
+    let nested_take = |profile: &str| {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        super::scratch(&mut child, project.root.path())
+            .args(["--exact", "owners::nested_claude", "--ignored"])
+            .env("IT_NESTED_ROOT", project.root.path())
+            .env("IT_NESTED_ID", nested.native_id().to_string())
+            .env("CLAUDE_CONFIG_DIR", project.root.path().join(profile))
+            .status()
+            .unwrap()
+            .success()
+    };
     shows(std::process::id(), cleared);
+    assert!(nested_take("other-profile"));
+    assert_eq!(store.item_owner(&item).unwrap(), Some(cleared));
     assert!(!take(nested).status.success());
     // The owner is open in another screen.
     shows(std::process::id(), after);
@@ -526,6 +607,8 @@ fn the_conversations_of_one_claude_screen_keep_its_items() {
     assert!(!take(after).status.success());
     // The owner was in this one until `/clear`.
     fs::remove_file(record(other.0.id())).unwrap();
+    assert!(nested_take("claude"));
+    assert_eq!(store.item_owner(&item).unwrap(), Some(cleared));
     assert!(take(after).status.success());
     assert_eq!(store.item_owner(&item).unwrap(), Some(after));
     // Claude's servers go on naming the first conversation.
@@ -597,7 +680,14 @@ fn a_new_codex_session_is_listed_as_running_though_it_has_no_name_yet() {
     let (project, _) = project();
     let state = super::state(project.root.path());
     let folder = project.root.path().join("checkout");
-    launched(&state, Client::Codex, None, &folder, "Merge five");
+    launched(
+        &state,
+        Client::Codex,
+        None,
+        &folder,
+        "Merge five",
+        std::process::id(),
+    );
 
     let error = failure(&file(&project, &[]));
 

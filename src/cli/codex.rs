@@ -36,6 +36,7 @@ pub(super) fn run(invocation: &Invocation, opening: Opening, api: &GitHubApi) ->
     Ok(startup::open(
         make,
         opening,
+        &invocation.context,
         "codex",
         &invocation.caller,
         &invocation.folders,

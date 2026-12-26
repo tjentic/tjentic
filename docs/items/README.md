@@ -149,6 +149,14 @@ mode = "refuse"
 - **Which repository decides:** the one the owner works in. An owner outside any repository gets the default. When TJ can't tell which repository that is, such as after its worktree was removed, or can't read its `[gates]`, a session is refused whatever the value.
 - **What it can't stop:** it catches mistakes. An agent that hides its session from `tj` counts as your own terminal, and a Claude session opened without `tj` in another `CLAUDE_CONFIG_DIR` counts as `closed`.
 
+Several sessions can link to the same item. For example, a second session can review #42 while the first still owns it.
+
+```sh
+tj sessions link --session claude:REVIEWER_UUID --item '#42' --role reviewer
+```
+
+A fork has its own identity. When TJ records a session with a T3 Code thread ID, it asks T3 whether that thread is still open. An idle thread keeps its item. A settled or archived thread with no active run counts as closed. If TJ cannot confirm the thread status, it counts as unknown.
+
 To move an item between open sessions, run this in your own terminal, or have its owner run it:
 
 ```sh

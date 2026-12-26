@@ -845,6 +845,7 @@ impl Naming {
 pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     make: impl FnOnce(Arc<Worker>, Arc<AtomicBool>) -> Result<D, E>,
     opening: Opening,
+    context: &Context,
     command: &str,
     caller: &Caller,
     folders: &Folders,
@@ -998,11 +999,10 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     };
     let title = naming.name();
     // On Windows only `tj handoff`, whose script does it, names a tab.
-    let context = Context::current();
     let tab_named =
         context.names_tabs() && title.is_some() && (cfg!(unix) || opening.transfer.is_some());
     let opened = Opened {
-        context,
+        context: context.clone(),
         launch,
         #[cfg(unix)]
         state: state.to_path_buf(),
@@ -1183,7 +1183,7 @@ impl Opened {
             client: D::CLIENT,
             cwd: start.folder.clone(),
             worktree,
-            terminal: None,
+            terminal: self.context.host().cloned(),
             title: self.naming.words.clone(),
             item: None,
             parent: None,

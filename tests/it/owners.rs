@@ -639,6 +639,130 @@ fn a_session_that_lost_its_id_links_nothing() {
 }
 
 #[test]
+fn a_t3_thread_without_a_client_id_is_not_a_person_moving_an_item() {
+    let (project, owner) = project();
+    json(&file(&project, &["--owner", &owner.to_string()]));
+    let output = super::tj(project.root.path())
+        .args([
+            "sessions",
+            "link",
+            "--item",
+            ITEM,
+            "--session",
+            &format!("claude:{FILER}"),
+        ])
+        .current_dir(project.root.path())
+        .env("T3CODE_THREAD_ID", "fork")
+        .output()
+        .unwrap();
+    assert!(failure(&output).contains("ID is missing"));
+    let mut store = Store::open(&super::state(project.root.path())).unwrap();
+    assert_eq!(
+        store
+            .item_owner(&Reference::parse(ITEM, None).unwrap())
+            .unwrap(),
+        Some(owner)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_t3_owner_can_give_its_item_to_a_fork_but_the_fork_cannot_take_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let project = Project::new(Some(SELECTION));
+    let root = project.root.path();
+    let folder = root.join("checkout");
+    let fork = running(&super::state(root), Client::Claude, OWNER, &folder, "Fork");
+    let mut args = FIELDS.to_vec();
+    args.extend(["--owner", "self"]);
+    json(
+        &project
+            .command(&args)
+            .env("CLAUDE_CODE_SESSION_ID", FILER)
+            .env("T3CODE_THREAD_ID", "original")
+            .output()
+            .unwrap(),
+    );
+    fs::write(
+        folder.join(".tjentic/config.toml"),
+        "[gates.items.ownership]\nmode = \"refuse\"\n",
+    )
+    .unwrap();
+    let original = Handle::new(Client::Claude, FILER.parse().unwrap());
+    let item = Reference::parse(ITEM, None).unwrap();
+    let mut store = Store::open(&super::state(root)).unwrap();
+    let cli = root.join("t3");
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+[ "$1 $2 $3" = "thread show original" ] || exit 1
+printf '%s' "$THREAD_RESPONSE"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+    let take = |response: &str| {
+        super::tj(root)
+            .args([
+                "sessions",
+                "link",
+                "--item",
+                ITEM,
+                "--session",
+                &fork.to_string(),
+            ])
+            .current_dir(root)
+            .env("T3CODE_CLI_PATH", &cli)
+            .env("THREAD_RESPONSE", response)
+            .env("T3CODE_THREAD_ID", "fork")
+            .env("CLAUDE_CODE_SESSION_ID", OWNER)
+            .output()
+            .unwrap()
+    };
+    let review = link(
+        &project,
+        Some(OWNER),
+        &["--session", &fork.to_string(), "--role", "reviewer"],
+    );
+    assert!(review.status.success(), "{review:?}");
+    let linked = store.linked(&item).unwrap();
+    assert_eq!(linked.len(), 2);
+    assert!(linked.iter().any(|session| {
+        session.id() == fork
+            && session
+                .links()
+                .iter()
+                .any(|link| link.item() == &item && link.role().as_str() == "reviewer")
+    }));
+    assert_eq!(store.item_owner(&item).unwrap(), Some(original));
+    for response in [
+        r#"{"thread":{"threadId":"original","settled":true,"archived":false,"activeRunId":"run"}}"#,
+        r#"{"thread":{"threadId":"original","settled":false,"archived":false,"activeRunId":null}}"#,
+        r#"{"thread":{"threadId":"different","settled":true,"archived":false,"activeRunId":null}}"#,
+        r#"{"thread":{"threadId":"original","settled":true,"archived":false}}"#,
+        "unavailable",
+    ] {
+        assert!(failure(&take(response)).contains(FILER));
+        assert_eq!(store.item_owner(&item).unwrap(), Some(original));
+    }
+    assert!(
+        link(&project, Some(FILER), &["--session", &fork.to_string()])
+            .status
+            .success()
+    );
+    assert_eq!(store.item_owner(&item).unwrap(), Some(fork));
+    assert!(
+        link(&project, Some(OWNER), &["--session", &original.to_string()])
+            .status
+            .success()
+    );
+    let settled =
+        r#"{"thread":{"threadId":"original","settled":true,"archived":false,"activeRunId":null}}"#;
+    assert!(take(settled).status.success());
+    assert_eq!(store.item_owner(&item).unwrap(), Some(fork));
+}
+
+#[test]
 fn a_closed_session_s_item_is_free_to_take() {
     let (project, _) = project();
     let folder = project.root.path().join("checkout");

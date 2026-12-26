@@ -203,12 +203,7 @@ impl Sender {
 impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
-        let caller = invocation.caller.conversation();
-        if invocation.caller.client().is_some() && caller.is_none() {
-            bail!(
-                "tj handoff runs inside a session whose ID is missing, so TJ can't tell who offers"
-            );
-        }
+        let caller = invocation.identified("tj handoff")?;
         if let Some(task) = &self.item {
             if task.trim().is_empty() {
                 bail!("the task or item's name can't be blank");

@@ -72,6 +72,7 @@ pub(crate) struct Cli {
 
 /// What every command runs with, which `main` resolves once.
 pub(crate) struct Invocation {
+    pub(crate) context: tj::session::context::Context,
     /// Who runs the command.
     pub(crate) caller: Caller,
     /// TJ's folders and the clients' profiles.
@@ -81,6 +82,15 @@ pub(crate) struct Invocation {
 }
 
 impl Invocation {
+    /// A thread without its agent ID must not inherit a person's permission to move work.
+    fn identified(&self, command: &str) -> Result<Option<Handle>> {
+        let caller = self.caller.conversation();
+        if caller.is_none() && (self.caller.client().is_some() || self.context.host().is_some()) {
+            bail!("{command} runs inside a session whose ID is missing, so TJ can't tell who asks");
+        }
+        Ok(caller)
+    }
+
     /// The folder the command runs from, for the commands that use it.
     pub(crate) fn directory(&self) -> Result<&Path> {
         self.directory
@@ -621,6 +631,7 @@ impl Service {
         owner: &Owner,
         name: &ItemName,
         tree: &Worktree,
+        host: Option<&tj::domain::session::Terminal>,
     ) -> Result<()> {
         let recipient = Handle::new(owner.client(), owner.thread());
         let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
@@ -649,7 +660,7 @@ impl Service {
         }
         let items = tj::project::items::offered(&offer, &item);
         let now = chrono::Utc::now();
-        db.register_discovered(recipient, item.worktree(), now)?;
+        db.register_in_host(recipient, item.worktree(), host, now)?;
         db.accept_transfer(offer.id(), recipient, &items, now)
             .with_context(|| {
                 format!(
@@ -662,10 +673,16 @@ impl Service {
     }
 
     /// Record that `owner`, which waits to finish its issue, owns it now, as `change` says.
-    fn own(db: &mut Store, owner: &Owner, change: Change, directory: &Path) -> Result<()> {
+    fn own(
+        db: &mut Store,
+        owner: &Owner,
+        change: Change,
+        directory: &Path,
+        host: Option<&tj::domain::session::Terminal>,
+    ) -> Result<()> {
         let session = Handle::new(owner.client(), owner.thread());
         let now = chrono::Utc::now();
-        db.register_discovered(session, directory, now)?;
+        db.register_in_host(session, directory, host, now)?;
         change.record(db, now)?;
         Ok(())
     }
@@ -688,7 +705,7 @@ impl Service {
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
-        self.take_the_offer_opening(db, owner, &name, &tree)?;
+        self.take_the_offer_opening(db, owner, &name, &tree, invocation.context.host())?;
         // Asked before anything is recorded, so a refused wait leaves nothing behind.
         let session = Handle::new(owner.client(), owner.thread());
         // The issue's own form, since a tracker's reference takes fewer spellings of a URL.
@@ -736,7 +753,7 @@ impl Service {
         // The wait is saved whatever follows: the runtime is only what polls it, and the owner is
         // what `tj item list` shows. The owner comes first, since a runtime that finds the pull
         // request merged leaves the issue with none.
-        let unowned = Self::own(db, owner, change, directory).err();
+        let unowned = Self::own(db, owner, change, directory, invocation.context.host()).err();
         let unreached = self.runtime.ensure().err().map(anyhow::Error::from);
         let mut lines = Vec::new();
         if owner.client() == Client::Claude && !self.subscribed(owner)? {
@@ -838,7 +855,7 @@ impl Service {
                     &item,
                     &issue,
                     invocation,
-                    invocation.caller.client().is_none(),
+                    invocation.identified("tj register")?.is_none(),
                 )?;
                 println!("{report}");
                 Ok(())
@@ -926,6 +943,7 @@ fn claude(
     Ok(startup::open(
         make,
         opening,
+        &invocation.context,
         "claude",
         &invocation.caller,
         &invocation.folders,

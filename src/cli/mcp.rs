@@ -67,6 +67,7 @@ impl Mcp {
             client,
             service,
             invocation: Invocation {
+                context: invocation.context.clone(),
                 caller: invocation.caller.clone(),
                 folders: invocation.folders.clone(),
                 directory: Ok(invocation.directory()?.to_path_buf()),

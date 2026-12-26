@@ -8,6 +8,7 @@ use crate::{
             ports::{ProcessTableError, Processes},
         },
     },
+    environment::t3,
     folders::Folders,
     history::claude::Profile as ClaudeProfile,
     processes::{CodexScreens, Table},
@@ -42,6 +43,33 @@ impl Presence {
     }
 }
 
+/// Live evidence used when a session asks to change an item's owner.
+pub trait Activity {
+    /// Whether the recorded owner is still open.
+    fn presence(&self, owner: &Session, caller: Handle) -> Presence;
+    /// Whether one conversation replaced the other on the same screen.
+    fn followed(&self, first: &Session, now: Handle) -> bool;
+}
+
+impl Activity for Folders {
+    fn presence(&self, owner: &Session, caller: Handle) -> Presence {
+        if owner.id() == caller {
+            return Presence::Running;
+        }
+        owner
+            .terminal()
+            .and_then(t3::thread::presence)
+            .unwrap_or_else(|| Snapshot::read(self, Some(caller)).of(owner))
+    }
+
+    /// Whether the screen this command runs in closed `first` to open `now` in its place.
+    fn followed(&self, first: &Session, now: Handle) -> bool {
+        self.claude().is_ok_and(|profile| {
+            ClaudeProfile::new(profile.to_path_buf()).cleared(first, now, &Table)
+        })
+    }
+}
+
 /// What the clients have open at one moment, read once for all the sessions a command shows.
 pub struct Snapshot {
     /// The session that runs this command.
@@ -71,16 +99,12 @@ impl Snapshot {
         self.with(session, &Table)
     }
 
-    /// Whether the screen this command runs in closed `first` to open `now` in its place.
-    pub fn followed(folders: &Folders, first: &Session, now: Handle) -> bool {
-        folders.claude().is_ok_and(|profile| {
-            ClaudeProfile::new(profile.to_path_buf()).cleared(first, now, &Table)
-        })
-    }
-
     fn with(&self, session: &Session, processes: &impl Processes) -> Presence {
         if self.caller == Some(session.id()) {
             return Presence::Running;
+        }
+        if let Some(presence) = session.terminal().and_then(t3::thread::presence) {
+            return presence;
         }
         let active = *session.state() == Recorded::Active;
         let wrapper = session.wrapper().filter(|_| active);

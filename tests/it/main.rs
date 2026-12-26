@@ -198,6 +198,7 @@ fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
     command
         .without_terminal()
         .env_remove("T3CODE_THREAD_ID")
+        .env_remove("T3CODE_CLI_PATH")
         .env("XDG_RUNTIME_DIR", running)
         .env("XDG_STATE_HOME", root.join("state"))
         .env("LOCALAPPDATA", root.join("state"))

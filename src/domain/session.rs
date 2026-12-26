@@ -148,7 +148,7 @@ impl EndReason {
     }
 }
 
-/// The terminal tab or pane a session runs in.
+/// The host of a session, such as a terminal tab or an app thread.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Terminal {
     kind: Slug,
@@ -942,7 +942,13 @@ impl Session {
         self.worktree.as_deref()
     }
 
-    /// The terminal tab.
+    /// Remember the host of a newly discovered conversation.
+    pub(crate) fn in_host(mut self, host: Option<Terminal>) -> Self {
+        self.terminal = host;
+        self
+    }
+
+    /// The recorded tab or app thread.
     pub fn terminal(&self) -> Option<&Terminal> {
         self.terminal.as_ref()
     }

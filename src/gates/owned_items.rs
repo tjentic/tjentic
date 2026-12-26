@@ -10,12 +10,10 @@ use thiserror::Error;
 
 use crate::{
     domain::{
-        session::{Handle, Role, Session},
+        session::{Handle, Role, Session, ports::Ownership},
         tracker::Reference,
     },
-    folders::Folders,
-    session::presence::{Presence, Snapshot},
-    sqlite::{ReadError, Store, sessions::RelinkError},
+    session::presence::{Activity, Presence},
     worktree::{DiscoverError, Worktree},
 };
 
@@ -47,7 +45,7 @@ impl fmt::Display for Owned {
 
 /// A session may not change whose the item is.
 #[derive(Debug, Error)]
-pub enum CheckError {
+pub enum CheckError<E> {
     /// The gate refuses it, the item boxed because it is large.
     #[error(
         "{0}. Leave its work to that session and take another item. To move it, that session \
@@ -67,7 +65,7 @@ pub enum CheckError {
     },
     /// The recorded sessions can't be read.
     #[error("cannot read who owns the item")]
-    Read(#[source] ReadError),
+    Read(#[source] E),
 }
 
 /// How the owner's repository sets the gate can't be told.
@@ -101,14 +99,14 @@ pub struct Change {
 impl Change {
     /// Ask the gate whether `caller`, the session that asks, or `None` for a person's own shell,
     /// may give `session` the role `role` on `item`.
-    pub fn check(
-        store: &mut Store,
-        folders: &Folders,
+    pub fn check<S: Ownership>(
+        store: &mut S,
+        activity: &impl Activity,
         session: Handle,
         item: Reference,
         role: Role,
         caller: Option<Handle>,
-    ) -> Result<Self, CheckError> {
+    ) -> Result<Self, CheckError<S::ReadError>> {
         let owner = store.item_owner(&item).map_err(CheckError::Read)?;
         let mut change = Self {
             session,
@@ -127,15 +125,15 @@ impl Change {
         let Some(owner) = store.session(owner).map_err(CheckError::Read)? else {
             return Ok(change);
         };
-        let presence = Snapshot::read(folders, Some(caller)).of(&owner);
+        let presence = activity.presence(&owner, caller);
         if presence == Presence::Closed {
             return Ok(change);
         }
         let asks = store.session(caller).map_err(CheckError::Read)?;
         // A screen's next conversation goes on with its items, and the screen's servers go on
         // asking as the first.
-        if Snapshot::followed(folders, &owner, caller)
-            || asks.is_some_and(|asks| Snapshot::followed(folders, &asks, owner.id()))
+        if activity.followed(&owner, caller)
+            || asks.is_some_and(|asks| activity.followed(&asks, owner.id()))
         {
             return Ok(change);
         }
@@ -163,10 +161,12 @@ impl Change {
     }
 
     /// Record it, unless the item changed owner since the gate was asked.
-    pub fn record(self, store: &mut Store, now: DateTime<Utc>) -> Result<(), RelinkError> {
-        store
-            .relink(self.session, self.item, self.role, self.owner, now)
-            .map(|_| ())
+    pub fn record<S: Ownership>(
+        self,
+        store: &mut S,
+        now: DateTime<Utc>,
+    ) -> Result<(), S::WriteError> {
+        store.record_role(self.session, self.item, self.role, self.owner, now)
     }
 }
 

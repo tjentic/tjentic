@@ -116,12 +116,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             item: text,
             role,
         } => {
-            let caller = invocation.caller.conversation();
-            if invocation.caller.client().is_some() && caller.is_none() {
-                bail!(
-                    "tj sessions link runs inside a session whose ID is missing, so TJ can't tell who asks"
-                );
-            }
+            let caller = invocation.identified("tj sessions link")?;
             let handle = Handle::parse(&session)?;
             if store.session(handle)?.is_none() {
                 let conversation = Profiles::new(&invocation.folders)
@@ -129,7 +124,8 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                     .with_context(|| {
                         format!("session {handle} is neither recorded nor saved by its client")
                     })?;
-                store.register_discovered(handle, conversation.directory(), now)?;
+                let host = invocation.context.host().filter(|_| caller == Some(handle));
+                store.register_in_host(handle, conversation.directory(), host, now)?;
             }
             let item = reference(&text, invocation.directory().ok())?;
             let role = Role::parse(&role)?;

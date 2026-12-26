@@ -701,6 +701,30 @@ impl Tables<'_> {
     }
 }
 
+impl session::ports::Ownership for Store {
+    type ReadError = ReadError;
+    type WriteError = RelinkError;
+
+    fn item_owner(&mut self, item: &Reference) -> Result<Option<Handle>, ReadError> {
+        Store::item_owner(self, item)
+    }
+
+    fn session(&mut self, handle: Handle) -> Result<Option<Session>, ReadError> {
+        Store::session(self, handle)
+    }
+
+    fn record_role(
+        &mut self,
+        handle: Handle,
+        item: Reference,
+        role: Role,
+        expected: Option<Handle>,
+        now: DateTime<Utc>,
+    ) -> Result<(), RelinkError> {
+        self.relink(handle, item, role, expected, now).map(|_| ())
+    }
+}
+
 impl Store {
     /// Record a TJ launch and, for a known native session, bind it in one write transaction.
     ///
@@ -919,8 +943,22 @@ impl Store {
         cwd: &Path,
         now: DateTime<Utc>,
     ) -> Result<(), WriteError> {
+        self.register_in_host(handle, cwd, None, now)
+    }
+
+    /// Remember the caller's host only for a newly discovered conversation. Linking another
+    /// session must never label that session with the caller's thread.
+    pub fn register_in_host(
+        &mut self,
+        handle: Handle,
+        cwd: &Path,
+        host: Option<&session::Terminal>,
+        now: DateTime<Utc>,
+    ) -> Result<(), WriteError> {
         Tables(&mut self.connection)
-            .insert_session(&Session::discover(handle, cwd.to_path_buf(), now))
+            .insert_session(
+                &Session::discover(handle, cwd.to_path_buf(), now).in_host(host.cloned()),
+            )
             .map(|_| ())
     }
 

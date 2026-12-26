@@ -45,7 +45,7 @@ fn run(arguments: cli::Cli) -> Result<ExitCode> {
     )?;
     let invocation = cli::Invocation {
         caller,
-        folders: Folders::from_environment(),
+        folders: Folders::from_environment()?,
         directory,
     };
     arguments.run(&invocation)

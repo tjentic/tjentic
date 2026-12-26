@@ -4,6 +4,8 @@
 
 /// Claude Code's two passes, with `claude -p`.
 pub mod claude;
+/// The file that keeps a finished review until GitHub has it.
+pub mod unposted;
 
 use std::{
     collections::BTreeMap,
@@ -32,8 +34,11 @@ use process_wrap::std::{ChildWrapper, CommandWrap, KillOnDrop};
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
+#[cfg(unix)]
+use crate::environment::terminal::tmux::ServerFolder;
 use crate::{
     command::Reading,
+    development::CommandExt as _,
     domain::part::{self, NameError, Parts},
     domain::review::{
         Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
@@ -41,6 +46,7 @@ use crate::{
         record::{Action, FindingId, FindingIdError, Recommendation, Record, Verdict},
     },
     domain::standards::Skills,
+    environment::terminal,
     worktree::CommandExt as _,
 };
 
@@ -253,7 +259,12 @@ impl Pass {
         if let Ok(path) = env::join_paths(absolute) {
             command.env("PATH", path);
         }
-        for variable in SESSION_VARIABLES.into_iter().chain(TOKEN_VARIABLES) {
+        command.on_own_profiles();
+        for variable in SESSION_VARIABLES
+            .into_iter()
+            .chain(TOKEN_VARIABLES)
+            .chain(terminal::ADDRESS)
+        {
             command.env_remove(variable);
         }
         command.without_repository();
@@ -263,6 +274,9 @@ impl Pass {
             "XDG_STATE_HOME"
         };
         command.env(state, self.scratch.join("state"));
+        // Nor does a tmux it runs find the developer's server.
+        #[cfg(unix)]
+        command.env(ServerFolder::VARIABLE, &self.scratch);
         // Git in the checkout runs neither the pull request's hooks nor a file monitor.
         command
             .env("GIT_CONFIG_COUNT", "2")

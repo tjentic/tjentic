@@ -17,6 +17,7 @@ use strum::VariantArray as _;
 use super::{MissingError, SettingsFile};
 use crate::{
     command,
+    development::CommandExt as _,
     domain::{
         client::{Client, Family},
         session::Caller,
@@ -88,6 +89,7 @@ pub fn limits(profile: &Path) -> Result<Limits, Error> {
         return Err(Error::NoPlan);
     }
     let mut claude = Command::new(program);
+    claude.on_own_profiles();
     claude.without_repository();
     for marker in Caller::MARKERS {
         claude.env_remove(marker);

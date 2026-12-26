@@ -1062,6 +1062,11 @@ impl Pages {
         &self.0
     }
 
+    /// The comments' texts, as [`Self::texts`] gives them.
+    pub(super) fn into_texts(self) -> Vec<String> {
+        self.0
+    }
+
     /// The comments, the first beginning with `lead`.
     #[must_use]
     pub(super) fn lead(mut self, lead: &str) -> Self {

@@ -35,7 +35,9 @@ use tj::{
     github::replacements::Replacements,
     ipc::runtime::{Runtime, tokio},
     notes,
+    processes::signals::refuse_other_agents,
     project::parts::Settings,
+    sqlite::Store,
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -60,6 +62,7 @@ impl Mcp {
         // A server that can't tell its client fails here, where the client shows it, rather
         // than on the first call.
         let client = client(&invocation.caller, self.host)?;
+        refuse_other_agents(Store::refusing(invocation.folders.state()?))?;
         let server = Server(Arc::new(Tools {
             client,
             service,

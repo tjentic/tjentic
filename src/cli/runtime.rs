@@ -35,7 +35,10 @@ use tj::{
         runtime::{LINGER, tokio},
     },
     plugins::revisions::copies::Copies,
-    processes::{Table, signals::Endings},
+    processes::{
+        Table,
+        signals::{Endings, Work},
+    },
     sqlite::{Store, Superseded, worker::Worker},
     update::program,
 };
@@ -106,7 +109,7 @@ impl Service {
             listener.socket().as_path().display()
         );
         // Without them, a signal ends the runtime at once, leaving its socket to the next one.
-        let endings = Endings::take()
+        let endings = Endings::take(Work::Runtime, Store::refusing(&state))
             .map_err(|error| eprintln!("{:#}", anyhow::Error::from(error)))
             .ok();
 

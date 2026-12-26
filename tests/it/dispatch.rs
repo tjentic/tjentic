@@ -99,7 +99,7 @@ impl Trial {
         fs::write(root.path().join("forge.json"), forge.to_string()).unwrap();
         // A runtime folder of the trial's own, so a runtime it starts never binds in yours.
         let run = root.path().join("run");
-        fs::create_dir(&run).unwrap();
+        fs::create_dir_all(&run).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -470,12 +470,13 @@ fn register_starts_the_runtime_or_says_the_saved_wait_may_not_be_polled() {
     };
 
     // A runtime folder others can open is refused, so no runtime can be reached.
-    let open = root.join("open");
+    let temp = super::shallow_temp();
+    let open = temp.path().join("open");
     let refused = open.join(format!("tjentic-{user}"));
     fs::create_dir_all(&refused).unwrap();
     fs::set_permissions(&refused, fs::Permissions::from_mode(0o755)).unwrap();
     let warned = register("gadget", &[("TMPDIR", &open)]);
-    let private = root.join("private");
+    let private = temp.path().join("private");
     fs::create_dir(&private).unwrap();
     let started = register("gizmo", &[("TMPDIR", &private)]);
     drop(Reaper(root));

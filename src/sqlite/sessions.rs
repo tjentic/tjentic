@@ -626,6 +626,22 @@ impl Tables<'_> {
         }))
     }
 
+    /// The latest launch not recorded as ended whose client the `tj` with the process ID `tj`
+    /// runs.
+    pub(super) fn running_launch(&mut self, tj: u32) -> Result<Option<Launch>, ReadError> {
+        launches::table
+            .left_join(tracker_references::table)
+            .left_join(sessions::table)
+            .filter(launches::wrapper_pid.eq(i64::from(tj)))
+            .filter(launches::ended_at.is_null())
+            .order_by(launches::id.desc())
+            .select(rows::Launch::as_select())
+            .first(self.0)
+            .optional()?
+            .map(Launch::try_from)
+            .transpose()
+    }
+
     /// The running launches whose conversation isn't known yet, oldest first.
     fn unnamed_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
         launches::table
@@ -1023,6 +1039,12 @@ impl Store {
     /// Every tracker item that has linked sessions.
     pub fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
         Tables(&mut self.connection).items()
+    }
+
+    /// Every launch not recorded as ended, oldest first. One whose `tj` was killed stays among
+    /// them.
+    pub fn open_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        Tables(&mut self.connection).open_launches()
     }
 
     /// The launches not recorded as ended whose conversation isn't known yet, such as a new Codex

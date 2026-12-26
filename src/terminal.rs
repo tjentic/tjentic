@@ -35,6 +35,12 @@ use crate::{
 
 use self::{ghostty::Ghostty, kitty::Kitty, script::Script, system::System, tmux::Tmux};
 
+/// The variables by which a program finds the terminal it runs in and can control its tabs: Kitty's
+/// socket and the key to it, and tmux's server and pane. TJ removes them from each client it
+/// starts, so an agent can't reach another session's tab, and keeps them itself, to open and name
+/// tabs. `KITTY_PID` and `KITTY_WINDOW_ID` give no way in, and clients read them.
+pub(crate) const ADDRESS: [&str; 4] = ["KITTY_LISTEN_ON", "KITTY_PUBLIC_KEY", "TMUX", "TMUX_PANE"];
+
 /// How long a terminal has to confirm a new tab.
 const TIMEOUT: Duration = Duration::from_secs(10);
 

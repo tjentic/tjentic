@@ -19,7 +19,7 @@ use tj::{
         Table,
         child::{Child, Seat},
         ending::end,
-        signals::Endings,
+        signals::{Endings, Work},
     },
     sqlite::Store,
 };
@@ -62,7 +62,7 @@ fn session_process() {
     let Some(folder) = env::var_os(SESSION).map(PathBuf::from) else {
         return;
     };
-    let endings = Endings::take().unwrap();
+    let endings = Endings::take(Work::Client, |_| false).unwrap();
     let mut store = Store::open(&state(&folder)).unwrap();
     let me = Wrapper::running(process::id(), &Table).unwrap().unwrap();
     #[cfg(unix)]

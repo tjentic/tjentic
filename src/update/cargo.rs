@@ -5,16 +5,17 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
 };
 
 use thiserror::Error;
 
 use super::{PACKAGE, Reference, Source, git::Environment};
-use crate::{domain::forge::Oid, worktree::REPOSITORY_VARIABLES};
+use crate::{
+    domain::forge::Oid,
+    processes::signals::{Endings, EndingsError, Work},
+    sqlite::Store,
+    worktree::REPOSITORY_VARIABLES,
+};
 
 /// The rebuild failed.
 #[derive(Debug, Error)]
@@ -24,7 +25,7 @@ pub enum BuildError {
     Folder(PathBuf, #[source] io::Error),
     /// Ctrl-C couldn't be handled, so it would end `tj` halfway.
     #[error("cannot handle Ctrl-C")]
-    Signals(#[source] ctrlc::Error),
+    Signals(#[source] EndingsError),
     /// `cargo` isn't on `PATH`.
     #[error("cargo isn't on PATH")]
     Missing,
@@ -66,6 +67,8 @@ pub(super) struct Build<'a> {
     pub(super) channel: Option<&'a str>,
     /// Where the build's files and temporary files go, as `target` and `tmp`.
     pub(super) folder: &'a Path,
+    /// TJ's state folder, whose store holds the messages to agents, when known.
+    pub(super) state: Option<&'a Path>,
 }
 
 impl Build<'_> {
@@ -97,12 +100,13 @@ impl Build<'_> {
             std::fs::create_dir_all(folder)
                 .map_err(|error| BuildError::Folder(folder.clone(), error))?;
         }
-        let stopped = Arc::new(AtomicBool::new(false));
         // The first handler in this process, since the check runs before its command's own;
         // without it Ctrl-C would end `tj` before it could say the update stopped.
-        let flag = Arc::clone(&stopped);
-        ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
-            .map_err(BuildError::Signals)?;
+        let mut refuse = self.state.map(Store::refusing);
+        let endings = Endings::take(Work::Command, move |refusal| {
+            refuse.as_mut().is_some_and(|refuse| refuse(refusal))
+        })
+        .map_err(BuildError::Signals)?;
         let command = |program: &str| {
             let mut command = Command::new(program);
             command
@@ -127,7 +131,7 @@ impl Build<'_> {
                     program: "rustup",
                     source,
                 })?;
-            if !status.success() && stopped.load(Ordering::SeqCst) {
+            if !status.success() && endings.asked() {
                 return Err(BuildError::Stopped);
             }
             if !status.success() {
@@ -138,7 +142,7 @@ impl Build<'_> {
             }
         }
         // A stop that came while rustup worked, which rustup itself may not have seen.
-        if stopped.load(Ordering::SeqCst) {
+        if endings.asked() {
             return Err(BuildError::Stopped);
         }
         // Through `rustup run`, since only rustup's own `cargo` reads `+<channel>`, and another,
@@ -162,7 +166,7 @@ impl Build<'_> {
         // A signal to `tj` alone leaves Cargo building, and a build that finished counts.
         if status.success() {
             Ok(())
-        } else if stopped.load(Ordering::SeqCst) {
+        } else if endings.asked() {
             Err(BuildError::Stopped)
         } else {
             Err(BuildError::Failed(status))

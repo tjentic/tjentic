@@ -3,8 +3,23 @@ use std::{
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
 };
+#[cfg(unix)]
+use std::{
+    fs, io,
+    os::unix::{fs::MetadataExt as _, net::UnixStream},
+    path::{Path, PathBuf},
+    sync::mpsc::{Receiver, RecvTimeoutError},
+    time::Duration,
+};
+
+#[cfg(unix)]
+use thiserror::Error;
+#[cfg(unix)]
+use uuid::Uuid;
 
 use super::{Called, Renames, TIMEOUT, Tab, Terminal};
+#[cfg(unix)]
+use crate::folders::PathExt as _;
 use crate::{command::Group, processes::Ancestor};
 
 /// tmux, whose windows are its tabs, for a command that runs in one of its panes.
@@ -16,18 +31,19 @@ pub struct Tmux {
 impl Tmux {
     /// tmux, when the pane of the `TMUX_PANE` that `variable` reads runs one of `ancestors`.
     /// The `tmux` command reads that variable and `TMUX` itself, for the server to ask and the
-    /// window the new one follows.
+    /// window the new one follows, so it is given the `TMUX` that `variable` reads.
     pub fn detect(
         variable: impl Fn(&str) -> Option<OsString>,
         ancestors: &[Ancestor],
     ) -> Option<Self> {
-        variable("TMUX").filter(|server| !server.is_empty())?;
+        let server = variable("TMUX").filter(|server| !server.is_empty())?;
         let pane = variable("TMUX_PANE")?;
         let mut command = Command::new("tmux");
         command
             .args(["display-message", "-p", "-t"])
             .arg(&pane)
             .arg("#{pane_pid}")
+            .env("TMUX", server)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -113,9 +129,158 @@ impl Renames for Tmux {
     }
 }
 
+/// How often a session's `tj` looks whether its tmux folder is still there.
+#[cfg(unix)]
+const KEPT_EVERY: Duration = Duration::from_millis(250);
+
+/// The folder that holds the sockets of one session's own tmux servers, which TJ gives its client
+/// in [`Self::VARIABLE`]. Without it, a client that isn't told of the user's server finds it by
+/// itself. One that sessions shared would give every window its first session's ID.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ServerFolder(PathBuf);
+
+/// The folder of a session's tmux servers couldn't be created.
+#[cfg(unix)]
+#[derive(Debug, Error)]
+#[error("cannot create {} for the session's tmux", .path.display())]
+pub struct ServerFolderError {
+    path: PathBuf,
+    #[source]
+    source: io::Error,
+}
+
+#[cfg(unix)]
+impl ServerFolder {
+    /// The variable in which tmux takes the folder of its sockets. It goes back to `/tmp`, where
+    /// the user's server is, when the folder is missing.
+    pub(crate) const VARIABLE: &str = "TMUX_TMPDIR";
+
+    /// How many of an ID's hexadecimal digits name a folder: tmux refuses a socket whose path is
+    /// over 107 characters.
+    const DIGITS: usize = 12;
+
+    /// Create the folder of the session `id`, the same each time, in `runtime`, the user's
+    /// folder for running programs, or in TJ's `state` folder where that is no use.
+    pub(crate) fn create(
+        id: Uuid,
+        runtime: Option<&Path>,
+        state: &Path,
+    ) -> Result<Self, ServerFolderError> {
+        // The last ones are random in every ID, while a Codex thread's first ones are the time.
+        let id = id.simple().to_string();
+        let name = &id[id.len() - Self::DIGITS..];
+        // One that another user owns, as after `sudo -E` keeps the caller's variables, is no use.
+        let is_own = |folder: &&Path| {
+            fs::metadata(folder).is_ok_and(|found| {
+                found.is_dir() && found.uid() == nix::unistd::Uid::effective().as_raw()
+            })
+        };
+        if let Some(runtime) = runtime.filter(|folder| folder.is_absolute()).filter(is_own) {
+            let path = runtime.join("tjentic").join(format!("tmux-{name}"));
+            if path.create_private().is_ok() {
+                return Ok(Self(path));
+            }
+        }
+        let path = state.join("tmux").join(name);
+        match path.create_private() {
+            Ok(()) => Ok(Self(path)),
+            Err(source) => Err(ServerFolderError { path, source }),
+        }
+    }
+
+    /// Its path.
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Make the folder again whenever it goes, until `ended` hears that the client has ended or
+    /// that nobody will say: tmux would go to the user's server without it.
+    pub(crate) fn keep(&self, ended: &Receiver<()>) {
+        while ended.recv_timeout(KEPT_EVERY) == Err(RecvTimeoutError::Timeout) {
+            if !self.0.is_dir() {
+                // Tried again next time.
+                let _ = self.0.create_private();
+            }
+        }
+    }
+
+    /// Remove the folder, unless a server the session left running still listens in it.
+    pub(crate) fn remove_unused(&self) -> io::Result<()> {
+        for user in fs::read_dir(&self.0)? {
+            let user = user?.path();
+            for socket in fs::read_dir(&user)? {
+                let socket = socket?.path();
+                match UnixStream::connect(&socket) {
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                        fs::remove_file(socket)?;
+                    }
+                    _ => return Ok(()),
+                }
+            }
+            fs::remove_dir(user)?;
+        }
+        fs::remove_dir(&self.0)
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
+    use std::{os::unix::net::UnixListener, sync::mpsc, time::Instant};
+
     use super::{super::script::Script, *};
+
+    #[test]
+    fn a_session_s_server_folder_is_its_own_and_stays_while_a_server_listens_in_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (runtime, state) = (root.path().join("run"), root.path().join("state"));
+        fs::create_dir(&runtime).unwrap();
+        let id: Uuid = "019a0000-0000-7000-8000-000000000001".parse().unwrap();
+        let next: Uuid = "019a0000-0000-7000-8000-000000000002".parse().unwrap();
+        let create = |id, runtime| ServerFolder::create(id, runtime, &state).unwrap();
+
+        let folder = create(id, Some(&runtime));
+
+        assert!(folder.path().starts_with(&runtime) && folder.path().is_dir());
+        assert_eq!(create(id, Some(&runtime)), folder);
+        assert_ne!(create(next, Some(&runtime)), folder);
+        for unusable in [
+            None,
+            Some(Path::new("run")),
+            Some(&root.path().join("gone")),
+        ] {
+            assert!(create(id, unusable).path().starts_with(&state));
+        }
+
+        let sockets = folder.path().join("tmux-1");
+        fs::create_dir(&sockets).unwrap();
+        let server = UnixListener::bind(sockets.join("default")).unwrap();
+        folder.remove_unused().unwrap();
+        assert!(sockets.join("default").exists());
+        drop(server);
+        folder.remove_unused().unwrap();
+        assert!(!folder.path().exists());
+    }
+
+    #[test]
+    fn a_session_s_server_folder_comes_back_while_its_client_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let id: Uuid = "019a0000-0000-7000-8000-000000000001".parse().unwrap();
+        let folder = ServerFolder::create(id, None, root.path()).unwrap();
+        let (running, ended) = mpsc::channel();
+
+        std::thread::scope(|scope| {
+            let kept = &folder;
+            scope.spawn(move || kept.keep(&ended));
+            fs::remove_dir(folder.path()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !folder.path().is_dir() {
+                assert!(Instant::now() < deadline, "it never came back");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            drop(running);
+        });
+    }
 
     #[test]
     fn a_title_reaches_tmux_with_nothing_for_it_to_run_or_end_at() {

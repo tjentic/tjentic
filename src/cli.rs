@@ -45,6 +45,7 @@ use tj::{
     folders::Folders,
     github,
     ipc::{link::Failure, runtime::Runtime},
+    processes::signals::refuse_other_agents,
     sqlite::{
         Store, Superseded, lock,
         waits::{BindError, Binding},
@@ -778,6 +779,9 @@ impl Service {
     }
 
     fn run(self, command: Workflow, invocation: &Invocation) -> Result<()> {
+        if let Workflow::Watch { .. } = command {
+            refuse_other_agents(Store::refusing(&self.state))?;
+        }
         // Only `ensure` and `watch` fail without the runtime: `register` saves its wait either
         // way and says so.
         let mut db = match command {

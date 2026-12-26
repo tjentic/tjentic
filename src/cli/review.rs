@@ -53,12 +53,14 @@ use tj::{
         revisions::Tree,
         upstream::{self, Upstream},
     },
+    processes::signals::{Endings, Work},
     project::{self, parts, selection::Checkout},
     review::{
         Pass,
         claude::{self, Claude},
         unposted,
     },
+    sqlite::Store,
     update::gate,
     worktree::{Detached, Worktree},
 };
@@ -148,10 +150,8 @@ impl Review {
             ),
             (Some(Client::Claude), _) | (None, Some(_)) => {}
         }
-        let interrupted = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&interrupted);
-        ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
-            .context("cannot handle Ctrl-C")?;
+        let state = invocation.folders.state()?;
+        let interrupted = Endings::take(Work::Command, Store::refusing(state))?.shared_flag();
         // Held until the review ends, so the computer can't idle-sleep under the fetches, the
         // passes or the posting. After the handler, so a Ctrl-C while taking it is a stop.
         let awake = Awake::hold(

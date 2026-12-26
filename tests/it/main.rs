@@ -55,6 +55,8 @@ mod review;
 mod rulesets;
 #[cfg(test)]
 mod runtime;
+#[cfg(all(test, target_os = "linux"))]
+mod safety;
 #[cfg(test)]
 mod selection;
 #[cfg(test)]
@@ -129,6 +131,14 @@ impl Drop for Reaper<'_> {
     }
 }
 
+/// Send `signal` to the process `pid` from this one, which still runs when `tj` looks at who asked
+/// it to end. `/usr/bin/kill` may have gone by then, and `tj` refuses what it can't see.
+#[cfg(all(test, unix))]
+fn signal(pid: u32, signal: nix::sys::signal::Signal) {
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap());
+    nix::sys::signal::kill(pid, signal).unwrap();
+}
+
 const THREAD: &str = "019a0000-0000-7000-8000-000000000001";
 const NEXT: &str = "019a0000-0000-7000-8000-000000000002";
 const ISSUE: &str = "https://github.com/paper/widget/issues/7";
@@ -177,8 +187,12 @@ fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
     for marker in Caller::MARKERS {
         command.env_remove(marker);
     }
+    // Where a killed `tj` leaves its folders. One that doesn't exist would count as unset.
+    let running = root.join("run");
+    std::fs::create_dir_all(&running).unwrap();
     command
         .without_terminal()
+        .env("XDG_RUNTIME_DIR", running)
         .env("XDG_STATE_HOME", root.join("state"))
         .env("LOCALAPPDATA", root.join("state"))
         .env("XDG_CONFIG_HOME", root.join("config"))

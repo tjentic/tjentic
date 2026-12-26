@@ -1,5 +1,6 @@
-use std::str::FromStr;
+use std::{path::Path, str::FromStr};
 
+use chrono::{DateTime, Utc};
 use diesel::{
     ExpressionMethods, Insertable, QueryDsl, Queryable, RunQueryDsl, Selectable, SelectableHelper,
     delete,
@@ -10,6 +11,7 @@ use diesel::{
     update,
 };
 use newtype_uuid::TypedUuid;
+use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
@@ -18,14 +20,18 @@ use super::{
     sessions::Tables,
     worker::Worker,
 };
-use crate::domain::{
-    client::Client,
-    delivery::{self, Failure, Submission},
-    message::{
-        Message, Receipt,
-        ports::{Messages, PendingError, RecordReceiptError, SendError},
+use crate::{
+    domain::{
+        client::Client,
+        delivery::{self, Failure, Submission},
+        message::{
+            Message, Receipt,
+            ports::{Messages, PendingError, RecordReceiptError, SendError},
+        },
+        session::{Handle, Launch, Title},
+        tab::Items,
     },
-    session::Handle,
+    processes::asker::{Agent, Kept, Refusal},
 };
 
 #[derive(Queryable, Selectable)]
@@ -177,7 +183,145 @@ impl Tables<'_> {
     }
 }
 
+/// An agent couldn't be told that it was refused.
+#[derive(Debug, Error)]
+pub enum TellError {
+    /// The recorded sessions couldn't be read.
+    #[error("cannot read the recorded sessions")]
+    Read(#[source] ReadError),
+    /// The message couldn't be stored.
+    #[error("cannot store what the agent is told")]
+    Send(#[source] SendError),
+}
+
+impl Tables<'_> {
+    /// The conversation of the session of `agent`, and its tab title, as far as they are known.
+    fn session_of(&mut self, agent: Agent) -> Result<(Option<Handle>, Option<String>), ReadError> {
+        let launch = match (agent.session, agent.tj) {
+            (None, Some(tj)) => self.running_launch(tj)?,
+            _ => None,
+        };
+        let handle = agent
+            .session
+            .or_else(|| launch.as_ref().and_then(Launch::session));
+        let recorded = match handle {
+            Some(handle) => self.session(handle)?,
+            None => None,
+        };
+        let title = match (&recorded, &launch) {
+            (Some(session), _) => session.title(),
+            (None, Some(launch)) => launch.placement().title.as_ref(),
+            (None, None) => None,
+        };
+        let items = recorded
+            .as_ref()
+            .map_or_else(Items::default, |session| Items::new(session.owned(), None));
+        let title = title.map_or("", Title::as_str);
+        let named = items.name(title, &Items::default(), &Items::default());
+        Ok((handle, Some(named).filter(|named| !named.is_empty())))
+    }
+
+    /// The conversation that the `tj` of `agent` was started with, whose `tj watch` gives it its
+    /// messages, also after `/clear` has given its commands another.
+    fn started_with(&mut self, agent: Agent) -> Result<Option<Handle>, ReadError> {
+        Ok(match agent.tj {
+            Some(tj) => self.running_launch(tj)?.as_ref().and_then(Launch::session),
+            None => None,
+        })
+    }
+
+    /// Whether `one` and `other` are one session's agent, by any conversation either is known by.
+    fn is_same_session(&mut self, one: Agent, other: Agent) -> Result<bool, ReadError> {
+        let known = [one.session, self.started_with(one)?];
+        let others = [other.session, self.started_with(other)?];
+        Ok(known
+            .iter()
+            .flatten()
+            .any(|handle| others.contains(&Some(*handle))))
+    }
+
+    /// Whether the session of `message` still has to be given one with the same text.
+    fn is_waiting(&mut self, message: &Message) -> Result<bool, DieselError> {
+        let recipient = message.recipient();
+        select(exists(
+            messages::table
+                .filter(messages::host.eq(recipient.client().as_str()))
+                .filter(messages::native_id.eq(recipient.native_id().to_string()))
+                .filter(messages::body.eq(message.body().as_str()))
+                .filter(not(exists(
+                    receipts::table.filter(receipts::message.eq(messages::id)),
+                ))),
+        ))
+        .get_result(self.0)
+    }
+
+    /// `kept` as the message to a refused agent names it.
+    fn name(&mut self, kept: Kept) -> Result<String, ReadError> {
+        let agent = match kept {
+            Kept::Runtime => {
+                return Ok("its background runtime, which every session uses,".to_owned());
+            }
+            Kept::Command => return Ok("a command the user runs outside any session".to_owned()),
+            Kept::Session { agent, .. } => agent,
+        };
+        Ok(match self.session_of(agent)? {
+            (Some(handle), Some(title)) => format!("session {handle} (\"{title}\")"),
+            (Some(handle), None) => format!("session {handle}"),
+            (None, Some(title)) => format!("the session \"{title}\""),
+            (None, None) => "another session".to_owned(),
+        })
+    }
+}
+
 impl Store {
+    /// Tell the agent of `refusal` that its request to end another session's process was refused
+    /// at `now`, when its conversation is known: once a minute, and not again while it still has
+    /// to be given that. Returns `true`, and tells nothing, when what it asked to end is its own
+    /// session's. Only the store says so once the shell of its command has gone, which leaves only
+    /// the `tj` that runs its client, or once `/clear` has given its commands another
+    /// conversation.
+    pub fn refuse(&mut self, refusal: Refusal, now: DateTime<Utc>) -> Result<bool, TellError> {
+        self.connection.write(
+            |e| TellError::Send(SendError::Unavailable(Box::new(StorageError::from(e)))),
+            |tx| {
+                let mut tables = Tables(tx);
+                let asker = refusal.asker;
+                if let Kept::Session { agent, starter } = refusal.kept {
+                    for own in [Some(agent), starter].into_iter().flatten() {
+                        if tables
+                            .is_same_session(asker, own)
+                            .map_err(TellError::Read)?
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+                let started = tables.started_with(asker).map_err(TellError::Read)?;
+                let Some(told) = started.or(asker.session) else {
+                    return Ok(false);
+                };
+                let kept = tables.name(refusal.kept).map_err(TellError::Read)?;
+                let message = Refusal::message(told, &kept, now);
+                let waiting = tables.is_waiting(&message);
+                if !waiting.map_err(|e| TellError::Send(SendError::Unavailable(Box::new(e))))? {
+                    tables.tell_once(&message).map_err(TellError::Send)?;
+                }
+                Ok(false)
+            },
+        )
+    }
+
+    /// What [`crate::processes::signals::Endings::take`] does with an agent to be refused:
+    /// [`Self::refuse`] through the store in the state folder `state`, opened for each since most
+    /// processes never refuse one. A store that can't be used refuses it, and tells nobody.
+    pub fn refusing(state: &Path) -> impl FnMut(Refusal) -> bool + Send + 'static {
+        let state = state.to_path_buf();
+        move |refusal| {
+            Self::open(&state)
+                .is_ok_and(|mut store| store.refuse(refusal, Utc::now()).unwrap_or(false))
+        }
+    }
+
     pub(super) fn send_message(&mut self, message: &Message) -> Result<(), SendError> {
         self.connection.write(
             |e| SendError::Unavailable(Box::new(StorageError::from(e))),

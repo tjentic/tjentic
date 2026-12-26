@@ -99,7 +99,7 @@ impl Trial {
         fs::write(root.path().join("forge.json"), forge.to_string()).unwrap();
         // A runtime folder of the trial's own, so a runtime it starts never binds in yours.
         let run = root.path().join("run");
-        fs::create_dir(&run).unwrap();
+        fs::create_dir_all(&run).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -9,11 +9,15 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[cfg(unix)]
+use nix::sys::signal::Signal;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use url::Url;
 
 use crate::local_github::GitHub;
+#[cfg(unix)]
+use crate::signal;
 
 const REPOSITORY: &str = "tjentic/demo";
 const PULL: &str = "https://github.com/tjentic/demo/pull/7";
@@ -761,10 +765,7 @@ fn ctrl_c_while_a_bus_never_answers_stops_the_review_before_anything_is_posted()
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) > 0);
-    Command::new("kill")
-        .args(["-INT", &review.id().to_string()])
-        .status()
-        .unwrap();
+    signal(review.id(), Signal::SIGINT);
 
     let started = std::time::Instant::now();
     let status = loop {
@@ -3047,14 +3048,7 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
         assert!(Instant::now() < deadline, "the pass never started");
         thread::sleep(Duration::from_millis(50));
     }
-    let pid = child.id().to_string();
-    assert!(
-        Command::new("kill")
-            .args(["-INT", &pid])
-            .status()
-            .unwrap()
-            .success()
-    );
+    signal(child.id(), Signal::SIGINT);
 
     let output = child.wait_with_output().unwrap();
 
@@ -3577,14 +3571,7 @@ fn a_stop_during_a_git_step_stops_git_and_what_it_started() {
             }
         };
         let stopped = Instant::now();
-        let pid = child.id().to_string();
-        assert!(
-            Command::new("kill")
-                .args(["-TERM", &pid])
-                .status()
-                .unwrap()
-                .success()
-        );
+        signal(child.id(), Signal::SIGTERM);
 
         let output = child.wait_with_output().unwrap();
 

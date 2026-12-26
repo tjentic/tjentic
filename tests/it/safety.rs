@@ -31,6 +31,8 @@ const ENDS_WITHIN: Duration = Duration::from_secs(1);
 /// The stand-in `claude`: it runs each script `N.sh` that appears in the session's folder, as
 /// Claude runs its agent's commands, one after another, and writes what one said to `N.out`.
 const STAND_IN: &str = r#"#!/bin/sh
+# Asked for its usage, which it doesn't know.
+case " $* " in *" --input-format=stream-json "*) exit 1 ;; esac
 while [ "$1" != --session-id ]; do shift; done
 printf '%s' "$2" > "$AGENT/id.part" && mv "$AGENT/id.part" "$AGENT/id"
 at=1
@@ -440,4 +442,41 @@ fn agents_end_what_they_started_in_their_own_tmux_and_not_each_other_s() {
                 .any(|variable| variable.starts_with(marker))
         );
     }
+}
+
+/// After `/clear` the agent's commands carry a conversation TJ hasn't recorded, and after
+/// `/resume` one recorded under a `tj` that has ended. Its tmux server runs under no `tj`.
+#[test]
+fn a_handoff_from_an_agent_s_own_tmux_opens_in_the_user_s_terminal() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let terminal = Terminal::new(&rig);
+    let ended = terminal.session("ended");
+    terminal.tmux(&["kill-window", "-t", "user:ended"]);
+    eventually("the first session never ended", || !is_running(ended.tj));
+    let session = terminal.session("sender");
+    let tj = quoted(env!("CARGO_BIN_EXE_tj"));
+
+    for (title, conversation) in [
+        ("After clear", Uuid::new_v4()),
+        ("After resume", ended.handle.native_id()),
+    ] {
+        let said = session.folder.join(title);
+        let to = quoted(&said);
+        session.runs(&format!(
+            "CLAUDE_CODE_SESSION_ID={conversation} tmux -f /dev/null new-session -d \
+             \"{tj} handoff '{title}' --title '{title}' --lane L4 --reason r > {to} 2>&1; \
+             echo ended >> {to}\""
+        ));
+
+        let output = || fs::read_to_string(&said).unwrap_or_default();
+        eventually("the handoff never ended", || output().ends_with("ended\n"));
+        assert!(
+            terminal.windows().contains(&title.to_owned()),
+            "{:?} {}",
+            terminal.windows(),
+            output()
+        );
+    }
+    session.runs("tmux kill-server");
 }

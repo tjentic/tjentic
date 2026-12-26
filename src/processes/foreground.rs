@@ -1,9 +1,13 @@
 use std::{
     fs::{File, OpenOptions},
     io,
+    os::fd::AsFd as _,
+    thread,
+    time::{Duration, Instant},
 };
 
 use nix::{
+    poll::{PollFd, PollFlags, PollTimeout, poll},
     sys::{
         signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask},
         termios::{SetArg, Termios, tcgetattr, tcsetattr},
@@ -65,6 +69,28 @@ impl Foreground {
     /// Whether TJ's process group holds the terminal's foreground, so it is TJ's to hand over.
     pub(super) fn ours(&self) -> nix::Result<bool> {
         Ok(tcgetpgrp(&self.terminal)? == self.ours)
+    }
+
+    /// Wait up to `wait` for the terminal to go, as when its tab closes, and return whether it
+    /// has. A terminal that closes signals only its first process and its foreground, which is
+    /// the client's, so a `tj` under a shell or a script isn't told otherwise.
+    pub(super) fn is_gone_within(&self, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        let mut looks = [PollFd::new(self.terminal.as_fd(), PollFlags::empty())];
+        let timeout = PollTimeout::try_from(wait).unwrap_or(PollTimeout::MAX);
+        let polled = poll(&mut looks, timeout);
+        let said = looks[0].revents().unwrap_or(PollFlags::empty());
+        // Its first process may have ended and left it open, which only its foreground says.
+        if said.intersects(PollFlags::POLLHUP | PollFlags::POLLERR)
+            || tcgetpgrp(&self.terminal).is_err()
+        {
+            return true;
+        }
+        // macOS can't wait on a terminal, and says so at once.
+        if polled.is_ok_and(|ready| ready > 0) {
+            thread::sleep(until.saturating_duration_since(Instant::now()));
+        }
+        false
     }
 
     /// Give `group` the foreground if TJ's group holds it, saving the terminal's settings first,

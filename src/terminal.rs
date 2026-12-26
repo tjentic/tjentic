@@ -368,7 +368,7 @@ mod tests {
             root.path(),
             "T",
             &command,
-            &[("PROBE".into(), "a 'b' $c".into())],
+            &[("PROBE".into(), Some("a 'b' $c".into()))],
         )
         .unwrap();
         let tab = Tab {

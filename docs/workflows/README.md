@@ -142,7 +142,7 @@ A session that is already running stays on its model when that reaches a limit.
 
 A handoff works from any terminal, on Linux, macOS and Windows. TJ writes a script that runs the recipient, and the system opens it in your default terminal. A terminal that TJ starts itself gets the variables your own `tj` started with, not what your client added for the commands it runs. The window outlives your session, and waits at the end so you can read the last words.
 
-Three terminals take a command that opens a tab beside yours, so TJ tries that first when your session's `tj` started in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). When the terminal refuses, TJ says so and opens your default terminal instead.
+Three terminals take a command that opens a tab beside yours, so TJ tries that first when your session's `tj` started in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). This is the terminal your session's `tj` is in, also when your agent hands off from a tmux of its own. When the terminal refuses, TJ says so and opens your default terminal instead.
 
 - **On Linux**, the default terminal is `$TERMINAL`, or else what `xdg-terminal-exec` or `x-terminal-emulator` starts. TJ runs `$TERMINAL` with `-e`. When none of them is there, TJ refuses the handoff before it records anything, and asks you to set `$TERMINAL`.
 - **Over SSH, or with no screen**, the recipient runs in a tmux session, and TJ prints the command that attaches to it. Without tmux, and on Windows over SSH, TJ refuses the handoff before it records anything.
@@ -156,7 +156,7 @@ command = ["wezterm", "cli", "spawn", "--", "{command}"]
 
 On Windows, the desktop starts this command, with the desktop's variables, so that it doesn't end with your session. Over SSH there is no desktop, and TJ refuses the handoff. TJ then can't see a failure after the start, such as a terminal that wasn't running to be asked. The recipient's offer waits, and `tj handoff --retry` opens it again.
 
-`{command}` stands for the command that runs the script, which sets the folder, the title and the variables itself. An argument that is only `{command}` becomes one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold it.
+`{command}` stands for the command that runs the script, which sets the title and the variables itself. The recipient opens in the item's worktree, whatever folder the window starts in. An argument that is only `{command}` becomes one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold it.
 
 ## Wait for a linked pull request
 

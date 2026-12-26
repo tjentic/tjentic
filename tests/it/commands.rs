@@ -177,6 +177,37 @@ fn a_client_started_inside_the_other_without_tj_is_refused_naming_both_markers()
     }
 }
 
+/// The desktop starts the command on Windows, and over SSH there is none.
+#[cfg(windows)]
+#[test]
+fn a_handoff_over_ssh_on_windows_is_refused_even_with_a_terminal_command() {
+    let root = TempDir::new().unwrap();
+    let settings = super::settings(root.path());
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(
+        settings.join("config.toml"),
+        "[terminal]\ncommand = [\"my-terminal\", \"{command}\"]\n",
+    )
+    .unwrap();
+
+    let output = super::tj(root.path())
+        .args([
+            "handoff", "Task", "--title", "A task", "--lane", "L4", "--reason", "r", "--host",
+            "claude",
+        ])
+        .current_dir(root.path())
+        .env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("no screen to open a window on over SSH"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 #[test]
 fn a_watch_is_for_the_calling_session_and_a_shell_names_one() {
     let root = TempDir::new().unwrap();

@@ -1011,6 +1011,12 @@ impl Store {
         Tables(&mut self.connection).items()
     }
 
+    /// Every launch not recorded as ended, oldest first. One whose `tj` was killed stays among
+    /// them.
+    pub fn open_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        Tables(&mut self.connection).open_launches()
+    }
+
     /// The launches not recorded as ended whose conversation isn't known yet, such as a new Codex
     /// session's until its screen exits, oldest first.
     pub fn unnamed_launches(&mut self) -> Result<Vec<Launch>, ReadError> {

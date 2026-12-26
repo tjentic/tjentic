@@ -19,7 +19,7 @@ use tj::{
         client::Client,
         item::handoff::{self, Decision, OfferError, State, Transfer, Work},
         lane::Lane,
-        session::Handle,
+        session::{Handle, Launch},
         tab::Items,
         tracker::Reference,
         usage::{Asked, Place},
@@ -31,7 +31,9 @@ use tj::{
         Store,
         handoffs::{self, NewItem, Offer},
     },
-    terminal::{self, Tab, TabError, Terminal, recover, script::Script, system::System},
+    terminal::{
+        self, Tab, TabError, Terminal, recover, script::Script, system::System, tmux::ServerFolder,
+    },
     update::{gate, program},
     worktree::Worktree,
 };
@@ -39,8 +41,9 @@ use uuid::Uuid;
 
 use super::Invocation;
 
-/// The variables the recipient's tab gets from the sender, so it runs on the same folders and
-/// profiles, since a terminal starts a tab from its own environment.
+/// The variables the recipient's tab gets from the sender, or has cleared where the sender has
+/// none, so it runs on the same folders and profiles, since a terminal starts a tab from its own
+/// environment.
 const PASSED: [&str; 9] = [
     "PATH",
     "HOME",
@@ -52,6 +55,9 @@ const PASSED: [&str; 9] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
 ];
+
+/// The variables by which a program finds the tmux server it runs in or uses.
+const SERVER: [&str; 3] = ["TMUX", "TMUX_PANE", "TMUX_TMPDIR"];
 
 /// The full help of the option that takes a delegation's lane: what each lane is for.
 fn lane_help() -> String {
@@ -130,8 +136,8 @@ struct Sender {
 impl Sender {
     /// The `tj` that runs the client of the session `caller`, as it started, since its client
     /// isn't given the terminal's address and adds variables of its own; or this process, when
-    /// no such `tj` runs or its variables can't be read.
-    fn find(store: &mut Store, caller: Option<Handle>) -> Result<Self> {
+    /// no such `tj` runs or its variables can't be read. TJ's state folder is `state`.
+    fn find(store: &mut Store, caller: Option<Handle>, state: &Path) -> Result<Self> {
         // The client's process group names that `tj` before the client's session is known. A
         // handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
         // the recorded session names it.
@@ -141,16 +147,32 @@ impl Sender {
             Some(handle) => store.session(handle)?,
             None => None,
         };
-        let started = ancestors
-            .iter()
-            .find_map(|ancestor| {
-                clients
-                    .iter()
-                    .map(|(wrapper, _)| *wrapper)
-                    .find(|wrapper| wrapper.pid() == ancestor.pid)
-            })
-            .or_else(|| recorded?.wrapper())
-            .and_then(|wrapper| Some((wrapper, Table.environment(wrapper)?)));
+        // A client gives its commands another conversation after `/clear`, and a tmux server its
+        // agent started is under no `tj`. The folder of that server still names the session.
+        let servers = ServerFolder::of_this_process(state);
+        let named = match &servers {
+            Some(servers) => store.open_launches()?.into_iter().rev().find(|launch| {
+                let conversation = launch.session().map(Handle::native_id);
+                servers.is_of(launch.id().into_untyped_uuid())
+                    || conversation.is_some_and(|id| servers.is_of(id))
+            }),
+            None => None,
+        };
+        let above = ancestors.iter().find_map(|ancestor| {
+            clients
+                .iter()
+                .map(|(wrapper, _)| *wrapper)
+                .find(|wrapper| wrapper.pid() == ancestor.pid)
+        });
+        // The first that still runs: a conversation may be recorded under a `tj` that has ended.
+        let started = [
+            above,
+            recorded.and_then(|session| session.wrapper()),
+            named.as_ref().map(Launch::wrapper),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|wrapper| Some((wrapper, Table.environment(wrapper)?)));
         Ok(match started {
             Some((wrapper, environment)) => Self {
                 ancestors: Ancestor::of(wrapper.pid()),
@@ -158,7 +180,12 @@ impl Sender {
             },
             None => Self {
                 ancestors,
-                environment: std::env::vars_os().collect(),
+                environment: std::env::vars_os()
+                    // The user doesn't see what opens in an agent's own tmux.
+                    .filter(|(name, _)| {
+                        servers.is_none() || !SERVER.iter().any(|address| name == address)
+                    })
+                    .collect(),
             },
         })
     }
@@ -219,7 +246,7 @@ impl Handoff {
             return Ok(code);
         }
         let mut store = Runtime::of(invocation.folders.state()?).store()?;
-        let sender = Sender::find(&mut store, caller)?;
+        let sender = Sender::find(&mut store, caller, invocation.folders.state()?)?;
         let variable = |name: &str| sender.variable(name);
         let settings = config::File::new(invocation.folders.config()?);
         let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
@@ -284,10 +311,15 @@ impl Handoff {
             "--handoff".into(),
             id.to_string().into(),
         ];
-        let environment: Vec<(OsString, OsString)> = PASSED
-            .iter()
-            .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))
-            .collect();
+        // A client may keep its profile's folder from the commands it runs, while the transfer is
+        // in the store that this process's own folders name.
+        let environment = PASSED.map(|name| {
+            let value = std::env::var_os(name).or_else(|| {
+                let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
+                is_profile.then(|| sender.variable(name)).flatten()
+            });
+            (name.into(), value)
+        });
         eprintln!("TJ transfer {id}");
         let script = Script::write(
             &invocation.folders.state()?.join("transfers"),

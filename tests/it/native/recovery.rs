@@ -6,6 +6,15 @@
 //! Codex thread isn't listed, since Codex's `thread/list` leaves `exec` threads out by default;
 //! stage 6a's interactive sessions are.
 
+/// A copy of a conversation, in a tab and as a subagent.
+mod fork;
+/// Restarting a session on its own screen.
+mod restart;
+/// A session's subagents.
+mod subagent;
+mod tab;
+mod terminal;
+
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;

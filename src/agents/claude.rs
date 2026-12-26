@@ -1,9 +1,15 @@
 //! Claude Code's own screen, as TJ starts it: the Claude adapter of the session's driver port.
 
+/// The model and effort a launch runs with, whatever the environment says.
+pub(crate) mod model;
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
 /// What would stop a session nobody watches from opening.
 pub mod questions;
+/// What Claude's profile says of its conversations.
+pub(super) mod records;
+/// A subagent on Claude, without a screen.
+mod subagent;
 /// What Claude's account has left.
 pub mod usage;
 /// A session's notices and messages as events of its monitor.
@@ -26,26 +32,47 @@ use crate::{
         client::Client,
         item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
-        session::{Conversation, Handle, Screen, Start, ports},
+        session::{
+            Conversation, Handle, Screen, Start, ports,
+            restart::{self, Activity, ELSEWHERE},
+        },
         standards::{SkillNameError, TagName, TwiceError},
+        subagent as subagents,
     },
     escape::StrExt as _,
     folders::NotUnicodeError,
+    history::{self, claude::Profile},
     notes::claude as memory,
     plugins::{
         claude::{self as installs, Installs},
         revisions::{self, Install},
     },
 };
+use model::Variables;
 use monitor::Monitor;
 
-/// The tools a TJ session never offers: Claude's feedback to its vendor, since TJ's `report`
-/// takes errors; and setting a commit's status, which only `tj review` sets. The second is a
-/// guardrail, not a lock: the shell holds your `gh` login. The `=` form keeps each variadic flag
-/// from taking the next argument.
-const DISALLOWED: [&str; 2] = [
+/// The tools a TJ session never offers. The `=` form keeps each variadic flag from taking the next
+/// argument, and the shell's patterns are guardrails, not locks: the shell holds your `gh` login
+/// and can start any program.
+const DISALLOWED: [&str; 14] = [
+    // Claude's feedback to its vendor, since TJ's `report` takes errors.
     "--disallowedTools=SendFeedback",
+    // Setting a commit's status, which only `tj review` does.
     "--disallowedTools=Bash(gh api *statuses*)",
+    // Every way to start another agent but TJ's own, which has the work judged first and sets its
+    // model from the lane.
+    "--disallowedTools=Agent",
+    "--disallowedTools=Workflow",
+    "--disallowedTools=Bash(claude -p *)",
+    "--disallowedTools=Bash(claude * -p *)",
+    "--disallowedTools=Bash(claude --print *)",
+    "--disallowedTools=Bash(claude * --print *)",
+    "--disallowedTools=Bash(codex exec *)",
+    "--disallowedTools=Bash(codex * exec *)",
+    "--disallowedTools=Bash(codex e *)",
+    "--disallowedTools=Bash(codex * e *)",
+    "--disallowedTools=Bash(codex review *)",
+    "--disallowedTools=Bash(codex * review *)",
 ];
 
 /// The settings files whose `enabledPlugins` Claude reads in a folder, under `.claude/`.
@@ -124,6 +151,24 @@ pub enum StartError {
     Twice(#[from] TwiceError),
 }
 
+/// What Claude does couldn't be told.
+#[derive(Debug, Error)]
+pub enum ActivityError {
+    /// Claude's own record of the process says nothing of what it does.
+    #[error("Claude's record of process {0} doesn't say what it does")]
+    Unrecorded(u32),
+    /// The conversation couldn't be read.
+    #[error(transparent)]
+    History(#[from] history::claude::ReadError),
+}
+
+/// Claude's option for the permission mode a session opens in. The `=` keeps a mode that starts
+/// with `-` a value.
+const PERMISSION_MODE: &str = "--permission-mode=";
+
+/// Claude's strictest permission mode, in which it changes nothing.
+pub(super) const STRICTEST: &str = "plan";
+
 /// Starts Claude Code's own screen with TJ's plugins at their pins, instructions and tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Driver {
@@ -138,6 +183,8 @@ pub struct Driver {
     /// The permission mode sessions open in, from the `[claude]` table of the user's
     /// `config.toml`; `None` keeps Claude's own.
     permission_mode: Option<String>,
+    /// The variables TJ was started with that name Claude's models.
+    variables: Variables,
 }
 
 impl Driver {
@@ -145,7 +192,9 @@ impl Driver {
     /// its profile at `profile` and the monitor plugin written under `cache`.
     pub fn locate(tj: &Path, profile: &Path, cache: &Path) -> Result<Self, MissingError> {
         let program = which::which("claude").map_err(MissingError)?;
-        Ok(Self::new(program, tj, profile, cache))
+        let mut driver = Self::new(program, tj, profile, cache);
+        driver.variables = Variables::read(|name| std::env::var(name).ok());
+        Ok(driver)
     }
 
     /// Claude Code's `program`, otherwise as [`Self::locate`].
@@ -156,6 +205,7 @@ impl Driver {
             profile: profile.to_path_buf(),
             cache: cache.to_path_buf(),
             permission_mode: None,
+            variables: Variables::default(),
         }
     }
 
@@ -174,7 +224,8 @@ impl Driver {
     /// It also gives Claude's skill list room for `listing` characters with every description,
     /// as [`listing_fraction`] says, on top of the share those files give it, or Claude's
     /// default where none does, which the skills TJ doesn't read keep, as without TJ.
-    /// And it gives Claude the memory notes, as [`memory::add`] says.
+    /// It gives Claude the memory notes, as [`memory::add`] says. And it keeps a lane's model and
+    /// effort from being changed, as [`Variables::fix`] says.
     fn settings(&self, start: &Start, listing: usize) -> Result<Value, StartError> {
         // The folder's own, and those of each folder above it up to its repository's root.
         let project = start
@@ -212,6 +263,10 @@ impl Driver {
             }
         }
         let mut settings = json!({ "enabledPlugins": off });
+        if start.setting.is_some() {
+            let own = SettingsFile(self.profile.join("settings.json")).read()?;
+            settings["env"] = self.variables.fix(own.get("env"));
+        }
         if let Some(notes) = &start.notes {
             memory::add(&mut settings, notes).map_err(StartError::Notes)?;
         }
@@ -279,6 +334,7 @@ impl ports::Driver for Driver {
     type AdmitError = Infallible;
     type StartError = StartError;
     type BindError = Infallible;
+    type ActivityError = ActivityError;
 
     /// TJ's own folder of revisions, which `--plugin-dir` reads.
     fn place(&self) -> Place {
@@ -291,34 +347,129 @@ impl ports::Driver for Driver {
     }
 
     fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, StartError>> {
-        std::future::ready(self.screen(start))
+        std::future::ready(self.launch(start, Seen::Screen))
     }
 
     /// Claude takes the conversation's ID TJ gives it, so there is nothing to find.
     fn bind(&mut self) -> impl Future<Output = Result<Option<Handle>, Infallible>> {
         std::future::ready(Ok(None))
     }
+
+    fn activity(
+        &mut self,
+        client: ports::Running<'_>,
+        conversation: Handle,
+    ) -> impl Future<Output = Result<Activity, ActivityError>> {
+        std::future::ready(self.does(client, conversation.native_id()))
+    }
+
+    /// Nothing holds a conversation Claude has open, so its screen is made as for any start.
+    fn ready(&mut self, start: &Start) -> impl Future<Output = Result<Screen, StartError>> {
+        std::future::ready(self.launch(start, Seen::Screen))
+    }
+
+    /// Claude saves a mode switched to at rest as it closes, and `--resume` alone opens a
+    /// conversation in the user's default mode.
+    fn take_over(&self, screen: &mut Screen, closed: bool) -> Option<String> {
+        let last = screen.conversation.filter(|_| closed).and_then(|handle| {
+            let last = self.history().last(handle.native_id()).ok()??;
+            last.permission_mode
+        });
+        let said = last.is_none().then(|| {
+            "Claude opens in plan mode, because TJ can't tell which permission mode it was in"
+                .to_owned()
+        });
+        let mode = last.unwrap_or_else(|| STRICTEST.to_owned());
+        screen.arguments.retain(|argument| {
+            !argument
+                .to_str()
+                .is_some_and(|argument| argument.starts_with(PERMISSION_MODE))
+        });
+        // First, since the prompt comes after every option.
+        screen
+            .arguments
+            .insert(0, format!("{PERMISSION_MODE}{mode}").into());
+        said
+    }
 }
 
 impl Driver {
-    /// Claude's own screen for `start`, as [`ports::Driver::start`] gives it.
-    fn screen(&self, start: &Start) -> Result<Screen, StartError> {
-        let (flag, conversation) = match start.conversation {
-            Conversation::New => ("--session-id", Handle::new(Client::Claude, Uuid::new_v4())),
-            Conversation::Resume(handle) => ("--resume", handle),
+    /// Claude's history in this profile.
+    fn history(&self) -> Profile {
+        Profile::new(self.profile.clone())
+    }
+
+    /// The permission mode `conversation` last recorded, or the strictest where that can't be read.
+    fn mode(&self, conversation: Handle) -> String {
+        let last = self.history().last(conversation.native_id()).ok().flatten();
+        last.and_then(|last| last.permission_mode)
+            .unwrap_or_else(|| STRICTEST.to_owned())
+    }
+
+    /// What `client` does with `conversation`, as [`ports::Driver::activity`] gives it.
+    fn does(
+        &self,
+        client: ports::Running<'_>,
+        conversation: Uuid,
+    ) -> Result<Activity, ActivityError> {
+        let history = self.history();
+        let now = history
+            .activity(client.process, client.since)
+            .ok_or(ActivityError::Unrecorded(client.process))?;
+        if now.conversation != conversation {
+            return Ok(Activity::Unfit(ELSEWHERE));
+        }
+        if !now.resting {
+            return Ok(Activity::Working);
+        }
+        Ok(match history.last(conversation)? {
+            Some(last) => Activity::Resting(last.setting),
+            None => Activity::Unfit("nothing was said in it yet"),
+        })
+    }
+
+    /// Claude for `start`, `seen` as it says: its own screen, as [`ports::Driver::start`] gives it,
+    /// or a subagent without one.
+    fn launch(&self, start: &Start, seen: Seen<'_>) -> Result<Screen, StartError> {
+        let new = || Handle::new(Client::Claude, Uuid::new_v4());
+        let (original, flag, conversation) = match start.conversation {
+            Conversation::New => (None, "--session-id", new()),
+            Conversation::Resume(handle) => (None, "--resume", handle),
+            Conversation::Fork(original) => (Some(original), "--session-id", new()),
         };
-        let mut arguments: Vec<OsString> = vec![
+        let (mut arguments, mode, hint) = match seen {
+            Seen::Screen => (
+                Vec::new(),
+                match original {
+                    Some(original) => Some(self.mode(original)),
+                    None => self.permission_mode.clone(),
+                },
+                format!("{}\n\n{}\n", handoff::hint(), restart::HINT),
+            ),
+            Seen::Headless { mode } => (
+                HEADLESS.iter().map(OsString::from).collect(),
+                Some(mode.to_owned()),
+                format!("{}\n", subagents::HINT),
+            ),
+        };
+        if let Some(original) = original {
+            arguments.extend([
+                "--resume".into(),
+                original.native_id().to_string().into(),
+                "--fork-session".into(),
+            ]);
+        }
+        arguments.extend([
             flag.into(),
             conversation.native_id().to_string().into(),
             // Rebuild the system prompt on every launch, so a resume gets this launch's
             // always-on skills.
             "--system-prompt-snapshot".into(),
             "off".into(),
-        ];
+        ]);
         arguments.extend(DISALLOWED.iter().map(OsString::from));
-        if let Some(mode) = &self.permission_mode {
-            // The `=` form keeps a mode that starts with `-` a value.
-            arguments.push(format!("--permission-mode={mode}").into());
+        if let Some(mode) = mode {
+            arguments.push(format!("{PERMISSION_MODE}{mode}").into());
         }
         let mut environment = Vec::new();
         if let Some(title) = &start.title {
@@ -341,10 +492,10 @@ impl Driver {
             Ok::<_, StartError>(file.into_os_string())
         };
         let (always_on, listing) = self.skills(start)?;
-        let mut hint = format!("{}\n", handoff::hint());
-        if let Some(notes) = &start.notes {
-            hint = format!("{hint}\n{}\n", notes.rule(str::visible));
-        }
+        let hint = match &start.notes {
+            Some(notes) => format!("{hint}\n{}\n", notes.rule(str::visible)),
+            None => hint,
+        };
         let instructions = if always_on.is_empty() {
             hint
         } else {
@@ -361,9 +512,12 @@ impl Driver {
             arguments.push("--plugin-dir".into());
             arguments.push(plugin.folder().into());
         }
-        let monitor = Monitor::new(&self.tj).write(&self.cache)?;
-        arguments.push("--plugin-dir".into());
-        arguments.push(monitor.into_os_string());
+        // Notices are for a session somebody has open.
+        if let Seen::Screen = seen {
+            let monitor = Monitor::new(&self.tj).write(&self.cache)?;
+            arguments.push("--plugin-dir".into());
+            arguments.push(monitor.into_os_string());
+        }
         arguments.push("--settings".into());
         arguments.push(self.settings(start, listing)?.to_string().into());
         arguments.push("--mcp-config".into());
@@ -387,6 +541,18 @@ impl Driver {
         })
     }
 }
+
+/// How a launch of Claude is seen.
+#[derive(Debug, Clone, Copy)]
+enum Seen<'a> {
+    /// In its own screen.
+    Screen,
+    /// Not at all: it does its first prompt and prints the result, in the permission mode `mode`.
+    Headless { mode: &'a str },
+}
+
+/// What has Claude run without a screen and print its result as JSON.
+const HEADLESS: [&str; 3] = ["-p", "--output-format", "json"];
 
 /// Claude's setting for the share of a context window its skill list may take.
 const LISTING_SHARE: &str = "skillListingBudgetFraction";
@@ -710,6 +876,63 @@ mod tests {
                 }
                 (given, share) => assert_eq!(given, share.map(Some), "{theirs:?} {listing}"),
             }
+        }
+    }
+
+    /// What `driver` does with the screen that opens a conversation again whose transcript last
+    /// said it was in `mode`: the permission modes on its command line, and what the user reads.
+    fn taken_over(driver: &Driver, rig: &Rig, mode: &str, closed: bool) -> (Vec<String>, bool) {
+        let id = Uuid::new_v4();
+        let saved = json!({"type": "permission-mode", "sessionId": id, "permissionMode": mode});
+        let transcripts = rig.path("profile/projects/-project");
+        fs::create_dir_all(&transcripts).unwrap();
+        fs::write(
+            transcripts.join(format!("{id}.jsonl")),
+            format!("{saved}\n"),
+        )
+        .unwrap();
+        let mut start = rig.start(Conversation::Resume(Handle::new(Client::Claude, id)));
+        start.prompt = Some("go on".to_owned());
+        let mut screen = driver.launch(&start, Seen::Screen).unwrap();
+
+        let said = ports::Driver::take_over(driver, &mut screen, closed);
+
+        assert_eq!(screen.arguments.last().unwrap(), "go on");
+        let modes = screen
+            .arguments
+            .iter()
+            .filter_map(|argument| argument.to_str()?.strip_prefix(PERMISSION_MODE))
+            .map(str::to_owned)
+            .collect();
+        (modes, said.is_some())
+    }
+
+    #[test]
+    fn a_restart_keeps_the_permission_mode_and_never_widens_one_it_can_t_tell() {
+        let rig = Rig::new("");
+        let driver = Driver::new(
+            rig.path("claude"),
+            &rig.path("tj"),
+            &rig.path("profile"),
+            &rig.path("cache"),
+        );
+        let bypassing = driver
+            .clone()
+            .with_permission_mode(Some("bypassPermissions".to_owned()));
+
+        for driver in [&driver, &bypassing] {
+            let kept = |mode: &str| (vec![mode.to_owned()], false);
+            assert_eq!(
+                taken_over(driver, &rig, "acceptEdits", true),
+                kept("acceptEdits")
+            );
+            assert_eq!(taken_over(driver, &rig, "plan", true), kept("plan"));
+            // It was killed, so a switch at rest may not be saved.
+            let strictest = (vec!["plan".to_owned()], true);
+            assert_eq!(
+                taken_over(driver, &rig, "bypassPermissions", false),
+                strictest
+            );
         }
     }
 }

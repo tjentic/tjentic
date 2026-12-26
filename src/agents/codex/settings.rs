@@ -195,8 +195,27 @@ impl Screen {
                 "mcp_servers.tj.env_vars".to_owned(),
                 Value::Array(variables),
             ),
-            // Creating an item can wait for another caller's create, then for each tracker.
-            ("mcp_servers.tj.tool_timeout_sec".to_owned(), 300.into()),
+            // The longest a call waits is `wait`'s, for a subagent.
+            ("mcp_servers.tj.tool_timeout_sec".to_owned(), 3600.into()),
+            // A subagent starts only through TJ's `lane`, which has the work judged first and
+            // sets its model. Both settings are needed: either alone leaves some models Codex's
+            // own subagent tools (0.172.0).
+            ("agents.enabled".to_owned(), false.into()),
+            ("features.multi_agent_v2".to_owned(), false.into()),
+            // WORKAROUND(codex 0.172.0,
+            // https://learn.chatgpt.com/docs/config-file/config-reference): Codex's screen serves
+            // a tool that starts threads on a model of the agent's choice, which no setting turns
+            // off, but only while no other server has this name. Remove when a setting does.
+            (
+                "mcp_servers.codex_tui.command".to_owned(),
+                "/usr/bin/true".into(),
+            ),
+            ("mcp_servers.codex_tui.enabled".to_owned(), false.into()),
+            // Called by themselves, TJ's tools can wait and show who calls them.
+            (
+                "features.code_mode.direct_only_tool_namespaces".to_owned(),
+                Value::Array(vec!["mcp__tj".into()]),
+            ),
             // Codex alone knows when its turns run, and holds off idle sleep for each.
             ("features.prevent_idle_sleep".to_owned(), true.into()),
             // The tab keeps the title TJ gave it.
@@ -351,7 +370,7 @@ mod tests {
         assert!(variables.contains(&Value::from("GH_TOKEN")));
         assert_eq!(
             settings["mcp_servers.tj.tool_timeout_sec"].as_integer(),
-            Some(300)
+            Some(3600)
         );
         assert_eq!(
             settings["developer_instructions"].as_str(),

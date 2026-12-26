@@ -15,8 +15,10 @@ use uuid::Uuid;
 
 use super::{
     Program,
-    binding::{self, Found, SearchError},
+    binding::{self, Found, Mark, SearchError},
     instructions::{self, TooLongError},
+    permissions::Permissions,
+    rollout::Rollout,
     server::{self, Server},
     settings::{self, Loading, Screen as Settings, Trust},
     trust::{self, ReadError},
@@ -25,10 +27,16 @@ use super::{
 use crate::{
     domain::{
         client::{Client, Family},
+        item::handoff,
         plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
-        session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
+        session::{
+            Conversation, Handle, Screen, Start,
+            ports::{Driver as Port, Running},
+            restart::{self, Activity, ELSEWHERE},
+        },
         standards::{self, SkillNameError, TagName, TwiceError},
+        subagent,
     },
     escape::StrExt as _,
     folders::{NotUnicodeError, PathExt as _},
@@ -147,11 +155,42 @@ pub enum BindError {
     Several,
 }
 
+/// What Codex does couldn't be told.
+#[derive(Debug, Error)]
+pub enum ActivityError {
+    /// Codex's app-server failed.
+    #[error(transparent)]
+    Server(#[from] server::Error),
+    /// The threads couldn't be searched.
+    #[error(transparent)]
+    Search(#[from] SearchError),
+    /// Codex has no such thread, or none with a rollout.
+    #[error("Codex names no saved session {0}")]
+    NoThread(Uuid),
+    /// The thread's rollout couldn't be read.
+    #[error("cannot read Codex's session {thread}")]
+    Rollout {
+        /// The thread.
+        thread: Uuid,
+        /// Why.
+        source: std::io::Error,
+    },
+}
+
+/// How a launch of Codex is seen.
+#[derive(Debug, Clone)]
+pub(super) enum Seen {
+    /// In its own screen.
+    Screen,
+    /// Not at all: it does its first prompt with these permissions and prints what it does.
+    Headless(Permissions),
+}
+
 /// What a new launch's screen needs to be found by after it exits.
 #[derive(Debug)]
 struct Launched {
     folder: PathBuf,
-    instructions: String,
+    mark: Mark,
     since: i64,
 }
 
@@ -165,6 +204,8 @@ pub struct Driver {
     /// The trust `admits` decided, which every Codex process for the folder gets.
     trust: Option<(PathBuf, Trust)>,
     launched: Option<Launched>,
+    /// The rollout of the thread whose activity was last asked for.
+    rollout: Option<(Uuid, Rollout)>,
 }
 
 impl Driver {
@@ -185,6 +226,7 @@ impl Driver {
             question,
             trust: None,
             launched: None,
+            rollout: None,
         }
     }
 
@@ -284,6 +326,7 @@ impl Port for Driver {
     type AdmitError = AdmitError;
     type StartError = StartError;
     type BindError = BindError;
+    type ActivityError = ActivityError;
 
     fn place(&self) -> Place {
         Place::Codex(self.home.clone())
@@ -323,7 +366,15 @@ impl Port for Driver {
     /// handoff hint and the always-on skills, read from an app-server loading the same plugins. A
     /// resume is refused while another process writes the thread.
     async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
-        let screen = self.screen(start);
+        if let Conversation::Resume(handle) = start.conversation {
+            let loading = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
+            self.check_free(&loading, handle.native_id(), &start.folder)?;
+        }
+        self.ready(start).await
+    }
+
+    async fn ready(&mut self, start: &Start) -> Result<Screen, StartError> {
+        let screen = self.launch(start, &Seen::Screen);
         // A command line the system can't start is refused before any launch is recorded, so it
         // is recorded here, for `tj report`.
         if let Err(refused @ StartError::TooLong(_)) = &screen {
@@ -331,7 +382,7 @@ impl Port for Driver {
                 at: Utc::now(),
                 session: match start.conversation {
                     Conversation::Resume(handle) => Some(handle),
-                    Conversation::New => None,
+                    Conversation::New | Conversation::Fork(_) => None,
                 },
                 tj_version: env!("CARGO_PKG_VERSION").to_owned(),
                 client_version: None,
@@ -349,6 +400,20 @@ impl Port for Driver {
     /// the CLI started in its folder since.
     fn bind(&mut self) -> impl Future<Output = Result<Option<Handle>, BindError>> {
         std::future::ready(self.bound())
+    }
+
+    fn activity(
+        &mut self,
+        client: Running<'_>,
+        conversation: Handle,
+    ) -> impl Future<Output = Result<Activity, ActivityError>> {
+        std::future::ready(self.does(client, conversation.native_id()))
+    }
+
+    /// Codex saves each switch of a thread's permissions at once, and `codex resume` opens it
+    /// with the last.
+    fn take_over(&self, _: &mut Screen, _: bool) -> Option<String> {
+        None
     }
 }
 
@@ -383,13 +448,16 @@ impl Driver {
         Ok(always_on)
     }
 
-    /// Codex's screen for `start`, as [`Port::start`] gives it.
-    fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
+    /// Codex's program.
+    pub(super) fn program(&self) -> &Program {
+        &self.program
+    }
+
+    /// Codex for `start`, `seen` as it says: its own screen, as [`Port::start`] gives it, or a
+    /// subagent without one.
+    pub(super) fn launch(&mut self, start: &Start, seen: &Seen) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
         let first = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
-        if let Conversation::Resume(handle) = start.conversation {
-            self.check_free(&first, handle.native_id(), &start.folder)?;
-        }
         let mut server = self.server(&first)?;
         let config = server.call(&ConfigRead {
             cwd: start.folder.clone(),
@@ -419,9 +487,14 @@ impl Driver {
         server.close();
         let mut loading = Loading::new(self.trust.clone(), &start.plugins, &config.config.plugins);
         loading.trust_hooks(&hooks);
+        let hints = match seen {
+            Seen::Screen => format!("{}\n\n{}", handoff::hint(), restart::HINT),
+            Seen::Headless(_) => subagent::HINT.to_owned(),
+        };
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
+            &hints,
             start.notes.as_ref(),
             &Self::always_on(start, &listed)?,
         );
@@ -429,7 +502,10 @@ impl Driver {
             tj: self.tj.clone(),
             instructions: instructions.clone(),
         };
-        let mut arguments: Vec<OsString> = vec!["--no-daemon".into()];
+        let mut arguments: Vec<OsString> = match seen {
+            Seen::Screen => vec!["--no-daemon".into()],
+            Seen::Headless(_) => vec!["exec".into(), "--json".into()],
+        };
         if let Some((model, effort)) = model {
             arguments.extend([
                 "-m".into(),
@@ -440,12 +516,38 @@ impl Driver {
         }
         arguments.extend(settings::arguments(&loading.settings()?));
         arguments.extend(settings::arguments(&screen.settings()?));
+        if let Seen::Headless(permissions) = seen {
+            arguments.extend(settings::arguments(&permissions.unasked()));
+            // Codex refuses to run without a screen in a folder outside Git otherwise.
+            if Worktree::discover(&start.folder).is_err() {
+                arguments.push("--skip-git-repo-check".into());
+            }
+        }
         let conversation = match start.conversation {
             Conversation::New => {
                 arguments.extend(["--cd".into(), start.folder.clone().into_os_string()]);
                 self.launched = Some(Launched {
                     folder: start.folder.clone(),
-                    instructions,
+                    mark: Mark::Instructions(instructions),
+                    since,
+                });
+                None
+            }
+            Conversation::Fork(original) => {
+                // Codex opens a copy with the user's own permissions, not the original's.
+                if matches!(seen, Seen::Screen) {
+                    let permissions = self.permissions(original);
+                    arguments.extend(settings::arguments(&permissions.asking()));
+                }
+                arguments.extend([
+                    "--cd".into(),
+                    start.folder.clone().into_os_string(),
+                    "fork".into(),
+                    original.native_id().to_string().into(),
+                ]);
+                self.launched = Some(Launched {
+                    folder: start.folder.clone(),
+                    mark: Mark::Copy(start.launch),
                     since,
                 });
                 None
@@ -461,6 +563,10 @@ impl Driver {
             }
         };
         if let Some(prompt) = &start.prompt {
+            // A task could otherwise name one of `codex exec`'s own commands.
+            if matches!(seen, Seen::Headless(_)) {
+                arguments.push("--".into());
+            }
             arguments.push(prompt.into());
         }
         instructions::fits(
@@ -479,6 +585,45 @@ impl Driver {
         })
     }
 
+    /// What `client` does with `thread`, as [`Port::activity`] gives it.
+    fn does(&mut self, client: Running<'_>, thread: Uuid) -> Result<Activity, ActivityError> {
+        let rollout = match &mut self.rollout {
+            Some((of, rollout)) if *of == thread => rollout,
+            other => {
+                let mut server = Server::start(self.program.command(), env!("CARGO_PKG_VERSION"))?;
+                let found = Rollout::of(&mut server, thread)?;
+                server.close();
+                let rollout = found.ok_or(ActivityError::NoThread(thread))?;
+                &mut other.insert((thread, rollout)).1
+            }
+        };
+        let latest = rollout
+            .latest()
+            .map_err(|source| ActivityError::Rollout { thread, source })?;
+        if latest.in_turn(client.since) {
+            return Ok(Activity::Working);
+        }
+        if latest.planning {
+            return Ok(Activity::Unfit(
+                "Codex is in its Plan mode, which it might not come back in",
+            ));
+        }
+        let setting = latest.setting.clone();
+        // Codex has no record of which thread it shows, so one opened with `/new` tells.
+        let mut server = Server::start(self.program.command(), env!("CARGO_PKG_VERSION"))?;
+        let newest = binding::newest(
+            &mut server,
+            client.folder,
+            client.since.timestamp(),
+            client.launch,
+        )?;
+        server.close();
+        Ok(match newest {
+            Some(newest) if newest != thread => Activity::Unfit(ELSEWHERE),
+            _ => Activity::Resting(setting),
+        })
+    }
+
     /// The thread the last new launch started, as [`Port::bind`] gives it.
     fn bound(&mut self) -> Result<Option<Handle>, BindError> {
         let Some(launched) = self.launched.take() else {
@@ -490,7 +635,7 @@ impl Driver {
             &mut server,
             &launched.folder,
             launched.since,
-            &launched.instructions,
+            &launched.mark,
         )?;
         server.close();
         match found {

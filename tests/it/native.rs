@@ -15,3 +15,4 @@ mod items;
 mod model;
 mod profile;
 mod recovery;
+mod skills;

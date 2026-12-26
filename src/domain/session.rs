@@ -1,6 +1,11 @@
+/// A copy of a conversation, made for one task.
+pub mod fork;
 /// The operating-system boundary the session area needs.
 pub mod ports;
+pub mod restart;
 pub mod service;
+/// What a conversation's turns used, as its client counts it.
+pub mod spent;
 
 use std::{
     ffi::OsString,
@@ -412,6 +417,8 @@ pub struct Placement {
     pub item: Option<Reference>,
     /// The session that started this one.
     pub parent: Option<Handle>,
+    /// The conversation it opens a copy of.
+    pub copy_of: Option<Handle>,
 }
 
 /// A terminal a launcher started for a native host, recorded before the host may assign a
@@ -463,6 +470,12 @@ impl TypedUuidKind for Launch {
 }
 
 impl Launch {
+    /// What names the launch `id` in the conversation it opens, which tells that conversation
+    /// from every other.
+    pub fn label(id: TypedUuid<Self>) -> String {
+        format!("TJ managed launch {id}")
+    }
+
     /// Record a terminal whose tab is now open.
     pub fn start(
         id: TypedUuid<Launch>,
@@ -1059,6 +1072,8 @@ pub enum Conversation {
     New,
     /// This saved one, in its recorded folder.
     Resume(Handle),
+    /// A copy of this one, with its history and permissions, which it leaves as it is.
+    Fork(Handle),
 }
 
 /// What a launch opens a client's own screen with: the conversation, the folder it starts in,
@@ -1284,6 +1299,7 @@ mod tests {
                 title: Some(Title::parse(id).unwrap()),
                 item: item_id.map(item),
                 parent: None,
+                copy_of: None,
             },
             Wrapper::new(pid, at(0)),
             at(0),

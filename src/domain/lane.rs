@@ -1,5 +1,11 @@
 //! Capability lanes: how much model and effort a delegated piece of work gets.
 
+pub mod judgement;
+pub mod ports;
+pub mod service;
+
+use std::fmt;
+
 use enum_map::{Enum, EnumMap};
 use strum::{Display, VariantArray};
 use thiserror::Error;
@@ -73,6 +79,20 @@ impl Lane {
         }
     }
 
+    /// What a subagent on this lane is called, as an agent picks it and as it is shown:
+    /// `agents:l6`.
+    pub fn subagent(self) -> String {
+        format!("agents:{}", self.to_string().to_lowercase())
+    }
+
+    /// The lane of the subagent called `name`, or `None` where that is no subagent's name.
+    pub fn of_subagent(name: &str) -> Option<Self> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|lane| lane.subagent() == name)
+    }
+
     /// This lane, then each less capable one, then each more capable one, the nearest first: the
     /// order work tries them in when a model is at its limit.
     pub fn nearest(self) -> impl Iterator<Item = Self> {
@@ -115,6 +135,20 @@ impl Setting {
     /// How much reasoning to ask of the model.
     pub fn effort(&self) -> &Effort {
         &self.effort
+    }
+}
+
+impl fmt::Display for Setting {
+    /// As a person reads it: `Opus, xhigh`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let family = self.family.to_string();
+        let (first, rest) = family.split_at(1);
+        write!(
+            f,
+            "{}{rest}, {}",
+            first.to_uppercase(),
+            self.effort.as_str()
+        )
     }
 }
 
@@ -256,6 +290,15 @@ mod tests {
         for &lane in Lane::VARIANTS {
             assert_eq!(Lane::parse(&lane.to_string()), Ok(lane));
         }
+    }
+
+    #[test]
+    fn a_subagent_is_named_for_its_lane() {
+        assert_eq!(Lane::L6.subagent(), "agents:l6");
+        for &lane in Lane::VARIANTS {
+            assert_eq!(Lane::of_subagent(&lane.subagent()), Some(lane));
+        }
+        assert_eq!(Lane::of_subagent("agents:l7"), None);
     }
 
     #[test]

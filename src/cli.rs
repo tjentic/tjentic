@@ -1,15 +1,19 @@
 mod arguments;
 mod codex;
+mod fork;
 mod handoff;
 mod items;
+mod lane;
 mod lanes;
 mod mcp;
 mod recover;
 mod report;
+mod restart;
 mod review;
 mod runtime;
 mod selection;
 mod sessions;
+mod subagent;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -32,6 +36,7 @@ use tj::{
         claude::watch::Monitor,
         codex::watch::{PrepareError, Queue},
         notices::Transport,
+        open::Session,
         prepare::{self, Opening, RecipientClaim},
     },
     domain::{
@@ -44,7 +49,9 @@ use tj::{
     },
     folders::Folders,
     github,
+    history::claude::Profile,
     ipc::{link::Failure, runtime::Runtime},
+    processes::{Ancestor, Table as Processes},
     sqlite::{
         Store, Superseded, lock,
         waits::{BindError, Binding},
@@ -196,7 +203,29 @@ enum Action {
     Sessions(sessions::Command),
     /// Create tracker items once, in the tracker the project selects.
     #[command(name = "item")]
-    Items(items::Items),
+    Items(Box<items::Items>),
+    /// Judge who does a piece of work, and on which lane, before a session starts it, or list what
+    /// was judged.
+    ///
+    /// A session's agent runs it twice: with WORK, which starts nothing and prints what to judge
+    /// it by, then with --judgement and the answer, which TJ acts on. Without either it lists each
+    /// judgement, and what the sessions that made it, or that it started, have spent.
+    Lane(lane::Arguments),
+    /// Copy a conversation, with all it knows, to do one task: in a tab of its own, or as a
+    /// subagent.
+    ///
+    /// The copy knows everything the conversation holds so far, may do without asking what that
+    /// session may, and does only TASK. The session it copies goes on as it was, and keeps its
+    /// items. An agent copies its own conversation, and judges the task's lane first. From any
+    /// shell, copy a session with --from.
+    Fork(fork::Arguments),
+    /// Restart a session in its tab, with its project's skills and settings as they are now.
+    ///
+    /// It waits for the session's turn to end, closes the client and opens the same conversation
+    /// again in the same tab, on the model, effort and permissions it had. An agent restarts its
+    /// own session and then goes on. Name another session to restart it from any shell. What the
+    /// session runs in the background ends with it, and so does a message half typed in it.
+    Restart(restart::Arguments),
     /// Print each lane's model and effort for each client, after the [lanes] table of your
     /// config.toml.
     ///
@@ -230,6 +259,9 @@ enum Action {
     /// Serve TJ's tools to the client that starts it, over MCP on standard input and output.
     #[command(hide = true)]
     Mcp(mcp::Mcp),
+    /// Run a subagent to its end, as the tab whose agent asked for it starts it.
+    #[command(hide = true)]
+    Subagent(subagent::Arguments),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -362,6 +394,34 @@ impl Signal {
                 Err(mpsc::TryRecvError::Empty) => return Self::Poll,
             }
         }
+    }
+}
+
+/// The Claude whose session runs this process, as it records what it has open.
+struct Showing {
+    profile: Profile,
+    /// This process and those above it, one of which it is.
+    above: Vec<u32>,
+}
+
+impl Showing {
+    /// The one that keeps its conversations in `profile`.
+    fn under(profile: &Path) -> Self {
+        Self {
+            profile: Profile::new(profile.to_path_buf()),
+            above: Ancestor::all().iter().map(|above| above.pid).collect(),
+        }
+    }
+
+    /// The conversation it has open now, unless a plain shell runs this process.
+    fn conversation(&self) -> Option<Uuid> {
+        self.profile.conversation_of(&self.above, &Processes)
+    }
+
+    /// Whether a Claude has `owner`'s conversation open.
+    fn is_elsewhere(&self, owner: &Owner) -> bool {
+        let running = self.profile.running(owner.thread(), &Processes);
+        running.is_ok_and(|process| process.is_some())
     }
 }
 
@@ -572,6 +632,16 @@ impl Service {
         }
     }
 
+    /// Hold `owner`'s subscription, which says that something gives it its notices, while the
+    /// result lives.
+    fn subscribe(&self, owner: &Owner) -> io::Result<File> {
+        let subscription = self.subscription(owner)?;
+        subscription.lock_shared()?;
+        Ok(subscription)
+    }
+
+    /// Give `owner`'s session its notices and messages, and those of each conversation that its
+    /// client opens while this runs, as `/clear` does.
     fn watch<T: Transport>(
         &self,
         db: &mut Store,
@@ -579,15 +649,33 @@ impl Service {
         owner: &Owner,
         once: bool,
     ) -> Result<()> {
-        let subscription = self.subscription(owner)?;
-        subscription.lock_shared()?;
-        let session = Handle::new(owner.client(), owner.thread());
+        let mut watched = vec![(owner.clone(), self.subscribe(owner)?)];
+        let client = (owner.client() == Client::Claude).then(|| Showing::under(owner.profile()));
         let mut round = || -> Result<bool> {
-            let given = deliver(db, adapter, Some(owner), once)?;
-            if once && given {
-                return Ok(true);
+            let now = client.as_ref().and_then(Showing::conversation);
+            if let Some(now) = now
+                && watched.iter().all(|(owner, _)| owner.thread() != now)
+            {
+                let next = Owner::new(owner.client(), owner.profile().to_path_buf(), now)?;
+                let subscription = self.subscribe(&next)?;
+                watched.push((next, subscription));
             }
-            Ok(tell(db, adapter, session, once)? && once)
+            for (owner, _) in &watched {
+                // One the client left may be open in another tab, whose own watch serves it.
+                let left = now.is_some_and(|now| now != owner.thread());
+                if left && client.as_ref().is_some_and(|c| c.is_elsewhere(owner)) {
+                    continue;
+                }
+                let given = deliver(db, adapter, Some(owner), once)?;
+                if once && given {
+                    return Ok(true);
+                }
+                let session = Handle::new(owner.client(), owner.thread());
+                if tell(db, adapter, session, once)? && once {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         };
         // A session whose watch ends hears of nothing more, so a locked store never ends it. Any
         // other failure, such as an output nobody reads any more, does.
@@ -669,20 +757,38 @@ impl Service {
         Ok(())
     }
 
-    /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
-    /// `directory`, and say what was recorded and what the session does next, one line each.
-    /// `from_shell` says no session's client called, so the session can't see where the wait is.
+    /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree that
+    /// `invocation` is in, and say what was recorded and what the session does next, one line each.
+    /// `named` is the conversation of the agent that called, whose session waits with the one it
+    /// has open now, or `None` from a shell, whose session can't see where the wait is.
     fn register(
         &self,
         db: &mut Store,
         owner: &Owner,
         item: &str,
         issue: &str,
-        directory: &Path,
-        from_shell: bool,
+        invocation: &Invocation,
+        named: Option<Handle>,
     ) -> Result<String> {
+        let folders = &invocation.folders;
+        let directory = invocation.directory()?;
+        let caller = named
+            .map(|named| Session::calling(named, folders, db))
+            .transpose()?;
+        let live = caller
+            .as_ref()
+            .map(|caller| {
+                let now = caller.conversation();
+                Owner::new(now.client(), owner.profile().to_path_buf(), now.native_id())
+            })
+            .transpose()?;
+        let owner = live.as_ref().unwrap_or(owner);
         let issue = IssueRef::parse(issue)?;
         let name = ItemName::parse(item)?;
+        if let Some(caller) = &caller {
+            let item = Reference::parse(issue.as_str(), None)?;
+            caller.may_have(folders, db, &item)?;
+        }
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
@@ -745,7 +851,7 @@ impl Service {
             ));
             // The watch finds its profile and store from the session's environment, which a
             // shell can't see, so a shell says which ones the wait is in.
-            if from_shell {
+            if caller.is_none() {
                 lines.push(format!(
                     "The wait is in TJ's state folder {} for Claude's profile {}: the session's watch finds it only where it finds those too.",
                     self.state.display(),
@@ -809,14 +915,8 @@ impl Service {
             }
             Workflow::Register { owner, item, issue } => {
                 let owner = owner.owner(invocation)?;
-                let report = self.register(
-                    &mut db,
-                    &owner,
-                    &item,
-                    &issue,
-                    invocation.directory()?,
-                    invocation.caller.client().is_none(),
-                )?;
+                let named = invocation.caller.conversation();
+                let report = self.register(&mut db, &owner, &item, &issue, invocation, named)?;
                 println!("{report}");
                 Ok(())
             }
@@ -869,6 +969,9 @@ impl Cli {
                 codex::run(invocation, arguments.opening(invocation)?, &arguments.api)
             }
             Action::Handoff(handoff) => handoff.run(invocation),
+            Action::Lane(lane) => lane.run(invocation).map(done),
+            Action::Fork(fork) => fork.run(invocation),
+            Action::Restart(restart) => restart.run(invocation),
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),
@@ -880,9 +983,21 @@ impl Cli {
                 .run(invocation, credential(), chrono::Utc::now)
                 .map(done),
             Action::Mcp(mcp) => mcp.run(service()?, invocation).map(done),
+            Action::Subagent(subagent) => subagent.run(invocation),
             Action::Workflow(command) => service()?.run(command, invocation).map(done),
         }
     }
+}
+
+/// Claude Code's driver, with the permission mode your settings give it.
+fn claude_driver(invocation: &Invocation) -> Result<tj::agents::claude::Driver> {
+    let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
+    Ok(tj::agents::claude::Driver::locate(
+        &program::installed()?,
+        invocation.folders.claude()?,
+        invocation.folders.cache()?,
+    )?
+    .with_permission_mode(settings.permission_mode))
 }
 
 /// Open `opening` in Claude Code, and pass on how it exited.
@@ -891,17 +1006,8 @@ fn claude(
     opening: Opening,
     api: &arguments::GitHubApi,
 ) -> Result<ExitCode> {
-    let make = |_, _| -> Result<_> {
-        let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
-        Ok(tj::agents::claude::Driver::locate(
-            &program::installed()?,
-            invocation.folders.claude()?,
-            invocation.folders.cache()?,
-        )?
-        .with_permission_mode(settings.permission_mode))
-    };
     Ok(prepare::open(
-        make,
+        |_, _| claude_driver(invocation),
         opening,
         "claude",
         &invocation.caller,
@@ -979,6 +1085,7 @@ mod tests {
             &tj::domain::item::Title::parse("Review never settles").unwrap(),
             session,
             None,
+            chrono::Utc::now(),
         );
         assert!(store.assign(&assignment, now).unwrap());
 

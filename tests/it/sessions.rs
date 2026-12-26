@@ -223,6 +223,7 @@ impl Bench {
             title: None,
             item: None,
             parent: None,
+            copy_of: None,
         };
         let wrapper = Wrapper::running(wrapper, &Table)
             .unwrap()

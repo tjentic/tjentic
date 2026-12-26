@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within},
     copy_of_tj, limits, output_of_a_copy, scratch, state, stores,
 };
 
@@ -918,8 +918,10 @@ fn claim(rig: &Rig, transfer: &str, holder: u32) -> File {
 struct Listed<'a> {
     id: &'a str,
     created_at: i64,
-    /// The field that names its parent, `forkedFromId` or `parentThreadId`, and the parent.
-    parent: Option<(&'static str, &'a str)>,
+    /// The thread it is a copy of, which Codex says only in the copy's rollout.
+    original: Option<&'a str>,
+    /// The thread whose subagent it is.
+    parent: Option<&'a str>,
 }
 
 impl<'a> Listed<'a> {
@@ -928,6 +930,7 @@ impl<'a> Listed<'a> {
         Self {
             id,
             created_at,
+            original: None,
             parent: None,
         }
     }
@@ -935,7 +938,7 @@ impl<'a> Listed<'a> {
     /// A fork of `parent`.
     fn fork(id: &'a str, created_at: i64, parent: &'a str) -> Self {
         Self {
-            parent: Some(("forkedFromId", parent)),
+            original: Some(parent),
             ..Self::main(id, created_at)
         }
     }
@@ -943,7 +946,7 @@ impl<'a> Listed<'a> {
     /// A subagent of `parent`.
     fn subagent(id: &'a str, created_at: i64, parent: &'a str) -> Self {
         Self {
-            parent: Some(("parentThreadId", parent)),
+            parent: Some(parent),
             ..Self::main(id, created_at)
         }
     }
@@ -955,23 +958,24 @@ fn list_threads(rig: &Rig, threads: &[Listed]) {
         .iter()
         .map(|thread| {
             let rollout = rig.path(&format!("rollout-{}.jsonl", thread.id));
-            fs::write(
-                &rollout,
+            let lines = [
+                json!({"type": "session_meta", "payload": {
+                    "id": thread.id, "forked_from_id": thread.original,
+                }}),
                 json!({"type": "response_item", "payload": {
                     "type": "message", "role": "developer",
                     "content": [{"type": "input_text", "text": format!("TJ managed launch {LAUNCH}")}],
-                }})
-                .to_string(),
-            )
-            .unwrap();
+                }}),
+            ];
+            fs::write(&rollout, lines.map(|line| format!("{line}\n")).concat()).unwrap();
             let mut listed = json!({
                 "id": thread.id,
                 "createdAt": thread.created_at,
                 "cwd": rig.project,
                 "path": rollout,
             });
-            if let Some((field, parent)) = thread.parent {
-                listed[field] = json!(parent);
+            if let Some(parent) = thread.parent {
+                listed["parentThreadId"] = json!(parent);
             }
             listed
         })
@@ -1194,7 +1198,8 @@ fn a_claim_whose_lock_is_gone_gives_its_launch_s_codex_no_item() {
 }
 
 /// Runs `tj claude` through a sleep that ends the turn of the conversation `/clear` had opened,
-/// calls `after_waking` once the computer wakes, ends the session, and returns what the session was told.
+/// calls `after_waking` once the computer wakes, ends the session, and returns what that conversation
+/// was told.
 fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
@@ -1207,7 +1212,6 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     let pid = fs::read_to_string(rig.path("pid")).unwrap();
     let pid: u32 = pid.trim().parse().unwrap();
     let started = chrono::Utc::now().timestamp_millis();
-    let watched: Uuid = after(&rig.arguments(), "--session-id").parse().unwrap();
     let cleared = Uuid::new_v4();
     fs::create_dir_all(rig.path("claude/sessions")).unwrap();
     let record = |status: &str| {
@@ -1231,11 +1235,11 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     record("shell");
     thread::sleep(Duration::from_secs(12));
     signal(session.id(), "-CONT");
-    after_waking(&rig, watched);
+    after_waking(&rig, cleared);
 
     signal(session.id(), "-TERM");
     session.wait().unwrap();
-    told(&rig, watched)
+    told(&rig, cleared)
 }
 
 fn signal(process: u32, name: &str) {

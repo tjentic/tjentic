@@ -146,10 +146,9 @@ impl Candidate {
     }
 }
 
-/// The saved conversation `id`, of `client` when one is given, in the profiles `folders` names.
-/// Refused when the folder is gone, or while a Claude Code process or a plain Codex terminal has
-/// it open.
-pub fn saved(
+/// The saved conversation `id`, of `client` when one is given, in the profiles `folders` names,
+/// open or not. Refused when its folder is gone.
+pub fn found(
     id: Uuid,
     client: Option<Client>,
     folders: &Folders,
@@ -177,7 +176,6 @@ pub fn saved(
             None => SavedError::Unknown(id),
         });
     };
-    let handle = conversation.handle();
     let folder = conversation.directory();
     if !folder.is_dir() {
         return Err(SavedError::Gone {
@@ -185,6 +183,19 @@ pub fn saved(
             folder: folder.to_path_buf(),
         });
     }
+    Ok(conversation)
+}
+
+/// The saved conversation `id`, as [`found`] gives it, to open again. Refused while a Claude Code
+/// process or a plain Codex terminal has it open.
+pub fn saved(
+    id: Uuid,
+    client: Option<Client>,
+    folders: &Folders,
+) -> Result<Conversation, SavedError> {
+    let conversation = found(id, client, folders)?;
+    let handle = conversation.handle();
+    let claude = Profiles::new(folders).claude()?;
     if handle.client() == Client::Claude
         && let Some(pid) = claude.running(id, &Table).map_err(ProfileError::from)?
     {
@@ -202,7 +213,8 @@ pub fn saved(
 
 /// At most `limit` of the saved conversations, newest first, or of those whose text holds
 /// `search`: those of the project of the folder `scope`, or outside Git of that folder and every
-/// folder under it, and without a `scope` every project's. Says so when Codex's can't be read.
+/// folder under it, and without a `scope` every project's. No subagent's is among them. Says so
+/// when Codex's can't be read.
 pub fn list(
     scope: Option<&Path>,
     search: Option<&str>,
@@ -212,10 +224,19 @@ pub fn list(
     // A blank phrase searches for nothing in particular, so it lists every conversation.
     let query = search.and_then(|text| Query::parse(text).ok());
     let scope = scope.map(Workspace::discover).transpose()?;
+    let mut store = Runtime::of(folders.state()?).store()?;
+    let recorded: HashMap<Handle, Session> = store
+        .sessions()?
+        .into_iter()
+        .map(|session| (session.id(), session))
+        .collect();
     let within = |conversation: &Conversation| {
-        scope
-            .as_ref()
-            .is_none_or(|scope| scope.contains(conversation.directory()))
+        // A subagent's was its session's to read, not a person's to go on with.
+        let session = recorded.get(&conversation.handle());
+        session.is_none_or(|session| session.parent().is_none())
+            && scope
+                .as_ref()
+                .is_none_or(|scope| scope.contains(conversation.directory()))
     };
     let profiles = Profiles::new(folders);
     let mut conversations: Vec<Conversation> = profiles
@@ -242,12 +263,6 @@ pub fn list(
     }
     conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_at()));
     conversations.truncate(limit);
-    let mut store = Runtime::of(folders.state()?).store()?;
-    let recorded: HashMap<Handle, Session> = store
-        .sessions()?
-        .into_iter()
-        .map(|session| (session.id(), session))
-        .collect();
     let mut candidates = Vec::new();
     for conversation in &conversations {
         let session = recorded.get(&conversation.handle());

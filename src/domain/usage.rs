@@ -104,8 +104,8 @@ pub struct Asked {
     pub lane: Lane,
     /// Whether it must run on that lane's own model, and waits when that is at its limit.
     pub own_model: bool,
-    /// Whether it resumes a conversation, which only the client that holds it can open.
-    pub resumes: bool,
+    /// Whether it must run on that client, as a conversation the client holds does, or a subagent.
+    pub own_client: bool,
 }
 
 /// Where work opens.
@@ -146,10 +146,10 @@ impl Place {
 #[derive(Debug, Error)]
 pub enum NoRoom {
     /// The work must keep its lane's own model.
-    #[error("no tab was opened: {0}, and --own-model keeps this work on that model")]
+    #[error("nothing was started: {0}, and --own-model keeps this work on that model")]
     OwnModel(Stopped),
     /// No model it may run on can be used.
-    #[error("no tab was opened: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
+    #[error("nothing was started: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
     Everywhere(Vec<Stopped>, #[source] Option<Unusable>),
 }
 
@@ -191,7 +191,7 @@ impl Asked {
         let mut open = vec![(self.client, limits)];
         let mut unusable = None;
         for &client in Client::VARIANTS {
-            if client != self.client && !self.resumes {
+            if client != self.client && !self.own_client {
                 let limits = meter
                     .check_opens(client)
                     .map_err(Unusable::from)
@@ -269,7 +269,7 @@ mod tests {
             client,
             lane,
             own_model: false,
-            resumes: false,
+            own_client: false,
         }
     }
 
@@ -388,7 +388,7 @@ mod tests {
             Client::Codex => Some(at_limit(&[])),
         });
         let asked = Asked {
-            resumes: true,
+            own_client: true,
             ..asked(Client::Claude, Lane::L1)
         };
 
@@ -430,7 +430,7 @@ mod tests {
                 .place(&Ladder::default(), &accounts)
                 .unwrap_err()
                 .to_string(),
-            "no tab was opened: claude fable is at its limit until 30 Dec, 02:00, and --own-model \
+            "nothing was started: claude fable is at its limit until 30 Dec, 02:00, and --own-model \
              keeps this work on that model"
         );
 

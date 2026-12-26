@@ -50,6 +50,9 @@ const TABLES: [&str; 25] = [
     "worktree_ids",
 ];
 
+/// The tables the migrations since the baseline added.
+const ADDED: [&str; 3] = ["judgements", "restarts", "subagents"];
+
 /// What a session of an earlier build is told once its store is sealed.
 const MESSAGE: &str =
     "tj was updated: restart this session with tj recover, or update this tj if it is older";
@@ -93,7 +96,7 @@ fn copies(root: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn a_fresh_state_folder_gets_exactly_the_baseline_and_never_touches_workflows_sqlite3() {
+fn a_fresh_state_folder_gets_exactly_tj_s_tables_and_never_touches_workflows_sqlite3() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &super::state(tmp.path());
     std::fs::create_dir_all(root).unwrap();
@@ -115,7 +118,9 @@ fn a_fresh_state_folder_gets_exactly_the_baseline_and_never_touches_workflows_sq
     );
 
     let mut db = read_only(&own(root));
-    assert_eq!(tables(&mut db), TABLES);
+    let mut expected = [&TABLES[..], &ADDED].concat();
+    expected.sort_unstable();
+    assert_eq!(tables(&mut db), expected);
     assert_eq!(count(&mut db, "SELECT count(*) FROM reports"), 0);
     assert_eq!(copies(root), Vec::<PathBuf>::new());
     assert_eq!(fs::read(&earlier).unwrap(), before);
@@ -179,8 +184,9 @@ fn schema(db: &mut SqliteConnection) -> Vec<String> {
     .unwrap()
 }
 
-/// The records of `root`'s own store are those of the copy taken of the store before it, apart
-/// from requests to create tracker items, and so are the numbers it won't use again.
+/// The records of `root`'s own store are those of the copy taken of the store before it, in the
+/// columns that one had, apart from requests to create tracker items, and so are the numbers it
+/// won't use again.
 fn assert_holds_every_row(root: &Path) {
     let mut db = open(&own(root));
     sql_query("ATTACH ? AS old")
@@ -196,12 +202,18 @@ fn assert_holds_every_row(root: &Path) {
             count(&mut db, &format!("SELECT count(*) FROM old.{table}")) > 0,
             "{table} had no row to keep"
         );
+        let columns: Vec<String> = dsl::sql::<Text>(&format!(
+            "SELECT name FROM pragma_table_info('{table}', 'old')"
+        ))
+        .load(&mut db)
+        .unwrap();
+        let columns = columns.join(", ");
         for (from, to) in [("old", "main"), ("main", "old")] {
             assert_eq!(
                 count(
                     &mut db,
                     &format!(
-                        "SELECT count(*) FROM (SELECT * FROM {from}.{table} EXCEPT SELECT * FROM {to}.{table})"
+                        "SELECT count(*) FROM (SELECT {columns} FROM {from}.{table} EXCEPT SELECT {columns} FROM {to}.{table})"
                     )
                 ),
                 0,

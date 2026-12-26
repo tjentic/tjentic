@@ -218,7 +218,7 @@ pub struct ThreadList {
     pub current_account_only: bool,
     /// Empty: every provider.
     pub model_providers: Vec<String>,
-    /// `cli`: threads the interactive CLI started.
+    /// `cli` and `exec`: threads the CLI started, on its screen or without one.
     pub source_kinds: Vec<&'static str>,
     /// The folders.
     pub cwd: Vec<PathBuf>,
@@ -257,15 +257,32 @@ pub struct Thread {
     /// Its rollout file.
     #[serde(default)]
     pub path: Option<PathBuf>,
-    /// The thread it was forked from, if it was.
-    #[serde(default)]
-    pub forked_from_id: Option<String>,
     /// The thread that started it, if it is a subagent's.
     #[serde(default)]
     pub parent_thread_id: Option<String>,
 }
 
 impl Call for ThreadList {
+    const METHOD: &'static str = "thread/list";
+    type Answer = ThreadPage;
+}
+
+/// `thread/list` of one thread, whatever started it, of the current account.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadNamed {
+    /// Only the account signed in now.
+    pub current_account_only: bool,
+    /// Empty: every provider.
+    pub model_providers: Vec<String>,
+    /// What started it, all that a session or a subagent comes from: left out, Codex drops one
+    /// that `codex exec` started.
+    pub source_kinds: Vec<&'static str>,
+    /// The thread's ID.
+    pub included_thread_ids: Vec<String>,
+}
+
+impl Call for ThreadNamed {
     const METHOD: &'static str = "thread/list";
     type Answer = ThreadPage;
 }
@@ -453,14 +470,12 @@ mod tests {
                 "path": "/home/me/.codex/sessions/rollout.jsonl",
                 "preview": "hello",
                 "status": {"type": "notLoaded"},
-                "forkedFromId": null,
             }],
             "nextCursor": "next",
         }))
         .unwrap();
 
         assert_eq!(page.data[0].created_at, 1_700_000_000);
-        assert_eq!(page.data[0].forked_from_id, None);
         assert_eq!(page.next_cursor.as_deref(), Some("next"));
     }
 

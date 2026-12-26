@@ -1,5 +1,5 @@
---- a/src/sqlite/schema.rs
-+++ b/src/sqlite/schema.rs
+--- a/src/sqli
++++ b/src/sqli
 @@ -18,7 +18,7 @@
          copy -> BigInt,
          path -> Text,
@@ -18,7 +18,18 @@
          needs -> Text,
          problem -> Text,
          done_when -> Text,
-@@ -84,7 +84,7 @@
+@@ -77,8 +77,8 @@
+         lane -> Nullable<Text>,
+         reason -> Nullable<Text>,
+         tab_title -> Nullable<Text>,
+-        fork -> Integer,
+-        moves -> Integer,
++        fork -> Bool,
++        moves -> Bool,
+         model -> Nullable<Text>,
+         effort -> Nullable<Text>,
+         answered_at -> Nullable<Text>,
+@@ -107,7 +107,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -27,15 +38,16 @@
          wrapper_started_at -> Text,
          reference -> Nullable<BigInt>,
          parent -> Nullable<Text>,
-@@ -93,15 +93,15 @@
+@@ -116,7 +116,7 @@
          closing_requested_at -> Nullable<Text>,
          ended_at -> Nullable<Text>,
          end_reason -> Nullable<Text>,
 -        open -> Integer,
 +        open -> Bool,
+         copy_of -> Nullable<Text>,
      }
  }
- 
+@@ -124,8 +124,8 @@
  diesel::table! {
      loaded (copy, process, started) {
          copy -> BigInt,
@@ -46,7 +58,7 @@
          held_at -> Text,
      }
  }
-@@ -129,7 +129,7 @@
+@@ -153,7 +153,7 @@
  diesel::table! {
      offers (transfer) {
          transfer -> Text,
@@ -55,7 +67,7 @@
      }
  }
  
-@@ -143,7 +143,7 @@
+@@ -167,7 +167,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -64,7 +76,7 @@
          kind -> Text,
          reason -> Text,
          delivery -> Text,
-@@ -160,7 +160,7 @@
+@@ -184,7 +184,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -73,7 +85,7 @@
          condition -> Text,
          state -> Text,
          last_error -> Nullable<Text>,
-@@ -169,11 +169,11 @@
+@@ -193,11 +193,11 @@
  
  diesel::table! {
      process_groups (leader, leader_started_at) {
@@ -88,7 +100,16 @@
      }
  }
  
-@@ -234,7 +234,7 @@
+@@ -246,7 +246,7 @@
+         state -> Text,
+         failure -> Nullable<Text>,
+         ended_at -> Nullable<Text>,
+-        told -> Integer,
++        told -> Bool,
+     }
+ }
+ 
+@@ -276,7 +276,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -97,7 +118,25 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -274,7 +274,7 @@
+@@ -291,7 +291,7 @@
+ diesel::table! {
+     subagents (id) {
+         id -> Text,
+-        tab -> Integer,
++        tab -> BigInt,
+         tab_started_at -> Text,
+         host -> Text,
+         native_id -> Text,
+@@ -302,7 +302,7 @@
+         refused -> Nullable<Text>,
+         failure -> Nullable<Text>,
+         ended_at -> Nullable<Text>,
+-        read -> Integer,
++        read -> Bool,
+     }
+ }
+ 
+@@ -334,7 +334,7 @@
      trusted_folders (profile, path) {
          profile -> Text,
          path -> Text,

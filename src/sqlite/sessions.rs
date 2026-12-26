@@ -299,6 +299,22 @@ impl Tables<'_> {
         found.pop().map(Launch::try_from).transpose()
     }
 
+    /// The conversation that `conversation` was made as a copy of, if it was.
+    fn original(&mut self, conversation: Handle) -> Result<Option<Handle>, ReadError> {
+        let original: Option<String> = launches::table
+            .inner_join(sessions::table)
+            .filter(sessions::host.eq(conversation.client().as_str()))
+            .filter(sessions::native_id.eq(conversation.native_id().to_string()))
+            .filter(launches::copy_of.is_not_null())
+            .select(launches::copy_of.assume_not_null())
+            .first(self.0)
+            .optional()?;
+        original
+            .map(|original| Handle::parse(&original))
+            .transpose()
+            .map_err(|e| ReadError::invalid("copy_of", e))
+    }
+
     /// Record a session and its links, replacing its stored values.
     pub(super) fn save_session(&mut self, session: &Session) -> Result<(), WriteError> {
         self.write_session(session, true).map(|_| ())
@@ -822,10 +838,10 @@ impl Store {
         )
     }
 
-    /// Give a filed item to the session `assignment` names and store what TJ tells that session,
-    /// both or neither, and say whether a message was stored now. An item that session already
-    /// owns is left as it is, so a repeat, whoever makes it, tells the owner nothing more. An item
-    /// another session owns is refused.
+    /// Give a filed item to the session `assignment` names and store what TJ tells that session and
+    /// has it judge, all or none, and say whether a message was stored now. An item that session
+    /// already owns is left as it is, so a repeat, whoever makes it, tells the owner nothing more.
+    /// An item another session owns is refused.
     pub fn assign(
         &mut self,
         assignment: &Assignment,
@@ -851,6 +867,11 @@ impl Store {
                     .ok_or(AssignError::NotRegistered(assignment.owner()))?;
                 session.link(assignment.item().clone(), Role::owner(), now);
                 tables.save_session(&session).map_err(AssignError::Write)?;
+                if let Some(judgement) = assignment.judgement() {
+                    tables
+                        .add_judgement(judgement)
+                        .map_err(|e| AssignError::Write(WriteError::storage(e)))?;
+                }
                 match assignment.message() {
                     Some(message) => {
                         // It may have had the item before, and is told of having it again.
@@ -955,6 +976,21 @@ impl Store {
         })
     }
 
+    /// The conversations that `conversation` descends from as a copy, the nearest first.
+    pub fn originals(&mut self, conversation: Handle) -> Result<Vec<Handle>, ReadError> {
+        self.connection.read(ReadError::from, |tx| {
+            let mut tables = Tables(tx);
+            let mut originals = Vec::new();
+            let mut last = conversation;
+            // A copy is newer than its original, so this ends.
+            while let Some(original) = tables.original(last)? {
+                originals.push(original);
+                last = original;
+            }
+            Ok(originals)
+        })
+    }
+
     /// The session that owns `item`.
     pub fn item_owner(&mut self, item: &Reference) -> Result<Option<Handle>, ReadError> {
         self.connection
@@ -988,6 +1024,11 @@ impl Store {
         let mut launches = Tables(&mut self.connection).open_launches()?;
         launches.retain(|launch| launch.created_at() < updated);
         Ok(launches)
+    }
+
+    /// Every launch that hasn't recorded its end, oldest first.
+    pub fn open_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        Tables(&mut self.connection).open_launches()
     }
 
     /// Every tracker item that has linked sessions.

@@ -1,11 +1,13 @@
 //! Assignment: which session does a filed item's work, as whoever files the item names it.
 
+use chrono::{DateTime, Utc};
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use thiserror::Error;
 use uuid::Uuid;
 
 use super::{Created, Request, Title};
 use crate::domain::{
+    lane::judgement::Judgement,
     message::{Body, Message},
     session::{Handle, HandleError},
     tracker::Reference,
@@ -57,12 +59,21 @@ impl Assignee {
 pub struct Assignment {
     item: Reference,
     owner: Handle,
-    message: Option<Message>,
+    told: Option<Told>,
+}
+
+/// What TJ tells a session that another one gave an item.
+#[derive(Debug, Clone)]
+struct Told {
+    message: Message,
+    /// The judgement the message names, which its agent makes before it starts.
+    judgement: Judgement,
 }
 
 impl Assignment {
-    /// Give the item `created`, which `request` filed as `title`, to `owner`. The owner is told,
-    /// unless it is `filer`, the session that filed it. The message is named after the request
+    /// Give the item `created`, which `request` filed as `title`, to `owner` at `now`. The owner is
+    /// told, and is to judge its lane, unless it is `filer`, the session that filed it. The message
+    /// is named after the request
     /// and the owner, so repeating the request never tells one owner twice, and another session
     /// the item goes to later is told too.
     pub fn filed(
@@ -71,9 +82,11 @@ impl Assignment {
         title: &Title,
         owner: Handle,
         filer: Option<Handle>,
+        now: DateTime<Utc>,
     ) -> Self {
         let item = created.reference().clone();
-        let message = (filer != Some(owner)).then(|| {
+        let told = (filer != Some(owner)).then(|| {
+            let judgement = Judgement::given(owner, item.clone(), now);
             let from = filer.map_or_else(
                 || "A person at a shell".to_owned(),
                 |filer| format!("Session {filer}"),
@@ -83,20 +96,19 @@ impl Assignment {
                 .map_or_else(|| item.to_string(), str::to_owned);
             let text = format!(
                 "{from} filed an item for this session, which now owns it: \"{}\", {place}. Read \
-                 it, and tell the user you have it.",
-                title.as_str()
+                 it, and tell the user you have it. Before you start its work, call `lane` with the \
+                 judgement {}, which returns what to judge its lane by.",
+                title.as_str(),
+                judgement.id()
             );
-            Message::new(
+            let message = Message::new(
                 Self::message_id(request, owner),
                 owner,
                 Body::new(text).expect("the text is never blank"),
-            )
+            );
+            Told { message, judgement }
         });
-        Self {
-            item,
-            owner,
-            message,
-        }
+        Self { item, owner, told }
     }
 
     /// The ID of the message that tells `owner` it has the item `request` filed.
@@ -119,7 +131,12 @@ impl Assignment {
 
     /// What TJ tells the owner; `None` when the owner filed the item itself.
     pub fn message(&self) -> Option<&Message> {
-        self.message.as_ref()
+        self.told.as_ref().map(|told| &told.message)
+    }
+
+    /// The judgement the owner makes before it starts; `None` when it filed the item itself.
+    pub fn judgement(&self) -> Option<&Judgement> {
+        self.told.as_ref().map(|told| &told.judgement)
     }
 }
 
@@ -144,6 +161,7 @@ mod tests {
             &Title::parse("Fix the login").unwrap(),
             Handle::parse(owner).unwrap(),
             filer.map(|filer| Handle::parse(filer).unwrap()),
+            Utc::now(),
         )
     }
 
@@ -169,6 +187,7 @@ mod tests {
             FILER,
             "Fix the login",
             "https://github.com/paper/widget/issues/8",
+            &told.judgement().unwrap().id().to_string(),
         ] {
             assert!(text.contains(part), "{text}");
         }

@@ -1,11 +1,14 @@
 //! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
 //! client session that starts it. Each tool runs the use case of the command it stands for, `tj
-//! register` or `tj item create`, or saves a memory note, for the calling session, from the
+//! register`, `tj item create` or `tj lane`, or saves a memory note, for the calling session, from the
 //! folder the client started it in.
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, bail};
@@ -26,7 +29,8 @@ use tj::{
     agents::codex::driver::Driver,
     domain::{
         client::Client,
-        item::{FieldName, Kind, Request},
+        item::{FieldName, Kind, Request, handoff::TabTitle},
+        lane::Lane,
         note::{self, Note, Replacement},
         part::Parts,
         priority::Priority,
@@ -43,6 +47,8 @@ use uuid::Uuid;
 use super::{
     Address, Invocation, Service, client, credential,
     items::{Creation, DesignArg, Given, Spelling},
+    lane::{self, Reply},
+    subagent,
 };
 
 /// `tj mcp`'s arguments.
@@ -63,20 +69,24 @@ impl Mcp {
         let server = Server(Arc::new(Tools {
             client,
             service,
+            closed: AtomicBool::new(false),
             invocation: Invocation {
                 caller: invocation.caller.clone(),
                 folders: invocation.folders.clone(),
                 directory: Ok(invocation.directory()?.to_path_buf()),
             },
         }));
+        let tools = Arc::clone(&server.0);
         tokio()?.block_on(async {
-            server
+            let served = server
                 .serve(stdio())
                 .await
                 .context("cannot start the MCP session")?
                 .waiting()
-                .await
-                .context("the MCP session failed")?;
+                .await;
+            // A call that still waits would otherwise keep this process.
+            tools.closed.store(true, Ordering::Release);
+            served.context("the MCP session failed")?;
             Ok(())
         })
     }
@@ -91,6 +101,8 @@ struct Tools {
     client: Client,
     service: Service,
     invocation: Invocation,
+    /// Whether the client has closed the session.
+    closed: AtomicBool,
 }
 
 /// `watch_pull_request`'s description, which the model reads to decide when to call it.
@@ -105,7 +117,10 @@ const CREATE: &str = "Create one tracker item when the user asks for a new issue
                       It goes to the GitHub repository or Azure Boards project that this project \
                       selects in .tjentic/tracker.toml, with every field: its type, priority, the \
                       parts it affects and needs, its problem and when it is done, and the session \
-                      that owns its work, which TJ tells. Repeating the same request returns its \
+                      that owns its work, which TJ tells. For an item of this session's own, the \
+                      first call creates nothing: it returns what to judge the work by, and the \
+                      same call with that judgement and your answer creates it, on the model and \
+                      effort TJ sets from the lane. Repeating the same request returns its \
                       recorded result. If a write was interrupted, the tool reports how to check \
                       its outcome before retrying.";
 
@@ -116,9 +131,32 @@ const NOTE: &str = "Save or update a memory note for later sessions in this repo
                     issue or pull request, in any repository, that will make it. TJ keeps the \
                     index and moves the note out once that ships.";
 
+/// `lane`'s description.
+const LANE: &str = "Call this before starting separate work, to judge who does it and the lane it \
+                    needs. The first call, with only `work`, starts nothing and returns what to \
+                    judge it by. The second, with that judgement and your answer, does it, on \
+                    the model and effort TJ sets from the lane: `here` keeps the work in this \
+                    conversation, which restarts on them once your turn ends, `agents:l1` to \
+                    `agents:l6` start a subagent, whose answer `wait` returns, and `tab` opens a \
+                    new tab whose session does it.";
+
+/// `wait`'s description.
+const WAIT: &str = "Wait for a subagent that `lane` started, and return what it said, with each \
+                    call it was refused because it needed the user's yes. Call it when you can't \
+                    go on without the answer; several subagents work at the same time.";
+
+/// `stop`'s description.
+const STOP: &str = "Stop a subagent that `lane` started, when its work isn't needed any more.";
+
 /// One of TJ's tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Name {
+    /// Judge a piece of work before it starts.
+    Lane,
+    /// Wait for a subagent.
+    Wait,
+    /// Stop a subagent.
+    Stop,
     /// Wait for the pull request that closes an item.
     Watch,
     /// Create a tracker item.
@@ -128,17 +166,36 @@ enum Name {
 }
 
 impl Name {
+    /// The answer to a judgement among this tool's `arguments`, and the others.
+    fn reply(self, arguments: Option<JsonObject>) -> Result<(Reply, JsonObject)> {
+        let (reply, others) = arguments
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|(name, _)| Reply::FIELDS.contains(&name.as_str()));
+        Ok((self.decode(Some(reply))?, others))
+    }
+
     /// This tool's arguments, refusing any its schema doesn't name.
     fn decode<T: DeserializeOwned>(self, arguments: Option<JsonObject>) -> Result<T> {
         serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
             .with_context(|| format!("invalid arguments for {}", self.as_str()))
     }
 
-    const ALL: [Self; 3] = [Self::Watch, Self::Create, Self::Note];
+    const ALL: [Self; 6] = [
+        Self::Lane,
+        Self::Wait,
+        Self::Stop,
+        Self::Watch,
+        Self::Create,
+        Self::Note,
+    ];
 
     /// The tool's name, which clients show as `mcp__<server>__<name>`.
     fn as_str(self) -> &'static str {
         match self {
+            Self::Lane => "lane",
+            Self::Wait => "wait",
+            Self::Stop => "stop",
             Self::Watch => "watch_pull_request",
             Self::Create => "create_item",
             Self::Note => "write_note",
@@ -165,7 +222,68 @@ impl Name {
                 serde_json::json!({"type": "string", "enum": needed}),
             )
         };
+        let agent = serde_json::json!({
+            "type": "string",
+            "format": "uuid",
+            "description": "The subagent, as `lane` named it",
+        });
         let (description, schema) = match self {
+            Self::Lane => {
+                let subagents = <Lane as strum::VariantArray>::VARIANTS;
+                let places = subagents.iter().map(|lane| lane.subagent());
+                let mut properties = reply_properties(
+                    places,
+                    "Who does the work: `here`, this conversation, which restarts on the lane's \
+                     model once your turn ends; `agents:l1` to `agents:l6`, a subagent on that \
+                     lane; or `tab`, a new session in a tab of its own",
+                );
+                properties.extend(rmcp::object!({
+                    "work": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "First call only: the task, as the agent that does it \
+                                        would be told",
+                    },
+                }));
+                (
+                    LANE,
+                    rmcp::object!({
+                        "type": "object",
+                        "properties": properties,
+                        "additionalProperties": false,
+                    }),
+                )
+            }
+            Self::Wait => (
+                WAIT,
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {
+                        "agent": agent,
+                        "seconds": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": subagent::Wait::LONGEST,
+                            "description": format!(
+                                "How long to wait, {} when left out. If it still works then, \
+                                 call again.",
+                                subagent::Wait::SECONDS
+                            ),
+                        },
+                    },
+                    "required": ["agent"],
+                    "additionalProperties": false,
+                }),
+            ),
+            Self::Stop => (
+                STOP,
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {"agent": agent},
+                    "required": ["agent"],
+                    "additionalProperties": false,
+                }),
+            ),
             Self::Watch => (
                 WATCH,
                 rmcp::object!({
@@ -178,89 +296,98 @@ impl Name {
                     "additionalProperties": false,
                 }),
             ),
-            Self::Create => (
-                CREATE,
-                rmcp::object!({
-                    "type": "object",
-                    "properties": {
-                        "title": {"type": "string", "minLength": 1},
-                        "type": {
-                            "type": "string",
-                            "enum": Kind::ALL.map(Kind::as_str),
-                            "description": "What kind of work it is",
-                        },
-                        "priority": {
-                            "type": "string",
-                            "enum": Priority::ALL.map(Priority::as_str),
-                            "description": "P1: do it now, it stops other work or harms users. \
-                                            P2: do it next. P3: when nothing above it waits.",
-                        },
-                        "affects": {
-                            "type": "array",
-                            "items": affected,
-                            "minItems": 1,
-                            "description": "The parts of this repository it breaks or changes",
-                        },
-                        "broken": {
-                            "type": "boolean",
-                            "description": "Whether the parts it affects are broken now",
-                        },
-                        "needs": {
-                            "type": "array",
-                            "items": needed,
-                            "minItems": 1,
-                            "description": "The parts its work depends on, or [\"none\"]",
-                        },
-                        "problem": {"type": "string", "minLength": 1, "description": "What is wrong"},
-                        "done_when": {
-                            "type": "array",
-                            "items": {"type": "string", "minLength": 1},
-                            "minItems": 1,
-                            "description": "Each result that finishes it, one line each",
-                        },
-                        "design": {
-                            "type": "string",
-                            "description": "The path of its accepted design on the main branch, \
-                                            such as designs/NAME/design.md",
-                        },
-                        "details": {"type": "string", "description": "Anything else"},
-                        "request_id": {
-                            "type": "string",
-                            "format": "uuid",
-                            "description": "A UUID for a separate item with identical content. \
-                                            Reuse it on every retry of that item.",
-                        },
-                        "tracker": {
-                            "type": "string",
-                            "description": "The project's name for the destination, when it \
-                                            selects several",
-                        },
-                        "fields": {
-                            "type": "object",
-                            "additionalProperties": {"type": "string"},
-                            "description": "Values for fields the destination requires",
-                        },
-                        "parent": {
-                            "type": "string",
-                            "description": "The item to create this one under: an id, #id, URL \
-                                            or provider:scope:id",
-                        },
-                        "owner": {
-                            "type": "string",
-                            "description": "Always give it: the session that does this item's \
-                                            work. `self` for yours, or another session as \
-                                            claude:UUID or codex:UUID, which TJ then tells. \
-                                            `none` only when no running session has this work. \
-                                            If you don't know the sessions, leave it out: TJ \
-                                            creates nothing and lists those running here.",
-                        },
+            Self::Create => {
+                let mut properties = reply_properties(
+                    [],
+                    "Second call, for an item of this session's own: who does the work, `here`, \
+                     this conversation, which restarts on the lane's model once your turn ends, or \
+                     `tab`, a new session in a tab of its own, which then owns the item",
+                );
+                properties.extend(rmcp::object!({
+                    "title": {"type": "string", "minLength": 1},
+                    "type": {
+                        "type": "string",
+                        "enum": Kind::ALL.map(Kind::as_str),
+                        "description": "What kind of work it is",
                     },
-                    "required": [
-                        "title", "type", "priority", "affects", "needs", "problem", "done_when"
-                    ],
-                    "additionalProperties": false,
-                }),
-            ),
+                    "priority": {
+                        "type": "string",
+                        "enum": Priority::ALL.map(Priority::as_str),
+                        "description": "P1: do it now, it stops other work or harms users. \
+                                        P2: do it next. P3: when nothing above it waits.",
+                    },
+                    "affects": {
+                        "type": "array",
+                        "items": affected,
+                        "minItems": 1,
+                        "description": "The parts of this repository it breaks or changes",
+                    },
+                    "broken": {
+                        "type": "boolean",
+                        "description": "Whether the parts it affects are broken now",
+                    },
+                    "needs": {
+                        "type": "array",
+                        "items": needed,
+                        "minItems": 1,
+                        "description": "The parts its work depends on, or [\"none\"]",
+                    },
+                    "problem": {"type": "string", "minLength": 1, "description": "What is wrong"},
+                    "done_when": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1},
+                        "minItems": 1,
+                        "description": "Each result that finishes it, one line each",
+                    },
+                    "design": {
+                        "type": "string",
+                        "description": "The path of its accepted design on the main branch, \
+                                        such as designs/NAME/design.md",
+                    },
+                    "details": {"type": "string", "description": "Anything else"},
+                    "request_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "A UUID for a separate item with identical content. \
+                                        Reuse it on every retry of that item.",
+                    },
+                    "tracker": {
+                        "type": "string",
+                        "description": "The project's name for the destination, when it \
+                                        selects several",
+                    },
+                    "fields": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string"},
+                        "description": "Values for fields the destination requires",
+                    },
+                    "parent": {
+                        "type": "string",
+                        "description": "The item to create this one under: an id, #id, URL \
+                                        or provider:scope:id",
+                    },
+                    "owner": {
+                        "type": "string",
+                        "description": "Always give it: the session that does this item's \
+                                        work. `self` for yours, or another session as \
+                                        claude:UUID or codex:UUID, which TJ then tells. \
+                                        `none` only when no running session has this work. \
+                                        If you don't know the sessions, leave it out: TJ \
+                                        creates nothing and lists those running here.",
+                    },
+                }));
+                (
+                    CREATE,
+                    rmcp::object!({
+                        "type": "object",
+                        "properties": properties,
+                        "required": [
+                            "title", "type", "priority", "affects", "needs", "problem", "done_when"
+                        ],
+                        "additionalProperties": false,
+                    }),
+                )
+            }
             Self::Note => (
                 NOTE,
                 rmcp::object!({
@@ -296,6 +423,56 @@ impl Name {
     }
 }
 
+/// What a tool's schema says of the fields of an answer to a judgement: the place is `here`,
+/// `tab` or one of `subagents`, which `place` describes.
+fn reply_properties(subagents: impl IntoIterator<Item = String>, place: &str) -> JsonObject {
+    let mut places = vec!["here".to_owned()];
+    places.extend(subagents);
+    places.push("tab".to_owned());
+    rmcp::object!({
+        "judgement": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Second call: the judgement the first one returned, or a notice named",
+        },
+        "place": {"type": "string", "enum": places, "description": place},
+        "lane": {
+            "type": "string",
+            "enum": <Lane as strum::VariantNames>::VARIANTS,
+            "description": format!(
+                "The capability the work needs: {}. Leave it out for a subagent, whose name says it",
+                Lane::purposes()
+            ),
+        },
+        "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Why the work has that place and lane",
+        },
+        "tab_title": {
+            "type": "string",
+            "description": format!(
+                "For `tab`: what the work is, in at most {} words and {} characters",
+                TabTitle::WORDS,
+                TabTitle::CHARACTERS
+            ),
+        },
+        "fork": {
+            "type": "boolean",
+            "description": "For a subagent or `tab`: start it as a copy of this conversation, \
+                            when the work needs what was said here. Without it, it knows only the \
+                            work",
+        },
+    })
+}
+
+/// `lane`'s arguments, beside the answer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LaneArguments {
+    work: Option<String>,
+}
+
 /// `watch_pull_request`'s arguments. The session it waits for is never one of them: it is the
 /// calling session, as its client names it.
 #[derive(Deserialize)]
@@ -305,7 +482,7 @@ struct WatchArguments {
     item: Option<String>,
 }
 
-/// `create_item`'s arguments.
+/// `create_item`'s arguments, beside the answer.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateArguments {
@@ -360,8 +537,8 @@ struct CodexMeta {
 }
 
 impl CreateArguments {
-    /// The item these describe, filed by the session `filer`.
-    fn into_creation(self, filer: Option<Handle>) -> Result<Creation> {
+    /// The item these describe, filed by the session `filer`, with its answer `reply`.
+    fn into_creation(self, filer: Option<Handle>, reply: Reply) -> Result<Creation> {
         Ok(Creation {
             tracker: self.tracker,
             request_id: self
@@ -394,6 +571,7 @@ impl CreateArguments {
             parent: self.parent,
             owner: self.owner,
             filer,
+            reply,
         })
     }
 }
@@ -421,10 +599,41 @@ impl Tools {
         })
     }
 
+    /// The calling conversation, which the client must name for work to be somebody's.
+    fn worker(&self, meta: &JsonObject) -> Result<Handle> {
+        self.conversation(meta)?.with_context(|| {
+            format!(
+                "{} didn't say which conversation calls, so TJ can't tell whose work this is",
+                self.client.product()
+            )
+        })
+    }
+
     /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
-    /// the request's `_meta` and Claude in the server's environment, and say what happened.
-    fn call(&self, tool: Name, arguments: Option<JsonObject>, meta: &JsonObject) -> Result<String> {
+    /// the request's `_meta` and Claude in the server's environment, and say what happened. The
+    /// client stops listening for it once `gone` is set.
+    fn call(
+        &self,
+        tool: Name,
+        arguments: Option<JsonObject>,
+        meta: &JsonObject,
+        gone: &AtomicBool,
+    ) -> Result<String> {
         match tool {
+            Name::Lane => {
+                let (reply, others) = tool.reply(arguments)?;
+                let LaneArguments { work } = tool.decode(Some(others))?;
+                lane::Arguments::new(work, reply).call(&self.invocation, self.worker(meta)?)
+            }
+            Name::Wait => {
+                let arguments: subagent::Wait = tool.decode(arguments)?;
+                let gone = || gone.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire);
+                arguments.call(&self.invocation, self.worker(meta)?, gone)
+            }
+            Name::Stop => {
+                let arguments: subagent::Stop = tool.decode(arguments)?;
+                arguments.call(&self.invocation, self.worker(meta)?)
+            }
             Name::Watch => {
                 let WatchArguments { issue, item } = tool.decode(arguments)?;
                 let thread = match self.client {
@@ -448,18 +657,21 @@ impl Tools {
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
                 let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
+                let named = Handle::new(owner.client(), owner.thread());
                 self.service.register(
                     &mut store,
                     &owner,
                     item,
                     &issue,
-                    self.invocation.directory()?,
-                    false,
+                    &self.invocation,
+                    Some(named),
                 )
             }
             Name::Create => {
-                let arguments: CreateArguments = tool.decode(arguments)?;
-                arguments.into_creation(self.conversation(meta)?)?.create(
+                let (reply, others) = tool.reply(arguments)?;
+                let arguments: CreateArguments = tool.decode(Some(others))?;
+                let filer = self.conversation(meta)?;
+                arguments.into_creation(filer, reply)?.create(
                     &self.invocation,
                     credential(),
                     chrono::Utc::now,
@@ -543,10 +755,19 @@ impl ServerHandler for Server {
         let meta = context.meta.0;
         // The tools wait on the store, Git and the trackers, so they run off the server's
         // thread, which keeps reading requests meanwhile.
-        let outcome =
-            tokio::task::spawn_blocking(move || tools.call(tool, request.arguments, &meta))
-                .await
-                .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        let gone = Arc::new(AtomicBool::new(false));
+        let mut call = tokio::task::spawn_blocking({
+            let gone = Arc::clone(&gone);
+            move || tools.call(tool, request.arguments, &meta, &gone)
+        });
+        let outcome = tokio::select! {
+            outcome = &mut call => outcome,
+            () = context.ct.cancelled() => {
+                gone.store(true, Ordering::Release);
+                call.await
+            }
+        }
+        .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
         // A failure is the tool's answer, so the model reads why, as `tj` would print it.
         Ok(match outcome {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),

@@ -1,6 +1,5 @@
 //! `tj claude` and `tj codex` through their launchers and Drivers, with the real clients in print
-//! mode: the design's tests case 1 and case 5, core step 8's standards discovery, and the skills
-//! a subagent or child thread sees. A wrapper first on `PATH` runs the pinned client with TJ's
+//! mode: the design's tests case 1 and case 5, and core step 8's standards discovery. A wrapper first on `PATH` runs the pinned client with TJ's
 //! arguments plus print mode's, so everything else is what an interactive launch passes. Plugins
 //! come from a local GitHub at their pins.
 
@@ -8,16 +7,13 @@ use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
 
 use serde_json::Value;
 
-use super::{
-    super::{
-        model::Model,
-        profile::{self, Profile},
-    },
-    occurrences,
+use super::super::{
+    model::{Model, occurrences},
+    profile::{self, Profile},
+    skills::{self, MARKETPLACE, NOTES, UNUSED},
 };
 use crate::local_github::GitHub;
 
-const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const LAMBDA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const EXAMPLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -179,122 +175,6 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skil
     }
 }
 
-/// The pin of `notes`, the plugin the skills cases select, and of `unpicked`, which they don't.
-const NOTES: &str = "cccccccccccccccccccccccccccccccccccccccc";
-const UNPICKED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-/// The text of `notes`' always-on skill.
-const ALWAYS: &str = "Marker one: answer in plain words.";
-/// The description of `notes`' ordinary skill, which only the client's skill list carries.
-const LISTED: &str = "Marker two: use when pacing work.";
-/// The text of `notes`' ordinary skill, which no request carries until the skill is used.
-const UNUSED: &str = "Marker three: the pace skill's own text.";
-/// What the main conversation asks a subagent.
-const ASSIGNMENT: &str = "Marker four: list the skills you can use.";
-
-/// A local GitHub whose marketplace pins `notes`, with the always-on skill `voice` and the
-/// ordinary skill `pace`, and `unpicked`, with an always-on skill of its own.
-fn skills_github() -> GitHub {
-    let github = GitHub::start();
-    github.marketplace(MARKETPLACE, &[("notes", NOTES), ("unpicked", UNPICKED)]);
-    for (plugin, pin) in [("notes", NOTES), ("unpicked", UNPICKED)] {
-        let voice = format!(
-            "---\nname: voice\ndescription: {plugin}'s voice\nmetadata:\n  always-on: true\n---\n{plugin}: {ALWAYS}\n"
-        );
-        let pace = format!("---\nname: pace\ndescription: \"{plugin}: {LISTED}\"\n---\n{UNUSED}\n");
-        github.publish(
-            plugin,
-            pin,
-            &[
-                (
-                    ".claude-plugin/plugin.json",
-                    &format!(r#"{{"name": "{plugin}"}}"#),
-                ),
-                (
-                    ".codex-plugin/plugin.json",
-                    &format!(r#"{{"name": "{plugin}"}}"#),
-                ),
-                ("skills/voice/SKILL.md", &voice),
-                ("skills/pace/SKILL.md", &pace),
-            ],
-            &[],
-        );
-    }
-    github
-}
-
-/// A project of `profile`'s that selects `notes` in both clients.
-fn notes_project(profile: &Profile) -> std::path::PathBuf {
-    profile.project(
-        "project",
-        &[
-            (
-                ".claude/settings.json",
-                r#"{"enabledPlugins": {"notes@tommystandards": true}}"#,
-            ),
-            (
-                ".codex/config.toml",
-                "[plugins.\"notes@tommystandards\"]\nenabled = true\n",
-            ),
-        ],
-    )
-}
-
-#[test]
-#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
-fn a_claude_subagent_lists_the_selected_skills_and_starts_with_the_always_on_text() {
-    // A subagent of each built-in kind that works on a task: the general one, and Explore and
-    // Plan, which start with less.
-    for kind in ["general-purpose", "Explore", "Plan"] {
-        let model = Model::start();
-        let profile = Profile::new(&model);
-        let github = skills_github();
-        let project = notes_project(&profile);
-        model.call_claude(
-            "Agent",
-            serde_json::json!({
-                "description": "List skills",
-                "prompt": ASSIGNMENT,
-                "subagent_type": kind,
-            }),
-        );
-
-        launch(&profile, &github, &project);
-
-        let main = model.request_with(PROMPT).unwrap_or_else(|| {
-            panic!(
-                "Claude sent no request with the prompt: {:#?}",
-                model.requests()
-            )
-        });
-        let subagent = model.request_with(ASSIGNMENT).unwrap_or_else(|| {
-            panic!("Claude started no {kind} subagent: {:#?}", model.requests())
-        });
-        for (who, request) in [("main", &main), (kind, &subagent)] {
-            assert!(
-                occurrences(request, &format!("notes: {LISTED}")) >= 1,
-                "{who} doesn't list notes:pace: {request:#}"
-            );
-            assert!(
-                occurrences(request, "notes's voice") >= 1,
-                "{who} doesn't list notes:voice: {request:#}"
-            );
-            assert_eq!(occurrences(request, UNUSED), 0, "{who}: {request:#}");
-            assert_eq!(occurrences(request, "unpicked"), 0, "{who}: {request:#}");
-            assert_eq!(
-                occurrences(request, &format!("notes: {ALWAYS}")),
-                1,
-                "{who}'s always-on text: {request:#}"
-            );
-        }
-        // TJ's own instructions are the main conversation's alone.
-        assert_eq!(
-            occurrences(&subagent, "tj handoff"),
-            0,
-            "{kind}: {subagent:#}"
-        );
-    }
-}
-
 #[test]
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
 fn claude_loads_the_memory_notes_but_cannot_write_them_even_when_it_asks_for_nothing() {
@@ -436,57 +316,11 @@ fn both_clients_save_a_memory_note_with_tj_s_tool_and_load_it_at_the_next_start(
 
 #[test]
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
-fn a_codex_child_thread_lists_the_selected_skills_and_starts_with_the_always_on_text() {
-    let model = Model::start();
-    let profile = Profile::new(&model);
-    let github = skills_github();
-    let project = notes_project(&profile);
-    model.call_codex(
-        "multi_agent_v1",
-        "spawn_agent",
-        serde_json::json!({"message": ASSIGNMENT}),
-    );
-    // `codex exec` ends with the main thread's turn, which could otherwise end before the child
-    // thread's first request.
-    model.hold_until_asked(ASSIGNMENT);
-
-    launch_codex(&profile, &github, &project);
-
-    let main = model.request_with(PROMPT).unwrap_or_else(|| {
-        panic!(
-            "Codex sent no request with the prompt: {:#?}",
-            model.requests()
-        )
-    });
-    let child = model
-        .request_with(ASSIGNMENT)
-        .unwrap_or_else(|| panic!("Codex started no child thread: {:#?}", model.requests()));
-    for (who, request) in [("main", &main), ("child", &child)] {
-        assert!(
-            occurrences(request, &format!("notes: {LISTED}")) >= 1,
-            "{who} doesn't list notes:pace: {request:#}"
-        );
-        assert!(
-            occurrences(request, "notes's voice") >= 1,
-            "{who} doesn't list notes:voice: {request:#}"
-        );
-        assert_eq!(occurrences(request, UNUSED), 0, "{who}: {request:#}");
-        assert_eq!(occurrences(request, "unpicked"), 0, "{who}: {request:#}");
-        assert_eq!(
-            occurrences(request, &format!("notes: {ALWAYS}")),
-            1,
-            "{who}'s always-on text: {request:#}"
-        );
-    }
-}
-
-#[test]
-#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
 fn a_codex_session_takes_a_personal_plugin_s_always_on_text_from_where_codex_loads_it() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills_github();
-    let project = notes_project(&profile);
+    let github = skills::github();
+    let project = skills::project(&profile);
     // The clone's personal layer selects a plugin of another marketplace, which Codex keeps in
     // its own cache and turns on, as `codex plugin add` leaves it.
     let layer = project.join(".git").join("tjentic");
@@ -576,7 +410,7 @@ fn a_200k_window_session_lists_every_selected_skill_with_its_description() {
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
     github.publish("notes", NOTES, &files, &[]);
-    let project = notes_project(&profile);
+    let project = skills::project(&profile);
 
     // A model whose window holds 200,000 tokens, where Claude's own budget is 8,000 characters.
     launch_with(&profile, &github, &project, "--model claude-sonnet-4-6");

@@ -54,12 +54,12 @@ A publisher's `SessionStart` hooks still run in both clients.
 
 ## How standards reach agents
 
-Every agent a session starts works with the plugins TJ loaded, at their pins: the session itself, each Claude subagent, and each Codex child thread.
+Every agent a session starts works with the plugins TJ loaded, at their pins: the session itself and each [subagent](../lanes/README.md#a-subagent), which TJ runs as a client of its own. The clients' own subagent tools are off.
 
 | What | How it reaches agents | Cost |
 | --- | --- | --- |
 | Every skill of a selected plugin | The client's own skill list: each skill's name and description, from the session's first request. An agent reads a skill's text when it uses the skill. | About 5,800 tokens for this repository's selection |
-| An always-on skill's text | TJ's instructions, from the first request: Claude's system prompt and each subagent's, and Codex's developer instructions, which its child threads inherit | Its text, which TJ adds once |
+| An always-on skill's text | TJ's instructions, from the first request: Claude's system prompt, or Codex's developer instructions | Its text, which TJ adds once |
 
 ### Room for every description
 
@@ -95,13 +95,13 @@ metadata:
   - Two always-on skills of one plugin in folders of one name.
 - **What doesn't stop it.** A skill that isn't marked always-on is read only for its size: its file needn't be UTF-8, and its frontmatter needn't be YAML unless a line opens with `always-on:`. The clients read it as usual, and a description that merely says "always-on" marks nothing. Nor does a folder, link or `SKILL.md` that can't be read, which no client lists either.
 
-Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. A subagent gets the always-on texts alone, without TJ's handoff hint, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list.
+Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. A subagent that Claude starts by itself, as a skill with `context: fork` does, gets the always-on texts alone, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list.
 
 Codex takes them in `developer_instructions`, after your own developer instructions and the launch's label.
 
 ### Running sessions
 
-A running session keeps the pins it started with. TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj recover` reopens it. A reopened Codex thread keeps its first always-on text until its next compaction.
+A running session keeps the pins it started with. TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj restart` or `tj recover` opens it again. A Codex thread opened again keeps its first always-on text until its next compaction.
 
 ## Replaced marketplaces
 

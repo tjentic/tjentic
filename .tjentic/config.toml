@@ -7,6 +7,10 @@ parts = ["review", "ci", "items", "sessions", "handoff", "plugins", "store", "in
 # What every change here needs.
 needs = ["review", "ci"]
 
+# What agents judge the lane of new work by: a selected plugin's skill, read from `main`.
+[lanes]
+skill = "agent:lanes"
+
 # The procedure `tj review` follows for each kind of change: a selected plugin's task skill,
 # read from the base branch. Critical code takes `code`'s procedure, on a more capable lane, and
 # a design gets the most capable lane.

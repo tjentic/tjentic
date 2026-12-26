@@ -1,0 +1,225 @@
+use std::{
+    fs::{self, File},
+    process::Stdio,
+    sync::Arc,
+};
+
+use display_full_error::DisplayFullErrorExt as _;
+use newtype_uuid::TypedUuid;
+use thiserror::Error;
+use url::Url;
+
+use super::{
+    Awake, Cause, Child, Endings, Folders, LOOK, Launch, OpenError, Opened, Opening, Ready,
+    RunError, Screen, Seat, Store, Tab, Title, Waited, Worker, Worktree, ending, lock, report,
+    settled,
+};
+use crate::domain::{
+    lane::{
+        judgement::{Context, Judgement, Outcome, State as Judged, Work},
+        ports::Judgements,
+    },
+    session::fork::{Destination, Fork},
+    subagent::{
+        Finished, State, Subagent,
+        ports::{Output, Runner, Subagents},
+    },
+};
+
+/// The store holds no whole record of a subagent.
+#[derive(Debug, Error)]
+#[error("TJ has no record of subagent {0}")]
+struct UnknownError(TypedUuid<Subagent>);
+
+/// How a client without a screen stopped.
+enum Ran {
+    /// By itself.
+    Exited,
+    /// The subagent was stopped, or this process was asked to end.
+    Stopped,
+}
+
+/// Run the subagent `id` to its end in the client of the driver `make` builds, and save what came
+/// of it. It has its lane's model and effort, the permissions of the conversation that asked for
+/// it, and whatever a session in its folder starts with.
+pub fn subagent<D: Runner, E: Into<Cause>>(
+    make: impl FnOnce(Arc<Worker>) -> Result<D, E>,
+    id: TypedUuid<Subagent>,
+    folders: &Folders,
+    api: Option<&Url>,
+) -> Result<(), OpenError> {
+    let endings = Endings::take()?;
+    let store = Store::open(folders.state()?)?;
+    let (mut tab, link) = Tab::reach(folders, api, endings, store)?;
+    let state = match tab.run_subagent(make, id) {
+        Ok(Some(finished)) => State::Finished(finished),
+        Ok(None) => State::Stopped,
+        Err(error) => State::Failed(error.display_full().to_string()),
+    };
+    // What it said is nowhere else yet, so a store that another process holds is waited for.
+    let saved = lock::outlast(None, || tab.record_end(id, &state));
+    if let Err(error) = saved {
+        report(&format!(
+            "recording how a subagent ended: {}",
+            error.display_full()
+        ));
+    }
+    drop(link);
+    Ok(())
+}
+
+impl Tab<'_> {
+    /// What the subagent `id` came back with, or `None` when it was stopped.
+    fn run_subagent<D: Runner, E: Into<Cause>>(
+        &mut self,
+        make: impl FnOnce(Arc<Worker>) -> Result<D, E>,
+        id: TypedUuid<Subagent>,
+    ) -> Result<Option<Finished>, Cause> {
+        let (subagent, judgement) = self.saved(id)?;
+        let (
+            Judged::Answered {
+                answer, outcome, ..
+            },
+            Work::Task(task),
+        ) = (judgement.state(), judgement.work())
+        else {
+            return Err(UnknownError(id).into());
+        };
+        let Outcome::Subagent { setting, context } = outcome else {
+            return Err(UnknownError(id).into());
+        };
+        if !settled(
+            self.runtime
+                .block_on(self.worker.run(move |store| store.begin(id))),
+        )? {
+            return Ok(None);
+        }
+        let folder = subagent.folder();
+        let mut driver = make(Arc::clone(&self.worker)).map_err(Into::into)?;
+        self.admitted = self.runtime.block_on(driver.admits(folder))?;
+        let opening = Opening {
+            title: Title::parse(&answer.lane.subagent()).ok(),
+            setting: Some(setting.clone()),
+            prompt: Some(task.clone()),
+            fork: (*context == Context::Conversation).then(|| Fork {
+                from: subagent.asker(),
+                into: Destination::Subagent,
+            }),
+            ..Opening::new(folder)
+        };
+        let worktree = Worktree::discover_if_in_git(folder)?;
+        let launch = TypedUuid::<Launch>::new_v4();
+        let ready = self.ready(
+            &driver,
+            launch,
+            opening,
+            worktree.as_ref(),
+            None,
+            // What a session's user would read says nothing about the task.
+            &mut |_| Ok(()),
+        )?;
+        let Some(ready) = ready else {
+            return Ok(None);
+        };
+        let asker = subagent.asker();
+        let screen = self
+            .runtime
+            .block_on(driver.headless(&ready.start, asker))?;
+        let ((ran, printed), _) =
+            ready
+                .opened
+                .recorded(self, &mut driver, &screen, &ready, Some(asker), |_| {
+                    let ran = ready.opened.headless(self, &screen, &ready, id)?;
+                    Ok((ran, "closed"))
+                })?;
+        if matches!(ran, Ran::Stopped) {
+            return Ok(None);
+        }
+        let output = Output {
+            printed: &printed.out,
+            errors: &printed.errors,
+            folder,
+        };
+        Ok(Some(self.runtime.block_on(driver.finished(output))?))
+    }
+
+    /// The subagent `id` and the judgement that started it.
+    fn saved(&self, id: TypedUuid<Subagent>) -> Result<(Subagent, Judgement), Cause> {
+        let subagent = self
+            .runtime
+            .block_on(self.worker.run(move |store| Subagents::find(store, id)));
+        let subagent = settled(subagent)?.ok_or(UnknownError(id))?;
+        let judgement = subagent.judgement();
+        let judgement = self.runtime.block_on(
+            self.worker
+                .run(move |store| Judgements::find(store, judgement)),
+        );
+        Ok((subagent, settled(judgement)?.ok_or(UnknownError(id))?))
+    }
+
+    /// Whether the subagent `id` still runs, as far as the store can be read now.
+    fn runs(&self, id: TypedUuid<Subagent>) -> bool {
+        let found = self
+            .runtime
+            .block_on(self.worker.run(move |store| Subagents::find(store, id)));
+        !matches!(settled(found), Ok(Some(subagent)) if subagent.state().ended())
+    }
+}
+
+/// What a client without a screen printed.
+struct Printed {
+    out: Vec<u8>,
+    errors: String,
+}
+
+impl Opened {
+    /// Run `screen` for the subagent `id`, apart from any terminal, until it exits, the subagent
+    /// is stopped or this process is asked to end; then end everything it started.
+    fn headless(
+        &self,
+        tab: &Tab<'_>,
+        screen: &Screen,
+        ready: &Ready,
+        id: TypedUuid<Subagent>,
+    ) -> Result<(Ran, Printed), RunError> {
+        let [out, errors] = ["printed", "errors"].map(|name| self.scratch.join(name));
+        let create = |path| File::create(path).map_err(RunError::Output);
+        let mut command = screen.command(&ready.start);
+        command
+            .stdin(Stdio::null())
+            .stdout(create(&out)?)
+            .stderr(create(&errors)?);
+        let nothing = Printed {
+            out: Vec::new(),
+            errors: String::new(),
+        };
+        if tab.endings.asked() {
+            return Ok((Ran::Stopped, nothing));
+        }
+        let _awake = Awake::quietly(Self::AWAKE, tab.endings.flag());
+        let mut child = Child::start(command, Seat::Apart)?;
+        tab.record_group(&child);
+        let ran = loop {
+            match child.wait_for(LOOK, &tab.endings) {
+                Ok(Waited::Exited(_)) => break Ok(Ran::Exited),
+                Ok(Waited::Running) if tab.runs(id) => {}
+                Ok(Waited::Asked | Waited::Running) => break Ok(Ran::Stopped),
+                Err(error) => break Err(error),
+            }
+        };
+        let group = child.group();
+        if let (_, Err(error)) = ending::close(child) {
+            report(&format!(
+                "ending what the client started: {}",
+                error.display_full()
+            ));
+        }
+        tab.forget_group(group);
+        let printed = Printed {
+            out: fs::read(&out).map_err(RunError::Output)?,
+            errors: String::from_utf8_lossy(&fs::read(&errors).map_err(RunError::Output)?)
+                .into_owned(),
+        };
+        Ok((ran?, printed))
+    }
+}

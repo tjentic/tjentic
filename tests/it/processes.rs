@@ -17,7 +17,7 @@ use tj::{
     domain::session::Wrapper,
     processes::{
         Table,
-        child::{Child, Seat},
+        child::{Child, Seat, Waited},
         ending::end,
         signals::Endings,
     },
@@ -83,7 +83,7 @@ fn session_process() {
     let group = child.group();
     store.record_group(me, group).unwrap();
     fs::write(folder.join("ready"), group.leader().to_string()).unwrap();
-    child.wait_unless(&endings).unwrap();
+    while child.wait_for(Duration::from_mins(1), &endings).unwrap() == Waited::Running {}
     end(vec![child]).unwrap();
     store.forget_group(group).unwrap();
     #[cfg(unix)]

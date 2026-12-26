@@ -1,7 +1,10 @@
 //! Handing an item's work to another session: who owns an item, each offer of it, and the
 //! rules that keep an item's work in its owner's tab.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use newtype_uuid::{TypedUuid, TypedUuidKind, TypedUuidTag};
 use thiserror::Error;
@@ -14,16 +17,17 @@ use crate::domain::{
 };
 
 /// What TJ tells an agent about handing work to a new tab, whichever client it runs on: the
-/// command's two forms and what each lane is for.
+/// command's two forms, that it asks first, that the tab can be a copy, and what each lane is for.
 pub fn hint() -> String {
     format!(
-        "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
-         --lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM \
-         --next ACTION --title 'TAB NAME' --lane LANE --reason 'WHY', with several as '#1 #2'. TAB \
-         NAME says what the work is in at most {} words and {} characters; TJ puts the items \
-         before it. LANE is the \
-         capability the work needs, from L1, the most capable, to L6; TJ sets the model and \
-         effort. The lanes: {}.",
+        "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME', or for \
+         a tracked item no session owns tj handoff ITEM --next ACTION --title 'TAB NAME', with \
+         several as '#1 #2'. TAB NAME says what the work is in at most {} words and {} characters; \
+         TJ puts the items before it. That call offers nothing: it returns a judgement and what to \
+         judge the work by. Run the same command again with --judgement ID --lane LANE --reason \
+         'WHY' to open the tab. tj fork does the same with a copy of this conversation, for work \
+         that needs what was said here. LANE is the capability the work needs, from L1, the most capable, \
+         to L6; TJ sets the model and effort. The lanes: {}.",
         TabTitle::WORDS,
         TabTitle::CHARACTERS,
         Lane::purposes()
@@ -174,6 +178,13 @@ pub struct Decision {
     pub reason: String,
 }
 
+impl fmt::Display for Decision {
+    /// As a person reads it: `L1 · Fable, xhigh · consequential design`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} · {} · {}", self.lane, self.setting, self.reason)
+    }
+}
+
 /// One offer of an item to a recipient.
 #[derive(Debug, Clone)]
 pub struct Transfer {
@@ -236,13 +247,15 @@ pub enum AnswerError {
 
 impl Transfer {
     /// Offer `item` from `caller` (`None` from a shell) for `next_action`, to the session
-    /// `to` or a new one, given the offer still waiting for it, if any.
+    /// `to` or a new one, given the offer still waiting for it, if any. `id` is a new one, or the
+    /// judgement's that this offer acts on.
     ///
     /// # Errors
     ///
     /// [`OfferError`] when the item's work stays where it is: the caller owns it, or a shell
     /// names an item a session owns; or the offer can't be made as asked.
     pub fn offer(
+        id: TypedUuid<Transfer>,
         item: &Work,
         caller: Option<Handle>,
         next_action: &str,
@@ -275,7 +288,7 @@ impl Transfer {
             });
         }
         Ok(Self {
-            id: TypedUuid::new_v4(),
+            id,
             item: item.key().to_owned(),
             sender: caller.map(Handle::native_id),
             requested: to,
@@ -499,7 +512,14 @@ mod tests {
     fn a_session_cannot_hand_off_an_item_it_owns() {
         let owner = handle(Client::Claude);
 
-        let refused = Transfer::offer(&item(Some(owner), false), Some(owner), "go", None, None);
+        let refused = Transfer::offer(
+            TypedUuid::new_v4(),
+            &item(Some(owner), false),
+            Some(owner),
+            "go",
+            None,
+            None,
+        );
 
         assert_eq!(
             refused.unwrap_err(),
@@ -511,8 +531,15 @@ mod tests {
     fn a_shell_is_told_which_session_owns_an_item_and_how_to_reopen_it() {
         let owner = handle(Client::Claude);
 
-        let refused =
-            Transfer::offer(&item(Some(owner), false), None, "go", None, None).unwrap_err();
+        let refused = Transfer::offer(
+            TypedUuid::new_v4(),
+            &item(Some(owner), false),
+            None,
+            "go",
+            None,
+            None,
+        )
+        .unwrap_err();
 
         assert!(
             refused
@@ -526,7 +553,8 @@ mod tests {
         let sender = handle(Client::Claude);
         let task = item(Some(sender), true);
 
-        let offered = Transfer::offer(&task, Some(sender), "go", None, None).unwrap();
+        let offered =
+            Transfer::offer(TypedUuid::new_v4(), &task, Some(sender), "go", None, None).unwrap();
 
         assert!(!task.is_owned());
         assert_eq!(offered.state(), State::Offered);
@@ -537,9 +565,17 @@ mod tests {
         let sender = handle(Client::Codex);
         let mut task = item(Some(sender), true);
         task.client = Client::Codex;
-        let first = Transfer::offer(&task, Some(sender), "go", None, None).unwrap();
+        let first =
+            Transfer::offer(TypedUuid::new_v4(), &task, Some(sender), "go", None, None).unwrap();
 
-        let refused = Transfer::offer(&task, Some(sender), "other", None, Some(&first));
+        let refused = Transfer::offer(
+            TypedUuid::new_v4(),
+            &task,
+            Some(sender),
+            "other",
+            None,
+            Some(&first),
+        );
 
         assert!(matches!(refused, Err(OfferError::Outstanding { .. })));
         assert!(first.repeats(Some(sender), "go", None));
@@ -549,12 +585,13 @@ mod tests {
     fn either_client_offers_an_item_nobody_owns_and_neither_one_a_session_owns() {
         let codex = handle(Client::Codex);
         let free = item(None, true);
-        Transfer::offer(&free, Some(codex), "go", None, None).unwrap();
+        Transfer::offer(TypedUuid::new_v4(), &free, Some(codex), "go", None, None).unwrap();
 
         let owner = handle(Client::Claude);
         let owned = item(Some(owner), false);
         assert_eq!(
-            Transfer::offer(&owned, Some(codex), "go", None, None).unwrap_err(),
+            Transfer::offer(TypedUuid::new_v4(), &owned, Some(codex), "go", None, None)
+                .unwrap_err(),
             OfferError::Owned {
                 name: "Parser review".into(),
                 owner: owner.native_id(),
@@ -565,8 +602,15 @@ mod tests {
     #[test]
     fn only_the_named_recipient_accepts_and_a_cancelled_offer_takes_no_one() {
         let named = handle(Client::Claude);
-        let mut offered =
-            Transfer::offer(&item(None, true), None, "go", Some(named), None).unwrap();
+        let mut offered = Transfer::offer(
+            TypedUuid::new_v4(),
+            &item(None, true),
+            None,
+            "go",
+            Some(named),
+            None,
+        )
+        .unwrap();
 
         assert!(matches!(
             offered.accept(handle(Client::Claude)),

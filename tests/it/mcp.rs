@@ -24,7 +24,7 @@ const CLAUDE: &[(&str, &str)] = &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID"
 const REPLY: Duration = Duration::from_mins(1);
 
 /// A running `tj mcp`, past MCP's handshake.
-struct Server {
+pub(super) struct Server {
     child: Child,
     input: ChildStdin,
     replies: mpsc::Receiver<Value>,
@@ -33,7 +33,7 @@ struct Server {
 
 impl Server {
     /// Start `command` as a client starts its server, and initialize the session.
-    fn start(command: &mut Command) -> Self {
+    pub(super) fn start(command: &mut Command) -> Self {
         // Its errors go to the test's own output, so a full pipe never stops it.
         let mut child = command
             .stdin(Stdio::piped())
@@ -93,7 +93,12 @@ impl Server {
     }
 
     /// Call `tool`: whether it failed, and its text.
-    fn call(&mut self, tool: &str, arguments: &Value, meta: Option<Value>) -> (bool, String) {
+    pub(super) fn call(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        meta: Option<Value>,
+    ) -> (bool, String) {
         let mut params = json!({"name": tool, "arguments": arguments});
         if let Some(meta) = meta {
             params["_meta"] = meta;
@@ -185,12 +190,22 @@ fn both_clients_are_offered_the_same_tools() {
             .collect();
         assert_eq!(
             names,
-            ["watch_pull_request", "create_item", "write_note"],
+            [
+                "lane",
+                "wait",
+                "stop",
+                "watch_pull_request",
+                "create_item",
+                "write_note"
+            ],
             "{arguments:?}"
         );
-        assert_eq!(tools[0]["inputSchema"]["required"], json!(["issue"]));
+        for agents in [&tools[1], &tools[2]] {
+            assert_eq!(agents["inputSchema"]["required"], json!(["agent"]));
+        }
+        assert_eq!(tools[3]["inputSchema"]["required"], json!(["issue"]));
         assert_eq!(
-            tools[1]["inputSchema"]["required"],
+            tools[4]["inputSchema"]["required"],
             json!([
                 "title",
                 "type",
@@ -205,7 +220,7 @@ fn both_clients_are_offered_the_same_tools() {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         }
         // With no parts to list, each list of parts is free text, `needs` as well as `affects`.
-        let properties = &tools[1]["inputSchema"]["properties"];
+        let properties = &tools[4]["inputSchema"]["properties"];
         for list in ["affects", "needs"] {
             assert_eq!(
                 properties[list]["items"],
@@ -319,7 +334,7 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     );
 
     let listed = server.request("tools/list", &json!({}));
-    let properties = &listed["result"]["tools"][1]["inputSchema"]["properties"];
+    let properties = &listed["result"]["tools"][4]["inputSchema"]["properties"];
     assert_eq!(
         properties["affects"]["items"]["enum"],
         json!(["ci", "review"])
@@ -371,8 +386,22 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     assert!(text.contains("`owner` can't be `self`"), "{text}");
     let (failed, text) = server.call("create_item", &own, Some(json!({"threadId": THREAD})));
     assert!(!failed, "{text}");
-    let record: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(record["owner"], format!("codex:{THREAD}"));
+    let asked: Value = serde_json::from_str(&text).unwrap();
+    assert!(asked["judgement"].is_string(), "{asked}");
+    assert!(
+        asked["next"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was created"),
+        "{asked}"
+    );
+    let early = item_with("judgement", asked["judgement"].clone());
+    let (failed, text) = server.call("create_item", &early, None);
+    assert!(failed, "{text}");
+    assert!(
+        text.contains("only an item this session would own"),
+        "{text}"
+    );
     let mut unnamed = item();
     unnamed.as_object_mut().unwrap().remove("owner");
     let (failed, text) = server.call("create_item", &unnamed, None);

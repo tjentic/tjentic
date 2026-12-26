@@ -22,7 +22,9 @@ use zbus::{
 use super::{
     Reaper,
     claude::{Rig, eventually},
+    restarts::Open,
     review::{Forge, silent_bus},
+    subagents::{ASKS, worker, working},
 };
 
 /// GNOME's session manager, which notes each inhibitor of suspend as `+<reason>` when it comes
@@ -230,6 +232,27 @@ fn a_session_holds_sleep_off_while_it_works_and_not_while_it_rests() {
     let ended = Command::new("kill").arg(session.id().to_string()).status();
     assert!(ended.unwrap().success());
     session.wait().unwrap();
+}
+
+#[test]
+fn a_subagent_holds_sleep_off_until_it_ends_while_its_session_rests() {
+    let gnome = Gnome::start();
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let session = Open::hosted(&rig, ASKS, &working(), |tab| {
+        gnome.hosts(tab);
+    });
+
+    worker(&rig);
+
+    eventually("not held while it works", || {
+        gnome.at("+a TJ session is working").is_some()
+    });
+    let released = || gnome.at("-a TJ session is working").is_some();
+    assert!(!released(), "let go while it works");
+    fs::write(rig.path("go"), "").unwrap();
+    eventually("still held after it ended", released);
+    session.end();
 }
 
 #[test]

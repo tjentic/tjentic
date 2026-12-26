@@ -59,6 +59,8 @@ wait-timeout = "0.2"
 which = "8"
 
 [target.'cfg(windows)'.dependencies]
+# Asks a client to close, with Ctrl+Break to its own process group.
+send_ctrlc = "0.6"
 # Standard handles that children don't inherit (#391).
 filedescriptor = "0.8.3"
 # What `interprocess` takes a security descriptor's string in.
@@ -84,6 +86,10 @@ too_many_lines = "allow"
 unwrap_used = "deny"
 mod_module_files = "warn"
 module_name_repetitions = "warn"
+
+[dev-dependencies]
+portable-pty = "0.9"
+vt100 = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", default-features = false, features = ["process", "signal", "term"] }

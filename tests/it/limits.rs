@@ -4,6 +4,7 @@
 use std::{fs, os::unix::fs::PermissionsExt as _, process::Output};
 
 use diesel::{RunQueryDsl as _, connection::SimpleConnection as _, sql_types::Text};
+use newtype_uuid::TypedUuid;
 use serde_json::{Value, json};
 use tj::{
     domain::item::handoff::Transfer,
@@ -225,7 +226,7 @@ fn work_that_keeps_its_own_model_waits_for_it_also_on_a_retry() {
     let refused = |output: &Output| {
         assert!(!output.status.success());
         let said = said(output);
-        assert!(said.contains("no tab was opened"), "{said}");
+        assert!(said.contains("nothing was started"), "{said}");
         assert!(
             said.contains("claude fable is at its limit until 30 Dec"),
             "{said}"
@@ -356,7 +357,8 @@ fn an_item_a_session_took_while_it_was_offered_stays_that_session_s() {
     let id = first["transfer"].as_str().unwrap().parse().unwrap();
     let offered = store.handoff(id).unwrap().unwrap();
     store.cancel_transfer(id).unwrap();
-    let transfer = Transfer::offer(&offered.item, None, "go", None, None).unwrap();
+    let transfer =
+        Transfer::offer(TypedUuid::new_v4(), &offered.item, None, "go", None, None).unwrap();
     let taker = Uuid::new_v4().to_string();
     diesel::sql_query("UPDATE items SET host = 'codex', thread = ?")
         .bind::<Text, _>(&taker)
@@ -367,11 +369,11 @@ fn an_item_a_session_took_while_it_was_offered_stays_that_session_s() {
         item: &offered.item,
         new_item: None,
         transfer: &transfer,
-        decision: offered.decision.as_ref().unwrap(),
-        input_hash: "",
+        decision: offered.decision.as_ref().map(|decision| (decision, "")),
         title: None,
         prompt: "",
         directory: &rig.project,
+        copy_of: None,
     });
 
     assert!(matches!(refused, Err(OfferError::OwnerChanged(_))));
@@ -406,7 +408,7 @@ fn a_shell_s_retry_starts_from_the_client_it_offered_from() {
     codex_at_limit(&rig);
     let refused = rig.handoff_as(&[], &["--retry", &second]);
     assert!(
-        said(&refused).contains("no tab was opened"),
+        said(&refused).contains("nothing was started"),
         "{}",
         said(&refused)
     );

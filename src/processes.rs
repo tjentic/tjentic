@@ -172,9 +172,14 @@ pub struct Ancestor {
 impl Ancestor {
     /// This process and the ones it runs under, nearest first, or none when they can't be read.
     pub fn all() -> Vec<Self> {
+        Self::of(std::process::id())
+    }
+
+    /// The process `pid` and the ones it runs under, as [`Self::all`] gives them.
+    pub fn of(pid: u32) -> Vec<Self> {
         let mut table = Self::table();
         let mut found = Vec::new();
-        let mut next = std::process::id();
+        let mut next = pid;
         // Taken out as it is found, since a reused ID could name a process under itself.
         while let Some((parent, name)) = table.remove(&next) {
             found.push(Self { pid: next, name });
@@ -522,12 +527,19 @@ struct Codex {
 }
 
 impl CodexScreens {
-    /// The processes that name `session` on their command line.
+    /// The processes that name `session` on their command line. One that opened a copy of it, with
+    /// `codex fork <id>`, doesn't have it open.
     fn naming(&self, session: Uuid) -> impl Iterator<Item = &Codex> {
         let session = session.to_string();
-        self.0
-            .iter()
-            .filter(move |codex| codex.arguments.contains(&session))
+        self.0.iter().filter(move |codex| {
+            let mut before = None;
+            codex.arguments.iter().any(|argument| {
+                let copied = before
+                    .replace(argument)
+                    .is_some_and(|before| before == "fork");
+                *argument == session && !copied
+            })
+        })
     }
 
     /// Whether one names `session` on its command line, such as a plain `codex resume <id>`.
@@ -639,6 +651,29 @@ mod tests {
                 ours: false,
             }]);
             assert_eq!(screens.may_show(recorded), may, "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn a_codex_that_opened_a_copy_of_a_session_does_not_have_that_one_open() {
+        let id = Uuid::from_u128(0xc7);
+        let named = id.to_string();
+        for (arguments, holds) in [
+            (&["codex", "resume", "--cd", "/work", &named][..], true),
+            (
+                &["codex", "--cd", "/work", "fork", &named, "Read it"],
+                false,
+            ),
+            (&["codex", "exec", "--json", "fork", &named], false),
+            (&["codex", "resume"], false),
+        ] {
+            let screens = CodexScreens(vec![Codex {
+                pid: 1,
+                arguments: arguments.iter().map(|&a| a.to_owned()).collect(),
+                started_at: None,
+                ours: false,
+            }]);
+            assert_eq!(screens.naming(id).count() == 1, holds, "{arguments:?}");
         }
     }
 

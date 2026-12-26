@@ -41,9 +41,6 @@ use rows::{HandleColumns, LaunchStateColumns, NewLaunch, NewSession};
 /// A record could not be written.
 #[derive(Debug, Error)]
 pub enum WriteError {
-    /// The existing conversation could not be restored.
-    #[error(transparent)]
-    Read(#[from] ReadError),
     /// A path cannot be stored.
     #[error(transparent)]
     Path(NotUnicodeError),
@@ -56,6 +53,17 @@ impl WriteError {
     fn storage(error: DieselError) -> Self {
         Self::Storage(StorageError::from(error))
     }
+}
+
+/// A conversation could not be registered in its current host.
+#[derive(Debug, Error)]
+pub enum RegisterError {
+    /// The existing conversation could not be restored.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// The conversation or its claims could not be saved.
+    #[error(transparent)]
+    Write(#[from] WriteError),
 }
 
 /// A launch could not be recorded.
@@ -955,7 +963,9 @@ impl Store {
         cwd: &Path,
         now: DateTime<Utc>,
     ) -> Result<(), WriteError> {
-        self.register_in_host(handle, cwd, None, now)
+        Tables(&mut self.connection)
+            .insert_session(&Session::discover(handle, cwd.to_path_buf(), now))
+            .map(|_| ())
     }
 
     /// Discover a conversation or fill in its missing host when it identifies itself.
@@ -967,25 +977,28 @@ impl Store {
         cwd: &Path,
         host: Option<&session::Terminal>,
         now: DateTime<Utc>,
-    ) -> Result<(), WriteError> {
-        self.connection.write(WriteError::storage, |tx| {
-            let mut tables = Tables(tx);
-            let inserted = tables.insert_session(
-                &Session::discover(handle, cwd.to_path_buf(), now).in_host(host.cloned()),
-            )?;
-            if !inserted
-                && let Some(host) = host
-                && let Some(mut current) = tables.session(handle)?
-            {
-                if let Some(previous) = current.resume_in_host(cwd, host) {
-                    tables
-                        .transfer_claims(handle, Some(previous), None)
-                        .map_err(WriteError::Storage)?;
+    ) -> Result<(), RegisterError> {
+        self.connection.write(
+            |e| RegisterError::Write(WriteError::storage(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                let inserted = tables.insert_session(
+                    &Session::discover(handle, cwd.to_path_buf(), now).in_host(host.cloned()),
+                )?;
+                if !inserted
+                    && let Some(host) = host
+                    && let Some(mut current) = tables.session(handle)?
+                {
+                    if let Some(previous) = current.resume_in_host(cwd, host) {
+                        tables
+                            .transfer_claims(handle, Some(previous), None)
+                            .map_err(WriteError::Storage)?;
+                    }
+                    tables.save_session(&current)?;
                 }
-                tables.save_session(&current)?;
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
     }
 
     /// Claim an existing worktree for an active session and its exact launch binding.

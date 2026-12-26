@@ -683,7 +683,11 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
     store
         .end_launch(launch, &EndReason::parse("closed").unwrap(), Utc::now())
         .unwrap();
-    for thread in ["continued", "resumed"] {
+    for (thread, directory) in [
+        ("continued", root),
+        ("continued", original.cwd()),
+        ("resumed", root),
+    ] {
         let linked = super::tj(root)
             .args([
                 "sessions",
@@ -693,7 +697,7 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
                 "--session",
                 &owner.to_string(),
             ])
-            .current_dir(root)
+            .current_dir(directory)
             .env("T3CODE_THREAD_ID", thread)
             .env("CLAUDE_CODE_SESSION_ID", OWNER)
             .output()

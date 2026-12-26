@@ -951,6 +951,8 @@ impl Session {
     ) -> Option<TypedUuid<Launch>> {
         match self.state {
             State::Closing { .. } => return None,
+            // A command may run in a subfolder without moving the conversation.
+            State::Active if self.terminal.as_ref() == Some(host) => return None,
             State::Active if self.wrapper.is_some() => {
                 self.terminal.get_or_insert_with(|| host.clone());
                 return None;

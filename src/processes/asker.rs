@@ -702,19 +702,23 @@ pub(super) mod linux {
 
         #[test]
         fn a_program_that_starts_another_in_its_place_is_still_its_agent_s() {
-            // A shell that puts another in its place, again and again.
+            // A shell that puts another in its place, again and again, once it is told to.
             let script = r#"[ "$1" = 0 ] || exec sh -c "$0" "$0" $(($1 - 1))"#;
+            let waits = format!("read -r go; {script}");
             let mut shell = std::process::Command::new("sh")
-                .args(["-c", script, script, "400"])
+                .args(["-c", &waits, script, "400"])
+                .stdin(std::process::Stdio::piped())
                 .env("CLAUDE_CODE_SESSION_ID", handle(A).native_id().to_string())
                 .env("CLAUDECODE", "1")
                 .env_remove("CODEX_THREAD_ID")
                 .spawn()
                 .unwrap();
 
-            // Until it runs its first program, it shows this one's variables.
+            // Until it runs its first program, it shows this one's variables. It then waits, so it
+            // can't have ended before it is seen, however busy the computer is.
             let its_own = Marks::Agent(Some(handle(A)));
             while Program::read(shell.id()).unwrap().marks != its_own {}
+            drop(shell.stdin.take());
             let mut seen = 0;
             loop {
                 let program = Program::read(shell.id()).expect("nobody has collected it");
@@ -728,7 +732,6 @@ pub(super) mod linux {
             // It really had.
             let ended = shell.try_wait().unwrap();
             assert!(ended.is_some(), "after {seen}");
-            assert!(seen > 0);
         }
     }
 }

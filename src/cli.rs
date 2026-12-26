@@ -42,7 +42,7 @@ use tj::{
         wait::{Candidate, ItemName},
     },
     folders::Folders,
-    gates::owned_items::Change,
+    gates::items::ownership::Change,
     github,
     ipc::{link::Failure, runtime::Runtime},
     processes::signals::refuse_other_agents,
@@ -718,7 +718,7 @@ impl Service {
             Role::owner(),
             (!from_shell).then_some(session),
         )?;
-        let broken = change.broken().map(ToString::to_string);
+        let warning = change.warning().map(ToString::to_string);
         // A handoff of several items has one name, and each item's own pull request finishes it.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
         let (item, name) = if several.len() > 1 {
@@ -796,9 +796,9 @@ impl Service {
                 owner.thread()
             ));
         }
-        if let Some(broken) = broken.filter(|_| unowned.is_none()) {
+        if let Some(warning) = warning.filter(|_| unowned.is_none()) {
             lines.push(format!(
-                "This session has taken the issue from another, which TJ hasn't told: {broken}."
+                "This session has taken the issue from another, which TJ hasn't told: {warning}."
             ));
         }
         if let Some(error) = unowned {

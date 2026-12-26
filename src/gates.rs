@@ -10,7 +10,7 @@
 //! a table under its feature in [`Settings`] and a file here that finds what breaks the rule and
 //! gives it to [`Mode::hold`].
 
-pub mod owned_items;
+pub mod items;
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -52,14 +52,7 @@ impl Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    items: Items,
-}
-
-/// Gates on work items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Items {
-    ownership: Gate,
+    items: items::Settings,
 }
 
 /// The settings shared by gates that only need a mode.
@@ -114,7 +107,7 @@ impl Settings {
     }
 
     /// Whether a session may take an item another open session owns.
-    pub fn owned_items(self) -> Mode {
+    pub fn item_ownership(self) -> Mode {
         self.items.ownership.mode
     }
 }
@@ -125,7 +118,7 @@ mod tests {
 
     #[test]
     fn a_gate_warns_until_the_repository_sets_it() {
-        let mode = |text| Settings::parse(text, "main").unwrap().owned_items();
+        let mode = |text| Settings::parse(text, "main").unwrap().item_ownership();
         assert_eq!(mode("merge = \"agents\"\n"), Mode::Warn);
         assert_eq!(mode("[gates]\n"), Mode::Warn);
         assert_eq!(mode("[gates.items]\n"), Mode::Warn);
@@ -161,7 +154,9 @@ mod tests {
     fn this_repository_s_own_gates_are_valid() {
         let text = include_str!("../.tjentic/config.toml");
         assert_eq!(
-            Settings::parse(text, "the checkout").unwrap().owned_items(),
+            Settings::parse(text, "the checkout")
+                .unwrap()
+                .item_ownership(),
             Mode::Refuse
         );
     }

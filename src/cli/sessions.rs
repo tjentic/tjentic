@@ -15,7 +15,7 @@ use tj::{
     },
     escape::StrExt,
     folders::Folders,
-    gates::owned_items::Change,
+    gates::items::ownership::Change,
     history::Profiles,
     ipc::runtime::Runtime,
     processes::Table as ProcessTable,
@@ -137,8 +137,8 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                 role.clone(),
                 caller,
             )?;
-            if let Some(broken) = change.broken() {
-                eprintln!("tj: {}", broken.to_string().for_terminal());
+            if let Some(warning) = change.warning() {
+                eprintln!("tj: {}", warning.to_string().for_terminal());
             }
             change.record(&mut store, now)?;
             format!("linked {handle} to {item} as {}", role.as_str())

@@ -11,27 +11,27 @@ use thiserror::Error;
 use crate::{
     domain::{
         session::{Handle, Role, Session, ports::Ownership},
-        tracker::Reference,
+        tracker,
     },
     session::presence::{Activity, Presence},
     worktree::{DiscoverError, Worktree},
 };
 
-use super::{Mode, Settings};
+use crate::gates::{Mode, Settings};
 
-/// An item another session owns and has open.
+/// A proposed change would displace a session that may still have the item open.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Owned {
-    item: Reference,
+pub struct Conflict {
+    item: tracker::Reference,
     owner: Handle,
-    title: Option<String>,
+    owner_title: Option<String>,
     presence: Presence,
 }
 
-impl fmt::Display for Owned {
+impl fmt::Display for Conflict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} belongs to session {}", self.item, self.owner)?;
-        if let Some(title) = &self.title {
+        if let Some(title) = &self.owner_title {
             write!(f, " ({title:?})")?;
         }
         match self.presence {
@@ -53,12 +53,12 @@ pub enum CheckError<E> {
          SESSION --item {item}",
         item = .0.item
     )]
-    Refused(Box<Owned>),
+    Refused(Box<Conflict>),
     /// The gate's settings can't be read, so TJ can't tell whether it may.
-    #[error("{owned}, and TJ can't read whether this repository lets another session take it")]
+    #[error("{conflict}, and TJ can't read whether this repository lets another session take it")]
     Settings {
         /// The item and its owner.
-        owned: Box<Owned>,
+        conflict: Box<Conflict>,
         /// Why.
         #[source]
         source: Box<ModeError>,
@@ -82,18 +82,18 @@ pub enum ModeError {
     },
     /// The repository's gates.
     #[error(transparent)]
-    Settings(super::ReadError),
+    Settings(crate::gates::ReadError),
 }
 
 /// A session's new role on an item, which the gate let through.
 #[derive(Debug)]
 pub struct Change {
     session: Handle,
-    item: Reference,
+    item: tracker::Reference,
     role: Role,
     /// Who owned the item when the gate was asked.
     owner: Option<Handle>,
-    broken: Option<Box<Owned>>,
+    warning: Option<Box<Conflict>>,
 }
 
 impl Change {
@@ -103,7 +103,7 @@ impl Change {
         store: &mut S,
         activity: &impl Activity,
         session: Handle,
-        item: Reference,
+        item: tracker::Reference,
         role: Role,
         caller: Option<Handle>,
     ) -> Result<Self, CheckError<S::ReadError>> {
@@ -113,7 +113,7 @@ impl Change {
             item,
             role,
             owner,
-            broken: None,
+            warning: None,
         };
         // Its owner may give it away, and a person decides for themselves.
         let Some((owner, caller)) = owner.zip(caller).filter(|(owner, caller)| {
@@ -137,17 +137,17 @@ impl Change {
         {
             return Ok(change);
         }
-        let owned = Box::new(Owned {
+        let conflict = Box::new(Conflict {
             item: change.item.clone(),
             owner: owner.id(),
-            title: owner.title().map(|title| title.as_str().to_owned()),
+            owner_title: owner.title().map(|title| title.as_str().to_owned()),
             presence,
         });
-        change.broken = match mode(&owner) {
-            Ok(mode) => mode.hold(owned).map_err(CheckError::Refused)?,
+        change.warning = match mode(&owner) {
+            Ok(mode) => mode.hold(conflict).map_err(CheckError::Refused)?,
             Err(source) => {
                 return Err(CheckError::Settings {
-                    owned,
+                    conflict,
                     source: Box::new(source),
                 });
             }
@@ -156,8 +156,8 @@ impl Change {
     }
 
     /// The rule this breaks where the gate only warns.
-    pub fn broken(&self) -> Option<&Owned> {
-        self.broken.as_deref()
+    pub fn warning(&self) -> Option<&Conflict> {
+        self.warning.as_deref()
     }
 
     /// Record it, unless the item changed owner since the gate was asked.
@@ -180,7 +180,7 @@ fn mode(owner: &Session) -> Result<Mode, ModeError> {
     // An owner outside any repository has none to set the gate.
     worktree.map_or(Ok(Mode::default()), |worktree| {
         Settings::read(&worktree)
-            .map(Settings::owned_items)
+            .map(Settings::item_ownership)
             .map_err(ModeError::Settings)
     })
 }

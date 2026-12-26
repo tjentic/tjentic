@@ -56,7 +56,6 @@ use crate::{
         tab::{self, Items},
         tracker::{self, Reference},
     },
-    environment::terminal::{self, Called, Renames},
     folders::{Folders, PathExt as _, UnknownError},
     history::{self, claude::Profile as ClaudeProfile},
     ipc::{
@@ -85,12 +84,13 @@ use crate::{
         waits::{self, Claim, Claimed},
         worker::{SpawnError, Stopped, Worker},
     },
+    terminal::{self, Called, Renames},
     update::{gate, outdated::Outdated},
     worktree::{DiscoverError, LOCATION_VARIABLES, Worktree},
 };
 
 #[cfg(unix)]
-use crate::environment::terminal::tmux::{ServerFolder, ServerFolderError};
+use crate::terminal::tmux::{ServerFolder, ServerFolderError};
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.

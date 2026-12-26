@@ -28,8 +28,7 @@ use std::{
 use thiserror::Error;
 
 use crate::{
-    development::CommandExt as _, domain::session::Caller, environment::terminal,
-    worktree::CommandExt as _,
+    development::CommandExt as _, domain::session::Caller, terminal, worktree::CommandExt as _,
 };
 
 /// Codex couldn't be found.

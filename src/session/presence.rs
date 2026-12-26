@@ -1,6 +1,7 @@
 //! Which recorded sessions are still open, checked when a command needs them.
 
 use crate::{
+    app,
     domain::{
         client::Client,
         session::{
@@ -8,7 +9,6 @@ use crate::{
             ports::{ProcessTableError, Processes},
         },
     },
-    environment::t3,
     folders::Folders,
     history::claude::Profile as ClaudeProfile,
     processes::{CodexScreens, Table},
@@ -53,13 +53,7 @@ pub trait Activity {
 
 impl Activity for Folders {
     fn presence(&self, owner: &Session, caller: Handle) -> Presence {
-        if owner.id() == caller {
-            return Presence::Running;
-        }
-        owner
-            .terminal()
-            .and_then(t3::thread::presence)
-            .unwrap_or_else(|| Snapshot::read(self, Some(caller)).of(owner))
+        Snapshot::read(self, Some(caller)).of(owner)
     }
 
     /// Whether the screen this command runs in closed `first` to open `now` in its place.
@@ -103,9 +97,6 @@ impl Snapshot {
         if self.caller == Some(session.id()) {
             return Presence::Running;
         }
-        if let Some(presence) = session.terminal().and_then(t3::thread::presence) {
-            return presence;
-        }
         let active = *session.state() == Recorded::Active;
         let wrapper = session.wrapper().filter(|_| active);
         let ran = wrapper.map(|wrapper| wrapper.is_running(processes));
@@ -136,6 +127,14 @@ impl Snapshot {
                 None => Some(Presence::Unknown),
             },
         };
+        // The app thread can outlive a launch or settle before a client exits.
+        if active
+            && open != Some(Presence::Outside)
+            && let Some(status) = session.terminal().and_then(app::presence)
+            && (status != Presence::Closed || (open.is_none() && !matches!(ran, Some(Err(_)))))
+        {
+            return status;
+        }
         open.unwrap_or(match ran {
             Some(Err(_)) => Presence::Unknown,
             _ => Presence::Closed,
@@ -211,6 +210,21 @@ mod tests {
             .open_launch(launch, Some(handle), &Table, Utc::now())
             .unwrap();
         store.session(handle).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_thread_cannot_close_a_live_launch_or_keep_an_ended_one_open() {
+        use crate::domain::session::{EndReason, Terminal};
+        let folder = tempfile::tempdir().unwrap();
+        // An app with no readable status would otherwise count as unknown.
+        let mut session = opened(folder.path()).in_host(Some(Terminal::new("t3", None).unwrap()));
+        let snapshot = nothing_open();
+        assert_eq!(snapshot.with(&session, &Table), Presence::Running);
+        assert_eq!(snapshot.with(&session, &Empty), Presence::Unknown);
+        session
+            .end(EndReason::parse("closed").unwrap(), Utc::now())
+            .unwrap();
+        assert_eq!(snapshot.with(&session, &Empty), Presence::Closed);
     }
 
     #[test]

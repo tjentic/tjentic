@@ -1,12 +1,10 @@
 //! The host selected once for this launch, independently of the agent driver.
 
 use crate::{
+    app,
     domain::session::Terminal,
-    environment::{
-        t3,
-        terminal::{self, Renames},
-    },
     processes::Ancestor,
+    terminal::{self, Renames},
 };
 
 /// The host of the current invocation.
@@ -16,7 +14,7 @@ pub struct Context(Option<Terminal>);
 impl Context {
     /// Resolve the host once, before dispatching a command.
     pub fn current() -> Self {
-        Self(t3::thread::current())
+        Self(app::current())
     }
 
     /// The app thread to associate with this conversation, if known.

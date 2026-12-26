@@ -946,8 +946,8 @@ impl Store {
         self.register_in_host(handle, cwd, None, now)
     }
 
-    /// Remember the caller's host only for a newly discovered conversation. Linking another
-    /// session must never label that session with the caller's thread.
+    /// Discover a conversation or fill in its missing host when it identifies itself.
+    /// Never replace a recorded host or change launch state, links or timestamps.
     pub fn register_in_host(
         &mut self,
         handle: Handle,
@@ -955,11 +955,25 @@ impl Store {
         host: Option<&session::Terminal>,
         now: DateTime<Utc>,
     ) -> Result<(), WriteError> {
-        Tables(&mut self.connection)
-            .insert_session(
-                &Session::discover(handle, cwd.to_path_buf(), now).in_host(host.cloned()),
+        let inserted = Tables(&mut self.connection).insert_session(
+            &Session::discover(handle, cwd.to_path_buf(), now).in_host(host.cloned()),
+        )?;
+        if !inserted && let Some(host) = host {
+            diesel::update(
+                sessions::table
+                    .filter(sessions::host.eq(handle.client().as_str()))
+                    .filter(sessions::native_id.eq(handle.native_id().to_string()))
+                    .filter(sessions::terminal_kind.is_null())
+                    .filter(sessions::terminal_id.is_null()),
             )
-            .map(|_| ())
+            .set((
+                sessions::terminal_kind.eq(host.kind()),
+                sessions::terminal_id.eq(host.id()),
+            ))
+            .execute(&mut self.connection)
+            .map_err(WriteError::storage)?;
+        }
+        Ok(())
     }
 
     /// Claim an existing worktree for an active session and its exact launch binding.

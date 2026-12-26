@@ -222,6 +222,7 @@ pub fn open(
             !Caller::MARKERS
                 .iter()
                 .chain(&LOCATION_VARIABLES)
+                .chain(&crate::app::SESSION_VARIABLES)
                 .any(|dropped| name == dropped)
         })
         .cloned()
@@ -361,7 +362,8 @@ mod tests {
         let command = [
             "sh".into(),
             "-c".into(),
-            r#"printf %s "$PROBE" > "$0"; sleep 4; : > "$0.end""#.into(),
+            r#"printf %s "$PROBE$T3CODE_THREAD_ID$T3CODE_CLI_PATH" > "$0"; sleep 4; : > "$0.end""#
+                .into(),
             said.clone().into_os_string(),
         ];
         let script = Script::write(
@@ -376,7 +378,9 @@ mod tests {
             script: &script,
         };
 
-        let environment: Vec<_> = std::env::vars_os().collect();
+        let environment: Vec<_> = std::env::vars_os()
+            .chain(crate::app::SESSION_VARIABLES.map(|name| (name.into(), "sender".into())))
+            .collect();
 
         open(&Direct("env"), tab, &environment, &AtomicBool::new(false)).unwrap();
 

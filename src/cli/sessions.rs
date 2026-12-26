@@ -118,13 +118,17 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
         } => {
             let caller = invocation.identified("tj sessions link")?;
             let handle = Handle::parse(&session)?;
-            if store.session(handle)?.is_none() {
+            let host = invocation.context.host().filter(|_| caller == Some(handle));
+            if let Some(known) = store.session(handle)? {
+                if host.is_some() && known.terminal().is_none() {
+                    store.register_in_host(handle, known.cwd(), host, now)?;
+                }
+            } else {
                 let conversation = Profiles::new(&invocation.folders)
                     .find(handle)?
                     .with_context(|| {
                         format!("session {handle} is neither recorded nor saved by its client")
                     })?;
-                let host = invocation.context.host().filter(|_| caller == Some(handle));
                 store.register_in_host(handle, conversation.directory(), host, now)?;
             }
             let item = reference(&text, invocation.directory().ok())?;

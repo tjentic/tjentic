@@ -24,9 +24,6 @@ use tj::{
         tracker::Reference,
         usage::{Asked, Place},
     },
-    environment::terminal::{
-        self, Tab, TabError, Terminal, recover, script::Script, system::System, tmux::ServerFolder,
-    },
     ipc::runtime::Runtime,
     processes::{Ancestor, Table},
     project::items,
@@ -34,6 +31,9 @@ use tj::{
     sqlite::{
         Store,
         handoffs::{self, NewItem, Offer},
+    },
+    terminal::{
+        self, Tab, TabError, Terminal, recover, script::Script, system::System, tmux::ServerFolder,
     },
     update::{gate, program},
     worktree::Worktree,
@@ -309,13 +309,17 @@ impl Handoff {
         ];
         // A client may keep its profile's folder from the commands it runs, while the transfer is
         // in the store that this process's own folders name.
-        let environment = PASSED.map(|name| {
-            let value = std::env::var_os(name).or_else(|| {
-                let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
-                is_profile.then(|| sender.variable(name)).flatten()
-            });
-            (name.into(), value)
-        });
+        let environment: Vec<_> = PASSED
+            .into_iter()
+            .map(|name| {
+                let value = std::env::var_os(name).or_else(|| {
+                    let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
+                    is_profile.then(|| sender.variable(name)).flatten()
+                });
+                (name.into(), value)
+            })
+            .chain(tj::app::SESSION_VARIABLES.map(|name| (name.into(), None)))
+            .collect();
         eprintln!("TJ transfer {id}");
         let script = Script::write(
             &invocation.folders.state()?.join("transfers"),

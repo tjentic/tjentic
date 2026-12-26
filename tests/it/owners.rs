@@ -673,6 +673,11 @@ fn a_t3_owner_can_give_its_item_to_a_fork_but_the_fork_cannot_take_it() {
     let root = project.root.path();
     let folder = root.join("checkout");
     let fork = running(&super::state(root), Client::Claude, OWNER, &folder, "Fork");
+    let known = Handle::new(Client::Claude, FILER.parse().unwrap());
+    Store::open(&super::state(root))
+        .unwrap()
+        .register_discovered(known, &folder, Utc::now())
+        .unwrap();
     let mut args = FIELDS.to_vec();
     args.extend(["--owner", "self"]);
     json(
@@ -756,9 +761,35 @@ printf '%s' "$THREAD_RESPONSE"
             .status
             .success()
     );
+    // The fork linked itself after it was already known. Its thread is now recorded,
+    // while the owner it gave the item back to still has its original thread.
+    for (handle, thread) in [(fork, "fork"), (original, "original")] {
+        let session = store.session(handle).unwrap().unwrap();
+        assert_eq!(session.terminal().unwrap().id(), Some(thread));
+    }
     let settled =
         r#"{"thread":{"threadId":"original","settled":true,"archived":false,"activeRunId":null}}"#;
-    assert!(take(settled).status.success());
+    // A terminal can use the installed launcher even without the app's environment.
+    let home = root.join("home");
+    let launcher = home.join(".t3/bin/t3");
+    fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    fs::copy(&cli, launcher).unwrap();
+    let outside = super::tj(root)
+        .args([
+            "sessions",
+            "link",
+            "--item",
+            ITEM,
+            "--session",
+            &fork.to_string(),
+        ])
+        .current_dir(root)
+        .env("HOME", home)
+        .env("THREAD_RESPONSE", settled)
+        .env("CLAUDE_CODE_SESSION_ID", OWNER)
+        .output()
+        .unwrap();
+    assert!(outside.status.success(), "{outside:?}");
     assert_eq!(store.item_owner(&item).unwrap(), Some(fork));
 }
 

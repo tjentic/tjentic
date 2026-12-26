@@ -7,8 +7,8 @@ use easy_ext::ext;
 use serde_json::json;
 use tj::{
     domain::client::Client,
-    environment::terminal::recover::{self, Candidate},
     session::startup::Opening,
+    terminal::recover::{self, Candidate},
 };
 use uuid::Uuid;
 

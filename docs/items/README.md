@@ -155,7 +155,9 @@ Several sessions can link to the same item. For example, a second session can re
 tj sessions link --session claude:REVIEWER_UUID --item '#42' --role reviewer
 ```
 
-A fork has its own identity. When TJ records a session with a T3 Code thread ID, it asks T3 whether that thread is still open. An idle thread keeps its item. A settled or archived thread with no active run counts as closed. If TJ cannot confirm the thread status, it counts as unknown.
+A fork has its own identity. A terminal opened by a handoff starts without the sender's T3 Code thread ID. A session can supply its own missing thread ID when it links itself. Linking another session never assigns it the caller's thread.
+
+A running TJ wrapper or a client that has the conversation open keeps the item. For an active session with no confirmed live process, TJ checks the recorded T3 Code thread through the app's CLI. Outside T3 Code it looks for the launcher under `~/.t3/bin/`. An idle thread keeps its item. A settled or archived thread with no active run counts as closed when local checks also find no open conversation. If the launcher is missing or the thread is unavailable, including after deletion, TJ treats its status as unknown. A new conversation in the same thread still needs an explicit transfer unless TJ can verify a continuation.
 
 To move an item between open sessions, run this in your own terminal, or have its owner run it:
 

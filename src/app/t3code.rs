@@ -11,6 +11,8 @@ use serde::Deserialize;
 
 use crate::{command::Group, domain::session::Terminal, session::presence::Presence};
 
+pub(super) const SESSION_VARIABLES: [&str; 2] = ["T3CODE_THREAD_ID", "T3CODE_CLI_PATH"];
+
 const HOST: &str = "t3";
 
 pub(crate) fn current() -> Option<Terminal> {
@@ -46,7 +48,13 @@ fn lookup(id: &str) -> Option<Presence> {
     if id.is_empty() || id.starts_with('-') {
         return None;
     }
-    let path = PathBuf::from(std::env::var_os("T3CODE_CLI_PATH")?);
+    // Outside an app thread use the launcher installed by T3 Code, never a repository's PATH.
+    let path = match std::env::var_os("T3CODE_CLI_PATH") {
+        Some(path) => PathBuf::from(path),
+        None => std::env::home_dir()?
+            .join(".t3/bin")
+            .join(format!("t3{}", std::env::consts::EXE_SUFFIX)),
+    };
     if !path.is_absolute() {
         return None;
     }

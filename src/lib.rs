@@ -3,6 +3,7 @@
 
 /// The agents TJ starts, and what gives a running session its notices.
 pub mod agents;
+pub mod app;
 /// Keeping the computer from idle-sleeping while a review runs.
 pub mod awake;
 /// Azure Boards work items through the Azure DevOps REST API.
@@ -13,7 +14,6 @@ pub mod config;
 pub mod development;
 /// Values and transitions shared by the native adapters.
 pub mod domain;
-pub mod environment;
 /// Text from files and other programs, made safe to show on the developer's terminal.
 pub mod escape;
 /// One-line excerpts of text another program wrote, for error messages.
@@ -39,6 +39,7 @@ pub mod review;
 pub mod session;
 /// TJ's store, one `SQLite` file in its state folder.
 pub mod sqlite;
+pub mod terminal;
 /// The update check: an installed `tj` whose branch moved rebuilds itself before a session starts.
 pub mod update;
 /// A project's registered Git worktrees.

@@ -35,7 +35,7 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 #[cfg(unix)]
-use crate::environment::terminal::tmux::ServerFolder;
+use crate::terminal::tmux::ServerFolder;
 use crate::{
     command::Reading,
     development::CommandExt as _,
@@ -46,7 +46,7 @@ use crate::{
         record::{Action, FindingId, FindingIdError, Recommendation, Record, Verdict},
     },
     domain::standards::Skills,
-    environment::terminal,
+    terminal,
     worktree::CommandExt as _,
 };
 

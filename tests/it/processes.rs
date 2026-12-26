@@ -215,6 +215,7 @@ mod unix {
         sys::signal::{Signal, kill, killpg},
         unistd::{Pid, getpgid, getpgrp, tcgetpgrp},
     };
+    use process_wrap::std::{CommandWrap, ProcessSession};
     use tj::{
         domain::session::{Group, ports::Processes as _},
         ipc::{
@@ -357,11 +358,16 @@ mod unix {
     #[test]
     fn a_recorded_group_whose_leader_has_gone_is_signalled_only_in_its_session() {
         // A group whose leader exited, leaving a member, in a session of its own.
-        let leader = Command::new("setsid")
-            .args(["sh", "-c", "sleep 600 >/dev/null 2>&1 & echo $!"])
-            .stdout(Stdio::piped())
-            .output()
-            .unwrap();
+        let leader = CommandWrap::with_new("sh", |command| {
+            command
+                .args(["-c", "sleep 600 >/dev/null 2>&1 & echo $!"])
+                .stdout(Stdio::piped());
+        })
+        .wrap(ProcessSession)
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
         let member: u32 = String::from_utf8(leader.stdout)
             .unwrap()
             .trim()

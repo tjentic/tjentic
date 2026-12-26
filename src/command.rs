@@ -431,10 +431,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_command_apart_leads_its_own_session_so_it_has_no_terminal_to_prompt_on() {
-        let said = printed(Group::new, "echo $$ $(ps -o sid= -p $$)");
-        let (pid, session) = said.split_once(' ').expect("sh printed two numbers");
+        // An `s` in the state marks a session's leader on Linux and macOS, whose `ps` has no `sid`.
+        let state = printed(Group::new, "ps -o stat= -p $$");
 
-        assert_eq!(pid, session.trim());
+        assert!(state.contains('s'), "{state}");
     }
 
     #[cfg(unix)]

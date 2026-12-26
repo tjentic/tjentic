@@ -16,14 +16,14 @@ For migration work, start with the [current checkpoint](plans/migration/PLAN.md#
 
 ## Verify a contribution
 
-Run the checks from the TJentic checkout, as CI does on Linux and Windows.
+Run the local checks with one command from the TJentic checkout, before each push. On Windows, use Git Bash. Name the integration tests that cover your change; CI runs the full suite on Linux and Windows.
 
 ```sh
-cargo fmt --all --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-features
-check-rust-standards --root .
+./check.sh                       # with the unit tests
+./check.sh --test it github::    # with the tests `cargo test` selects so
 ```
+
+It installs `check-rust-standards` at the commit `.github/workflows/ci.yml` pins, and also lints the workflows when `.github/` changed, which needs [uv](https://docs.astral.sh/uv). It fails, naming the check, when one can't run.
 
 On Unix, the process cases in `tests/it/processes.rs` drive a terminal through `tmux` and an interactive `bash`, which GitHub's Ubuntu runners have; install both first, from your system's packages.
 
@@ -33,9 +33,7 @@ The native cases in `tests/it/native` need Claude Code and Codex at the versions
 2. Put the clients first on `PATH`: `node_modules/.bin` on Linux and macOS. On Windows, put the folders holding `claude.exe` and `codex.exe` instead, `node_modules/@anthropic-ai/claude-code/bin` and the `bin` folder under Codex's `vendor`, because Windows doesn't start npm's `.cmd` shims for `tj` or the tests.
 3. Run `cargo test --locked --test it -- --ignored native::`. Each case makes its own scratch profiles.
 
-After editing a workflow or action, lint them with `actionlint` and `zizmor --persona pedantic .`, as CI's Workflows job does at the versions its reusable workflow pins. After editing `require-item.yml`, run `.github/tests/require-item/run.sh` on Linux x86_64, as CI's item check cases do: it needs `yq` 4 and GNU tools, and downloads taplo's Linux program. The Rulesets hold check reads GitHub's live rules with your `gh` login: `cargo test --locked --test it -- --ignored --nocapture rulesets::`.
-
-CI installs `check-rust-standards` at the commit `.github/workflows/ci.yml` pins.
+After editing `require-item.yml`, run `.github/tests/require-item/run.sh` on Linux x86_64, as CI's item check cases do: it needs `yq` 4 and GNU tools, and downloads taplo's Linux program. The Rulesets hold check reads GitHub's live rules with your `gh` login: `cargo test --locked --test it -- --ignored --nocapture rulesets::`.
 
 When implementing a generic requirement, treat named examples as test cases. During review, trace each restriction to the requirement or an upstream contract and exercise a valid case the request never named.
 

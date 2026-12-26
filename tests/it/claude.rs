@@ -908,16 +908,89 @@ fn a_handoff_no_test_gave_a_working_terminal_fails_and_opens_nothing() {
     }
 }
 
-/// tmux itself runs the sender and the tab, in a server of this test's own.
-#[test]
-fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
-    let rig = Rig::new();
-    let _reaper = Reaper(rig.root.path());
-    let folder = tempfile::tempdir_in("/tmp").unwrap();
-    let tmux = |arguments: &[&str]| {
+/// A tmux server of a test's own, whose session `sender` hands a task off to a Claude that runs
+/// a stand-in, which opens it in the window `A task`.
+struct SentInTmux {
+    folder: tempfile::TempDir,
+}
+
+impl SentInTmux {
+    /// Hand the task off, with `claude` as the stand-in's script, and wait until the handoff ends.
+    fn new(rig: &Rig, claude: &str) -> Self {
+        let sent = Self {
+            folder: tempfile::tempdir_in("/tmp").unwrap(),
+        };
+        let path = rig.path_with(&["claude"], claude);
+        // The tab's `tj` reads GitHub's own pins, so the project selects no plugin.
+        fs::write(rig.project.join(".claude/settings.json"), "{}").unwrap();
+        fs::write(rig.project.join(".codex/config.toml"), "").unwrap();
+        git(
+            &rig.project,
+            &["commit", "--quiet", "-am", "Select nothing"],
+        );
+        let mut handoff = rig.plain_handoff();
+        handoff.env("PATH", path).env_remove("XDG_CACHE_HOME");
+        let quoted =
+            |text: &std::ffi::OsStr| format!("'{}'", text.to_str().unwrap().replace('\'', r"'\''"));
+        let mut sender = vec![format!("cd {}", quoted(rig.project.as_os_str()))];
+        for (name, value) in handoff.get_envs() {
+            let name = name.to_str().unwrap();
+            // tmux sets its own in the pane.
+            if name == "TMUX" {
+                continue;
+            }
+            sender.push(match value {
+                Some(value) => format!("export {name}={}", quoted(value)),
+                None => format!("unset {name}"),
+            });
+        }
+        let words: Vec<String> = std::iter::once(handoff.get_program())
+            .chain(handoff.get_args())
+            .map(quoted)
+            .collect();
+        let said = rig.path("said");
+        // The tab waits for a key for ever, so the server ends itself when this test is killed.
+        sender.push(format!(
+            "{} > {} 2>&1\necho \"gave $?\" >> {1}\n\
+             while kill -0 {} 2> /dev/null; do sleep 1; done\ntmux kill-server\n",
+            words.join(" "),
+            quoted(said.as_os_str()),
+            std::process::id()
+        ));
+        let script = rig.path("sender.sh");
+        fs::write(&script, sender.join("\n")).unwrap();
+
+        // The server has a folder the sender hasn't, which the recipient must not take over.
+        let elsewhere = format!("XDG_CACHE_HOME={}", rig.path("elsewhere").display());
+        sent.tmux(&[
+            "new-session",
+            "-d",
+            "-s",
+            "sender",
+            "-e",
+            &elsewhere,
+            "sh",
+            script.to_str().unwrap(),
+        ]);
+
+        let output = || fs::read_to_string(&said).unwrap_or_default();
+        eventually("the handoff never ended", || {
+            output().lines().any(|line| line.starts_with("gave "))
+        });
+        assert!(output().contains("gave 0"), "{}", output());
+        sent
+    }
+
+    /// What the recipient's window shows.
+    fn tab(&self) -> String {
+        self.tmux(&["capture-pane", "-p", "-t", "sender:A task"])
+    }
+
+    /// What `tmux` says to `arguments`.
+    fn tmux(&self, arguments: &[&str]) -> String {
         let output = Command::new("tmux")
             .env_remove("TMUX")
-            .env("TMUX_TMPDIR", folder.path())
+            .env("TMUX_TMPDIR", self.folder.path())
             .args(arguments)
             .output()
             .unwrap();
@@ -927,61 +1000,65 @@ fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    };
-    // The recipient's Claude ends at once, which leaves only the script's own wait.
-    let path = rig.path_with(&["claude"], "#!/bin/sh\nexit 3\n");
-    let mut handoff = rig.plain_handoff();
-    handoff.env("PATH", path);
-    let quoted =
-        |text: &std::ffi::OsStr| format!("'{}'", text.to_str().unwrap().replace('\'', r"'\''"));
-    let mut sender = vec![format!("cd {}", quoted(rig.project.as_os_str()))];
-    for (name, value) in handoff.get_envs() {
-        let name = name.to_str().unwrap();
-        // tmux sets its own in the pane.
-        if name == "TMUX" {
-            continue;
-        }
-        sender.push(match value {
-            Some(value) => format!("export {name}={}", quoted(value)),
-            None => format!("unset {name}"),
-        });
     }
-    let words: Vec<String> = std::iter::once(handoff.get_program())
-        .chain(handoff.get_args())
-        .map(quoted)
-        .collect();
-    let said = rig.path("said");
-    // The tab waits for a key for ever, so the server ends itself when this test is killed.
-    sender.push(format!(
-        "{} > {} 2>&1\necho \"gave $?\" >> {1}\n\
-         while kill -0 {} 2> /dev/null; do sleep 1; done\ntmux kill-server\n",
-        words.join(" "),
-        quoted(said.as_os_str()),
-        std::process::id()
-    ));
-    let script = rig.path("sender.sh");
-    fs::write(&script, sender.join("\n")).unwrap();
+}
 
-    tmux(&[
-        "new-session",
-        "-d",
-        "-s",
-        "sender",
-        "sh",
-        script.to_str().unwrap(),
-    ]);
+impl Drop for SentInTmux {
+    fn drop(&mut self) {
+        let _ = Command::new("tmux")
+            .env_remove("TMUX")
+            .env("TMUX_TMPDIR", self.folder.path())
+            .arg("kill-server")
+            .stderr(Stdio::null())
+            .status();
+    }
+}
 
-    let output = || fs::read_to_string(&said).unwrap_or_default();
-    eventually("the handoff never ended", || {
-        output().lines().any(|line| line.starts_with("gave "))
-    });
-    let windows = tmux(&["list-windows", "-t", "sender", "-F", "#{window_name}"]);
-    assert!(output().contains("gave 0"), "{}", output());
+#[test]
+fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+
+    // The recipient's Claude ends at once, which leaves only the wait at the end.
+    let sent = SentInTmux::new(
+        &rig,
+        "#!/bin/sh\n\
+         case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
+         echo \"${XDG_CACHE_HOME-none}\" > \"$(dirname \"$0\")/../cache-home\"\nexit 3\n",
+    );
+
+    let windows = sent.tmux(&["list-windows", "-t", "sender", "-F", "#{window_name}"]);
     assert!(windows.lines().any(|name| name == "A task"), "{windows}");
     eventually("the window did not wait at its end", || {
-        tmux(&["capture-pane", "-p", "-t", "sender:A task"]).contains("[Press Enter to close]")
+        sent.tab().contains("[Press Enter to close]")
     });
-    tmux(&["kill-server"]);
+    let cache_home = fs::read_to_string(rig.path("cache-home")).unwrap_or_default();
+    assert_eq!(cache_home, "none\n", "{}", sent.tab());
+}
+
+/// The terminal tells only the tab's first process, and Claude takes a moment to end.
+#[test]
+fn closing_a_recipient_s_tab_ends_what_its_claude_left_in_a_group_of_its_own() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let sent = SentInTmux::new(
+        &rig,
+        "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
+         case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
+         trap 'sleep 1; exit 0' HUP TERM\n\
+         set -m\n\
+         sh -c 'trap \"\" HUP; while :; do sleep 0.2; done' &\n\
+         echo $! > \"$out/left.part\" && mv \"$out/left.part\" \"$out/left\"\n\
+         while :; do sleep 0.1; done\n",
+    );
+    let left = rig.path("left");
+    eventually("the recipient's Claude never started", || left.exists());
+    let left = fs::read_to_string(left).unwrap().trim().to_owned();
+    assert!(exists(&left));
+
+    sent.tmux(&["kill-window", "-t", "sender:A task"]);
+
+    eventually("the closed tab left a process running", || !exists(&left));
 }
 
 #[test]

@@ -35,12 +35,15 @@ use tj::{
     update::{gate, program},
     worktree::Worktree,
 };
+#[cfg(unix)]
+use tj::{domain::session::Launch, terminal::tmux::ServerFolder};
 use uuid::Uuid;
 
 use super::Invocation;
 
-/// The variables the recipient's tab gets from the sender, so it runs on the same folders and
-/// profiles, since a terminal starts a tab from its own environment.
+/// The variables the recipient's tab gets from the sender, or has cleared where the sender has
+/// none, so it runs on the same folders and profiles, since a terminal starts a tab from its own
+/// environment.
 const PASSED: [&str; 9] = [
     "PATH",
     "HOME",
@@ -52,6 +55,9 @@ const PASSED: [&str; 9] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
 ];
+
+/// The variables by which a program finds the tmux server it runs in or uses.
+const SERVER: [&str; 3] = ["TMUX", "TMUX_PANE", "TMUX_TMPDIR"];
 
 /// The full help of the option that takes a delegation's lane: what each lane is for.
 fn lane_help() -> String {
@@ -130,8 +136,8 @@ struct Sender {
 impl Sender {
     /// The `tj` that runs the client of the session `caller`, as it started, since its client
     /// isn't given the terminal's address and adds variables of its own; or this process, when
-    /// no such `tj` runs or its variables can't be read.
-    fn find(store: &mut Store, caller: Option<Handle>) -> Result<Self> {
+    /// no such `tj` runs or its variables can't be read. TJ's state folder is `state`.
+    fn find(store: &mut Store, caller: Option<Handle>, state: &Path) -> Result<Self> {
         // The client's process group names that `tj` before the client's session is known. A
         // handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
         // the recorded session names it.
@@ -141,6 +147,16 @@ impl Sender {
             Some(handle) => store.session(handle)?,
             None => None,
         };
+        #[cfg(unix)]
+        let servers = std::env::var_os(ServerFolder::VARIABLE)
+            .and_then(|folder| ServerFolder::named(Path::new(&folder), state));
+        #[cfg(unix)]
+        let is_private = servers.is_some();
+        // No client is given a tmux of its own there.
+        #[cfg(windows)]
+        let is_private = false;
+        #[cfg(windows)]
+        let _ = state;
         let started = ancestors
             .iter()
             .find_map(|ancestor| {
@@ -149,8 +165,24 @@ impl Sender {
                     .map(|(wrapper, _)| *wrapper)
                     .find(|wrapper| wrapper.pid() == ancestor.pid)
             })
-            .or_else(|| recorded?.wrapper())
-            .and_then(|wrapper| Some((wrapper, Table.environment(wrapper)?)));
+            .or_else(|| recorded?.wrapper());
+        // A client gives its commands another conversation after `/clear`, and a tmux server its
+        // agent started is under no `tj`. The folder of that server still names the session.
+        #[cfg(unix)]
+        let started = match (started, &servers) {
+            (None, Some(servers)) => store
+                .open_launches()?
+                .iter()
+                .rev()
+                .find(|launch| {
+                    let conversation = launch.session().map(Handle::native_id);
+                    servers.is_of(launch.id().into_untyped_uuid())
+                        || conversation.is_some_and(|id| servers.is_of(id))
+                })
+                .map(Launch::wrapper),
+            (started, _) => started,
+        };
+        let started = started.and_then(|wrapper| Some((wrapper, Table.environment(wrapper)?)));
         Ok(match started {
             Some((wrapper, environment)) => Self {
                 ancestors: Ancestor::of(wrapper.pid()),
@@ -158,7 +190,12 @@ impl Sender {
             },
             None => Self {
                 ancestors,
-                environment: std::env::vars_os().collect(),
+                environment: std::env::vars_os()
+                    // The user doesn't see what opens in an agent's own tmux.
+                    .filter(|(name, _)| {
+                        !is_private || !SERVER.iter().any(|address| name == address)
+                    })
+                    .collect(),
             },
         })
     }
@@ -219,7 +256,7 @@ impl Handoff {
             return Ok(code);
         }
         let mut store = Runtime::of(invocation.folders.state()?).store()?;
-        let sender = Sender::find(&mut store, caller)?;
+        let sender = Sender::find(&mut store, caller, invocation.folders.state()?)?;
         let variable = |name: &str| sender.variable(name);
         let settings = config::File::new(invocation.folders.config()?);
         let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
@@ -284,10 +321,7 @@ impl Handoff {
             "--handoff".into(),
             id.to_string().into(),
         ];
-        let environment: Vec<(OsString, OsString)> = PASSED
-            .iter()
-            .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))
-            .collect();
+        let environment = PASSED.map(|name| (name.into(), std::env::var_os(name)));
         eprintln!("TJ transfer {id}");
         let script = Script::write(
             &invocation.folders.state()?.join("transfers"),

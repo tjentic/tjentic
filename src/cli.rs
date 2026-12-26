@@ -859,6 +859,12 @@ impl Cli {
         }
     }
 
+    /// Whether this is what the tab that `tj handoff` opened runs.
+    #[cfg(unix)]
+    pub(crate) fn is_recipient(&self) -> bool {
+        matches!(&self.command, Action::Claude(launch) | Action::Codex(launch) if launch.is_recipient())
+    }
+
     /// Run the command, with what `main` resolved.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         let state = || invocation.folders.state();

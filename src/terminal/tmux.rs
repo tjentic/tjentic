@@ -138,7 +138,7 @@ const KEPT_EVERY: Duration = Duration::from_millis(250);
 /// itself. One that sessions shared would give every window its first session's ID.
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ServerFolder(PathBuf);
+pub struct ServerFolder(PathBuf);
 
 /// The folder of a session's tmux servers couldn't be created.
 #[cfg(unix)]
@@ -154,11 +154,40 @@ pub struct ServerFolderError {
 impl ServerFolder {
     /// The variable in which tmux takes the folder of its sockets. It goes back to `/tmp`, where
     /// the user's server is, when the folder is missing.
-    pub(crate) const VARIABLE: &str = "TMUX_TMPDIR";
+    pub const VARIABLE: &str = "TMUX_TMPDIR";
 
     /// How many of an ID's hexadecimal digits name a folder: tmux refuses a socket whose path is
     /// over 107 characters.
     const DIGITS: usize = 12;
+
+    /// The folder `path`, as a client's commands read it in [`Self::VARIABLE`], when TJ, whose
+    /// state folder is `state`, made it for a session.
+    pub fn named(path: &Path, state: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_str()?;
+        let folder = path.parent()?;
+        let digits = if folder == state.join("tmux") {
+            name
+        } else {
+            name.strip_prefix("tmux-")
+                .filter(|_| folder.file_name().is_some_and(|name| name == "tjentic"))?
+        };
+        (digits.len() == Self::DIGITS && digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
+            .then(|| Self(path.to_owned()))
+    }
+
+    /// Whether it is the folder of the session that TJ named one for by `id`: the conversation or
+    /// the launch the session started with.
+    pub fn is_of(&self, id: Uuid) -> bool {
+        let name = self.0.file_name().unwrap_or_default().to_string_lossy();
+        name.ends_with(&Self::digits(id))
+    }
+
+    /// The digits of `id` that name a folder. The last ones are random in every ID, while a Codex
+    /// thread's first ones are the time.
+    fn digits(id: Uuid) -> String {
+        let id = id.simple().to_string();
+        id[id.len() - Self::DIGITS..].to_owned()
+    }
 
     /// Create the folder of the session `id`, the same each time, in `runtime`, the user's
     /// folder for running programs, or in TJ's `state` folder where that is no use.
@@ -167,9 +196,7 @@ impl ServerFolder {
         runtime: Option<&Path>,
         state: &Path,
     ) -> Result<Self, ServerFolderError> {
-        // The last ones are random in every ID, while a Codex thread's first ones are the time.
-        let id = id.simple().to_string();
-        let name = &id[id.len() - Self::DIGITS..];
+        let name = Self::digits(id);
         // One that another user owns, as after `sudo -E` keeps the caller's variables, is no use.
         let is_own = |folder: &&Path| {
             fs::metadata(folder).is_ok_and(|found| {
@@ -244,12 +271,16 @@ mod tests {
         assert!(folder.path().starts_with(&runtime) && folder.path().is_dir());
         assert_eq!(create(id, Some(&runtime)), folder);
         assert_ne!(create(next, Some(&runtime)), folder);
-        for unusable in [
-            None,
-            Some(Path::new("run")),
-            Some(&root.path().join("gone")),
-        ] {
+        let gone = root.path().join("gone");
+        for unusable in [None, Some(Path::new("run")), Some(&*gone)] {
             assert!(create(id, unusable).path().starts_with(&state));
+        }
+        for made in [create(id, Some(&runtime)), create(id, None)] {
+            let named = ServerFolder::named(made.path(), &state).unwrap();
+            assert!(named.is_of(id) && !named.is_of(next));
+        }
+        for other in ["/tmp", "/tmp/tmux-019a00000001", "/run/tjentic/tmux-mine"] {
+            assert_eq!(ServerFolder::named(Path::new(other), &state), None);
         }
 
         let sockets = folder.path().join("tmux-1");

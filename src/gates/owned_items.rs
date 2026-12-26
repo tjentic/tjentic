@@ -1,4 +1,4 @@
-//! The `owned-items` gate: a session doesn't take an item from another that still has it open.
+//! The `[gates.items.ownership]` gate: a session doesn't take an item from another that still has it open.
 //!
 //! It holds whoever asks from inside a session, for any item but its own. A person's own shell
 //! may give an item to any session.

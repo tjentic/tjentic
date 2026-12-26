@@ -2,12 +2,12 @@
 //! the repository's `.tjentic/config.toml`:
 //!
 //! ```toml
-//! [gates]
-//! owned-items = "refuse"   # or "warn", the default, or "off"
+//! [gates.items.ownership]
+//! mode = "refuse"   # or "warn", the default, or "off"
 //! ```
 //!
 //! They are read from the main branch, so a branch can't loosen what it is held to. A new gate is
-//! a key of [`Settings`] and a file here of the same name, which finds what breaks the rule and
+//! a table under its feature in [`Settings`] and a file here that finds what breaks the rule and
 //! gives it to [`Mode::hold`].
 
 pub mod owned_items;
@@ -50,9 +50,23 @@ impl Mode {
 
 /// How a repository sets each gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    owned_items: Mode,
+    items: Items,
+}
+
+/// Gates on work items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Items {
+    ownership: Gate,
+}
+
+/// The settings shared by gates that only need a mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Gate {
+    mode: Mode,
 }
 
 /// The keys this module reads; the file's other keys belong to other settings.
@@ -101,7 +115,7 @@ impl Settings {
 
     /// Whether a session may take an item another open session owns.
     pub fn owned_items(self) -> Mode {
-        self.owned_items
+        self.items.ownership.mode
     }
 }
 
@@ -114,15 +128,27 @@ mod tests {
         let mode = |text| Settings::parse(text, "main").unwrap().owned_items();
         assert_eq!(mode("merge = \"agents\"\n"), Mode::Warn);
         assert_eq!(mode("[gates]\n"), Mode::Warn);
-        assert_eq!(mode("[gates]\nowned-items = \"refuse\"\n"), Mode::Refuse);
-        assert_eq!(mode("[gates]\nowned-items = \"off\"\n"), Mode::Off);
+        assert_eq!(mode("[gates.items]\n"), Mode::Warn);
+        assert_eq!(mode("[gates.items.ownership]\n"), Mode::Warn);
+        assert_eq!(
+            mode("items = \"required\"\n[gates.items]\nownership = { mode = \"warn\" }"),
+            Mode::Warn
+        );
+        assert_eq!(
+            mode("[gates.items.ownership]\nmode = \"refuse\"\n"),
+            Mode::Refuse
+        );
+        assert_eq!(mode("[gates.items.ownership]\nmode = \"off\"\n"), Mode::Off);
     }
 
     #[test]
     fn a_gate_or_mode_there_is_not_is_refused_naming_the_file() {
         for text in [
-            "[gates]\nowned-item = \"refuse\"\n",
-            "[gates]\nowned-items = \"block\"\n",
+            "[gates]\nowned-items = \"refuse\"\n",
+            "[gates.item.ownership]\nmode = \"refuse\"\n",
+            "[gates.items.owner]\nmode = \"refuse\"\n",
+            "[gates.items.ownership]\nmod = \"refuse\"\n",
+            "[gates.items.ownership]\nmode = \"block\"\n",
         ] {
             let error = Settings::parse(text, "main").unwrap_err();
             assert!(matches!(error, ReadError::Parse { .. }), "{error}");

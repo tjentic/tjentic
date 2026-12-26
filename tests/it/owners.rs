@@ -415,7 +415,7 @@ fn a_session_takes_an_open_session_s_item_only_as_the_owner_s_repository_lets_it
     let settings = project.root.path().join("checkout/.tjentic/config.toml");
     let (to_filer, to_owner) = (filer.to_string(), owner.to_string());
 
-    fs::write(&settings, "[gates]\nowned-items = \"refuse\"\n").unwrap();
+    fs::write(&settings, "[gates.items.ownership]\nmode = \"refuse\"\n").unwrap();
     for change in [
         &["--session", &to_filer][..],
         // Another role leaves the item with no owner, free for the next session to take.
@@ -444,7 +444,10 @@ fn a_session_takes_an_open_session_s_item_only_as_the_owner_s_repository_lets_it
     );
     assert_eq!(owned_by(), Some(owner));
 
-    for (gates, warned) in [("", true), ("[gates]\nowned-items = \"off\"\n", false)] {
+    for (gates, warned) in [
+        ("", true),
+        ("[gates.items.ownership]\nmode = \"off\"\n", false),
+    ] {
         fs::write(&settings, gates).unwrap();
         let taken = link(&project, Some(FILER), &["--session", &to_filer]);
         let said = String::from_utf8(taken.stderr).unwrap();
@@ -465,7 +468,7 @@ fn an_owner_whose_gate_can_not_be_read_keeps_its_item() {
     let checkout = project.root.path().join("checkout");
     fs::write(
         checkout.join(".tjentic/config.toml"),
-        "[gates]\nowned-items = \"block\"\n",
+        "[gates.items.ownership]\nmode = \"block\"\n",
     )
     .unwrap();
     // Its worktree was removed while it stayed open, so its repository can't be told.
@@ -549,7 +552,7 @@ fn the_conversations_of_one_claude_screen_keep_its_items() {
     json(&file(&project, &["--owner", &cleared.to_string()]));
     fs::write(
         project.root.path().join("checkout/.tjentic/config.toml"),
-        "[gates]\nowned-items = \"refuse\"\n",
+        "[gates.items.ownership]\nmode = \"refuse\"\n",
     )
     .unwrap();
     let mut store = Store::open(&super::state(project.root.path())).unwrap();
@@ -641,7 +644,7 @@ fn a_closed_session_s_item_is_free_to_take() {
     let folder = project.root.path().join("checkout");
     fs::write(
         folder.join(".tjentic/config.toml"),
-        "[gates]\nowned-items = \"refuse\"\n",
+        "[gates.items.ownership]\nmode = \"refuse\"\n",
     )
     .unwrap();
     let mut store = Store::open(&super::state(project.root.path())).unwrap();

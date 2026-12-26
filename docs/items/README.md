@@ -130,11 +130,11 @@ Owners are recorded on this machine only. An item has at most one owner. A sessi
 
 ## Keep an item with its owner
 
-A repository chooses what happens when a session takes an item from another that has it open. Set it in `.tjentic/config.toml` and merge it: TJ reads it from the main branch, so a branch can't change it.
+The `[gates.items.ownership]` table controls what happens when a session takes an item from another that has it open. Set it in `.tjentic/config.toml` and merge it: TJ reads it from the main branch, so a branch can't change it.
 
 ```toml
-[gates]
-owned-items = "refuse"
+[gates.items.ownership]
+mode = "refuse"
 ```
 
 | Value | What TJ does |

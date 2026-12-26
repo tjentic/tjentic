@@ -682,7 +682,7 @@ fn a_session_can_not_wait_for_an_issue_another_open_session_owns() {
     repository(&project);
     let settings = project.join(".tjentic/config.toml");
     std::fs::create_dir(project.join(".tjentic")).unwrap();
-    std::fs::write(&settings, "[gates]\nowned-items = \"refuse\"\n").unwrap();
+    std::fs::write(&settings, "[gates.items.ownership]\nmode = \"refuse\"\n").unwrap();
     let git = |arguments: &[&str]| {
         let output = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -695,7 +695,7 @@ fn a_session_can_not_wait_for_an_issue_another_open_session_owns() {
     };
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "Set the gate"]);
-    std::fs::write(&settings, "[gates]\nowned-items = \"off\"\n").unwrap();
+    std::fs::write(&settings, "[gates.items.ownership]\nmode = \"off\"\n").unwrap();
     let path = forge(root.path(), git(&["rev-parse", "HEAD"]).trim());
     let state = super::state(root.path());
     let owner = super::owners::running(&state, Client::Claude, super::NEXT, &project, "Keys");
@@ -715,7 +715,7 @@ fn a_session_can_not_wait_for_an_issue_another_open_session_owns() {
     assert_eq!(store.item_owner(&item).unwrap(), Some(owner));
     assert!(store.waits().unwrap().is_empty());
 
-    std::fs::write(&settings, "[gates]\nowned-items = \"warn\"\n").unwrap();
+    std::fs::write(&settings, "[gates.items.ownership]\nmode = \"warn\"\n").unwrap();
     git(&["commit", "-q", "-a", "-m", "Only warn"]);
     forge(root.path(), git(&["rev-parse", "HEAD"]).trim());
     let (failed, text) = claude.call("watch_pull_request", &json!({"issue": ISSUE}), None);

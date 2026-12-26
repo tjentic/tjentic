@@ -41,6 +41,9 @@ use rows::{HandleColumns, LaunchStateColumns, NewLaunch, NewSession};
 /// A record could not be written.
 #[derive(Debug, Error)]
 pub enum WriteError {
+    /// The existing conversation could not be restored.
+    #[error(transparent)]
+    Read(#[from] ReadError),
     /// A path cannot be stored.
     #[error(transparent)]
     Path(NotUnicodeError),
@@ -416,17 +419,22 @@ impl Tables<'_> {
         Ok(())
     }
 
-    /// Move the session's claims from the launch that held it to the one that took it over.
-    fn transfer_claims(&mut self, resume: &Resume) -> Result<(), StorageError> {
-        let (host, native_id) = Some(resume.session).columns();
+    /// Move only the claims belonging to the previous binding, including unmanaged sessions.
+    fn transfer_claims(
+        &mut self,
+        session: Handle,
+        source: Option<TypedUuid<Launch>>,
+        destination: Option<TypedUuid<Launch>>,
+    ) -> Result<(), StorageError> {
+        let (host, native_id) = Some(session).columns();
         diesel::update(worktree_claims::table)
             .filter(
                 worktree_claims::session
                     .nullable()
                     .eq(session_row(host, native_id)),
             )
-            .filter(worktree_claims::launch_id.eq(resume.source.to_string()))
-            .set(worktree_claims::launch_id.eq(resume.destination.to_string()))
+            .filter(worktree_claims::launch_id.is(source.map(|id| id.to_string())))
+            .set(worktree_claims::launch_id.eq(destination.map(|id| id.to_string())))
             .execute(self.0)?;
         Ok(())
     }
@@ -774,16 +782,17 @@ impl Store {
                 };
                 tables.save_session(&session).map_err(OpenError::Write)?;
                 tables.insert_launch(&launch).map_err(OpenError::Write)?;
-                if let Some(resume) = resume {
-                    let write = |e| OpenError::Write(WriteError::Storage(e));
-                    tables.transfer_claims(&resume).map_err(write)?;
-                    if let Some(mut previous) =
+                let write = |e| OpenError::Write(WriteError::Storage(e));
+                tables
+                    .transfer_claims(handle, resume.as_ref().map(|r| r.source), Some(launch.id()))
+                    .map_err(write)?;
+                if let Some(resume) = resume
+                    && let Some(mut previous) =
                         tables.launch(resume.source).map_err(OpenError::Read)?
-                    {
-                        previous.detach();
-                        tables.save_launch(&previous).map_err(write)?;
-                        tables.record_resume(&resume).map_err(write)?;
-                    }
+                {
+                    previous.detach();
+                    tables.save_launch(&previous).map_err(write)?;
+                    tables.record_resume(&resume).map_err(write)?;
                 }
                 Ok(Opened {
                     launch,
@@ -819,6 +828,9 @@ impl Store {
                 let session = match tables.session(handle).map_err(BindError::Read)? {
                     Some(mut current) => {
                         current.adopt(&launch, processes)?;
+                        tables
+                            .transfer_claims(handle, None, Some(id))
+                            .map_err(|e| BindError::Write(WriteError::Storage(e)))?;
                         current
                     }
                     None => Session::started_by(handle, &launch),
@@ -956,46 +968,24 @@ impl Store {
         host: Option<&session::Terminal>,
         now: DateTime<Utc>,
     ) -> Result<(), WriteError> {
-        let inserted = Tables(&mut self.connection).insert_session(
-            &Session::discover(handle, cwd.to_path_buf(), now).in_host(host.cloned()),
-        )?;
-        if !inserted && let Some(host) = host {
-            let conversation = || {
-                sessions::table
-                    .filter(sessions::host.eq(handle.client().as_str()))
-                    .filter(sessions::native_id.eq(handle.native_id().to_string()))
-            };
-            let resumed = diesel::update(conversation().filter(sessions::ended_at.is_not_null()))
-                .set((
-                    sessions::terminal_kind.eq(host.kind()),
-                    sessions::terminal_id.eq(host.id()),
-                    sessions::launch_id.eq(None::<String>),
-                    sessions::wrapper_pid.eq(None::<i64>),
-                    sessions::wrapper_started_at.eq(None::<String>),
-                    sessions::closing_requested_at.eq(None::<String>),
-                    sessions::ended_at.eq(None::<String>),
-                    sessions::end_reason.eq(None::<String>),
-                    sessions::started_at.eq(now.stamp()),
-                ))
-                .execute(&mut self.connection)
-                .map_err(WriteError::storage)?;
-            if resumed != 0 {
-                return Ok(());
+        self.connection.write(WriteError::storage, |tx| {
+            let mut tables = Tables(tx);
+            let inserted = tables.insert_session(
+                &Session::discover(handle, cwd.to_path_buf(), now).in_host(host.cloned()),
+            )?;
+            if !inserted
+                && let Some(host) = host
+                && let Some(mut current) = tables.session(handle)?
+            {
+                if let Some(previous) = current.resume_in_host(cwd, host) {
+                    tables
+                        .transfer_claims(handle, Some(previous), None)
+                        .map_err(WriteError::Storage)?;
+                }
+                tables.save_session(&current)?;
             }
-            diesel::update(
-                conversation()
-                    .filter(sessions::ended_at.is_null())
-                    .filter(sessions::terminal_kind.is_null())
-                    .filter(sessions::terminal_id.is_null()),
-            )
-            .set((
-                sessions::terminal_kind.eq(host.kind()),
-                sessions::terminal_id.eq(host.id()),
-            ))
-            .execute(&mut self.connection)
-            .map_err(WriteError::storage)?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Claim an existing worktree for an active session and its exact launch binding.

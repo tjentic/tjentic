@@ -667,11 +667,19 @@ fn a_t3_thread_without_a_client_id_is_not_a_person_moving_an_item() {
 
 #[test]
 fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
-    use tj::domain::session::{EndReason, State};
+    use tj::domain::session::{ClaimOwner, ClaimPath, EndReason, State};
     let (project, owner) = project();
     let root = project.root.path();
     let mut store = Store::open(&super::state(root)).unwrap();
-    let launch = store.session(owner).unwrap().unwrap().launch().unwrap();
+    let original = store.session(owner).unwrap().unwrap();
+    let launch = original.launch().unwrap();
+    let path = ClaimPath::new(original.cwd()).unwrap();
+    let mut claimant = ClaimOwner {
+        session: owner,
+        launch: Some(launch),
+    };
+    store.claim(&claimant, &path, Utc::now()).unwrap();
+    claimant.launch = None;
     store
         .end_launch(launch, &EndReason::parse("closed").unwrap(), Utc::now())
         .unwrap();
@@ -694,10 +702,27 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
         let session = store.session(owner).unwrap().unwrap();
         assert_eq!(*session.state(), State::Active);
         assert!(session.wrapper().is_none() && session.launch().is_none());
-        assert_eq!(session.terminal().unwrap().id(), Some("continued"));
+        assert_eq!(session.terminal().unwrap().id(), Some(thread));
+        assert_eq!(session.started_at(), original.started_at());
+        assert_eq!(
+            session.cwd().canonicalize().unwrap(),
+            root.canonicalize().unwrap()
+        );
+        assert!(session.worktree().is_none());
+        assert_eq!(store.claims(&claimant).unwrap().len(), 1);
         assert_eq!(session.title().unwrap().as_str(), "Fix review faults");
         assert_eq!(session.links().len(), 1);
     }
+    running(
+        &super::state(root),
+        Client::Claude,
+        OWNER,
+        root,
+        "Recovered",
+    );
+    claimant.launch = store.session(owner).unwrap().unwrap().launch();
+    assert!(claimant.launch.is_some());
+    store.release(&claimant, &path).unwrap();
 }
 
 #[cfg(unix)]

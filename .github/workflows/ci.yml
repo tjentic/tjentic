@@ -99,6 +99,23 @@ jobs:
           git grep -q '^## Current checkpoint$' HEAD -- plans/migration/PLAN.md
           git grep -Fq '(SOURCES.md)' HEAD -- plans/migration/PLAN.md
           git grep -q '^# ' HEAD -- plans/migration/SOURCES.md
+      # The two checkers the steps below install from source. `cargo install` still runs, and builds
+      # one only when Cargo's restored record lacks it at the version the command names. The key
+      # changes with those commands, the toolchain and the runner's system.
+      - name: Name the checkers' cache
+        id: checkers
+        run: |
+          set -euo pipefail
+          versions=$({ grep '^ *cargo install ' .github/workflows/ci.yml; cat rust-toolchain.toml; } | git hash-object --stdin)
+          echo "key=checkers-$ImageOS-$RUNNER_ARCH-$versions" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+            ~/.cargo/bin/check-rust-standards*
+            ~/.cargo/bin/diesel*
+          key: ${{ steps.checkers.outputs.key }}
       - name: Check the Rust crate
         run: |
           set -euo pipefail

@@ -74,13 +74,13 @@ jobs:
             echo "$gate=false" >> "$GITHUB_OUTPUT"
           done
 
-  checks:
-    name: checks (${{ matrix.os }})
+  # Beside the tests rather than before them, since the tests on Windows end every run.
+  lint:
+    name: Lint and standards (${{ matrix.os }})
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # A hung test fails the job rather than holding the runner; a run takes about 10 minutes.
     timeout-minutes: 30
     defaults:
       run:
@@ -104,7 +104,6 @@ jobs:
           set -euo pipefail
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
-          cargo test --locked --all-features
       # Installed from the checkout, so it builds with the toolchain the crate pins.
       - name: Check the Rust crate against the Rust standards
         run: |
@@ -149,6 +148,24 @@ jobs:
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
         run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@8e51b044ad1ce95c8bc746407c3a8076852508c7#subdirectory=packages/check-docs" check-docs --root .
+
+  checks:
+    name: checks (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # A hung test fails the job rather than holding the runner; a run takes about 10 minutes.
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the Rust crate
+        run: cargo test --locked --all-features
 
   workflows:
     name: Workflows
@@ -322,6 +339,7 @@ jobs:
     if: always()
     needs:
       - changes
+      - lint
       - checks
       - workflows
       - item-cases

@@ -65,7 +65,7 @@ widestring = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # GNOME's hold on suspend: a workaround `src/awake/gnome.rs` describes.
-zbus = "5"
+zbus = "6"
 # Which process sent a signal, which `ctrlc` doesn't say (#643).
 signal-hook = { version = "0.4.6", default-features = false, features = ["extended-siginfo"] }
 

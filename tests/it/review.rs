@@ -2029,6 +2029,35 @@ fn a_finding_whose_recorded_item_was_closed_is_filed_again() {
 }
 
 #[test]
+fn an_item_filed_earlier_is_found_when_another_issue_closes_during_the_search() {
+    let forge = Forge::with_parts();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    forge.forget();
+    // A full page of other issues on each side of the filed one.
+    let listing = forge.path().join("gh/open-issues");
+    let filed = fs::read_to_string(&listing).unwrap();
+    let other = |number: u32| {
+        let url = format!("https://github.com/{REPOSITORY}/issues/{number}");
+        json!({"number": number, "id": number, "html_url": url, "title": "Another",
+            "body": "Unrelated.", "created_at": "2026-12-03T00:00:00Z"})
+        .to_string()
+    };
+    let issues: Vec<String> = (1000..1100)
+        .map(other)
+        .chain([filed.trim().to_owned()])
+        .chain((2000..2100).map(other))
+        .collect();
+    fs::write(&listing, issues.join("\n")).unwrap();
+    fs::write(forge.path().join("gh/close-while-listed"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1, "{:?}", forge.issues());
+}
+
+#[test]
 fn a_review_with_nothing_to_file_asks_nothing_of_the_tracker() {
     let mut forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "change", false)]));

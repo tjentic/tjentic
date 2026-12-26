@@ -1,5 +1,6 @@
 use std::{
     ffi::OsString,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
 };
@@ -7,14 +8,12 @@ use std::{
 use std::{
     fs, io,
     os::unix::{fs::MetadataExt as _, net::UnixStream},
-    path::{Path, PathBuf},
     sync::mpsc::{Receiver, RecvTimeoutError},
     time::Duration,
 };
 
 #[cfg(unix)]
 use thiserror::Error;
-#[cfg(unix)]
 use uuid::Uuid;
 
 use super::{Called, Renames, TIMEOUT, Tab, Terminal};
@@ -136,7 +135,6 @@ const KEPT_EVERY: Duration = Duration::from_millis(250);
 /// The folder that holds the sockets of one session's own tmux servers, which TJ gives its client
 /// in [`Self::VARIABLE`]. Without it, a client that isn't told of the user's server finds it by
 /// itself. One that sessions shared would give every window its first session's ID.
-#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerFolder(PathBuf);
 
@@ -150,19 +148,24 @@ pub struct ServerFolderError {
     source: io::Error,
 }
 
-#[cfg(unix)]
 impl ServerFolder {
     /// The variable in which tmux takes the folder of its sockets. It goes back to `/tmp`, where
     /// the user's server is, when the folder is missing.
-    pub const VARIABLE: &str = "TMUX_TMPDIR";
+    pub(crate) const VARIABLE: &str = "TMUX_TMPDIR";
 
     /// How many of an ID's hexadecimal digits name a folder: tmux refuses a socket whose path is
     /// over 107 characters.
     const DIGITS: usize = 12;
 
-    /// The folder `path`, as a client's commands read it in [`Self::VARIABLE`], when TJ, whose
-    /// state folder is `state`, made it for a session.
-    pub fn named(path: &Path, state: &Path) -> Option<Self> {
+    /// The folder that [`Self::VARIABLE`] names for this process, when TJ, whose state folder is
+    /// `state`, made it for a session: this process then runs under that session's client, or in
+    /// a tmux of its agent's. TJ makes none on Windows.
+    pub fn of_this_process(state: &Path) -> Option<Self> {
+        Self::named(Path::new(&std::env::var_os(Self::VARIABLE)?), state)
+    }
+
+    /// The folder `path`, when TJ, whose state folder is `state`, made it for a session.
+    fn named(path: &Path, state: &Path) -> Option<Self> {
         let name = path.file_name()?.to_str()?;
         let folder = path.parent()?;
         let digits = if folder == state.join("tmux") {
@@ -188,7 +191,10 @@ impl ServerFolder {
         let id = id.simple().to_string();
         id[id.len() - Self::DIGITS..].to_owned()
     }
+}
 
+#[cfg(unix)]
+impl ServerFolder {
     /// Create the folder of the session `id`, the same each time, in `runtime`, the user's
     /// folder for running programs, or in TJ's `state` folder where that is no use.
     pub(crate) fn create(

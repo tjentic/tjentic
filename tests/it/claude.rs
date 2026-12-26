@@ -749,16 +749,18 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
     let _reaper = Reaper(rig.root.path());
     let path = rig.path_with(
         &["my-terminal"],
-        "#!/bin/sh\necho \"$THE_USER_S|$ONLY_THE_CLIENT_S|$CLAUDECODE|$GIT_PREFIX\" \
+        "#!/bin/sh\nprofiles=$(grep -c '^export CLAUDE_CONFIG_DIR=' \"$2\")\n\
+         echo \"$THE_USER_S|$ONLY_THE_CLIENT_S|$CLAUDECODE|$GIT_PREFIX|$profiles\" \
          >> \"$(dirname \"$0\")/../given\"\n",
     );
     // Claude, which adds a variable to the commands it runs and hands a task off: as itself, as a
-    // thread TJ hasn't recorded yet, as a new Codex one is, and from a shell that ends first.
+    // thread TJ hasn't recorded yet, as a new Codex one is, and from a shell that ends first. It
+    // keeps its profile's folder from them all.
     let client = format!(
         "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
          case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
          while [ \"$1\" != --session-id ]; do shift; done\n\
-         export ONLY_THE_CLIENT_S=1\n\
+         export ONLY_THE_CLIENT_S=1\nunset CLAUDE_CONFIG_DIR\n\
          CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" '{tj}' handoff Task --title 'A task' \
          --lane L4 --reason r > \"$out/said\" 2>&1\n\
          CODEX_THREAD_ID={thread} '{tj}' handoff Other --title 'Another' \
@@ -798,7 +800,7 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
     eventually(&format!("three terminals to start: {said}"), || {
         given().lines().count() == 3
     });
-    assert_eq!(given(), "a b|||\n".repeat(3), "{said}");
+    assert_eq!(given(), "a b||||1\n".repeat(3), "{said}");
 }
 
 #[test]
@@ -1036,30 +1038,45 @@ fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
     assert_eq!(cache_home, "none\n", "{}", sent.tab());
 }
 
-/// The terminal tells only the tab's first process, and Claude takes a moment to end.
+/// The recipient's `tj` isn't the tab's first process, the only one a closing terminal tells
+/// beside the client. A terminal closes the tab, or first asks that process to end.
 #[test]
 fn closing_a_recipient_s_tab_ends_what_its_claude_left_in_a_group_of_its_own() {
-    let rig = Rig::new();
-    let _reaper = Reaper(rig.root.path());
-    let sent = SentInTmux::new(
-        &rig,
-        "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
-         case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
-         trap 'sleep 1; exit 0' HUP TERM\n\
-         set -m\n\
-         sh -c 'trap \"\" HUP; while :; do sleep 0.2; done' &\n\
-         set +m\n\
-         echo $! > \"$out/left.part\" && mv \"$out/left.part\" \"$out/left\"\n\
-         while :; do sleep 0.1; done\n",
-    );
-    let left = rig.path("left");
-    eventually("the recipient's Claude never started", || left.exists());
-    let left = fs::read_to_string(left).unwrap().trim().to_owned();
-    assert!(exists(&left));
+    for asks_first in [false, true] {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        // Claude takes a moment to end.
+        let sent = SentInTmux::new(
+            &rig,
+            "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
+             case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
+             trap 'sleep 1; exit 0' HUP TERM\n\
+             set -m\n\
+             sh -c 'trap \"\" HUP; while :; do sleep 0.2; done' &\n\
+             set +m\n\
+             echo $! > \"$out/left.part\" && mv \"$out/left.part\" \"$out/left\"\n\
+             while :; do sleep 0.1; done\n",
+        );
+        let left = rig.path("left");
+        eventually("the recipient's Claude never started", || left.exists());
+        let left = fs::read_to_string(left).unwrap().trim().to_owned();
+        assert!(exists(&left));
 
-    sent.tmux(&["kill-window", "-t", "sender:A task"]);
+        if asks_first {
+            let first = sent.tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                "sender:A task",
+                "#{pane_pid}",
+            ]);
+            signal(first.parse().unwrap(), Signal::SIGHUP);
+        } else {
+            sent.tmux(&["kill-window", "-t", "sender:A task"]);
+        }
 
-    eventually("the closed tab left a process running", || !exists(&left));
+        eventually("the closed tab left a process running", || !exists(&left));
+    }
 }
 
 #[test]

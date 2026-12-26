@@ -19,9 +19,7 @@ const EXTENSION: &str = if cfg!(windows) { "cmd" } else { "command" };
 const KEPT: Duration = Duration::from_hours(24);
 
 /// A script that runs a tab's command, so that every terminal need only run one file: it sets
-/// the tab's variables and title itself. On Unix the command takes the script's place, since a
-/// terminal that closes tells only the tab's first process, and it calls [`stay`] as it ends. On
-/// Windows the script waits at the end. Either way the last words can be read.
+/// the tab's variables and title itself, and waits at the end so the last words can be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Script(PathBuf);
 
@@ -177,25 +175,10 @@ fn shell(
     }
     script.push("printf '\\033]0;%s\\007' ");
     script.push([OsString::from(title)].quoted());
-    script.push("\nexec ");
-    script.push(command.quoted());
     script.push("\n");
+    script.push(command.quoted());
+    script.push("\nprintf '\\n[Press Enter to close]'\nread -r _\n");
     script.into_encoded_bytes()
-}
-
-/// Keep the tab this process is the first in open until Enter is pressed, so its last words can
-/// be read: a shell takes this process's place, with the signals as they were. It returns, and the
-/// tab closes, when there is no terminal left to wait on.
-#[cfg(unix)]
-pub fn stay() {
-    use std::{io::IsTerminal as _, os::unix::process::CommandExt as _, process::Command};
-
-    if io::stdin().is_terminal() {
-        // Without a shell the tab closes at once, and nothing is left to report that to.
-        let _ = Command::new("sh")
-            .args(["-c", "printf '\\n[Press Enter to close]'; read -r _"])
-            .exec();
-    }
 }
 
 /// A batch file's first lines.
@@ -380,7 +363,7 @@ mod tests {
             .unwrap();
 
         let mut wanted = b"\x1b]0;a]52;c;aGk=\x07".to_vec();
-        wanted.extend_from_slice(b"caf\xe9 '$x|cleared|caf\xe9 '$x");
+        wanted.extend_from_slice(b"caf\xe9 '$x|cleared\n[Press Enter to close]|caf\xe9 '$x");
         assert_eq!(output.stdout, wanted, "{output:?}");
         assert!(
             fs::read(script.path())

@@ -34,12 +34,6 @@ pub(super) struct Launch {
 }
 
 impl Launch {
-    /// Whether they open a handoff's recipient.
-    #[cfg(unix)]
-    pub(super) fn is_recipient(&self) -> bool {
-        self.handoff.is_some()
-    }
-
     /// What these arguments open: a new conversation in the current folder, or a handoff's.
     pub(super) fn opening(&self, invocation: &Invocation) -> Result<Opening> {
         let folder = invocation.directory()?;

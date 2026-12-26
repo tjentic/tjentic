@@ -19,7 +19,7 @@ use tj::{
         client::Client,
         item::handoff::{self, Decision, OfferError, State, Transfer, Work},
         lane::Lane,
-        session::Handle,
+        session::{Handle, Launch},
         tab::Items,
         tracker::Reference,
         usage::{Asked, Place},
@@ -31,12 +31,12 @@ use tj::{
         Store,
         handoffs::{self, NewItem, Offer},
     },
-    terminal::{self, Tab, TabError, Terminal, recover, script::Script, system::System},
+    terminal::{
+        self, Tab, TabError, Terminal, recover, script::Script, system::System, tmux::ServerFolder,
+    },
     update::{gate, program},
     worktree::Worktree,
 };
-#[cfg(unix)]
-use tj::{domain::session::Launch, terminal::tmux::ServerFolder};
 use uuid::Uuid;
 
 use super::Invocation;
@@ -147,42 +147,32 @@ impl Sender {
             Some(handle) => store.session(handle)?,
             None => None,
         };
-        #[cfg(unix)]
-        let servers = std::env::var_os(ServerFolder::VARIABLE)
-            .and_then(|folder| ServerFolder::named(Path::new(&folder), state));
-        #[cfg(unix)]
-        let is_private = servers.is_some();
-        // No client is given a tmux of its own there.
-        #[cfg(windows)]
-        let is_private = false;
-        #[cfg(windows)]
-        let _ = state;
-        let started = ancestors
-            .iter()
-            .find_map(|ancestor| {
-                clients
-                    .iter()
-                    .map(|(wrapper, _)| *wrapper)
-                    .find(|wrapper| wrapper.pid() == ancestor.pid)
-            })
-            .or_else(|| recorded?.wrapper());
         // A client gives its commands another conversation after `/clear`, and a tmux server its
         // agent started is under no `tj`. The folder of that server still names the session.
-        #[cfg(unix)]
-        let started = match (started, &servers) {
-            (None, Some(servers)) => store
-                .open_launches()?
-                .iter()
-                .rev()
-                .find(|launch| {
-                    let conversation = launch.session().map(Handle::native_id);
-                    servers.is_of(launch.id().into_untyped_uuid())
-                        || conversation.is_some_and(|id| servers.is_of(id))
-                })
-                .map(Launch::wrapper),
-            (started, _) => started,
+        let servers = ServerFolder::of_this_process(state);
+        let named = match &servers {
+            Some(servers) => store.open_launches()?.into_iter().rev().find(|launch| {
+                let conversation = launch.session().map(Handle::native_id);
+                servers.is_of(launch.id().into_untyped_uuid())
+                    || conversation.is_some_and(|id| servers.is_of(id))
+            }),
+            None => None,
         };
-        let started = started.and_then(|wrapper| Some((wrapper, Table.environment(wrapper)?)));
+        let above = ancestors.iter().find_map(|ancestor| {
+            clients
+                .iter()
+                .map(|(wrapper, _)| *wrapper)
+                .find(|wrapper| wrapper.pid() == ancestor.pid)
+        });
+        // The first that still runs: a conversation may be recorded under a `tj` that has ended.
+        let started = [
+            above,
+            recorded.and_then(|session| session.wrapper()),
+            named.as_ref().map(Launch::wrapper),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|wrapper| Some((wrapper, Table.environment(wrapper)?)));
         Ok(match started {
             Some((wrapper, environment)) => Self {
                 ancestors: Ancestor::of(wrapper.pid()),
@@ -193,7 +183,7 @@ impl Sender {
                 environment: std::env::vars_os()
                     // The user doesn't see what opens in an agent's own tmux.
                     .filter(|(name, _)| {
-                        !is_private || !SERVER.iter().any(|address| name == address)
+                        servers.is_none() || !SERVER.iter().any(|address| name == address)
                     })
                     .collect(),
             },
@@ -321,7 +311,15 @@ impl Handoff {
             "--handoff".into(),
             id.to_string().into(),
         ];
-        let environment = PASSED.map(|name| (name.into(), std::env::var_os(name)));
+        // A client may keep its profile's folder from the commands it runs, while the transfer is
+        // in the store that this process's own folders name.
+        let environment = PASSED.map(|name| {
+            let value = std::env::var_os(name).or_else(|| {
+                let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
+                is_profile.then(|| sender.variable(name)).flatten()
+            });
+            (name.into(), value)
+        });
         eprintln!("TJ transfer {id}");
         let script = Script::write(
             &invocation.folders.state()?.join("transfers"),

@@ -11,9 +11,7 @@ fn main() -> ExitCode {
     // A usage error exits 2 here, before anything is read.
     let arguments = cli::Cli::parse();
     let failure = arguments.failure();
-    #[cfg(unix)]
-    let stays = arguments.is_recipient();
-    let code = match run(arguments) {
+    match run(arguments) {
         Ok(code) => code,
         Err(error) => {
             // TJ shows this line to the developer; keep each cause on it.
@@ -25,12 +23,7 @@ fn main() -> ExitCode {
             );
             failure
         }
-    };
-    #[cfg(unix)]
-    if stays {
-        tj::terminal::script::stay();
     }
-    code
 }
 
 /// Resolve who is calling, TJ's folders and the current folder once, from the environment, and

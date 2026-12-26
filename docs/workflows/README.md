@@ -127,8 +127,12 @@ Before it opens the tab, TJ asks the client which models are at a usage or spend
 - **The recipient gets the same task on either client.** A session named with `--to` stays on its own client, which holds its conversation.
 - **`--own-model` keeps the work on its lane's own model.** While that model is at its limit, TJ opens no tab and says when it resets. A retry keeps this choice.
 - **When every model is at its limit,** TJ opens no tab, and names each with the time it resets.
-- **When your own client can't say what it has left,** the tab opens on the lane's own model. TJ passes the other client over when it can't say, or doesn't offer the lane's model.
-- **TJ passes the other client over in a folder it would ask you to trust,** since nobody may be there to answer. Open that client there once with `tj claude` or `tj codex`, and TJ uses it from then on.
+- **When your own client can't say what it has left,** the tab opens on the lane's own model. TJ passes the other client over when it can't say.
+- **A Codex model your account isn't offered is skipped like one at its limit,** also when it is the lane's own. With `--own-model`, TJ then opens no tab. Claude doesn't say which models it offers, so TJ can't tell there.
+- **TJ passes the other client over when it would stop to ask you something,** since nobody may be there to answer. It says what to do once, and uses that client from then on:
+  - Either client would ask whether you trust the folder. Claude takes your answer for a repository's main worktree, or its bare Git folder, in all its worktrees, but not one for a folder above it.
+  - Claude would ask you to accept `bypassPermissions`, where that is the mode it opens in.
+  - Claude would refuse to start without a plugin that the clone's personal layer selects.
 - **A plan counts as having room** while you pay for use beyond it.
 - **Your `[lanes]` settings stay as they are,** and the next handoff asks again.
 
@@ -261,12 +265,22 @@ Ctrl-C, closing the terminal or a `SIGTERM`, unless [another session's agent](..
 
 - GitHub refused the comment, TJ couldn't read the comments to find the newest record, or the record is too large for a comment.
 - GitHub refused a later part of a continued comment. TJ deletes the parts it posted before it, so no reader meets findings a retry numbers again. Any part TJ can't delete is named, for you to delete.
-- GitHub's reply to a part was lost. TJ lists the comments: when the part is there, it counts as posted and TJ goes on. When it isn't, TJ deletes the parts before it as for a refused part. When the list can't be read, TJ deletes nothing and names the parts it posted, since GitHub may have posted the last one.
+- GitHub's reply to a part was lost. TJ never posts that part again in the same run. It lists the comments, up to 5 times over 15 seconds: when the part is there, it counts as posted and TJ goes on. When it isn't, TJ deletes the parts before it as for a refused part. When the list can't be read, TJ deletes nothing and names the parts it posted, since GitHub may have posted the last one.
+
+When the connection to GitHub fails, TJ makes the same call again after 1, 2, 4 and 8 seconds before the review gives up. Ctrl-C ends the pauses. This covers reading the pull request, fetching its commits, setting the status and posting the comment, but not a call GitHub leaves unanswered for a minute.
+
+A finished review whose comment wasn't posted is kept in TJ's state folder on your machine, and the terminal says so. Run `tj review` again: TJ posts it and sets its status without running a reviewer.
+
+- It first deletes any part of that comment an earlier run left on the pull request, so none is there twice.
+- It files nothing more. A finding that can wait stays open, with a File box to tick.
+- When GitHub refuses the kept review's text, or refuses to delete a part an earlier run left, TJ prints the review, drops it and reviews again on the next run. The terminal says so.
+- TJ drops the kept review and reviews again when the head, the base branch or its tip, the newest record or a ticked box has changed. It reads them again just before posting.
+- A review that didn't finish is never kept.
 
 While a review runs, from its start until its verdict is posted, TJ [keeps the computer awake](../sessions/README.md#keep-the-computer-awake):
 
 - When the computer refuses, or takes longer than 15 seconds to answer, `tj review` prints one line saying why and goes on. Ctrl-C stops the wait, and the whole review, before any status is set.
-- When the computer slept all the same and the review didn't finish, its status is `error` until it starts again by itself, from the start, once the computer has been awake for 30 seconds. Ctrl-C stops that wait too.
+- When the computer slept all the same and the review didn't finish, its status is `error` until it starts again by itself, once the computer has been awake for 30 seconds: from the start, or by posting the review it kept when only posting failed. Ctrl-C stops that wait too.
 
 A status belongs to one commit, so a new push needs a new review. When the pull request moves on while a review runs, `tj review` and its comment say so. A repository's ruleset can require the `review` status.
 

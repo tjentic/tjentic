@@ -2,6 +2,8 @@
 
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
+/// What would stop a session nobody watches from opening.
+pub mod questions;
 /// What Claude's account has left.
 pub mod usage;
 /// A session's notices and messages as events of its monitor.
@@ -89,11 +91,14 @@ pub enum StartError {
     Installs(#[from] installs::ReadError),
     /// Claude has no install of a personal plugin for this repository, so it won't load it.
     #[error(
-        "{plugin}, which this clone's personal layer selects, isn't installed in Claude for this repository: run `claude plugin install {plugin} --scope local` in it, or remove it from the personal layer"
+        "{plugin}, which this clone's personal layer selects, isn't installed for this repository in the Claude profile {}: run `claude plugin install {plugin} --scope local` in the repository with CLAUDE_CONFIG_DIR naming that profile, or remove it from the personal layer",
+        .profile.display()
     )]
     NotInstalled {
         /// The plugin.
         plugin: Identity,
+        /// The profile.
+        profile: PathBuf,
     },
     /// A personal plugin's name can't name its skills in their tags.
     #[error("{plugin} has no plugin name TJ can name its skills by")]
@@ -232,6 +237,7 @@ impl Driver {
                 let path = installs.find(plugin, &start.folder).ok_or_else(|| {
                     StartError::NotInstalled {
                         plugin: plugin.clone(),
+                        profile: self.profile.clone(),
                     }
                 })?;
                 let name =

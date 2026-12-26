@@ -131,7 +131,7 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skil
             )
         })
         .collect();
-    let revisions = profile.folder("state").join("tjentic").join("revisions");
+    let revisions = profile.folder("state").join(crate::OWN).join("revisions");
     let held = |plugin: &str, pin: &str| {
         loaded.iter().any(|(_, path)| {
             Path::new(path).starts_with(revisions.join(plugin)) && path.contains(&pin[..7])

@@ -53,8 +53,8 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let root = TempDir::new().unwrap();
-        // As `$XDG_STATE_HOME/tjentic`, so a runtime the tests start finds it from the variable.
-        fs::create_dir_all(root.path().join("state/tjentic")).unwrap();
+        // As this build names it under `$XDG_STATE_HOME`, so a runtime the tests start finds it from the variable.
+        fs::create_dir_all(root.path().join("state").join(crate::OWN)).unwrap();
         fs::create_dir(root.path().join("codex")).unwrap();
         let github = GitHub::start();
         github.marketplace(FIRST, &[("example", EXAMPLE)]);
@@ -72,7 +72,7 @@ impl Rig {
     }
 
     fn state(&self) -> PathBuf {
-        fs::canonicalize(self.root.path().join("state/tjentic")).unwrap()
+        fs::canonicalize(self.root.path().join("state").join(crate::OWN)).unwrap()
     }
 
     fn codex(&self) -> PathBuf {

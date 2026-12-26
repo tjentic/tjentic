@@ -17,7 +17,10 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{Conversation, Query};
-use crate::domain::{client::Client, session::Handle};
+use crate::{
+    development::CommandExt as _,
+    domain::{client::Client, session::Handle},
+};
 
 const TIMEOUT: Duration = Duration::from_mins(1);
 const PAGE: u64 = 50;
@@ -213,6 +216,7 @@ impl AppServer {
     pub fn start(command: &[OsString], profile: &Path, version: &str) -> Result<Self, ServerError> {
         let (program, args) = command.split_first().ok_or(ServerError::Command)?;
         let mut child = Command::new(program)
+            .on_own_profiles()
             .args(args)
             .arg("app-server")
             .env("CODEX_HOME", profile)

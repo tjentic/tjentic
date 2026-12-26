@@ -12,6 +12,8 @@ mod commands;
 #[cfg(test)]
 mod conventions;
 #[cfg(test)]
+mod development;
+#[cfg(test)]
 mod dispatch;
 #[cfg(test)]
 mod github;
@@ -64,6 +66,8 @@ mod store;
 #[cfg(test)]
 mod stores;
 #[cfg(test)]
+mod terminals;
+#[cfg(test)]
 mod update;
 #[cfg(test)]
 mod waits;
@@ -73,9 +77,10 @@ mod worktree;
 mod write_outcomes;
 
 use diesel::{Connection, sqlite::SqliteConnection};
+use easy_ext::ext;
 use std::{
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
     time::Duration,
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -141,6 +146,32 @@ const PR: &str = "https://github.com/paper/widget/pull/17";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+/// What this build, which runs where Cargo built it, names each of TJ's own folders.
+const OWN: &str = "tjentic-development";
+
+/// A copy of this build's `tj` at `program`, which a test can replace as an update does. Cargo's
+/// lock beside it keeps it a development build, so it uses the folders the build itself does.
+fn copy_of_tj(program: &Path) {
+    std::fs::write(program.with_file_name(".cargo-lock"), "").expect("write Cargo's lock");
+    std::fs::copy(env!("CARGO_BIN_EXE_tj"), program).expect("copy tj");
+}
+
+/// Runs `command`, a program a test has just copied, to completion. Linux refuses to run a
+/// file that a process still has open for writing ("text file busy"), and another test thread
+/// that forks while the copy is being written holds that descriptor until it runs its own
+/// program, so the run is tried again for a moment.
+fn output_of_a_copy(command: &mut Command) -> Output {
+    for _ in 0..50 {
+        match command.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            output => return output.unwrap(),
+        }
+    }
+    command.output().unwrap()
+}
+
 /// `tj` run as from a plain shell on scratch folders under `root`, as [`scratch`] sets them.
 fn tj(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
@@ -149,19 +180,18 @@ fn tj(root: &Path) -> Command {
 }
 
 /// Point TJ's folders and both clients' profiles at folders under `root`, and remove every
-/// client's markers, so `command` runs as from a plain shell and never touches the developer's
-/// own: TJ's state folder is [`state`], its settings folder [`settings`], Claude's profile
-/// `root/claude` and Codex's `root/codex`.
+/// client's markers, so `command` runs as from a plain shell, without a terminal, and never
+/// touches the developer's own: TJ's state folder is [`state`], its settings folder [`settings`],
+/// Claude's profile `root/claude` and Codex's `root/codex`.
 fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
     for marker in Caller::MARKERS {
         command.env_remove(marker);
     }
-    // Nor the terminal tab the tests run in, which `tj` would name.
-    command.env_remove("KITTY_LISTEN_ON").env_remove("TMUX");
     // Where a killed `tj` leaves its folders. One that doesn't exist would count as unset.
     let running = root.join("run");
     std::fs::create_dir_all(&running).unwrap();
     command
+        .without_terminal()
         .env("XDG_RUNTIME_DIR", running)
         .env("XDG_STATE_HOME", root.join("state"))
         .env("LOCALAPPDATA", root.join("state"))
@@ -172,10 +202,31 @@ fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
         .env("CODEX_HOME", root.join("codex"))
 }
 
-/// `tj` run as from a plain shell whose state folder is `state`, a folder named `tjentic`, with
+#[ext(CommandExt)]
+impl Command {
+    /// Leave the `tj` this runs no way to open a tab or window, or to name the tab the tests run
+    /// in, whatever is on its `PATH`. A test of a terminal sets its stand-in's variables after.
+    fn without_terminal(&mut self) -> &mut Self {
+        for variable in [
+            "GHOSTTY_SURFACE_ID",
+            "KITTY_LISTEN_ON",
+            "TERM_PROGRAM",
+            "TERMINAL",
+            "TMUX",
+        ] {
+            self.env_remove(variable);
+        }
+        // Over SSH `tj` opens only a tmux session, and no tmux server can keep its socket under a
+        // file.
+        self.env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")
+            .env("TMUX_TMPDIR", "/dev/null")
+    }
+}
+
+/// `tj` run as from a plain shell whose state folder is `state`, a folder named [`OWN`], with
 /// its other folders under that.
 fn tj_at(state: &Path) -> Command {
-    assert_eq!(state.file_name(), Some("tjentic".as_ref()));
+    assert_eq!(state.file_name(), Some(OWN.as_ref()));
     let mut command = tj(state);
     command
         .env("XDG_STATE_HOME", state.parent().expect("a parent folder"))
@@ -185,12 +236,19 @@ fn tj_at(state: &Path) -> Command {
 
 /// TJ's state folder under a scratch `root`.
 fn state(root: &Path) -> PathBuf {
-    root.join("state").join("tjentic")
+    root.join("state").join(OWN)
+}
+
+/// A temporary folder to run `tj` with. macOS's own is so deep that a runtime's socket in a scratch
+/// folder there passes the system's limit, and `tj` then uses the real `/tmp`.
+#[cfg(unix)]
+fn shallow_temp() -> tempfile::TempDir {
+    tempfile::tempdir_in("/tmp").expect("create a folder in /tmp")
 }
 
 /// TJ's settings folder under a scratch `root`.
 fn settings(root: &Path) -> PathBuf {
-    root.join("config").join("tjentic")
+    root.join("config").join(OWN)
 }
 
 /// TJ's cache folder under a scratch `root`: in `LOCALAPPDATA`'s folder on Windows.
@@ -198,7 +256,7 @@ fn cache(root: &Path) -> PathBuf {
     if cfg!(windows) {
         state(root).join("cache")
     } else {
-        root.join("cache").join("tjentic")
+        root.join("cache").join(OWN)
     }
 }
 

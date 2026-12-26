@@ -35,11 +35,12 @@ pub(super) const EXIT: i32 = 7;
 /// as Claude does, unless
 /// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended. Asked for its limits, it only
-/// prints `usage.json` from the same folder, which says it is at none until a test writes another.
+/// prints `usage.json` from the same folder, which says it is at none until a test writes another,
+/// and writes a setting of a test's own, then the variables it must not get, to `usage-env`.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/.."
 case " $* " in
-*" --input-format=stream-json "*) cat "$out/usage.json" 2> /dev/null; exit 0 ;;
+*" --input-format=stream-json "*) printf '%s|%s|%s|%s\n' "$TJ_TEST_SETTING" "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$GIT_INDEX_FILE" > "$out/usage-env"; cat "$out/usage.json" 2> /dev/null; exit 0 ;;
 esac
 printf '%s\n' "$PWD" > "$out/cwd"
 printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"
@@ -300,7 +301,10 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         .filter(|(flag, _)| *flag == "--plugin-dir")
         .map(|(_, folder)| folder)
         .collect();
-    let revisions = state(rig.root.path()).join("revisions");
+    // The runtime names its copies without links, and macOS's temporary folder is behind one.
+    let revisions = fs::canonicalize(state(rig.root.path()))
+        .unwrap()
+        .join("revisions");
     let loads = |plugin: &str| {
         folders
             .iter()
@@ -665,7 +669,6 @@ fn a_handoff_without_a_lane_or_a_screen_is_refused_before_anything_is_recorded()
     assert!(String::from_utf8_lossy(&unlaned.stderr).contains("--lane and --reason"));
     let refused = rig
         .plain_handoff()
-        .env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")
         .env("PATH", rig.path("bin"))
         .output()
         .unwrap();
@@ -673,22 +676,8 @@ fn a_handoff_without_a_lane_or_a_screen_is_refused_before_anything_is_recorded()
     assert!(String::from_utf8_lossy(&refused.stderr).contains("install tmux"));
 }
 
-/// Take from `command` what would have it open tabs in the terminal these tests run in.
-fn in_no_known_terminal(command: &mut Command) {
-    for name in [
-        "TMUX",
-        "KITTY_LISTEN_ON",
-        "GHOSTTY_SURFACE_ID",
-        "TERM_PROGRAM",
-        "TERMINAL",
-        "SSH_CONNECTION",
-    ] {
-        command.env_remove(name);
-    }
-}
-
 impl Rig {
-    /// `tj handoff` of a task from a plain shell, in a terminal TJ has no command for.
+    /// `tj handoff` of a task from a plain shell, with no terminal.
     fn plain_handoff(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         scratch(&mut command, self.root.path());
@@ -700,7 +689,6 @@ impl Rig {
             .current_dir(&self.project)
             .env("HOME", self.path("home"))
             .stdin(Stdio::null());
-        in_no_known_terminal(&mut command);
         command
     }
 
@@ -733,6 +721,7 @@ fn a_handoff_in_any_other_terminal_opens_the_recipient_in_the_user_s_default() {
     let offered = rig
         .plain_handoff()
         .env("PATH", path)
+        .env_remove("SSH_CONNECTION")
         .env("DISPLAY", ":0")
         .env("CLAUDECODE", "1")
         .env("CLAUDE_CODE_SESSION_ID", Uuid::new_v4().to_string())
@@ -786,7 +775,7 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
         thread = Uuid::new_v4()
     );
     rig.path_with(&["claude"], &client);
-    let config = rig.path("config/tjentic");
+    let config = super::settings(rig.root.path());
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
@@ -804,8 +793,12 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
 
     let said = fs::read_to_string(rig.path("said"))
         .unwrap_or_else(|_| String::from_utf8_lossy(&ran.stderr).into_owned());
-    let given = fs::read_to_string(rig.path("given")).unwrap_or_else(|_| panic!("{said}"));
-    assert_eq!(given, "a b|||\n".repeat(3), "{said}");
+    // `tj handoff` doesn't wait for the terminal it starts.
+    let given = || fs::read_to_string(rig.path("given")).unwrap_or_default();
+    eventually(&format!("three terminals to start: {said}"), || {
+        given().lines().count() == 3
+    });
+    assert_eq!(given(), "a b|||\n".repeat(3), "{said}");
 }
 
 #[test]
@@ -822,6 +815,7 @@ fn a_terminal_that_refuses_is_followed_by_the_default_one_and_one_that_may_have_
         let offered = rig
             .plain_handoff()
             .env("PATH", path)
+            .env_remove("SSH_CONNECTION")
             .env("DISPLAY", ":0")
             .env("KITTY_LISTEN_ON", "unix:/kitty")
             .env("KITTY_WINDOW_ID", "3")
@@ -849,7 +843,7 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
         &["my-terminal"],
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/../given\"\n",
     );
-    let config = rig.path("config/tjentic");
+    let config = super::settings(rig.root.path());
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
@@ -876,6 +870,42 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
     let script = given.trim().strip_prefix("--\nsh\n").unwrap();
     let script = fs::read_to_string(script).unwrap();
     assert!(script.contains(" claude --handoff "), "{script}");
+}
+
+/// With no terminal of its own, and with one that fails. Every program `tj` opens a tab with, but
+/// tmux, is a stand-in that says it was run.
+#[test]
+fn a_handoff_no_test_gave_a_working_terminal_fails_and_opens_nothing() {
+    for kitten in [None, Some("#!/bin/sh\nexit 1\n")] {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        let path = rig.path_with(
+            &[
+                "osascript",
+                "open",
+                "ghostty",
+                "xdg-terminal-exec",
+                "x-terminal-emulator",
+            ],
+            "#!/bin/sh\necho \"$0\" >> \"$(dirname \"$0\")/../opened\"\n",
+        );
+        let mut handoff = rig.plain_handoff();
+        handoff.env("PATH", path);
+        if let Some(kitten) = kitten {
+            rig.path_with(&["kitten"], kitten);
+            handoff
+                .env("KITTY_LISTEN_ON", "unix:/kitty")
+                .env("KITTY_WINDOW_ID", "3")
+                .env("KITTY_PID", std::process::id().to_string());
+        }
+
+        let offered = handoff.output().unwrap();
+
+        let said = String::from_utf8_lossy(&offered.stderr);
+        let opened = fs::read_to_string(rig.path("opened")).unwrap_or_default();
+        assert_eq!(opened, "", "{said}");
+        assert!(!offered.status.success(), "{said}");
+    }
 }
 
 /// tmux itself runs the sender and the tab, in a server of this test's own.
@@ -921,10 +951,13 @@ fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
         .map(quoted)
         .collect();
     let said = rig.path("said");
+    // The tab waits for a key for ever, so the server ends itself when this test is killed.
     sender.push(format!(
-        "{} > {} 2>&1\necho \"gave $?\" >> {1}\nsleep 60\n",
+        "{} > {} 2>&1\necho \"gave $?\" >> {1}\n\
+         while kill -0 {} 2> /dev/null; do sleep 1; done\ntmux kill-server\n",
         words.join(" "),
-        quoted(said.as_os_str())
+        quoted(said.as_os_str()),
+        std::process::id()
     ));
     let script = rig.path("sender.sh");
     fs::write(&script, sender.join("\n")).unwrap();
@@ -1119,7 +1152,7 @@ fn a_clone_s_settings_cannot_set_the_permission_mode_or_the_terminal() {
 fn claude_opens_in_the_permission_mode_the_config_sets() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
-    let config = rig.path("config/tjentic");
+    let config = super::settings(rig.root.path());
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),

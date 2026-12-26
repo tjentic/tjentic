@@ -10,6 +10,8 @@ pub mod record;
 pub mod service;
 /// What each changed path is, which decides the review's lane.
 pub mod subject;
+/// A finished review GitHub didn't get, kept until it does.
+pub mod unposted;
 
 use std::{collections::BTreeMap, fmt};
 

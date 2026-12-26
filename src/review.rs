@@ -4,6 +4,8 @@
 
 /// Claude Code's two passes, with `claude -p`.
 pub mod claude;
+/// The file that keeps a finished review until GitHub has it.
+pub mod unposted;
 
 use std::{
     collections::BTreeMap,
@@ -36,6 +38,7 @@ use thiserror::Error;
 use crate::terminal::tmux::ServerFolder;
 use crate::{
     command::Reading,
+    development::CommandExt as _,
     domain::part::{self, NameError, Parts},
     domain::review::{
         Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
@@ -256,6 +259,7 @@ impl Pass {
         if let Ok(path) = env::join_paths(absolute) {
             command.env("PATH", path);
         }
+        command.on_own_profiles();
         for variable in SESSION_VARIABLES
             .into_iter()
             .chain(TOKEN_VARIABLES)

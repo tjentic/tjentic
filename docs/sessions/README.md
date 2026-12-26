@@ -60,7 +60,7 @@ TJ asks for a power assertion on macOS, an execution state on Windows, and on Li
 
 ### After a sleep
 
-- **A review** that a sleep broke starts again from the start once the computer has been awake for 30 seconds, and says so. Each further sleep doubles that wait, up to 4 minutes.
+- **A review** that a sleep broke starts again once the computer has been awake for 30 seconds, and says so. One that finished but couldn't be posted is only posted. Each further sleep doubles that wait, up to 4 minutes.
 - **A Claude session** whose turn ended in an error within half an hour of a sleep is told to go on, once the computer has been awake for 30 seconds, and longer when sleeps keep breaking its turns, up to 4 minutes. If you have gone on yourself or closed it by then, it is told nothing.
 - **A Codex session** relies on Codex, which tries a lost connection again a few times. TJ can't wake a Codex session, so a turn that failed waits for you.
 

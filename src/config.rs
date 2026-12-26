@@ -18,7 +18,7 @@ use crate::{
         client::{self, Client},
         lane::{self, Ladder, Lane, Override, OverrideError},
     },
-    terminal::template::{self, Template},
+    environment::terminal::template::{self, Template},
 };
 
 /// The user's `config.toml`, which need not exist.

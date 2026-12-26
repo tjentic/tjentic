@@ -8,7 +8,6 @@ use clap::{Args, Subcommand};
 use comfy_table::Table;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
-    agents::prepare::{Presence, Snapshot},
     domain::{
         client::Client,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
@@ -21,6 +20,7 @@ use tj::{
     ipc::runtime::Runtime,
     processes::Table as ProcessTable,
     project::items::reference,
+    session::presence::{Presence, Snapshot},
     sqlite::{Store, sessions::LinkedItem},
     update::outdated::Outdated,
     worktree::Worktree,

@@ -14,11 +14,9 @@ use std::{
 
 use anyhow::Result;
 use tj::{
-    agents::{
-        codex::{Program, driver::Driver},
-        prepare::{self, Opening},
-    },
+    agents::codex::{Program, driver::Driver},
     escape::StrExt,
+    session::startup::{self, Opening},
     update::program,
 };
 
@@ -35,7 +33,7 @@ pub(super) fn run(invocation: &Invocation, opening: Opening, api: &GitHubApi) ->
             Box::new(move |folder| ask(folder, &stop)),
         ))
     };
-    Ok(prepare::open(
+    Ok(startup::open(
         make,
         opening,
         "codex",

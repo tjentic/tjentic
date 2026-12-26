@@ -12,6 +12,7 @@ mod command;
 pub mod config;
 /// Values and transitions shared by the native adapters.
 pub mod domain;
+pub mod environment;
 /// Text from files and other programs, made safe to show on the developer's terminal.
 pub mod escape;
 /// One-line excerpts of text another program wrote, for error messages.
@@ -34,10 +35,9 @@ pub mod processes;
 pub mod project;
 /// The clients' headless modes, as a review runs them.
 pub mod review;
+pub mod session;
 /// TJ's store, one `SQLite` file in its state folder.
 pub mod sqlite;
-/// The terminal a handoff opens its recipient's tab in, and how each one opens it.
-pub mod terminal;
 /// The update check: an installed `tj` whose branch moved rebuilds itself before a session starts.
 pub mod update;
 /// A project's registered Git worktrees.

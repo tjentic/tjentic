@@ -32,7 +32,6 @@ use tj::{
         claude::watch::Monitor,
         codex::watch::{PrepareError, Queue},
         notices::Transport,
-        prepare::{self, Opening, RecipientClaim},
     },
     domain::{
         client::Client,
@@ -46,6 +45,7 @@ use tj::{
     gates::owned_items::Change,
     github,
     ipc::{link::Failure, runtime::Runtime},
+    session::startup::{self, Opening, RecipientClaim},
     sqlite::{
         Store, Superseded, lock,
         waits::{BindError, Binding},
@@ -919,7 +919,7 @@ fn claude(
         )?
         .with_permission_mode(settings.permission_mode))
     };
-    Ok(prepare::open(
+    Ok(startup::open(
         make,
         opening,
         "claude",

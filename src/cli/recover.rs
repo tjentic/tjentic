@@ -6,9 +6,9 @@ use clap::Args;
 use easy_ext::ext;
 use serde_json::json;
 use tj::{
-    agents::prepare::Opening,
     domain::client::Client,
-    terminal::recover::{self, Candidate},
+    environment::terminal::recover::{self, Candidate},
+    session::startup::Opening,
 };
 use uuid::Uuid;
 

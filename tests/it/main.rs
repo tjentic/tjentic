@@ -152,7 +152,10 @@ fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
         command.env_remove(marker);
     }
     // Nor the terminal tab the tests run in, which `tj` would name.
-    command.env_remove("KITTY_LISTEN_ON").env_remove("TMUX");
+    command
+        .env_remove("T3CODE_THREAD_ID")
+        .env_remove("KITTY_LISTEN_ON")
+        .env_remove("TMUX");
     command
         .env("XDG_STATE_HOME", root.join("state"))
         .env("LOCALAPPDATA", root.join("state"))

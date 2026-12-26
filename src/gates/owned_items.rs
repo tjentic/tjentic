@@ -9,12 +9,12 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use crate::{
-    agents::prepare::{Presence, Snapshot},
     domain::{
         session::{Handle, Role, Session},
         tracker::Reference,
     },
     folders::Folders,
+    session::presence::{Presence, Snapshot},
     sqlite::{ReadError, Store, sessions::RelinkError},
     worktree::{DiscoverError, Worktree},
 };

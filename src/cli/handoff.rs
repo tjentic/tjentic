@@ -13,7 +13,7 @@ use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tj::{
-    agents::{prepare::RecipientClaim, usage::Accounts},
+    agents::usage::Accounts,
     config,
     domain::{
         client::Client,
@@ -24,14 +24,17 @@ use tj::{
         tracker::Reference,
         usage::{Asked, Place},
     },
+    environment::terminal::{
+        self, Tab, TabError, Terminal, recover, script::Script, system::System,
+    },
     ipc::runtime::Runtime,
     processes::{Ancestor, Table},
     project::items,
+    session::startup::RecipientClaim,
     sqlite::{
         Store,
         handoffs::{self, NewItem, Offer},
     },
-    terminal::{self, Tab, TabError, Terminal, recover, script::Script, system::System},
     update::{gate, program},
     worktree::Worktree,
 };

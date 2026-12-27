@@ -93,18 +93,46 @@ impl Snapshot {
         self.with(session, &Table)
     }
 
-    fn with(&self, session: &Session, processes: &impl Processes) -> Presence {
+    /// A repository listing can skip expensive host checks. Never use its
+    /// budget when deciding whether a conversation still owns an item.
+    pub fn listed(
+        &self,
+        session: &Session,
+        remaining: &mut std::time::Duration,
+        in_repository: impl FnOnce() -> bool,
+    ) -> Option<Presence> {
         if self.caller == Some(session.id()) {
-            return Presence::Running;
+            return None;
         }
-        let active = *session.state() == Recorded::Active;
-        let wrapper = session.wrapper().filter(|_| active);
-        let ran = wrapper.map(|wrapper| wrapper.is_running(processes));
-        if let Some(Ok(true)) = ran {
-            return Presence::Running;
+        let detached = session.detached_from_relay();
+        if matches!(session.state(), Recorded::Ended { .. }) {
+            // Closed history needs no Git discovery. An open native screen is
+            // conclusive even when we can no longer ask the app.
+            let local = self.native(session);
+            if !detached || local == Some(Presence::Outside) {
+                return local.filter(|_| in_repository());
+            }
         }
+        if !in_repository() {
+            return None;
+        }
+        let presence = if detached {
+            if remaining.is_zero() {
+                return Some(Presence::Unknown);
+            }
+            let started = std::time::Instant::now();
+            let result = self.of(session);
+            *remaining = remaining.saturating_sub(started.elapsed());
+            result
+        } else {
+            self.of(session)
+        };
+        (presence != Presence::Closed).then_some(presence)
+    }
+
+    fn native(&self, session: &Session) -> Option<Presence> {
         let id = session.id().native_id();
-        let open = match session.id().client() {
+        match session.id().client() {
             Client::Claude => match &self.claude {
                 Some(open) => open.get(&id).map(|read| {
                     if *read {
@@ -120,7 +148,20 @@ impl Snapshot {
                 Some(_) => None,
                 None => Some(Presence::Unknown),
             },
-        };
+        }
+    }
+
+    fn with(&self, session: &Session, processes: &impl Processes) -> Presence {
+        if self.caller == Some(session.id()) {
+            return Presence::Running;
+        }
+        let active = *session.state() == Recorded::Active;
+        let wrapper = session.wrapper().filter(|_| active);
+        let ran = wrapper.map(|wrapper| wrapper.is_running(processes));
+        if let Some(Ok(true)) = ran {
+            return Presence::Running;
+        }
+        let open = self.native(session);
         // An idle app can stop its agent without settling the thread.
         if (active || session.detached_from_relay())
             && open != Some(Presence::Outside)
@@ -243,6 +284,40 @@ mod tests {
             .end(EndReason::parse("relay-stopped").unwrap(), Utc::now())
             .unwrap();
         assert_eq!(nothing_open().with(&session, &Empty), Presence::Unknown);
+    }
+
+    #[test]
+    fn listing_skips_closed_folders_and_keeps_native_evidence_after_the_budget_runs_out() {
+        use crate::domain::session::{EndReason, Terminal};
+        let folder = tempfile::tempdir().unwrap();
+        let mut closed = opened(folder.path());
+        let mut detached = closed
+            .clone()
+            .in_host(Some(Terminal::new("t3", None).unwrap()));
+        closed
+            .end(EndReason::parse("closed").unwrap(), Utc::now())
+            .unwrap();
+        detached
+            .end(EndReason::relay_stopped(), Utc::now())
+            .unwrap();
+        let mut snapshot = nothing_open();
+        let mut budget = std::time::Duration::from_secs(5);
+        assert_eq!(
+            snapshot.listed(&closed, &mut budget, || panic!("unexpected Git lookup")),
+            None
+        );
+        assert_eq!(snapshot.listed(&detached, &mut budget, || false), None);
+        assert_eq!(budget, std::time::Duration::from_secs(5));
+        budget = std::time::Duration::ZERO;
+        assert_eq!(
+            snapshot.listed(&detached, &mut budget, || true),
+            Some(Presence::Unknown)
+        );
+        snapshot.claude = Some(HashMap::from([(detached.id().native_id(), true)]));
+        assert_eq!(
+            snapshot.listed(&detached, &mut budget, || true),
+            Some(Presence::Outside)
+        );
     }
 
     #[test]

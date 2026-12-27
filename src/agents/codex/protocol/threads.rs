@@ -109,6 +109,22 @@ pub(super) struct Threads<'a> {
     chats: HashMap<Uuid, Running<'a>>,
     pending: HashMap<String, Pending<'a>>,
 }
+
+impl Drop for Threads<'_> {
+    fn drop(&mut self) {
+        // Release every conversation for resume before waiting for any
+        // handoff. A slow reply in one chat must not keep another open.
+        let listeners: Vec<_> = self
+            .chats
+            .values_mut()
+            .filter_map(|running| running.chat.stop_listening())
+            .collect();
+        self.chats.clear();
+        self.pending.clear();
+        drop(listeners);
+    }
+}
+
 fn thread(params: &Value) -> Result<Uuid> {
     Ok(params["threadId"]
         .as_str()

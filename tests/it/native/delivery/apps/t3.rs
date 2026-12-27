@@ -151,32 +151,47 @@ fn handoff(
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
-fn a_chat_can_resume_while_its_last_handoff_waits_for_t3() {
+fn every_chat_can_resume_while_its_last_handoff_waits_for_t3() {
     let model = Model::start();
     let profile = Profile::new(&model);
     let github = launch::skills_github();
     install(&profile);
     let folder = project(&profile, "notes");
-    let (release, wait) = mpsc::channel();
-    let (config, opened) = server(Some(wait));
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
     app.initialize();
-    let sender =
-        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
-    app.turn(&sender, "sender ready");
+    // Both listeners must be busy so the order the relay closes chats cannot
+    // hide a wait on the first listener.
+    let chats = ["first", "second"].map(|prompt| {
+        let (release, wait) = mpsc::channel();
+        let (config, opened) = server(Some(wait));
+        let sender =
+            app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"]
+                .clone();
+        app.turn(&sender, prompt);
+        (sender, prompt, opened, release)
+    });
     let mut next = App::start(&profile, &github, "codex", &folder, &["app-server"]);
     next.initialize();
     thread::scope(|scope| {
-        let pending = scope.spawn(|| handoff(&profile, &folder, &sender, &["Check the sender"]));
-        opened.recv_timeout(Duration::from_secs(15)).unwrap();
-        // Close the first app's input, keeping the launch reply in flight until
-        // the other relay has tried to resume the same conversation.
+        let mut pending = Vec::new();
+        for (sender, item, opened, _) in &chats {
+            pending.push(scope.spawn(|| handoff(&profile, &folder, sender, &[item])));
+            opened.recv_timeout(Duration::from_secs(15)).unwrap();
+        }
         app.child.stdin.take();
-        next.send(&json!({"id":9,"method":"thread/resume","params":{"threadId":sender}}));
-        let reply = next.until(|m| m["id"] == 9);
-        release.send(()).unwrap();
-        assert_eq!(reply["result"]["thread"]["id"], sender, "{reply}");
-        assert_eq!(pending.join().unwrap()["threadId"], "new-thread");
+        let replies = chats.each_ref().map(|(sender, ..)| {
+            next.send(&json!({"id":9,"method":"thread/resume","params":{"threadId":sender}}));
+            next.until(|m| m["id"] == 9)
+        });
+        for (_, _, _, release) in &chats {
+            release.send(()).unwrap();
+        }
+        for ((sender, ..), reply) in chats.iter().zip(replies) {
+            assert_eq!(reply["result"]["thread"]["id"], *sender, "{reply}");
+        }
+        for request in pending {
+            assert_eq!(request.join().unwrap()["threadId"], "new-thread");
+        }
     });
 }
 

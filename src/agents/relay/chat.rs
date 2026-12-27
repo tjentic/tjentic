@@ -102,6 +102,11 @@ impl<'a> Chat<'a> {
         Ok(())
     }
 
+    /// Dropping the returned listener waits for a handoff already in flight.
+    pub(in crate::agents) fn stop_listening(&mut self) -> Option<app::socket::Listener> {
+        self.listener.take().inspect(app::socket::Listener::stop)
+    }
+
     pub(in crate::agents) fn changed_standards(&self) -> Option<&str> {
         let text = self.settings.standards.as_deref()?;
         (self.seen.as_ref() != Some(&digest(text))).then_some(text)
@@ -236,11 +241,10 @@ impl Drop for Chat<'_> {
     fn drop(&mut self) {
         // A pending handoff can outlast the next relay's resume deadline.
         // Record the close before dropping the listener joins its worker.
-        if let Some(listener) = &self.listener {
-            listener.stop();
-        }
+        let listener = self.stop_listening();
         if let Err(e) = self.relay.request(self.id, Action::Close) {
             eprintln!("tj: ending chat: {e}");
         }
+        drop(listener);
     }
 }

@@ -10,7 +10,7 @@ use crate::{
         relay::{
             self, Relay, Result,
             chat::{self, Chat, FirstTurn},
-            stream::{Delivery, Handler},
+            stream::{self, Delivery, Handler},
         },
         trust::ResolvedFolder,
     },
@@ -25,14 +25,39 @@ use std::{
 use uuid::Uuid;
 
 impl Handler for Threads<'_> {
+    fn preparing(&self) -> bool {
+        !self.preparing.is_empty()
+    }
+    fn drain_limit(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_secs(10))
+    }
+    fn ready(&mut self) -> Result<Option<Value>> {
+        use std::sync::mpsc::TryRecvError;
+        let (mut job, result) = match self.ready.try_recv() {
+            Ok(pair) => pair,
+            Err(TryRecvError::Empty) => return Ok(None),
+            Err(TryRecvError::Disconnected) => {
+                return Err("Codex preparation worker stopped".into());
+            }
+        };
+        self.preparing.remove(&job.message["id"].to_string());
+        match result.and_then(|chat| self.open(&mut job, chat)) {
+            Ok(()) => Ok(Some(job.message)),
+            Err(error) => {
+                refuse(&job.message["id"], &error.to_string())?;
+                Ok(None)
+            }
+        }
+    }
+
     fn app(&mut self, message: serde_json::Result<Value>) -> Result<Delivery> {
-        let Ok(mut msg) = message else {
+        let Ok(msg) = message else {
             return refuse(&Value::Null, "unreadable Codex request");
         };
-        match self.request(&mut msg) {
-            Ok(true) => Ok(Delivery::Replace(msg)),
-            Ok(false) => Ok(Delivery::Pass),
-            Err(error) => refuse(&msg["id"], &error.to_string()),
+        let id = msg["id"].clone();
+        match self.request(msg) {
+            Ok(delivery) => Ok(delivery),
+            Err(error) => refuse(&id, &error.to_string()),
         }
     }
 
@@ -102,7 +127,19 @@ impl Pending<'_> {
     }
 }
 
+/// A slow update or plugin download must not stop traffic for open chats.
+struct Opening {
+    message: Value,
+    folder: PathBuf,
+    resume: Option<Uuid>,
+    original: Option<Uuid>,
+}
+
 pub(super) struct Threads<'a> {
+    submit: std::sync::mpsc::SyncSender<Opening>,
+    ready: std::sync::mpsc::Receiver<(Opening, Result<Chat<'a>>)>,
+    preparing: HashMap<String, Option<Uuid>>,
+
     relay: &'a Relay,
     folder: PathBuf,
     empty: &'a Path,
@@ -132,14 +169,35 @@ fn thread(params: &Value) -> Result<Uuid> {
         .parse()?)
 }
 impl<'a> Threads<'a> {
-    pub(super) fn new(relay: &'a Relay, folder: PathBuf, empty: &'a Path) -> Self {
-        Self {
-            relay,
-            folder,
-            empty,
-            chats: HashMap::new(),
-            pending: HashMap::new(),
-        }
+    pub(super) fn run(
+        command: std::process::Command,
+        relay: &'a Relay,
+        folder: PathBuf,
+        empty: &'a Path,
+    ) -> Result<std::process::ExitCode> {
+        std::thread::scope(|scope| {
+            let (submit, jobs) = std::sync::mpsc::sync_channel::<Opening>(64);
+            let (done, ready) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                for job in jobs {
+                    let chat = Chat::prepare(relay, &job.folder, job.resume, job.original);
+                    if done.send((job, chat)).is_err() {
+                        break;
+                    }
+                }
+            });
+            let threads = Threads {
+                submit,
+                ready,
+                preparing: HashMap::new(),
+                relay,
+                folder,
+                empty,
+                chats: HashMap::new(),
+                pending: HashMap::new(),
+            };
+            stream::run(command, threads)
+        })
     }
 
     fn saved(&self, id: Uuid) -> Result<PathBuf> {
@@ -159,15 +217,15 @@ impl<'a> Threads<'a> {
         Ok(read.thread.cwd)
     }
 
-    fn request(&mut self, msg: &mut Value) -> Result<bool> {
+    fn request(&mut self, mut msg: Value) -> Result<Delivery> {
         let Some(method) = msg.get("method").and_then(Value::as_str).map(str::to_owned) else {
             if msg.get("result").is_some() || msg.get("error").is_some() {
-                return Ok(false);
+                return Ok(Delivery::Pass);
             }
             return Err("missing Codex method".into());
         };
         let request = msg["id"].to_string();
-        if self.pending.contains_key(&request) {
+        if self.pending.contains_key(&request) || self.preparing.contains_key(&request) {
             return Err(Refusal::RequestId.into());
         }
         let params = &mut msg["params"];
@@ -181,7 +239,7 @@ impl<'a> Threads<'a> {
                 | "account/read"
                 | "thread/loaded/list"
         ) {
-            return Ok(false);
+            return Ok(Delivery::Pass);
         }
         let opening = matches!(
             method.as_str(),
@@ -198,7 +256,8 @@ impl<'a> Threads<'a> {
         }
         if (turn || matches!(method.as_str(), "thread/resume" | "thread/unsubscribe"))
             && let id = thread(params)?
-            && self.pending.values().any(|pending| pending.changes(id))
+            && (self.pending.values().any(|pending| pending.changes(id))
+                || self.preparing.values().any(|v| *v == Some(id)))
         {
             return Err("wait for Codex to answer the pending request for this thread".into());
         }
@@ -212,11 +271,15 @@ impl<'a> Threads<'a> {
             }
         }
         if opening {
-            self.open(request, &method, params)?;
-            return Ok(true);
+            self.schedule(request, &method, msg)?;
+            return Ok(Delivery::Consumed);
         }
         if turn {
-            return self.update(request, &method, params);
+            return Ok(if self.update(request, &method, params)? {
+                Delivery::Replace(msg)
+            } else {
+                Delivery::Pass
+            });
         }
         if method == "thread/unsubscribe" {
             self.pending
@@ -224,10 +287,11 @@ impl<'a> Threads<'a> {
         } else {
             parameters::check_paths(params, &self.relay.trust)?;
         }
-        Ok(false)
+        Ok(Delivery::Pass)
     }
 
-    fn open(&mut self, request: String, method: &str, params: &mut Value) -> Result<()> {
+    fn schedule(&mut self, request: String, method: &str, mut message: Value) -> Result<()> {
+        let params = &mut message["params"];
         let original = if method == "thread/start" {
             None
         } else {
@@ -243,10 +307,25 @@ impl<'a> Threads<'a> {
             PathBuf::from(params["cwd"].as_str().ok_or("cwd must be a path")?)
         };
         params["cwd"] = json!(folder);
-        let chat = Chat::prepare(self.relay, &folder, resume, original)?;
+        self.submit
+            .try_send(Opening {
+                message,
+                folder,
+                resume,
+                original,
+            })
+            .map_err(|_| "Codex preparation queue unavailable")?;
+        self.preparing.insert(request, resume);
+        Ok(())
+    }
+
+    fn open(&mut self, job: &mut Opening, chat: Chat<'a>) -> Result<()> {
+        let request = job.message["id"].to_string();
+        let params = &mut job.message["params"];
+        let resume = job.resume;
         // Preparation returns only the destination. Check the parents we
         // will remember before forwarding the app's original path.
-        let admitted = ResolvedFolder::new(&folder)?;
+        let admitted = ResolvedFolder::new(&job.folder)?;
         if admitted.destination != chat.cwd {
             return Err(Refusal::OtherFolder.into());
         }

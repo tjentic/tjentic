@@ -178,10 +178,10 @@ impl<'a> Chat<'a> {
     }
 
     fn reserve(&self, text: Option<&str>) -> Result<Option<Reservation>> {
-        let Some(id) = text.and_then(handoff) else {
+        let Some(transfer) = text.and_then(handoff) else {
             return Ok(None);
         };
-        let transfer = id.parse()?;
+
         let claim =
             RecipientClaim::take(&self.relay.state, TypedUuid::from_untyped_uuid(transfer))?
                 .ok_or("another recipient is opening this handoff")?;
@@ -203,11 +203,13 @@ impl<'a> Chat<'a> {
     }
 }
 
-pub(in crate::agents) fn handoff(text: &str) -> Option<&str> {
+pub(in crate::agents) fn handoff(text: &str) -> Option<Uuid> {
     app::message(text)
         .lines()
         .next()?
-        .strip_prefix("TJ handoff ")
+        .strip_prefix("TJ handoff ")?
+        .parse()
+        .ok()
 }
 
 pub(in crate::agents) struct FirstTurn {

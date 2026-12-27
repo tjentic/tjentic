@@ -122,7 +122,9 @@ impl Snapshot {
             },
         };
         // The app thread can outlive a launch or settle before a client exits.
-        if active
+        // An idle app can stop its agent without settling the thread.
+        let detached = matches!(session.state(), Recorded::Ended { reason, .. } if reason.as_str() == "relay-stopped");
+        if (active || detached)
             && open != Some(Presence::Outside)
             && let Some(status) = session.terminal().and_then(app::presence)
             && (status != Presence::Closed || (open.is_none() && !matches!(ran, Some(Err(_)))))
@@ -232,6 +234,17 @@ mod tests {
             .end(EndReason::parse("closed").unwrap(), Utc::now())
             .unwrap();
         assert_eq!(snapshot.with(&session, &Empty), Presence::Closed);
+    }
+
+    #[test]
+    fn stopping_the_relay_does_not_settle_the_app_thread() {
+        use crate::domain::session::{EndReason, Terminal};
+        let folder = tempfile::tempdir().unwrap();
+        let mut session = opened(folder.path()).in_host(Some(Terminal::new("t3", None).unwrap()));
+        session
+            .end(EndReason::parse("relay-stopped").unwrap(), Utc::now())
+            .unwrap();
+        assert_eq!(nothing_open().with(&session, &Empty), Presence::Unknown);
     }
 
     #[test]

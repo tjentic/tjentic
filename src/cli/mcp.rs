@@ -435,6 +435,11 @@ impl Tools {
     /// The parts the main branch of the session's repository lists, which `create_item` names.
     /// None where they can't be read: the call then says why.
     fn parts(&self) -> Parts {
+        // App clients cache this schema across chats and folder changes.
+        // Validate against the calling chat's project when it invokes the tool.
+        if self.app {
+            return Parts::default();
+        }
         self.invocation
             .directory()
             .ok()

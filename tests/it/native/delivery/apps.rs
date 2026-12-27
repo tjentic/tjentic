@@ -166,6 +166,54 @@ fn check(model: &Model, prompt: &str, plugin: &str, other: &str) {
 }
 #[test]
 #[ignore = "runs the pinned Codex app-server"]
+fn withdrawing_trust_only_affects_new_starts_and_changed_paths() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = dunce::canonicalize(project(&profile, "notes")).unwrap();
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    let trust = tj::agents::trust::Trust::new(
+        &crate::state(&profile.folder("")),
+        Some(&profile.folder("home")),
+        tj::agents::files(),
+    );
+    for subject in trust.subjects(&folder).unwrap() {
+        trust.forget(&subject).unwrap();
+    }
+    app.turn(&id, "no folder override");
+    app.call(
+        "thread/settings/update",
+        &json!({"threadId":id,"cwd":folder}),
+    );
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"cwd":folder,"input":[{"type":"text","text":"same folder"}]}),
+    );
+    let done = app.until(|m| m["method"] == "turn/completed");
+    assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
+    assert!(model.request_with("same folder").is_some());
+    let child = folder.join("child");
+    fs::create_dir(&child).unwrap();
+    for (method, params) in [
+        ("thread/settings/update", json!({"threadId":id,"cwd":child})),
+        ("thread/start", json!({"cwd":folder})),
+    ] {
+        app.send(&json!({"id":"withdrawn","method":method,"params":params}));
+        let error = app.until(|m| m["id"] == "withdrawn");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("tj trust")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
 fn two_projects_in_one_server() {
     let model = Model::start();
     let profile = Profile::new(&model);

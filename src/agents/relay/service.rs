@@ -177,7 +177,11 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 .directory
                 .as_deref()
                 .unwrap_or_else(|| offer.item.worktree());
-            if (!new_chat && offer.transfer.requested() != Some(recipient))
+            let intended = match offer.transfer.requested() {
+                Some(requested) => requested == recipient,
+                None => new_chat,
+            };
+            if !intended
                 || offer.client != recipient.client()
                 || offer.transfer.state() != State::Offered
                 || dunce::canonicalize(target)? != launch.placement().cwd

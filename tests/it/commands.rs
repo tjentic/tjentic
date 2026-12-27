@@ -248,3 +248,17 @@ fn a_watch_is_for_the_calling_session_and_a_shell_names_one() {
         ),
     );
 }
+
+#[test]
+fn an_old_relay_is_told_to_restart_before_its_request_is_read() {
+    let root = TempDir::new().unwrap();
+    for extra in [vec!["--prepare"], Vec::new()] {
+        let output = super::tj(root.path())
+            .args(["relay", "--protocol", "1"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains("restart the app"), "{output:?}");
+    }
+}

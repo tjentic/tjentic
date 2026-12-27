@@ -216,6 +216,24 @@ enum Pending<'a> {
     },
     Close(Uuid),
 }
+
+impl Pending<'_> {
+    // A handoff needs the same launch and folder from reservation until
+    // acknowledgement. Check either order, without blocking other chats.
+    fn changes(&self, id: Uuid) -> bool {
+        match self {
+            Self::Open { resume, .. } => *resume == Some(id),
+            Self::Update {
+                thread,
+                folder,
+                first,
+                ..
+            } => *thread == id && (*first || folder.is_some()),
+            Self::Close(thread) => *thread == id,
+        }
+    }
+}
+
 struct Threads<'a> {
     relay: &'a Relay,
     folder: PathBuf,
@@ -286,12 +304,9 @@ impl Threads<'_> {
         }
         if (turn || matches!(method.as_str(), "thread/resume" | "thread/unsubscribe"))
             && let id = thread(params)?
-            && self
-                .pending
-                .values()
-                .any(|p| matches!(p, Pending::Update {thread, first: true, ..} if *thread == id))
+            && self.pending.values().any(|pending| pending.changes(id))
         {
-            return Err("wait for Codex to answer the first turn request".into());
+            return Err("wait for Codex to answer the pending request for this thread".into());
         }
         if opening || turn {
             for (key, value) in params.as_object().ok_or("invalid Codex parameters")? {
@@ -368,25 +383,19 @@ impl Threads<'_> {
         if turn {
             let id = thread(params)?;
             let running = self.chats.get_mut(&id).ok_or(Refusal::Unbound)?;
-            let mut moved = None;
-            if !params["cwd"].is_null() {
-                let folder = PathBuf::from(params["cwd"].as_str().ok_or("invalid cwd")?);
-                let checked = self.relay.trust.require(&folder)?;
-                if checked != running.chat.cwd {
-                    if running.first
-                        && method == "turn/start"
-                        && params["input"].as_array().is_some_and(|items| {
-                            items.iter().any(|item| {
-                                item["text"].as_str().is_some_and(|text| {
-                                    app::message(text).starts_with("TJ handoff ")
-                                })
-                            })
-                        })
-                    {
-                        return Err("open the handoff in its intended folder".into());
-                    }
-                    moved = Some(checked);
-                }
+            let moved = changed_folder(&params["cwd"], &running.chat.cwd, self.relay)?;
+            if moved.is_some()
+                && running.first
+                && method == "turn/start"
+                && params["input"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["text"]
+                            .as_str()
+                            .is_some_and(|text| app::message(text).starts_with("TJ handoff "))
+                    })
+                })
+            {
+                return Err("open the handoff in its intended folder".into());
             }
             // Codex only rebuilds developerInstructions at compaction. Until then,
             // give it the changed text once, alongside the app's own context.
@@ -527,6 +536,20 @@ impl Threads<'_> {
         }
         Ok(())
     }
+}
+
+fn changed_folder(cwd: &Value, current: &Path, relay: &Relay) -> Result<Option<PathBuf>> {
+    if cwd.is_null() {
+        return Ok(None);
+    }
+    let folder = Path::new(cwd.as_str().ok_or("invalid cwd")?);
+    // An open chat keeps its trust. A different spelling can add untrusted
+    // parents, and the same path can now lead elsewhere.
+    if folder.as_os_str() == current.as_os_str() && dunce::canonicalize(folder)? == current {
+        return Ok(None);
+    }
+    let checked = relay.trust.require(folder)?;
+    Ok((checked != current).then_some(checked))
 }
 
 fn app_plugins(config: &mut Value) {

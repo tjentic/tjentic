@@ -74,6 +74,12 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>) {
                         {"id":"gpt-6.3-astra-mini","options":[{"id":"reasoningEffort","values":["high","xhigh"]}]}
                     ]}]})
                 }
+                "t3_thread_configure" => json!({}),
+                "t3_thread_send" => {
+                    let args = &msg["params"]["arguments"];
+                    calls.send(args.clone()).unwrap();
+                    json!({"threadId":args["threadId"]})
+                }
                 "t3_thread_launch" => {
                     calls.send(msg["params"]["arguments"].clone()).unwrap();
                     json!({"threadId":"new-thread"})
@@ -107,6 +113,33 @@ fn endpoint() -> (Value, Receiver<Value>) {
         "shell_environment_policy.set.T3CODE_THREAD_ID":"sender"}),
         rx,
     )
+}
+
+fn handoff(
+    profile: &Profile,
+    folder: &std::path::Path,
+    sender: &Value,
+    arguments: &[&str],
+) -> Value {
+    let result = profile
+        .command(profile.folder("program/tj"))
+        .current_dir(folder)
+        .env("CODEX_THREAD_ID", sender.as_str().unwrap())
+        .env("T3CODE_THREAD_ID", "sender")
+        .arg("handoff")
+        .args(arguments)
+        .args([
+            "--title",
+            "Check sender",
+            "--lane",
+            "L1",
+            "--reason",
+            "Shared session behaviour",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    serde_json::from_slice(&result.stdout).unwrap()
 }
 
 #[test]
@@ -162,27 +195,12 @@ fn a_handoff_uses_the_senders_provider_and_only_one_chat_takes_the_item() {
     }
     assert!(tools.contains("schedule_task"), "{tools}");
     let address = "https://tracker.example/browse/KEY-3";
-    let result = profile
-        .command(profile.folder("program/tj"))
-        .current_dir(&folder)
-        .env("CODEX_THREAD_ID", sender.as_str().unwrap())
-        .env("T3CODE_THREAD_ID", "sender")
-        .args([
-            "handoff",
-            address,
-            "--next",
-            "Check the sender",
-            "--title",
-            "Check sender",
-            "--lane",
-            "L1",
-            "--reason",
-            "Shared session behaviour",
-        ])
-        .output()
-        .unwrap();
-    assert!(result.status.success(), "{result:?}");
-    let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let receipt = handoff(
+        &profile,
+        &folder,
+        &sender,
+        &[address, "--next", "Check the sender"],
+    );
     assert_eq!(receipt["threadId"], "new-thread");
     let args = opened.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(args["clientRequestId"], receipt["transfer"]);
@@ -266,4 +284,141 @@ fn a_handoff_uses_the_senders_provider_and_only_one_chat_takes_the_item() {
     app.turn(&fork, "an independent task");
     assert_eq!(owner(), recipient);
     assert!(opened.try_recv().is_err());
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_named_handoff_never_reaches_a_fresh_chat_in_the_same_folder() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let (mut config, opened) = endpoint();
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let sender =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&sender, "sender ready");
+    config["shell_environment_policy.set.T3CODE_THREAD_ID"] = json!("intended");
+    let intended =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&intended, "remember this conversation");
+    app.call("thread/unsubscribe", &json!({"threadId":intended}));
+    handoff(
+        &profile,
+        &folder,
+        &sender,
+        &["Check the sender", "--to", intended.as_str().unwrap()],
+    );
+    let args = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(args["threadId"], "intended");
+    let message = args["message"].as_str().unwrap();
+    let wrong = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.send(&json!({"id":"wrong","method":"turn/start","params":{"threadId":wrong,"input":[{"type":"text","text":message}]}}));
+    let refused = app.until(|m| m["id"] == "wrong");
+    assert!(refused["error"].is_object(), "{refused}");
+    app.turn(&wrong, "a different assignment");
+    assert!(model.request_with(message).is_none());
+    app.call(
+        "thread/resume",
+        &json!({"threadId":intended,"config":config}),
+    );
+    app.turn(&intended, message);
+    assert!(model.request_with(message).is_some());
+    let state = crate::state(&profile.folder(""));
+    let offer = Store::open(&state)
+        .unwrap()
+        .handoff(args["clientRequestId"].as_str().unwrap().parse().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        offer.transfer.receiver().unwrap().native_id().to_string(),
+        intended
+    );
+}
+
+/// Hold one app request between the relay and Codex until the test releases it.
+/// The installed helper still uses Codex directly to prepare each conversation.
+fn delay_requests(profile: &Profile) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let real = which::which("codex").unwrap();
+    let wrapper = profile.bin().join("codex");
+    std::fs::write(
+        &wrapper,
+        format!(
+            r#"#!/bin/sh
+if [ "$2" != "--listen" ]; then exec '{0}' "$@"; fi
+while IFS= read -r line; do
+    case "$line" in
+        *'"id":"defer"'*) held=$line; continue ;;
+        *'"method":"test/release"'*) line=$held ;;
+    esac
+    printf '%s\n' "$line"
+done | '{0}' "$@"
+"#,
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_folder_change_and_a_first_turn_wait_for_one_another_in_either_order() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    delay_requests(&profile);
+    let folder = project(&profile, "notes");
+    let other = folder.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let (config, opened) = endpoint();
+    let mut app = App::start(
+        &profile,
+        &github,
+        "codex",
+        &folder,
+        &["app-server", "--listen", "stdio://"],
+    );
+    app.initialize();
+    let sender =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&sender, "sender ready");
+    handoff(&profile, &folder, &sender, &["Check the sender"]);
+    let args = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+    let message = args["message"].as_str().unwrap();
+    let recipient = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    let change =
+        json!({"method":"thread/settings/update","params":{"threadId":recipient,"cwd":other}});
+    let turn = json!({"method":"turn/start","params":{"threadId":recipient,"input":[{"type":"text","text":message}]}});
+    for (mut first, mut second) in [(change.clone(), turn.clone()), (turn, change)] {
+        first["id"] = json!("defer");
+        second["id"] = json!("blocked");
+        app.send(&first);
+        app.send(&second);
+        let refused = app.until(|m| m["id"] == "blocked");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("wait for Codex")),
+            "{refused}"
+        );
+        app.turn(&sender, "the sender can continue");
+        assert!(model.request_with(message).is_none());
+        app.send(&json!({"method":"test/release"}));
+        let reply = app.until(|m| m["id"] == "defer");
+        assert!(reply["result"].is_object(), "{reply}");
+        if first["method"] == "thread/settings/update" {
+            app.call(
+                "thread/settings/update",
+                &json!({"threadId":recipient,"cwd":folder}),
+            );
+        }
+    }
+    let done = app.until(|m| m["method"] == "turn/completed");
+    assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
+    assert!(model.request_with(message).is_some());
 }

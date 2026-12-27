@@ -39,7 +39,9 @@ use uuid::Uuid;
 
 pub(super) type Failure = Box<dyn Error + Send + Sync>;
 pub(super) type Result<T> = std::result::Result<T, Failure>;
-const VERSION: u32 = 1;
+// Version 1 accepted a handoff in one call. A relay must now hold
+// the claim across validation and acknowledgement by the client.
+const VERSION: u32 = 2;
 pub(super) trait Protocol {
     fn run(&self, relay: &Relay, args: Vec<String>) -> Result<ExitCode>;
     fn place(&self, folders: &Folders) -> Result<Place>;

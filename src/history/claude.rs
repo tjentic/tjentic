@@ -13,12 +13,15 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{Conversation, Query};
-use crate::domain::{
-    client::Client,
-    session::{
-        Handle,
-        ports::{ProcessTableError, Processes},
+use crate::{
+    domain::{
+        client::Client,
+        session::{
+            Handle, Session,
+            ports::{ProcessTableError, Processes},
+        },
     },
+    processes::Ancestor,
 };
 
 /// A Claude Code profile directory (`CLAUDE_CONFIG_DIR`, normally `~/.claude`).
@@ -412,6 +415,45 @@ impl Profile {
             }
         }
         Ok(open)
+    }
+
+    /// Whether `/clear` closed `first` to open `now` in the Claude screen this process runs in,
+    /// which the `tj` recorded for `first` opened. An agent that a conversation's own shell
+    /// started is neither, though it runs in that screen too.
+    pub fn cleared(&self, first: &Session, now: Handle, processes: &impl Processes) -> bool {
+        let id = first.id();
+        let screen = first
+            .wrapper()
+            .filter(|wrapper| matches!(wrapper.is_running(processes), Ok(true)));
+        let (Client::Claude, Client::Claude, Some(screen)) = (id.client(), now.client(), screen)
+        else {
+            return false;
+        };
+        // TJ starts Claude directly. A nested Claude may be the only process recorded in
+        // the caller's profile, so require the wrapper's own child to show the new conversation.
+        let ancestors = Ancestor::all();
+        let Some(pair) = ancestors
+            .windows(2)
+            .find(|pair| pair[1].pid == screen.pid())
+        else {
+            return false;
+        };
+        let Ok(records) = self.recorded() else {
+            return false;
+        };
+        let mut continued = false;
+        for live in records {
+            let Ok(conversation) = Uuid::parse_str(&live.session_id) else {
+                continue;
+            };
+            if conversation == id.native_id() && !matches!(live.runs(processes), Ok(false)) {
+                return false;
+            }
+            if live.pid == pair[0].pid && conversation == now.native_id() {
+                continued = matches!(live.runs(processes), Ok(true));
+            }
+        }
+        continued
     }
 
     /// The PID of a running Claude process that has this conversation open, if any.

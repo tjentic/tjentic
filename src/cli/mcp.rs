@@ -67,6 +67,7 @@ impl Mcp {
             client,
             service,
             invocation: Invocation {
+                context: invocation.context.clone(),
                 caller: invocation.caller.clone(),
                 folders: invocation.folders.clone(),
                 directory: Ok(invocation.directory()?.to_path_buf()),
@@ -451,14 +452,8 @@ impl Tools {
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
                 let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
-                self.service.register(
-                    &mut store,
-                    &owner,
-                    item,
-                    &issue,
-                    self.invocation.directory()?,
-                    false,
-                )
+                self.service
+                    .register(&mut store, &owner, item, &issue, &self.invocation, false)
             }
             Name::Create => {
                 let arguments: CreateArguments = tool.decode(arguments)?;

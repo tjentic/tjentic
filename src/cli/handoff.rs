@@ -13,7 +13,7 @@ use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tj::{
-    agents::{prepare::RecipientClaim, usage::Accounts},
+    agents::usage::Accounts,
     config,
     domain::{
         client::Client,
@@ -27,6 +27,7 @@ use tj::{
     ipc::runtime::Runtime,
     processes::{Ancestor, Table},
     project::items,
+    session::startup::RecipientClaim,
     sqlite::{
         Store,
         handoffs::{self, NewItem, Offer},
@@ -202,12 +203,7 @@ impl Sender {
 impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
-        let caller = invocation.caller.conversation();
-        if invocation.caller.client().is_some() && caller.is_none() {
-            bail!(
-                "tj handoff runs inside a session whose ID is missing, so TJ can't tell who offers"
-            );
-        }
+        let caller = invocation.identified("tj handoff")?;
         if let Some(task) = &self.item {
             if task.trim().is_empty() {
                 bail!("the task or item's name can't be blank");
@@ -313,13 +309,17 @@ impl Handoff {
         ];
         // A client may keep its profile's folder from the commands it runs, while the transfer is
         // in the store that this process's own folders name.
-        let environment = PASSED.map(|name| {
-            let value = std::env::var_os(name).or_else(|| {
-                let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
-                is_profile.then(|| sender.variable(name)).flatten()
-            });
-            (name.into(), value)
-        });
+        let environment: Vec<_> = PASSED
+            .into_iter()
+            .map(|name| {
+                let value = std::env::var_os(name).or_else(|| {
+                    let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
+                    is_profile.then(|| sender.variable(name)).flatten()
+                });
+                (name.into(), value)
+            })
+            .chain(tj::app::SESSION_VARIABLES.map(|name| (name.into(), None)))
+            .collect();
         eprintln!("TJ transfer {id}");
         let script = Script::write(
             &invocation.folders.state()?.join("transfers"),

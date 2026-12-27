@@ -44,6 +44,7 @@ fn run(arguments: cli::Cli) -> Result<ExitCode> {
         worktree,
     )?;
     let invocation = cli::Invocation {
+        context: tj::session::context::Context::current(),
         caller,
         folders: Folders::from_environment()?,
         directory,

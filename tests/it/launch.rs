@@ -1439,3 +1439,72 @@ fn app_probes_move_out_of_an_untrusted_repository_and_unknown_starts_are_refused
         fs::canonicalize(&rig.project).unwrap()
     );
 }
+
+/// Both stand-ins echo the exact input and emit a last line only after EOF.
+#[test]
+fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let path = rig.path_with(
+        &["claude", "codex"],
+        "#!/bin/sh\ncat\nprintf 'finished\\n'\n",
+    );
+    let plain = rig.path("plain");
+    fs::create_dir(&plain).unwrap();
+    copy_of_tj(&rig.path("bin/tj"));
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), rig.path("bin/tj-agent")).unwrap();
+    let run = |name: &str, args: &[&str], input: &str| {
+        let file = rig.path("input");
+        fs::write(&file, input).unwrap();
+        let mut command = Command::new(rig.path("bin").join(name));
+        scratch(&mut command, rig.root.path())
+            .current_dir(&plain)
+            .env("HOME", rig.path("home"))
+            .env("PATH", &path)
+            .stdin(File::open(file).unwrap())
+            .args(args);
+        let output = output_of_a_copy(&mut command);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    run("tj", &["agents"], "");
+    // A JSON round trip would lose the spacing and CRLF.
+    let wire = "  { \"method\":\"future/event\", \"type\":\"future\", \"params\":{} }\r\n";
+    let echoed = format!("{wire}finished\n");
+    assert_eq!(run("tj-codex", &["app-server"], wire), echoed);
+
+    // Only the first user message may claim a handoff. A later quote stays ordinary text.
+    let first = json!({"type":"user","message":{"content":"ordinary first turn"}});
+    let quote = json!({"type":"user","message":{"content":"TJ handoff example"}});
+    let messages = format!("{wire}{first}\n{quote}\n");
+    let initialize = json!({
+        "type":"control_request", "request_id":"app",
+        "request":{"subtype":"initialize","appendSystemPrompt":"from app"}
+    });
+    // Claude needs one initialization, whether supplied by the app or inserted by TJ.
+    for init in [String::new(), format!("{initialize}\n")] {
+        let output = run(
+            "tj-claude",
+            &[
+                "--input-format",
+                "stream-json",
+                "--session-id",
+                &Uuid::new_v4().to_string(),
+            ],
+            &format!("{init}{messages}"),
+        );
+        let (first, rest) = output.split_once('\n').unwrap();
+        let request: Value = serde_json::from_str(first).unwrap();
+        assert_eq!(request["request"]["subtype"], "initialize");
+        if !init.is_empty() {
+            assert_eq!(request["request_id"], "app");
+            assert!(
+                request["request"]["appendSystemPrompt"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("from app")
+            );
+        }
+        assert_eq!(rest, format!("{messages}finished\n"));
+    }
+}

@@ -1,7 +1,9 @@
 //! The program an app starts. Only the installed command opens the store.
 mod service;
+pub(super) mod stream;
 use super::trust::Trust;
 use crate::{
+    app,
     development::{self, CommandExt as _},
     domain::{
         client::Client,
@@ -10,11 +12,6 @@ use crate::{
     },
     folders::{Folders, PathExt as _},
     plugins::revisions::copies,
-    processes::{
-        child::{Child, Seat},
-        ending,
-        signals::{Endings, Work},
-    },
     session::startup::RecipientClaim,
     update::program,
     worktree::CommandExt as _,
@@ -26,12 +23,9 @@ use std::{
     env,
     error::Error,
     fs::{self, File},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
-    process::{ChildStdin, Command, ExitCode, Stdio},
-    sync::mpsc::{self, Receiver, SyncSender},
-    thread,
-    time::{Duration, Instant},
+    process::{Command, ExitCode, Stdio},
 };
 use strum::VariantArray;
 use url::Url;
@@ -265,6 +259,12 @@ impl Relay {
             cwd: folder.to_path_buf(),
             locks: Vec::new(),
             seen: None,
+            listener: None,
+            progress: if resume.is_some() || history.is_some() {
+                Progress::WithHistory
+            } else {
+                Progress::New
+            },
         };
         let reply = self.request(
             id,
@@ -328,14 +328,28 @@ impl Relay {
 
 pub(super) struct Chat<'a> {
     relay: &'a Relay,
-    pub(super) id: Uuid,
+    id: Uuid,
     pub(super) cwd: PathBuf,
     pub(super) settings: Settings,
     locks: Vec<File>,
     seen: Option<Vec<u8>>,
+    listener: Option<app::Listener>,
+    progress: Progress,
 }
+
+enum Progress {
+    New,
+    WithHistory,
+    Started,
+}
+
 impl Chat<'_> {
-    pub(super) fn bind(&self, thread: Uuid, host: Option<String>) -> Result<()> {
+    pub(super) fn bind(
+        &mut self,
+        thread: Uuid,
+        host: Option<String>,
+        access: Option<app::Access>,
+    ) -> Result<()> {
         self.relay.request(
             self.id,
             Action::Bind {
@@ -345,8 +359,16 @@ impl Chat<'_> {
                 host,
             },
         )?;
+        self.listen(access)
+    }
+
+    pub(super) fn listen(&mut self, access: Option<app::Access>) -> Result<()> {
+        // Release the previous socket before binding the replacement.
+        self.listener.take();
+        self.listener = app::listen(self.id, access)?;
         Ok(())
     }
+
     pub(super) fn changed_standards(&self) -> Option<&str> {
         let text = self.settings.standards.as_deref()?;
         (self.seen.as_ref() != Some(&digest(text))).then_some(text)
@@ -380,7 +402,12 @@ impl Chat<'_> {
     }
     /// Only after a successful resume, transfer the new holds to the existing
     /// launch. Dropping the temporary preparation then releases only its scratch files.
-    pub(super) fn refresh(&mut self, mut prepared: Chat<'_>, host: Option<String>) -> Result<()> {
+    pub(super) fn refresh(
+        &mut self,
+        mut prepared: Chat<'_>,
+        host: Option<String>,
+        access: Option<app::Access>,
+    ) -> Result<()> {
         self.relay.request(
             self.id,
             Action::Move {
@@ -392,15 +419,28 @@ impl Chat<'_> {
         self.cwd.clone_from(&prepared.cwd);
         std::mem::swap(&mut self.locks, &mut prepared.locks);
         std::mem::swap(&mut self.settings, &mut prepared.settings);
+        if access.is_some() {
+            self.listen(access)?;
+        }
         Ok(())
     }
 
-    pub(super) fn reserve(&self, text: &str, new_chat: bool) -> Result<Option<Reservation>> {
-        let Some(id) = crate::app::message(text)
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("TJ handoff "))
-        else {
+    pub(super) fn is_first(&self) -> bool {
+        !matches!(self.progress, Progress::Started)
+    }
+
+    /// Keep the claim with the request. Dropping a refused request leaves the
+    /// first turn available for a retry.
+    pub(super) fn first_turn(&self, text: Option<&str>) -> Result<Option<FirstTurn>> {
+        if !self.is_first() {
+            return Ok(None);
+        }
+        let reservation = self.reserve(text)?;
+        Ok(Some(FirstTurn { reservation }))
+    }
+
+    fn reserve(&self, text: Option<&str>) -> Result<Option<Reservation>> {
+        let Some(id) = text.and_then(handoff) else {
             return Ok(None);
         };
         let transfer = id.parse()?;
@@ -409,22 +449,42 @@ impl Chat<'_> {
                 .ok_or("another recipient is opening this handoff")?;
         let reservation = Reservation {
             transfer,
-            new_chat,
+            new_chat: matches!(self.progress, Progress::New),
             _claim: claim,
         };
         self.relay.request(self.id, reservation.action(false))?;
         Ok(Some(reservation))
     }
 
-    pub(super) fn accept(&self, reservation: &Reservation) -> Result<()> {
-        self.relay.request(self.id, reservation.action(true))?;
+    pub(super) fn started(&mut self, turn: FirstTurn) -> Result<()> {
+        if let Some(reservation) = turn.reservation {
+            self.relay.request(self.id, reservation.action(true))?;
+        }
+        self.progress = Progress::Started;
         Ok(())
+    }
+}
+
+pub(super) fn handoff(text: &str) -> Option<&str> {
+    app::message(text)
+        .lines()
+        .next()?
+        .strip_prefix("TJ handoff ")
+}
+
+pub(super) struct FirstTurn {
+    reservation: Option<Reservation>,
+}
+
+impl FirstTurn {
+    pub(super) fn has_handoff(&self) -> bool {
+        self.reservation.is_some()
     }
 }
 
 /// Keep other recipients and cancellation out until the client answers. Dropping
 /// this on a refused request or a broken pipe leaves the original offer intact.
-pub(super) struct Reservation {
+struct Reservation {
     transfer: Uuid,
     new_chat: bool,
     _claim: RecipientClaim,
@@ -441,6 +501,7 @@ impl Reservation {
 }
 impl Drop for Chat<'_> {
     fn drop(&mut self) {
+        self.listener.take();
         if let Err(e) = self.relay.request(self.id, Action::Close) {
             eprintln!("tj: ending chat: {e}");
         }
@@ -452,131 +513,9 @@ fn digest(text: &str) -> Vec<u8> {
     Sha256::digest(text).to_vec()
 }
 
-pub(super) enum Event {
-    App(Vec<u8>),
-    Agent(Vec<u8>),
-    Closed,
-    Exited,
-    Failed(io::Error),
-}
-
-fn read(
-    input: impl io::Read + Send + 'static,
-    send: SyncSender<Event>,
-    line: fn(Vec<u8>) -> Event,
-    end: Event,
-) {
-    thread::spawn(move || {
-        let mut input = BufReader::new(input);
-        loop {
-            let mut bytes = Vec::new();
-            match input.read_until(b'\n', &mut bytes) {
-                Ok(0) => {
-                    let _ = send.send(end);
-                    break;
-                }
-                Ok(_) => {
-                    if send.send(line(bytes)).is_err() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    let _ = send.send(Event::Failed(e));
-                    break;
-                }
-            }
-        }
-    });
-}
-
-/// One reader in each direction keeps a full pipe from blocking the other.
-pub(super) struct Pipes {
-    child: Option<Child>,
-    input: Option<ChildStdin>,
-    events: Receiver<Event>,
-    endings: Endings,
-    deadline: Option<Instant>,
-}
-impl Pipes {
-    pub(super) fn start(mut command: Command) -> Result<Self> {
-        command
-            .without_repository()
-            .on_own_profiles()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        let endings = Endings::take(Work::Service, |_| true)?;
-        let mut child = Child::start(command, Seat::Apart)?;
-        let (input, output) = child.take_pipes().ok_or("cannot open agent pipes")?;
-        let (tx, events) = mpsc::sync_channel(64);
-        read(io::stdin(), tx.clone(), Event::App, Event::Closed);
-        read(output, tx, Event::Agent, Event::Exited);
-        Ok(Self {
-            child: Some(child),
-            input: Some(input),
-            events,
-            endings,
-            deadline: None,
-        })
-    }
-    pub(super) fn send(&mut self, bytes: &[u8]) -> Result<()> {
-        let input = self.input.as_mut().ok_or("agent input is closed")?;
-        input.write_all(bytes)?;
-        input.flush()?;
-        Ok(())
-    }
-    pub(super) fn message(&mut self, value: &Value) -> Result<()> {
-        self.send(format!("{value}\n").as_bytes())
-    }
-    pub(super) fn receive(&mut self) -> Result<Event> {
-        loop {
-            if self.endings.asked() || self.deadline.is_some_and(|d| Instant::now() >= d) {
-                return Ok(Event::Exited);
-            }
-            match self.events.recv_timeout(Duration::from_millis(100)) {
-                Ok(Event::Closed) => {
-                    // Drain through the protocol handler. The app can close its input
-                    // while a request (including our own initialization) is in flight.
-                    self.input.take();
-                    self.deadline = Some(Instant::now() + Duration::from_secs(10));
-                }
-                Ok(event) => return Ok(event),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(Event::Exited),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        }
-    }
-
-    pub(super) fn finish(&mut self) -> Result<ExitCode> {
-        self.input.take();
-        let until = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < until && !self.endings.asked() {
-            if let Some(status) = self.child.as_mut().ok_or("missing client")?.try_wait()? {
-                return Ok(status
-                    .code()
-                    .and_then(|c| u8::try_from(c).ok())
-                    .map_or(ExitCode::FAILURE, ExitCode::from));
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        Ok(ExitCode::SUCCESS)
-    }
-}
-impl Drop for Pipes {
-    fn drop(&mut self) {
-        self.input.take();
-        if let Some(child) = self.child.take() {
-            let _ = ending::end(vec![child]);
-        }
-    }
-}
-
-pub(super) fn output(bytes: &[u8]) -> Result<()> {
+pub(super) fn reply(value: &Value) -> Result<()> {
     let mut out = io::stdout().lock();
-    out.write_all(bytes)?;
+    writeln!(out, "{value}")?;
     out.flush()?;
     Ok(())
-}
-
-pub(super) fn reply(value: &Value) -> Result<()> {
-    output(format!("{value}\n").as_bytes())
 }

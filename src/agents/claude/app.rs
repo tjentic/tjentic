@@ -1,7 +1,10 @@
 //! Claude Code's single-conversation stream-json transport.
 use super::{DISALLOWED, Driver};
 use crate::{
-    agents::relay::{self, Event, Pipes, Protocol, Relay, Result, Settings},
+    agents::relay::{
+        self, Chat, FirstTurn, Protocol, Relay, Result, Settings,
+        stream::{self, Delivery, Handler},
+    },
     app,
     domain::{plugin::replica::Place, session::Start},
     folders::Folders,
@@ -141,7 +144,7 @@ impl Protocol for App {
                     .map_or(&relay.folder, tempfile::TempDir::path),
             );
         };
-        let chat = match relay.prepare(&relay.folder, resume.then_some(id), None) {
+        let mut chat = match relay.prepare(&relay.folder, resume.then_some(id), None) {
             Ok(chat) => chat,
             Err(error) => return refused_start(id, &error.to_string()),
         };
@@ -194,86 +197,88 @@ impl Protocol for App {
             .arg("--settings")
             .arg(settings.to_string());
         command.args(app::denied_tools());
-        chat.bind(id, None)?;
-        let mut listener = app::listen(chat.id, access)?;
-        let mut pipes = Pipes::start(command)?;
-        let mut initialized = false;
-        let mut first = true;
-        let mut pending = None;
-        let own = Uuid::new_v4().to_string();
-        loop {
-            match pipes.receive()? {
-                Event::Agent(bytes) => {
-                    if let Ok(msg) = serde_json::from_slice::<Value>(&bytes) {
-                        if msg["type"] == "control_response" && msg["response"]["request_id"] == own
-                        {
-                            if msg["response"]["subtype"] == "error" {
-                                return refusal(id, "Claude refused TJ's initialization");
-                            }
-                            continue;
-                        }
-                        if pending.is_some()
-                            && let Some(accepted) = acknowledged(&msg, id)
-                        {
-                            let offer = pending.take();
-                            if accepted && let Some(reservation) = offer {
-                                chat.accept(&reservation)?;
-                                first = false;
-                            }
-                        }
-                    }
-                    relay::output(&bytes)?;
-                }
-                Event::App(bytes) => {
-                    let mut msg: Value = serde_json::from_slice(&bytes)?;
-                    if !initialized {
-                        initialized = true;
-                        let initialize = msg["type"] == "control_request"
-                            && msg["request"]["subtype"] == "initialize";
-                        if initialize
-                            && let Some(prompt) = msg["request"]["appendSystemPrompt"].as_str()
-                        {
-                            init.push(prompt.to_owned());
-                        }
-                        init.push(chat.settings.instructions.clone());
-                        let text = init.join("\n\n");
-                        if initialize {
-                            msg["request"]["appendSystemPrompt"] = json!(text);
-                            pipes.message(&msg)?;
-                            continue;
-                        }
-                        pipes.message(&json!({
-                            "type":"control_request", "request_id":own,
-                            "request":{"subtype":"initialize","appendSystemPrompt":text}
-                        }))?;
-                    }
-                    if msg["type"] == "control_request"
-                        && msg["request"]["subtype"] == "mcp_set_servers"
-                    {
-                        // The SDK can send (and replace) servers after initialization.
-                        let access = app::access(&msg["request"]["servers"]);
-                        drop(listener.take());
-                        listener = app::listen(chat.id, access)?;
-                    }
-                    if first && msg["type"] == "user" {
-                        if pending.is_some() {
-                            return refusal(id, "wait for Claude to start the handoff");
-                        }
-                        let body = &msg["message"]["content"];
-                        if let Some(text) = body.as_str().or_else(|| body[0]["text"].as_str()) {
-                            pending = match chat.reserve(text, !resume) {
-                                Ok(offer) => offer,
-                                Err(error) => return refusal(id, &error.to_string()),
-                            };
-                        }
-                        first = pending.is_some();
-                    }
-                    pipes.send(&bytes)?;
-                }
-                Event::Closed | Event::Exited => return pipes.finish(),
-                Event::Failed(e) => return Err(e.into()),
+        chat.bind(id, None, access)?;
+        stream::run(
+            command,
+            Conversation {
+                id,
+                chat,
+                init: Some(init),
+                own: Uuid::new_v4().to_string(),
+                pending: None,
+            },
+        )
+    }
+}
+
+struct Conversation<'a> {
+    id: Uuid,
+    chat: Chat<'a>,
+    init: Option<Vec<String>>,
+    own: String,
+    pending: Option<FirstTurn>,
+}
+
+impl Handler for Conversation<'_> {
+    fn agent(&mut self, msg: &Value) -> Result<Delivery> {
+        if msg["type"] == "control_response" && msg["response"]["request_id"] == self.own {
+            if msg["response"]["subtype"] == "error" {
+                return refusal(self.id, "Claude refused TJ's initialization").map(Delivery::Stop);
+            }
+            return Ok(Delivery::Consumed);
+        }
+        if self.pending.is_some()
+            && let Some(accepted) = acknowledged(msg, self.id)
+        {
+            // A refusal releases the reservation and permits another first turn.
+            let turn = self.pending.take();
+            if accepted && let Some(turn) = turn {
+                self.chat.started(turn)?;
             }
         }
+        Ok(Delivery::Pass)
+    }
+
+    fn app(&mut self, message: serde_json::Result<Value>) -> Result<Delivery> {
+        let mut msg = message?;
+        let mut delivery = Delivery::Pass;
+        if let Some(mut init) = self.init.take() {
+            let initialize =
+                msg["type"] == "control_request" && msg["request"]["subtype"] == "initialize";
+            if initialize && let Some(prompt) = msg["request"]["appendSystemPrompt"].as_str() {
+                init.push(prompt.to_owned());
+            }
+            init.push(self.chat.settings.instructions.clone());
+            let text = init.join("\n\n");
+            if initialize {
+                msg["request"]["appendSystemPrompt"] = json!(text);
+                return Ok(Delivery::Replace(msg));
+            }
+            delivery = Delivery::Prepend(json!({
+                "type":"control_request", "request_id":self.own,
+                "request":{"subtype":"initialize","appendSystemPrompt":text}
+            }));
+        }
+        if msg["type"] == "control_request" && msg["request"]["subtype"] == "mcp_set_servers" {
+            // The SDK can send (and replace) servers after initialization.
+            self.chat.listen(app::access(&msg["request"]["servers"]))?;
+        }
+        if msg["type"] == "user" {
+            if self.pending.is_some() {
+                return refusal(self.id, "wait for Claude to start the handoff")
+                    .map(Delivery::Stop);
+            }
+            let body = &msg["message"]["content"];
+            let text = body.as_str().or_else(|| body[0]["text"].as_str());
+            match self.chat.first_turn(text) {
+                Ok(Some(turn)) if turn.has_handoff() => self.pending = Some(turn),
+                // Ordinary stream input has no request ID or start reply.
+                Ok(Some(turn)) => self.chat.started(turn)?,
+                Ok(None) => {}
+                Err(error) => return refusal(self.id, &error.to_string()).map(Delivery::Stop),
+            }
+        }
+        Ok(delivery)
     }
 }
 

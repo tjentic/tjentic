@@ -8,7 +8,10 @@ use super::{
 };
 use crate::{
     agents::{
-        relay::{self, Chat, Event, Pipes, Protocol, Relay, Result, Settings},
+        relay::{
+            self, Chat, FirstTurn, Protocol, Relay, Result, Settings,
+            stream::{self, Delivery, Handler},
+        },
         trust::ResolvedFolder,
     },
     app,
@@ -129,42 +132,37 @@ impl Protocol for App {
         let empty = relay.empty()?;
         replace_cd(&mut args, empty.path());
         command.args(args).current_dir(empty.path());
-        let mut threads = Threads {
+        let threads = Threads {
             relay,
             folder,
             empty: empty.path(),
             chats: HashMap::new(),
             pending: HashMap::new(),
         };
-        let mut pipes = Pipes::start(command)?;
-        loop {
-            match pipes.receive()? {
-                Event::App(bytes) => {
-                    let Ok(mut msg) = serde_json::from_slice::<Value>(&bytes) else {
-                        refuse(&Value::Null, "unreadable Codex request")?;
-                        continue;
-                    };
-                    match threads.request(&mut msg) {
-                        Ok(true) => pipes.message(&msg)?,
-                        Ok(false) => pipes.send(&bytes)?,
-                        Err(error) => refuse(&msg["id"], &error.to_string())?,
-                    }
-                }
-                Event::Agent(bytes) => {
-                    if let Ok(msg) = serde_json::from_slice::<Value>(&bytes)
-                        && msg.get("method").is_none()
-                        && msg.get("id").is_some()
-                        && let Err(error) = threads.answer(&msg)
-                    {
-                        refuse(&msg["id"], &error.to_string())?;
-                        continue;
-                    }
-                    relay::output(&bytes)?;
-                }
-                Event::Closed | Event::Exited => return pipes.finish(),
-                Event::Failed(error) => return Err(error.into()),
-            }
+        stream::run(command, threads)
+    }
+}
+
+impl Handler for Threads<'_> {
+    fn app(&mut self, message: serde_json::Result<Value>) -> Result<Delivery> {
+        let Ok(mut msg) = message else {
+            return refuse(&Value::Null, "unreadable Codex request");
+        };
+        match self.request(&mut msg) {
+            Ok(true) => Ok(Delivery::Replace(msg)),
+            Ok(false) => Ok(Delivery::Pass),
+            Err(error) => refuse(&msg["id"], &error.to_string()),
         }
+    }
+
+    fn agent(&mut self, msg: &Value) -> Result<Delivery> {
+        if msg.get("method").is_none()
+            && msg.get("id").is_some()
+            && let Err(error) = self.answer(msg)
+        {
+            return refuse(&msg["id"], &error.to_string());
+        }
+        Ok(Delivery::Pass)
     }
 }
 
@@ -181,8 +179,9 @@ fn replace_cd(args: &mut [String], folder: &Path) {
         }
     }
 }
-fn refuse(id: &Value, why: &str) -> Result<()> {
-    relay::reply(&json!({"id":id,"error":{"code":-32602,"message":why}}))
+fn refuse(id: &Value, why: &str) -> Result<Delivery> {
+    relay::reply(&json!({"id":id,"error":{"code":-32602,"message":why}}))?;
+    Ok(Delivery::Consumed)
 }
 
 #[derive(Serialize)]
@@ -199,9 +198,6 @@ impl Call for Read {
 struct Running<'a> {
     chat: Chat<'a>,
     admitted: ResolvedFolder,
-    access: Option<app::Listener>,
-    first: bool,
-    new_chat: bool,
 }
 
 enum Pending<'a> {
@@ -209,7 +205,6 @@ enum Pending<'a> {
         chat: Box<Chat<'a>>,
         admitted: ResolvedFolder,
         resume: Option<Uuid>,
-        new_chat: bool,
         access: Option<app::Access>,
         host: Option<String>,
     },
@@ -217,8 +212,7 @@ enum Pending<'a> {
         thread: Uuid,
         folder: Option<ResolvedFolder>,
         standards: bool,
-        first: bool,
-        reservation: Option<relay::Reservation>,
+        first: Option<FirstTurn>,
     },
     Close(Uuid),
 }
@@ -234,7 +228,7 @@ impl Pending<'_> {
                 folder,
                 first,
                 ..
-            } => *thread == id && (*first || folder.is_some()),
+            } => *thread == id && (first.is_some() || folder.is_some()),
             Self::Close(thread) => *thread == id,
         }
     }
@@ -387,7 +381,6 @@ impl Threads<'_> {
                     chat: Box::new(chat),
                     admitted,
                     resume,
-                    new_chat: original.is_none(),
                     access,
                     host,
                 },
@@ -401,14 +394,12 @@ impl Threads<'_> {
             if moved
                 .as_ref()
                 .is_some_and(|folder| folder.destination != running.chat.cwd)
-                && running.first
+                && running.chat.is_first()
                 && method == "turn/start"
                 && params["input"].as_array().is_some_and(|items| {
-                    items.iter().any(|item| {
-                        item["text"]
-                            .as_str()
-                            .is_some_and(|text| app::message(text).starts_with("TJ handoff "))
-                    })
+                    items
+                        .iter()
+                        .any(|item| item["text"].as_str().and_then(relay::handoff).is_some())
                 })
             {
                 return Err("open the handoff in its intended folder".into());
@@ -435,16 +426,15 @@ impl Threads<'_> {
                 context.insert(key, json!({"kind":"application", "value":update}));
                 standards = true;
             }
-            let first = method == "turn/start" && running.first;
-            let mut reservation = None;
-            if first
-                && let Some(text) = params["input"]
+            let first = if method == "turn/start" {
+                let text = params["input"]
                     .as_array()
-                    .and_then(|a| a.iter().find_map(|s| s["text"].as_str()))
-            {
-                reservation = running.chat.reserve(text, running.new_chat)?;
-            }
-            if first || moved.is_some() || standards {
+                    .and_then(|a| a.iter().find_map(|s| s["text"].as_str()));
+                running.chat.first_turn(text)?
+            } else {
+                None
+            };
+            if first.is_some() || moved.is_some() || standards {
                 self.pending.insert(
                     request,
                     Pending::Update {
@@ -452,7 +442,6 @@ impl Threads<'_> {
                         folder: moved,
                         standards,
                         first,
-                        reservation,
                     },
                 );
             }
@@ -478,14 +467,13 @@ impl Threads<'_> {
                 chat,
                 admitted,
                 resume,
-                new_chat,
                 access,
                 host,
             } => {
                 // Once Codex acknowledges a resume the previous binding is
                 // stale. Restore it only after the new placement is recorded.
                 let previous = resume.and_then(|id| self.chats.remove(&id));
-                let chat = *chat;
+                let mut chat = *chat;
                 let thread = &msg["result"]["thread"];
                 let id: Uuid = thread["id"]
                     .as_str()
@@ -503,26 +491,15 @@ impl Threads<'_> {
                     return Err(Refusal::OtherFolder.into());
                 }
                 let running = if let Some(mut running) = previous {
-                    running.chat.refresh(chat, host)?;
+                    running.chat.refresh(chat, host, access)?;
                     running.admitted = admitted;
-                    if access.is_some() {
-                        running.access.take();
-                        running.access = app::listen(running.chat.id, access)?;
-                    }
                     running
                 } else {
                     if self.chats.contains_key(&id) {
                         return Err("Codex returned an existing conversation".into());
                     }
-                    chat.bind(id, host)?;
-                    let listener = app::listen(chat.id, access)?;
-                    Running {
-                        chat,
-                        admitted,
-                        access: listener,
-                        first: true,
-                        new_chat,
-                    }
+                    chat.bind(id, host, access)?;
+                    Running { chat, admitted }
                 };
                 self.chats.insert(id, running);
             }
@@ -531,7 +508,6 @@ impl Threads<'_> {
                 folder,
                 standards,
                 first,
-                reservation,
             } => {
                 if let Some(folder) = folder {
                     // Codex has already moved. A failed write must close the
@@ -547,17 +523,14 @@ impl Threads<'_> {
                     self.chats.insert(thread, running);
                 }
                 if let Some(running) = self.chats.get_mut(&thread) {
-                    if first {
+                    if let Some(first) = first {
                         let turn = &msg["result"]["turn"];
                         if turn["id"].as_str().is_none_or(str::is_empty)
                             || turn["status"] != "inProgress"
                         {
                             return Err("Codex did not start the first turn".into());
                         }
-                        if let Some(reservation) = reservation {
-                            running.chat.accept(&reservation)?;
-                        }
-                        running.first = false;
+                        running.chat.started(first)?;
                     }
                     if standards {
                         running.chat.delivered()?;

@@ -91,6 +91,10 @@ impl Adapter for Claude {
         )
     }
 
+    fn model_provided(&self, ladder: &Ladder, lane: Lane) -> bool {
+        ladder.explicit_model(lane, Client::Claude).is_some()
+    }
+
     fn readiness(&self, _pass: &Pass, model: &Model) -> Result<Model, Unavailable> {
         Family::parse(model.name(), Client::Claude).map_err(|_| Unavailable::UnsupportedModel)?;
         Ok(model.clone())

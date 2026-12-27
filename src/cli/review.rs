@@ -137,11 +137,6 @@ impl Review {
         ) {
             return Ok(code);
         }
-        if let Some(host) = &self.host {
-            selection::named(adapter::adapters(), host).map_err(anyhow::Error::from_boxed)?;
-        } else if invocation.caller.client().is_none() {
-            bail!("pass --host to name the reviewer in a shell");
-        }
         let state = invocation.folders.state()?;
         let interrupted = Endings::take(Work::Command, Store::refusing(state))?.shared_flag();
         // Held until the review ends, so the computer can't idle-sleep under the fetches, the
@@ -209,6 +204,12 @@ impl Review {
         credential: azure::Credential,
         interrupted: &Arc<AtomicBool>,
     ) -> Result<Option<ExitCode>> {
+        let adapters = adapter::adapters();
+        if let Some(host) = &self.host {
+            selection::named(&adapters, host).map_err(anyhow::Error::from_boxed)?;
+        } else if invocation.caller.client().is_none() {
+            bail!("pass --host to name the reviewer in a shell");
+        }
         let interrupted = Arc::clone(interrupted);
         let directory = invocation.directory()?;
         let clone =
@@ -461,7 +462,7 @@ impl Review {
             model: None,
         });
         let passes = selection::select(
-            adapter::adapters(),
+            &adapters,
             self.host.as_deref(),
             active,
             lane,

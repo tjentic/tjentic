@@ -10,13 +10,15 @@ use crate::domain::{
         ports::{Cause, PassError, Passes},
         record::Record,
     },
+    session::Caller,
     slug::Slug,
 };
 
 /// Only implementations shipped with TJ can run a review. A name in settings or on the
 /// command line never names an executable.
-pub fn adapters() -> &'static [&'static dyn Adapter] {
-    &[&Claude]
+/// Each invocation owns its agents, so a verified account never outlives the attempt.
+pub fn adapters() -> Vec<Box<dyn Adapter>> {
+    vec![Box::new(Claude)]
 }
 
 /// A local reason an account or model cannot be used. No account data or client output.
@@ -52,6 +54,17 @@ pub trait Adapter: Sync {
 
     /// A shell's model and effort for this lane, without touching any account.
     fn default_model(&self, ladder: &Ladder, lane: Lane) -> Option<Model>;
+
+    /// Whether the user named the lane's model, independently of any effort override.
+    fn model_provided(&self, _ladder: &Ladder, _lane: Lane) -> bool {
+        false
+    }
+
+    /// Verify the caller and return its active model, or None when that verified turn
+    /// has no model information. An unverified caller or conflicting evidence is an error.
+    fn current(&self, _pass: &Pass, _caller: &Caller) -> Result<Option<String>, Cause> {
+        Err("the reviewer cannot verify the calling session".into())
+    }
 
     /// Probe only an authorized account. Resolve a family to what will run, preserving an
     /// exact model ID. Never send the change, prompt for sign-in or start a model here.

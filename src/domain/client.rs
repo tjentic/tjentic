@@ -186,7 +186,7 @@ pub enum EffortError {
 
 impl Effort {
     /// Accept any lowercase word, because each model advertises its own efforts.
-    pub(crate) fn new(effort: String) -> Result<Self, EffortError> {
+    pub fn new(effort: String) -> Result<Self, EffortError> {
         if effort.is_empty() {
             Err(EffortError::Empty)
         } else if effort.bytes().all(|byte| byte.is_ascii_lowercase()) {

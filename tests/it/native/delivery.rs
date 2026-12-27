@@ -5,6 +5,8 @@
 
 use serde_json::Value;
 
+#[cfg(unix)]
+mod apps;
 /// The Claude launcher's cases, through `tj claude`.
 #[cfg(unix)]
 mod launch;

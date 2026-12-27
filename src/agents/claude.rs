@@ -1,5 +1,6 @@
 //! Claude Code's own screen, as TJ starts it: the Claude adapter of the session's driver port.
 
+pub(super) mod app;
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
 /// What would stop a session nobody watches from opening.
@@ -55,6 +56,9 @@ const PROJECT_SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
 #[derive(Debug, Error)]
 #[error("Claude Code's `claude` is not on PATH: install Claude Code")]
 pub struct MissingError(#[source] which::Error);
+
+/// What Claude Code loads by itself from the folder it starts in or one above it.
+pub const FILES: &[&str] = &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md"];
 
 /// Claude's screen can't be made ready.
 #[derive(Debug, Error)]
@@ -276,18 +280,12 @@ impl Driver {
 impl ports::Driver for Driver {
     const CLIENT: Client = Client::Claude;
 
-    type AdmitError = Infallible;
     type StartError = StartError;
     type BindError = Infallible;
 
     /// TJ's own folder of revisions, which `--plugin-dir` reads.
     fn place(&self) -> Place {
         Place::Own
-    }
-
-    /// Claude asks nothing before loading a repository's plugins.
-    fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, Infallible>> {
-        std::future::ready(Ok(true))
     }
 
     fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, StartError>> {
@@ -301,6 +299,18 @@ impl ports::Driver for Driver {
 }
 
 impl Driver {
+    fn instructions(start: &Start, always_on: &str) -> String {
+        let mut hint = format!("{}\n", handoff::hint());
+        if let Some(notes) = &start.notes {
+            hint = format!("{hint}\n{}\n", notes.rule(str::visible));
+        }
+        if always_on.is_empty() {
+            hint
+        } else {
+            format!("{hint}\n{always_on}")
+        }
+    }
+
     /// Claude's own screen for `start`, as [`ports::Driver::start`] gives it.
     fn screen(&self, start: &Start) -> Result<Screen, StartError> {
         let (flag, conversation) = match start.conversation {
@@ -341,15 +351,7 @@ impl Driver {
             Ok::<_, StartError>(file.into_os_string())
         };
         let (always_on, listing) = self.skills(start)?;
-        let mut hint = format!("{}\n", handoff::hint());
-        if let Some(notes) = &start.notes {
-            hint = format!("{hint}\n{}\n", notes.rule(str::visible));
-        }
-        let instructions = if always_on.is_empty() {
-            hint
-        } else {
-            format!("{hint}\n{always_on}")
-        };
+        let instructions = Self::instructions(start, &always_on);
         arguments.push("--append-system-prompt-file".into());
         arguments.push(write("instructions.md", &instructions)?);
         if !always_on.is_empty() {

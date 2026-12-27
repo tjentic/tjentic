@@ -23,7 +23,7 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
-    agents::codex::driver::Driver,
+    agents::{self, trust::Trust},
     domain::{
         client::Client,
         item::{FieldName, Kind, Request},
@@ -50,6 +50,8 @@ use super::{
 /// `tj mcp`'s arguments.
 #[derive(Args)]
 pub(crate) struct Mcp {
+    #[arg(long)]
+    app: bool,
     /// The client that starts the server, when its environment doesn't say. Codex passes its
     /// servers only the variables it is told to, and none of its session's markers.
     #[arg(long, value_parser = Client::parse)]
@@ -64,6 +66,7 @@ impl Mcp {
         let client = client(&invocation.caller, self.host)?;
         refuse_other_agents(Store::refusing(invocation.folders.state()?))?;
         let server = Server(Arc::new(Tools {
+            app: self.app,
             client,
             service,
             invocation: Invocation {
@@ -91,6 +94,7 @@ struct Server(Arc<Tools>);
 
 /// TJ's tools for one session: who they act for, and how.
 struct Tools {
+    app: bool,
     /// The client that started the server.
     client: Client,
     service: Service,
@@ -129,6 +133,8 @@ enum Name {
     Create,
     /// Save a memory note.
     Note,
+    /// Offer a task on the chosen lane.
+    Handoff,
 }
 
 impl Name {
@@ -138,7 +144,7 @@ impl Name {
             .with_context(|| format!("invalid arguments for {}", self.as_str()))
     }
 
-    const ALL: [Self; 3] = [Self::Watch, Self::Create, Self::Note];
+    const ALL: [Self; 4] = [Self::Watch, Self::Create, Self::Note, Self::Handoff];
 
     /// The tool's name, which clients show as `mcp__<server>__<name>`.
     fn as_str(self) -> &'static str {
@@ -146,6 +152,7 @@ impl Name {
             Self::Watch => "watch_pull_request",
             Self::Create => "create_item",
             Self::Note => "write_note",
+            Self::Handoff => "handoff",
         }
     }
 
@@ -263,6 +270,18 @@ impl Name {
                         "title", "type", "priority", "affects", "needs", "problem", "done_when"
                     ],
                     "additionalProperties": false,
+                }),
+            ),
+            Self::Handoff => (
+                "Hand a separate task or work item to a new conversation on the chosen lane. For a tracked item, supply its name as task and its next action as next.",
+                rmcp::object!({
+                    "type":"object","properties":{
+                        "task":{"type":"string","minLength":1},
+                        "title":{"type":"string","minLength":1},
+                        "lane":{"type":"string","enum":["L1","L2","L3","L4","L5","L6"]},
+                        "reason":{"type":"string","minLength":1},
+                        "next":{"type":"string","minLength":1}
+                    },"required":["task","title","lane","reason"],"additionalProperties":false
                 }),
             ),
             Self::Note => (
@@ -402,6 +421,16 @@ impl CreateArguments {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assignment {
+    task: String,
+    title: String,
+    lane: String,
+    reason: String,
+    next: Option<String>,
+}
+
 impl Tools {
     /// The parts the main branch of the session's repository lists, which `create_item` names.
     /// None where they can't be read: the call then says why.
@@ -428,7 +457,37 @@ impl Tools {
     /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
     /// the request's `_meta` and Claude in the server's environment, and say what happened.
     fn call(&self, tool: Name, arguments: Option<JsonObject>, meta: &JsonObject) -> Result<String> {
+        let handle = self.conversation(meta)?;
+        let mut invocation = Invocation {
+            context: self.invocation.context.clone(),
+            caller: handle.map_or_else(|| self.invocation.caller.clone(), Caller::from_handle),
+            folders: self.invocation.folders.clone(),
+            directory: Ok(self.invocation.directory()?.to_owned()),
+        };
+        if self.app {
+            let session = Runtime::of(invocation.folders.state()?)
+                .store()?
+                .session(handle.context("missing conversation ID")?)?
+                .context("reopen the conversation through TJ")?;
+            if !matches!(session.state(), tj::domain::session::State::Active) {
+                bail!("reopen the conversation through TJ");
+            }
+            invocation.directory = Ok(session.cwd().to_owned());
+            invocation.context =
+                tj::session::context::Context::recorded(session.terminal().cloned());
+        }
         match tool {
+            Name::Handoff => {
+                handle.context("missing conversation ID for handoff")?;
+                let Assignment {
+                    task,
+                    title,
+                    lane,
+                    reason,
+                    next,
+                } = tool.decode(arguments)?;
+                super::handoff::Handoff::tool(&invocation, task, title, lane, reason, next)
+            }
             Name::Watch => {
                 let WatchArguments { issue, item } = tool.decode(arguments)?;
                 let thread = match self.client {
@@ -439,7 +498,7 @@ impl Tools {
                             .context("Codex did not supply the calling thread ID")?,
                     ),
                     // Without it, the command's error would name a `--thread` the tool hasn't.
-                    Client::Claude if self.invocation.caller.conversation().is_none() => bail!(
+                    Client::Claude if invocation.caller.conversation().is_none() => bail!(
                         "Claude gave this server no conversation ID ({}), so TJ can't tell which conversation waits",
                         Caller::CLAUDE_SESSION
                     ),
@@ -449,38 +508,33 @@ impl Tools {
                     host: Some(self.client),
                     thread,
                 }
-                .owner(&self.invocation)?;
+                .owner(&invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
-                let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
+                let mut store = Runtime::of(invocation.folders.state()?).store()?;
                 self.service
-                    .register(&mut store, &owner, item, &issue, &self.invocation, false)
+                    .register(&mut store, &owner, item, &issue, &invocation, false)
             }
             Name::Create => {
                 let arguments: CreateArguments = tool.decode(arguments)?;
-                arguments.into_creation(self.conversation(meta)?)?.create(
-                    &self.invocation,
-                    credential(),
-                    chrono::Utc::now,
-                )
+                arguments
+                    .into_creation(handle)?
+                    .create(&invocation, credential(), chrono::Utc::now)
             }
             Name::Note => {
                 let arguments: NoteArguments = tool.decode(arguments)?;
                 let note = arguments.into_note()?;
-                let directory = self.invocation.directory()?;
-                // Claude starts no session in a folder you don't trust, so only Codex's is asked.
-                if self.client == Client::Codex {
-                    let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
-                    let home = self.invocation.folders.codex()?;
-                    if !Driver::trusts(home, &mut store, directory)? {
-                        bail!(
-                            "Codex doesn't trust this folder, so TJ copies and saves no memory \
-                             note here: start `tj codex` here again and answer yes to trust it"
-                        );
-                    }
+                let directory = invocation.directory()?;
+                let folders = &invocation.folders;
+                let trust = Trust::new(folders.state()?, folders.home(), agents::files());
+                if !trust.covers(directory)? {
+                    bail!(
+                        "you haven't trusted this folder, so TJ copies and saves no memory note \
+                         here: run `tj trust` here in a terminal"
+                    );
                 }
                 let worktree = Worktree::discover_if_in_git(directory)?;
                 let notes =
-                    notes::session::folder(worktree.as_ref(), directory, &self.invocation.folders)?;
+                    notes::session::folder(worktree.as_ref(), directory, &invocation.folders)?;
                 // Nothing stops this read early but its own time limit.
                 let written = note::service::write(
                     &notes,

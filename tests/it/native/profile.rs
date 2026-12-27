@@ -34,12 +34,13 @@ const GRACE: Duration = Duration::from_secs(10);
 /// have set, which a scratch user starts without: a client's or TJ's; Git's, such as `GIT_DIR`,
 /// which would point the scratch project at another repository; and the trackers' credentials,
 /// GitHub's and Azure DevOps' tokens, as TJ's own reviews drop them.
-const INHERITED: [&str; 10] = [
+const INHERITED: [&str; 11] = [
     "ANTHROPIC_",
     "CLAUDE",
     "CODEX_",
     "OPENAI_",
     "TJ_",
+    "T3CODE_",
     "GIT_",
     "GH_",
     "GITHUB_TOKEN",

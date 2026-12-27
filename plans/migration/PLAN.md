@@ -4,6 +4,13 @@ Failures hit with agents, and what prevents each, or that nothing does yet: [inc
 
 ## Current checkpoint
 
+**27 December 2026.** [Claude and Codex in T3 Code, #853](https://github.com/tjentic/tjentic/issues/853) builds on merged [#790](https://github.com/tjentic/tjentic/pull/790). [App startup and handoffs](../../designs/anywhere/design.md#4-starting-a-conversation) share terminal preparation, trust and transfer acceptance. The store upgrade preserves sessions and drops the former Codex-only trust answers. The broader agent changes in #749 and #815 and notice delivery in #845 stay separate.
+
+- **Installed programs in T3 Code 0.1.18 on macOS.** An isolated local server, one scratch profile per pinned client and a loopback model served two unrelated Git projects. Each first request carried its project's always-on bodies exactly once (TJentic at `1e0c168` or Rust at `7ebd065`) and none of the other's. Both clients listed `tjentic:upgrades` and read its body on demand. A third project selected a missing plugin. Both turns failed by name before a model request.
+- **Handoffs in that server.** The model called TJ's tool. T3 opened the recipients in the same project, environment and worktree on Codex `gpt-6.2-astra` or Claude `claude-fable-5-2`, each at `xhigh`. In each case the store recorded the accepting native conversation as owner. This exposed T3's sender attribution and Claude's late server configuration. Neither client needed a TJ hook.
+- **Automated coverage.** The native tests use the pinned clients with loopback models and plugin archives. A T3 stand-in checks both Codex tool servers, provider choice, resume, fork and replay. No linked second machine was exercised.
+- **Next action.** Review the pull request and run the Linux and Windows jobs. Check a linked machine before claiming cross-machine coverage.
+
 **3 December 2026: reviewed before ready, and no compatibility.**
 
 | Change | State |

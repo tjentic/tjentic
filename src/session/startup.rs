@@ -32,6 +32,10 @@ use uuid::Uuid;
 
 use super::context::Context;
 use crate::agents::codex::{self, Program, binding, server::Server};
+use crate::agents::{
+    self,
+    trust::{AdmitError, Trust},
+};
 use crate::{
     awake::{self, Sleeps, turns::Turns},
     development::CommandExt as _,
@@ -151,7 +155,10 @@ pub enum OpenError {
         /// Why.
         source: DiscoverError,
     },
-    /// The client's driver couldn't be made, or couldn't tell whether the folder is trusted.
+    /// The project needs the user's consent.
+    #[error(transparent)]
+    Trust(#[from] AdmitError),
+    /// The client's driver couldn't be made.
     #[error(transparent)]
     Driver(Cause),
     /// What the project selects couldn't be read.
@@ -421,7 +428,7 @@ impl Opening {
         client: Client,
     ) -> Result<Self, ResolveError> {
         let Some(id) = self.transfer else {
-            return self.recorded(runtime, worker);
+            return Ok(self);
         };
         let handoff = runtime
             .block_on(worker.run(move |store| store.handoff(id)))??
@@ -480,7 +487,7 @@ impl Opening {
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
     ) -> Result<Self, ResolveError> {
-        let Conversation::Resume(handle) = self.conversation else {
+        let (None, Conversation::Resume(handle)) = (self.transfer, self.conversation) else {
             return Ok(self);
         };
         let session = runtime.block_on(worker.run(move |store| store.session(handle)))??;
@@ -843,7 +850,7 @@ impl Naming {
 /// in the foreground until it exits, ending everything it started. Returns the client's exit
 /// code, or 128 plus the signal that ended it.
 pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
-    make: impl FnOnce(Arc<Worker>, Arc<AtomicBool>) -> Result<D, E>,
+    make: impl FnOnce(Arc<Worker>) -> Result<D, E>,
     opening: Opening,
     context: &Context,
     command: &str,
@@ -888,6 +895,14 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             folder: opening.folder,
         });
     }
+    // A Git command could repair a borrowed worktree record. Check before discovery.
+    let trust = Trust::new(state, folders.home(), agents::files());
+    let admitted = trust.admit(&opening.folder, endings.flag());
+    if endings.asked() {
+        return Ok(ExitCode::from(ENDED));
+    }
+    admitted?;
+    let opening = opening.recorded(&runtime, &worker)?;
     let launch = TypedUuid::<Launch>::new_v4();
     // Which launch and folder hold the claim, so only the client's first conversation takes the
     // item before the launch binds it.
@@ -898,95 +913,18 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             opening.folder.clone(),
         ))?;
     }
-    // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
-    // metadata, may hold a repository's rules the session would skip.
-    let worktree =
-        Worktree::discover_if_in_git(&opening.folder).map_err(|source| OpenError::Worktree {
-            folder: opening.folder.clone(),
-            source,
-        })?;
-    let mut driver = make(Arc::clone(&worker), endings.shared_flag())
-        .map_err(|error| OpenError::Driver(error.into()))?;
-    let admitted = runtime
-        .block_on(driver.admits(&opening.folder))
-        .map_err(|error| OpenError::Driver(Box::new(error)))?;
-    // Asked to end while starting: nothing has started that needs ending.
-    if endings.asked() {
-        return Ok(ExitCode::from(ENDED));
-    }
-    let selection = match &worktree {
-        Some(tree) if admitted => Checkout::new(tree.clone()).selection()?,
-        // Outside Git, or where the client won't load the repository's own selection, a session
-        // loads no plugin of TJ's selection.
-        _ => Selection::default(),
-    };
-    print_notes(&selection)?;
-    let personal = selection
-        .personal()
-        .map(|(identity, _)| identity.clone())
-        .collect();
-    let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
-    let copies = Copies::new(background.connector()?, upstream.archives());
-    let pins = Followed::new(upstream.remote(), &worker);
-    // Raced against the ending, so a slow download, which may take minutes, stops at once when
-    // this process is asked to end, which is no failure.
-    let place = driver.place();
-    let prepared: Option<Result<Prepared, _>> = runtime.block_on(async {
-        tokio::select! {
-            prepared = prepare(
-                selection,
-                &place,
-                Ports {
-                    pins: &pins,
-                    revisions: &copies,
-                    reports: &*worker,
-                },
-                Utc::now,
-                env!("CARGO_PKG_VERSION"),
-            ) => Some(prepared),
-            () = endings.flag().until_set() => None,
-        }
-    });
-    let Some(prepared) = prepared else {
-        return Ok(ExitCode::from(ENDED));
-    };
-    if endings.asked() {
-        return Ok(ExitCode::from(ENDED));
-    }
-    let prepared = prepared?;
-    if let Some(stale) = &prepared.stale {
-        writeln!(
-            io::stderr().lock(),
-            "tj: used the tommystandards marketplace at {}, as last read, because GitHub \
-             couldn't be asked: {}",
-            stale.commit.as_str(),
-            stale.reason
-        )
-        .map_err(OpenError::Stale)?;
-    }
-    let skills = prepared
-        .replicas
-        .iter()
-        .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
-        .collect::<Result<Vec<_>, _>>()?;
-    let listing = skills.iter().map(|skills| skills.listing).sum();
-    let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
-    let notes = notes::brief(
-        worktree.as_ref(),
-        &opening.folder,
+    let mut driver = make(Arc::clone(&worker)).map_err(|error| OpenError::Driver(error.into()))?;
+    let Some((mut start, worktree)) = (Preparation {
+        runtime: &runtime,
+        worker: &worker,
         folders,
-        admitted,
-        &runtime,
-        &endings,
-    )?;
-    let scratch = state.join("launches").join(launch.to_string());
-    fs::create_dir_all(&scratch).map_err(|source| OpenError::Scratch {
-        folder: scratch.clone(),
-        source,
-    })?;
-    if endings.asked() {
+        api,
+        endings: &endings,
+    })
+    .project(&opening.folder, launch, &driver.place())?
+    else {
         return Ok(ExitCode::from(ENDED));
-    }
+    };
     let mut opening = opening;
     let held = opening.hold_notices(&runtime, &worker, folders, D::CLIENT)?;
     let naming = Naming {
@@ -1001,13 +939,18 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     // On Windows only `tj handoff`, whose script does it, names a tab.
     let tab_named =
         context.names_tabs() && title.is_some() && (cfg!(unix) || opening.transfer.is_some());
+    start.conversation = opening.conversation;
+    start.prompt = opening.prompt;
+    start.setting = opening.setting;
+    start.title = title;
+    start.tab_named = tab_named;
     let opened = Opened {
         context: context.clone(),
         launch,
         #[cfg(unix)]
         state: state.to_path_buf(),
         naming,
-        scratch,
+        scratch: start.scratch.clone(),
         worker,
         transfer: opening.transfer,
         held: Mutex::new(held),
@@ -1020,30 +963,127 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             })
             .transpose()?,
     };
-    let ran = opened.run(
-        &runtime,
-        &mut driver,
-        &Start {
-            launch,
-            conversation: opening.conversation,
-            folder: opening.folder,
-            plugins: prepared.replicas,
-            always_on,
-            listing,
-            personal,
-            notes,
-            setting: opening.setting,
-            title,
-            tab_named,
-            prompt: opening.prompt,
-            scratch: opened.scratch.clone(),
-        },
-        worktree.map(|tree| tree.root().to_path_buf()),
-        &endings,
-    );
+    let ran = opened.run(&runtime, &mut driver, &start, worktree, &endings);
     drop(link);
     opened.settle_held(&runtime, false);
     Ok(ran?)
+}
+
+/// Every conversation reads the same selection, pins, skills and memory, regardless of
+/// who owns its screen. The caller must have checked trust before any Git discovery.
+pub(crate) struct Preparation<'a> {
+    pub(crate) runtime: &'a tokio::runtime::Runtime,
+    pub(crate) worker: &'a Worker,
+    pub(crate) folders: &'a Folders,
+    pub(crate) api: Option<&'a Url>,
+    pub(crate) endings: &'a Endings,
+}
+
+impl Preparation<'_> {
+    pub(crate) fn project(
+        &self,
+        folder: &Path,
+        launch: TypedUuid<Launch>,
+        place: &crate::domain::plugin::replica::Place,
+    ) -> Result<Option<(Start, Option<PathBuf>)>, OpenError> {
+        let Self {
+            runtime,
+            worker,
+            folders,
+            api,
+            endings,
+        } = *self;
+        let background = Runtime::of(folders.state()?);
+        // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
+        // metadata, may hold a repository's rules the session would skip.
+        let worktree =
+            Worktree::discover_if_in_git(folder).map_err(|source| OpenError::Worktree {
+                folder: folder.to_path_buf(),
+                source,
+            })?;
+        let selection = match &worktree {
+            Some(tree) => Checkout::new(tree.clone()).selection()?,
+            None => Selection::default(),
+        };
+        print_notes(&selection)?;
+        let personal = selection
+            .personal()
+            .map(|(identity, _)| identity.clone())
+            .collect();
+        let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
+        let copies = Copies::new(background.connector()?, upstream.archives());
+        let pins = Followed::new(upstream.remote(), worker);
+        // Raced against the ending, so a slow download, which may take minutes, stops at once when
+        // this process is asked to end, which is no failure.
+
+        let prepared: Option<Result<Prepared, _>> = runtime.block_on(async {
+            tokio::select! {
+                prepared = prepare(
+                    selection,
+                    place,
+                    Ports {
+                        pins: &pins,
+                        revisions: &copies,
+                        reports: worker,
+                    },
+                    Utc::now,
+                    env!("CARGO_PKG_VERSION"),
+                ) => Some(prepared),
+                () = endings.flag().until_set() => None,
+            }
+        });
+        let Some(prepared) = prepared else {
+            return Ok(None);
+        };
+        if endings.asked() {
+            return Ok(None);
+        }
+        let prepared = prepared?;
+        if let Some(stale) = &prepared.stale {
+            writeln!(
+                io::stderr().lock(),
+                "tj: used the tommystandards marketplace at {}, as last read, because GitHub \
+             couldn't be asked: {}",
+                stale.commit.as_str(),
+                stale.reason
+            )
+            .map_err(OpenError::Stale)?;
+        }
+        let skills = prepared
+            .replicas
+            .iter()
+            .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
+            .collect::<Result<Vec<_>, _>>()?;
+        let listing = skills.iter().map(|skills| skills.listing).sum();
+        let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
+        let notes = notes::brief(worktree.as_ref(), folder, folders, runtime, endings)?;
+        let scratch = folders.state()?.join("launches").join(launch.to_string());
+        fs::create_dir_all(&scratch).map_err(|source| OpenError::Scratch {
+            folder: scratch.clone(),
+            source,
+        })?;
+        if endings.asked() {
+            return Ok(None);
+        }
+        Ok(Some((
+            Start {
+                launch,
+                conversation: Conversation::New,
+                folder: folder.to_path_buf(),
+                plugins: prepared.replicas,
+                always_on,
+                listing,
+                personal,
+                notes,
+                setting: None,
+                title: None,
+                tab_named: false,
+                prompt: None,
+                scratch,
+            },
+            worktree.map(|tree| tree.root().to_path_buf()),
+        )))
+    }
 }
 
 /// What a resumed Codex session's first prompt holds beside your own words, claimed until TJ

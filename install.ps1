@@ -189,6 +189,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     $found = (Get-Command tj -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if ($found -ne $tj) { Fail "$found comes before $tj on PATH; remove it" }
+    Invoke $tj @('agents')
     Write-Host "install.ps1: installed $built at $tj; open a new terminal to use it"
 } finally {
     foreach ($name in $saved.Keys) {

@@ -6,7 +6,6 @@ mod awake;
 mod azure;
 #[cfg(all(test, unix))]
 mod claude;
-mod codex;
 #[cfg(test)]
 mod commands;
 #[cfg(test)]
@@ -86,6 +85,7 @@ use std::{
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tj::{
+    agents::{self, trust::Trust},
     domain::{
         item::{
             Created, Item, Kind, Saved, Title,
@@ -251,6 +251,15 @@ fn state(root: &Path) -> PathBuf {
 #[cfg(unix)]
 fn shallow_temp() -> tempfile::TempDir {
     tempfile::tempdir_in("/tmp").expect("create a folder in /tmp")
+}
+
+/// Say yes to everything `tj trust` asks about for `folder`, as the user whose home folder is
+/// `root/home`, in TJ's state folder `state`.
+fn say_yes(root: &Path, state: &Path, folder: &Path) {
+    let trust = Trust::new(state, Some(&root.join("home")), agents::files());
+    for subject in trust.subjects(folder).expect("the folder can be checked") {
+        trust.record(&subject).expect("the yes is recorded");
+    }
 }
 
 /// TJ's settings folder under a scratch `root`.

@@ -1,0 +1,485 @@
+//! The app-server protocol. Messages are correlated by request ID, never by arrival order.
+use super::{
+    Program,
+    driver::Driver,
+    server::Server,
+    settings::{self, Loading},
+    wire::{Call, Resumed},
+};
+use crate::{
+    agents::relay::{self, Chat, Event, Pipes, Protocol, Relay, Result, Settings},
+    app,
+    domain::{plugin::replica::Place, session::Start},
+    folders::Folders,
+    update::program,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+use uuid::Uuid;
+
+pub(in crate::agents) struct App;
+
+#[derive(Debug, thiserror::Error)]
+enum Refusal {
+    #[error("TJ needs codex app-server on stdio:// for an app. Use tj codex for a terminal")]
+    Arguments,
+    #[error("missing or duplicate Codex request ID")]
+    RequestId,
+    #[error("missing Codex request parameters")]
+    Parameters,
+    #[error("open this thread through TJ before starting a turn")]
+    Unbound,
+    #[error("Codex resumed another conversation")]
+    OtherThread,
+    #[error("Codex opened another folder")]
+    OtherFolder,
+}
+
+impl Protocol for App {
+    fn place(&self, folders: &Folders) -> Result<Place> {
+        Ok(Place::Codex(folders.codex()?.into()))
+    }
+    fn settings(&self, start: &Start, _: &Folders) -> Result<Settings> {
+        let mut command = Program::find()?.command();
+        let initial = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
+        command
+            .current_dir(&start.scratch)
+            .args(settings::arguments(&initial.settings()?));
+        let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
+        let (loading, instructions) = Driver::project(start, &mut server)?;
+        server.close();
+        let tools = settings::tools(&program::installed()?, true)?;
+        let mut config = json!({});
+        for (key, value) in loading.settings()?.into_iter().chain(tools) {
+            config[key] = serde_json::to_value(value)?;
+        }
+        Ok(Settings {
+            instructions,
+            config,
+            ..Settings::default()
+        })
+    }
+    fn run(&self, relay: &Relay, mut args: Vec<String>) -> Result<ExitCode> {
+        let mut command = Program::find()?.command();
+        let mut folder = relay.folder.clone();
+        let mut sub = None;
+        let mut listen = None;
+        let mut i = 0;
+        while i < args.len() {
+            let arg = &args[i];
+            match arg.as_str() {
+                "--cd" | "-C" | "--listen" | "-c" | "--config" | "--enable" | "--disable"
+                | "-m" | "--model" | "-p" | "--profile" => {
+                    let value = args.get(i + 1).ok_or("missing Codex option value")?;
+                    match arg.as_str() {
+                        "--cd" | "-C" => folder = PathBuf::from(value),
+                        "--listen" => listen = Some(value.clone()),
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                _ if arg.starts_with("--cd=") => folder = PathBuf::from(&arg[5..]),
+                _ if arg.starts_with("-C") => {
+                    folder = PathBuf::from(arg[2..].trim_start_matches('='));
+                }
+                _ if arg.starts_with("--listen=") => listen = Some(arg[9..].to_owned()),
+                _ if !arg.starts_with('-') && sub.is_none() => sub = Some(arg.clone()),
+                _ => {}
+            }
+            i += 1;
+        }
+        let has = |s: &str| args.iter().any(|a| a == s);
+        let exec = matches!(sub.as_deref(), Some("exec" | "e"));
+        if ["--help", "-h", "--version", "-V"].iter().any(|a| has(a))
+            || matches!(
+                sub.as_deref(),
+                Some("login" | "logout" | "completion" | "features" | "mcp" | "plugin" | "debug")
+            )
+            || (exec && !has("resume"))
+        {
+            let empty = relay.one_off(&folder)?;
+            if let Some(dir) = &empty {
+                if exec && !has("--skip-git-repo-check") {
+                    args.push("--skip-git-repo-check".into());
+                }
+                replace_cd(&mut args, dir.path());
+            }
+            command.args(args);
+            return Relay::pass(
+                command,
+                empty
+                    .as_ref()
+                    .map_or(folder.as_path(), tempfile::TempDir::path),
+            );
+        }
+        if sub.as_deref() != Some("app-server")
+            || listen.as_deref().is_some_and(|s| s != "stdio://")
+        {
+            return Err(Refusal::Arguments.into());
+        }
+        let empty = relay.empty()?;
+        replace_cd(&mut args, empty.path());
+        command.args(args).current_dir(empty.path());
+        let mut threads = Threads {
+            relay,
+            folder,
+            empty: empty.path(),
+            chats: HashMap::new(),
+            pending: HashMap::new(),
+        };
+        let mut pipes = Pipes::start(command)?;
+        loop {
+            match pipes.receive()? {
+                Event::App(bytes) => {
+                    let Ok(mut msg) = serde_json::from_slice::<Value>(&bytes) else {
+                        refuse(&Value::Null, "unreadable Codex request")?;
+                        continue;
+                    };
+                    match threads.request(&mut msg) {
+                        Ok(true) => pipes.message(&msg)?,
+                        Ok(false) => pipes.send(&bytes)?,
+                        Err(error) => refuse(&msg["id"], &error.to_string())?,
+                    }
+                }
+                Event::Agent(bytes) => {
+                    if let Ok(msg) = serde_json::from_slice::<Value>(&bytes)
+                        && msg.get("method").is_none()
+                        && msg.get("id").is_some()
+                        && let Err(error) = threads.answer(&msg)
+                    {
+                        refuse(&msg["id"], &error.to_string())?;
+                        continue;
+                    }
+                    relay::output(&bytes)?;
+                }
+                Event::Closed | Event::Exited => return pipes.finish(),
+                Event::Failed(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+fn replace_cd(args: &mut [String], folder: &Path) {
+    let mut next = false;
+    for arg in args {
+        if next {
+            *arg = folder.to_string_lossy().into_owned();
+            next = false;
+        } else if arg == "--cd" || arg == "-C" {
+            next = true;
+        } else if arg.starts_with("--cd=") || arg.starts_with("-C") {
+            *arg = format!("--cd={}", folder.display());
+        }
+    }
+}
+fn refuse(id: &Value, why: &str) -> Result<()> {
+    relay::reply(&json!({"id":id,"error":{"code":-32602,"message":why}}))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Read {
+    thread_id: Uuid,
+    include_turns: bool,
+}
+impl Call for Read {
+    const METHOD: &'static str = "thread/read";
+    type Answer = Resumed;
+}
+
+struct Running<'a> {
+    chat: Chat<'a>,
+    access: Option<app::Listener>,
+    first: bool,
+    new_chat: bool,
+}
+enum Pending<'a> {
+    Open {
+        chat: Box<Chat<'a>>,
+        resume: Option<Uuid>,
+        new_chat: bool,
+        access: Option<app::Access>,
+        host: Option<String>,
+    },
+    Move(Uuid, PathBuf),
+    Close(Uuid),
+}
+struct Threads<'a> {
+    relay: &'a Relay,
+    folder: PathBuf,
+    empty: &'a Path,
+    chats: HashMap<Uuid, Running<'a>>,
+    pending: HashMap<String, Pending<'a>>,
+}
+fn thread(params: &Value) -> Result<Uuid> {
+    Ok(params["threadId"]
+        .as_str()
+        .ok_or("missing threadId")?
+        .parse()?)
+}
+impl Threads<'_> {
+    fn saved(&self, id: Uuid) -> Result<PathBuf> {
+        if let Some(running) = self.chats.get(&id) {
+            return Ok(running.chat.cwd.clone());
+        }
+        let mut command = Program::find()?.command();
+        command.current_dir(self.empty);
+        let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
+        let read = server.call(&Read {
+            thread_id: id,
+            include_turns: false,
+        })?;
+        if read.thread.id != id.to_string() {
+            return Err("Codex read another thread".into());
+        }
+        Ok(read.thread.cwd)
+    }
+
+    fn request(&mut self, msg: &mut Value) -> Result<bool> {
+        let Some(method) = msg.get("method").and_then(Value::as_str).map(str::to_owned) else {
+            if msg.get("result").is_some() || msg.get("error").is_some() {
+                return Ok(false);
+            }
+            return Err("missing Codex method".into());
+        };
+        let request = msg["id"].to_string();
+        if self.pending.contains_key(&request) {
+            return Err(Refusal::RequestId.into());
+        }
+        let params = &mut msg["params"];
+        if matches!(
+            method.as_str(),
+            "config/read"
+                | "skills/list"
+                | "thread/read"
+                | "thread/list"
+                | "model/list"
+                | "account/read"
+                | "thread/loaded/list"
+        ) {
+            return Ok(false);
+        }
+        let opening = matches!(
+            method.as_str(),
+            "thread/start" | "thread/resume" | "thread/fork"
+        );
+        let turn = matches!(method.as_str(), "turn/start" | "thread/settings/update");
+        if opening || turn || method == "thread/unsubscribe" {
+            if request == "null" {
+                return Err(Refusal::RequestId.into());
+            }
+            if !params.is_object() {
+                return Err(Refusal::Parameters.into());
+            }
+        }
+        if opening || turn {
+            for (key, value) in params.as_object().ok_or("invalid Codex parameters")? {
+                if key != "cwd" {
+                    check_paths(value, self.relay)?;
+                }
+            }
+            if !params["cwds"].is_null() {
+                check_paths(&json!({"cwds":params["cwds"]}), self.relay)?;
+            }
+        }
+        if opening {
+            let original = if method == "thread/start" {
+                None
+            } else {
+                Some(thread(params)?)
+            };
+            let resume = original.filter(|_| method == "thread/resume");
+            let folder = if params["cwd"].is_null() {
+                match original {
+                    Some(id) => self.saved(id)?,
+                    None => self.folder.clone(),
+                }
+            } else {
+                PathBuf::from(params["cwd"].as_str().ok_or("cwd must be a path")?)
+            };
+            params["cwd"] = json!(folder);
+            let chat = self.relay.prepare(&folder, resume)?;
+            let config = &mut params["config"];
+            if config.is_null() {
+                *config = json!({});
+            }
+            if !config.is_object() {
+                return Err("Codex config must be an object".into());
+            }
+            let (access, host) = app::configure(config)?;
+            for (k, v) in chat
+                .settings
+                .config
+                .as_object()
+                .ok_or("invalid TJ configuration")?
+            {
+                if k == "plugins" || k == "projects" || k == "hooks" {
+                    json_patch::merge(&mut config[k], v);
+                } else {
+                    config[k] = v.clone();
+                }
+            }
+            let own = match &params["developerInstructions"] {
+                Value::Null => "",
+                Value::String(text) => text.as_str(),
+                _ => return Err("Codex developerInstructions must be text".into()),
+            };
+            params["developerInstructions"] = json!(
+                [own, &chat.settings.instructions]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            );
+            self.pending.insert(
+                request,
+                Pending::Open {
+                    chat: Box::new(chat),
+                    resume,
+                    new_chat: original.is_none(),
+                    access,
+                    host,
+                },
+            );
+            return Ok(true);
+        }
+        if turn {
+            let id = thread(params)?;
+            let running = self.chats.get_mut(&id).ok_or(Refusal::Unbound)?;
+            if !params["cwd"].is_null() {
+                let folder = PathBuf::from(params["cwd"].as_str().ok_or("invalid cwd")?);
+                if !crate::agents::trust::is_plain(&folder)
+                    || dunce::canonicalize(&folder)? != running.chat.cwd
+                {
+                    let checked = self.relay.trust.require(&folder)?;
+                    if running.first
+                        && method == "turn/start"
+                        && params["input"].as_array().is_some_and(|items| {
+                            items.iter().any(|item| {
+                                item["text"].as_str().is_some_and(|text| {
+                                    app::message(text).starts_with("TJ handoff ")
+                                })
+                            })
+                        })
+                    {
+                        return Err("open the handoff in its intended folder".into());
+                    }
+                    self.pending.insert(request, Pending::Move(id, checked));
+                }
+            }
+            if method == "turn/start" && running.first {
+                if let Some(text) = params["input"]
+                    .as_array()
+                    .and_then(|a| a.iter().find_map(|s| s["text"].as_str()))
+                {
+                    running.chat.accept(text, running.new_chat)?;
+                }
+                running.first = false;
+            }
+        } else if method == "thread/unsubscribe" {
+            self.pending
+                .insert(request, Pending::Close(thread(params)?));
+        } else {
+            check_paths(params, self.relay)?;
+        }
+        Ok(false)
+    }
+
+    fn answer(&mut self, msg: &Value) -> Result<()> {
+        let Some(pending) = self.pending.remove(&msg["id"].to_string()) else {
+            return Ok(());
+        };
+        if msg.get("error").is_some() {
+            return Ok(());
+        }
+        match pending {
+            Pending::Open {
+                chat,
+                resume,
+                new_chat,
+                access,
+                host,
+            } => {
+                let chat = *chat;
+                let thread = &msg["result"]["thread"];
+                let id: Uuid = thread["id"]
+                    .as_str()
+                    .ok_or("Codex did not return a thread ID")?
+                    .parse()?;
+                if resume.is_some_and(|expected| expected != id) {
+                    return Err(Refusal::OtherThread.into());
+                }
+                if let Some(folder) = thread["cwd"].as_str()
+                    && dunce::canonicalize(folder)? != chat.cwd
+                {
+                    return Err(Refusal::OtherFolder.into());
+                }
+                if let Some(running) = self.chats.get_mut(&id) {
+                    if resume != Some(id) {
+                        return Err("Codex returned an existing conversation".into());
+                    }
+                    running.chat.refresh(chat, host)?;
+                    if access.is_some() {
+                        running.access.take();
+                        running.access = app::listen(running.chat.id, access)?;
+                    }
+                } else {
+                    chat.bind(id, host)?;
+                    let listener = app::listen(chat.id, access)?;
+                    self.chats.insert(
+                        id,
+                        Running {
+                            chat,
+                            access: listener,
+                            first: true,
+                            new_chat,
+                        },
+                    );
+                }
+            }
+            Pending::Move(id, folder) => {
+                if let Some(running) = self.chats.get_mut(&id) {
+                    running.chat.moved(folder)?;
+                }
+            }
+            Pending::Close(id) => {
+                self.chats.remove(&id);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_paths(value: &Value, relay: &Relay) -> Result<()> {
+    match value {
+        Value::Object(object) => {
+            for (k, v) in object {
+                if k == "cwd" && !v.is_null() {
+                    relay
+                        .trust
+                        .require(Path::new(v.as_str().ok_or("invalid cwd")?))?;
+                } else if k == "cwds" && !v.is_null() {
+                    for path in v.as_array().ok_or("invalid cwds")? {
+                        relay
+                            .trust
+                            .require(Path::new(path.as_str().ok_or("invalid cwd")?))?;
+                    }
+                } else {
+                    check_paths(v, relay)?;
+                }
+            }
+        }
+        Value::Array(values) => {
+            for v in values {
+                check_paths(v, relay)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}

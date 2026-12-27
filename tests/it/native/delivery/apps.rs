@@ -1,0 +1,336 @@
+//! A plain app speaking the pinned clients' protocols. Only the model and GitHub are local fakes.
+mod t3;
+
+use super::{
+    launch::{self, ALWAYS, LISTED, UNUSED},
+    occurrences,
+};
+use crate::{
+    local_github::GitHub,
+    native::{model::Model, profile::Profile},
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::Duration,
+};
+use uuid::Uuid;
+
+fn install(profile: &Profile) {
+    let directory = profile.folder("program");
+    fs::create_dir_all(&directory).unwrap();
+    let tj = directory.join("tj");
+    crate::copy_of_tj(&tj);
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), directory.join("tj-agent")).unwrap();
+    for _ in 0..2 {
+        let result = crate::output_of_a_copy(profile.command(&tj).arg("agents"));
+        assert!(result.status.success(), "{result:?}");
+    }
+    assert!(
+        fs::read_dir(directory).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".tj-"))
+    );
+}
+
+fn project(profile: &Profile, plugin: &str) -> PathBuf {
+    let folder = profile.project(
+        plugin,
+        &[
+            (
+                ".claude/settings.json",
+                &format!(r#"{{"enabledPlugins":{{"{plugin}@tommystandards":true}}}}"#),
+            ),
+            (
+                ".codex/config.toml",
+                &format!("[plugins.\"{plugin}@tommystandards\"]\nenabled = true\n"),
+            ),
+        ],
+    );
+    launch::say_yes(profile, &folder);
+    folder
+}
+struct App {
+    child: Child,
+    output: Receiver<Value>,
+}
+impl App {
+    fn start(
+        profile: &Profile,
+        github: &GitHub,
+        client: &str,
+        folder: &Path,
+        args: &[&str],
+    ) -> Self {
+        let mut command: Command = profile.command(profile.folder(&format!("program/tj-{client}")));
+        let mut child = command
+            .current_dir(folder)
+            .env("TJ_TEST_GITHUB_API", github.api().as_str())
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pipe = child.stdout.take().unwrap();
+        let (tx, output) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(pipe).lines() {
+                let line = line.unwrap();
+                if tx
+                    .send(
+                        serde_json::from_str(&line)
+                            .unwrap_or_else(|_| panic!("non-protocol line {line}")),
+                    )
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self { child, output }
+    }
+    fn initialize(&mut self) {
+        self.call("initialize",&json!({"clientInfo":{"name":"fixture","version":"1"},"capabilities":{"experimentalApi":true}}));
+        self.send(&json!({"method":"initialized"}));
+    }
+    fn send(&mut self, msg: &Value) {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{msg}").unwrap();
+    }
+    fn until(&self, ready: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let msg = self
+                .output
+                .recv_timeout(Duration::from_secs(50))
+                .expect("agent reply");
+            if ready(&msg) {
+                return msg;
+            }
+            assert_ne!(msg["method"], "error", "{msg}");
+        }
+    }
+    fn call(&mut self, method: &str, params: &Value) -> Value {
+        self.send(&json!({"id":8,"method":method,"params":params}));
+        let msg = self.until(|m| m["id"] == 8);
+        assert!(msg.get("error").is_none(), "{method}: {msg}");
+        msg["result"].clone()
+    }
+    fn turn(&mut self, id: &Value, prompt: &str) {
+        self.call(
+            "turn/start",
+            &json!({"threadId":id,"input":[{"type":"text","text":prompt}]}),
+        );
+        let done = self.until(|m| m["method"] == "turn/completed");
+        assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        let _ = self.child.wait();
+    }
+}
+
+fn check(model: &Model, prompt: &str, plugin: &str, other: &str) {
+    let request = model.request_with(prompt).expect("first model request");
+    assert_eq!(
+        occurrences(&request, &format!("{plugin}: {ALWAYS}")),
+        1,
+        "{request}"
+    );
+    assert!(
+        occurrences(&request, &format!("{plugin}: {LISTED}")) > 0,
+        "{request}"
+    );
+    assert_eq!(occurrences(&request, &format!("{other}: {ALWAYS}")), 0);
+    assert_eq!(occurrences(&request, &format!("{other}: {LISTED}")), 0);
+    assert_eq!(occurrences(&request, UNUSED), 0);
+    assert_eq!(occurrences(&request, "App's own instruction"), 1);
+}
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn two_projects_in_one_server() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let first = project(&profile, "notes");
+    let second = project(&profile, "unpicked");
+    let mut app = App::start(&profile, &github, "codex", &first, &["app-server"]);
+    app.initialize();
+    let mut threads = vec![];
+    for folder in [&first, &second] {
+        let start=app.call("thread/start",&json!({"cwd":folder,"developerInstructions":"App's own instruction","approvalPolicy":"never","sandbox":"workspace-write"}));
+        threads.push(start["thread"]["id"].clone());
+    }
+    for (id, plugin, other) in [
+        (&threads[0], "notes", "unpicked"),
+        (&threads[1], "unpicked", "notes"),
+    ] {
+        let prompt = format!("First turn in {plugin}");
+        app.turn(id, &prompt);
+        check(&model, &prompt, plugin, other);
+    }
+    // The ordinary skill remains a readable file in the exact revision Codex lists.
+    let cache = profile.folder("codex/plugins/cache");
+    for (plugin, pin) in [("notes", "ccccccc"), ("unpicked", "bbbbbbb")] {
+        let request = model
+            .request_with(&format!("First turn in {plugin}"))
+            .unwrap()
+            .to_string();
+        let file = fs::read_dir(&cache)
+            .unwrap()
+            .map(|dir| {
+                dir.unwrap()
+                    .path()
+                    .join(plugin)
+                    .join(pin)
+                    .join("skills/pace/SKILL.md")
+            })
+            .find(|path| path.is_file())
+            .unwrap();
+        assert!(request.contains(&format!("/{plugin}/{pin}/skills")));
+        assert!(request.contains("pace/SKILL.md"));
+        assert!(fs::read_to_string(file).unwrap().contains(UNUSED));
+    }
+    let untrusted = profile.project("not admitted", &[]);
+    for (method, params) in [
+        ("thread/start", json!({"cwd":untrusted})),
+        (
+            "turn/start",
+            json!({"threadId":threads[0],"cwd":untrusted,"input":[]}),
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":threads[1],"cwd":untrusted}),
+        ),
+        (
+            "future/method",
+            json!({"nested":[{"cwds":[first,untrusted]}]}),
+        ),
+    ] {
+        app.send(&json!({"id":10,"method":method,"params":params}));
+        let error = app.until(|msg| msg["id"] == 10);
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("tj trust")),
+            "{error}"
+        );
+    }
+    let missing = project(&profile, "absent");
+    app.send(&json!({"method":"thread/start","id":9,"params":{"cwd":missing}}));
+    let refusal = app.until(|m| m["id"] == 9);
+    assert!(
+        refusal["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("absent")),
+        "{refusal}"
+    );
+    app.turn(&threads[1], "Still running after refusal");
+    let id = threads[0].clone();
+    app.call("thread/unsubscribe", &json!({"threadId":id}));
+    drop(app);
+    let mut again = App::start(&profile, &github, "codex", &second, &["app-server"]);
+    again.initialize();
+    let resumed = again.call("thread/resume", &json!({"threadId":id}));
+    assert_eq!(
+        resumed["thread"]["cwd"],
+        json!(dunce::canonicalize(&first).unwrap())
+    );
+    again.turn(&id, "Read from the saved directory");
+    let request = model.request_with("Read from the saved directory").unwrap();
+    assert!(occurrences(&request, &format!("notes: {ALWAYS}")) > 0);
+    assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 0);
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code"]
+fn two_projects_in_one_profile() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    for (plugin, other) in [("notes", "unpicked"), ("unpicked", "notes")] {
+        let folder = project(&profile, plugin);
+        let id = Uuid::new_v4().to_string();
+        let mut app = App::start(
+            &profile,
+            &github,
+            "claude",
+            &folder,
+            &[
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--session-id",
+                &id,
+                "--append-system-prompt",
+                "App's own instruction",
+                "--allowedTools",
+                "Skill",
+            ],
+        );
+        let prompt = format!("First turn in {plugin}");
+        let call = model.call_claude("Skill", json!({"skill":format!("{plugin}:pace")}));
+        app.send(&json!({"type":"user","session_id":id,"parent_tool_use_id":null,"message":{"role":"user","content":prompt}}));
+        let result = app.until(|m| m["type"] == "result");
+        assert_eq!(result["is_error"], false, "{result}");
+        check(&model, &prompt, plugin, other);
+        assert!(
+            model.requests().iter().any(|r| occurrences(r, UNUSED) > 0),
+            "{:?}",
+            model.output(&call)
+        );
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code"]
+fn claude_refuses_a_missing_plugin_before_a_model_request() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "absent");
+    let id = Uuid::new_v4().to_string();
+    let mut app = App::start(
+        &profile,
+        &github,
+        "claude",
+        &folder,
+        &[
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--session-id",
+            &id,
+        ],
+    );
+    app.send(
+        &json!({"type":"control_request","request_id":"first","request":{"subtype":"initialize"}}),
+    );
+    let response = app.until(|m| m["type"] == "control_response");
+    assert_eq!(response["response"]["request_id"], "first");
+    app.send(&json!({"type":"user","session_id":id,"message":{"role":"user","content":"Must never reach the model"}}));
+    let error = app.until(|m| m["type"] == "result");
+    assert_eq!(error["is_error"], true);
+    assert!(
+        error["result"].as_str().unwrap().contains("absent"),
+        "{error}"
+    );
+    drop(app);
+    assert_eq!(model.requests(), Vec::<Value>::new());
+}

@@ -98,11 +98,12 @@ diesel::table! {
 }
 
 diesel::table! {
-    loaded (copy, process, started) {
+    loaded (copy, process, started, launch) {
         copy -> BigInt,
         process -> BigInt,
         started -> BigInt,
         held_at -> Text,
+        launch -> Text,
     }
 }
 
@@ -271,15 +272,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    trusted_folders (profile, path) {
-        profile -> Text,
-        path -> Text,
-        trusted -> Bool,
-        answered_at -> Text,
-    }
-}
-
-diesel::table! {
     worktree_claims (path) {
         path -> Text,
         session -> BigInt,
@@ -333,7 +325,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     sessions,
     tracker_references,
     transfers,
-    trusted_folders,
     worktree_claims,
     worktree_ids,
 );

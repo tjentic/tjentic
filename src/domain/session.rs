@@ -1162,7 +1162,6 @@ pub struct Screen {
 pub struct Caller {
     client: Option<Client>,
     conversation: Option<Uuid>,
-    worktree: Option<PathBuf>,
 }
 
 /// The markers don't say which one client is calling.
@@ -1190,6 +1189,14 @@ pub enum CallerError {
 }
 
 impl Caller {
+    /// The conversation a client identified in a tool request.
+    pub fn from_handle(handle: Handle) -> Self {
+        Self {
+            client: Some(handle.client()),
+            conversation: Some(handle.native_id()),
+        }
+    }
+
     /// The ID of the Claude Code conversation a process runs in.
     pub const CLAUDE_SESSION: &str = "CLAUDE_CODE_SESSION_ID";
     /// `1` in every process Claude Code starts.
@@ -1200,13 +1207,9 @@ impl Caller {
     /// carries only its own.
     pub const MARKERS: [&str; 3] = [Self::CLAUDE_SESSION, Self::CLAUDE_CODE, Self::CODEX_THREAD];
 
-    /// The caller the markers name, where `variable` gives each marker's value, and `worktree`
-    /// is the root of the current folder's Git worktree, if it is in one. An empty marker counts
-    /// as unset.
-    pub fn new(
-        variable: impl Fn(&str) -> Option<String>,
-        worktree: Option<PathBuf>,
-    ) -> Result<Self, CallerError> {
+    /// The caller the markers name, where `variable` gives each marker's value. An empty marker
+    /// counts as unset.
+    pub fn new(variable: impl Fn(&str) -> Option<String>) -> Result<Self, CallerError> {
         let set = |name| variable(name).filter(|value| !value.is_empty());
         let claude_session = set(Self::CLAUDE_SESSION);
         let claude_code = set(Self::CLAUDE_CODE).is_some_and(|value| value == "1");
@@ -1236,7 +1239,6 @@ impl Caller {
         Ok(Self {
             client,
             conversation,
-            worktree,
         })
     }
 
@@ -1252,11 +1254,6 @@ impl Caller {
     /// The conversation that runs the command, when its client names it.
     pub fn conversation(&self) -> Option<Handle> {
         Some(Handle::new(self.client?, self.conversation?))
-    }
-
-    /// The root of the Git worktree the command runs in, if any.
-    pub fn worktree(&self) -> Option<&Path> {
-        self.worktree.as_deref()
     }
 }
 
@@ -1594,15 +1591,12 @@ mod tests {
         const ID: &str = "019a0000-0000-7000-8000-000000000001";
 
         fn caller(markers: &[(&str, &str)]) -> Result<Caller, CallerError> {
-            Caller::new(
-                |name| {
-                    markers
-                        .iter()
-                        .find(|(each, _)| *each == name)
-                        .map(|(_, value)| (*value).to_owned())
-                },
-                Some(PathBuf::from("/project")),
-            )
+            Caller::new(|name| {
+                markers
+                    .iter()
+                    .find(|(each, _)| *each == name)
+                    .map(|(_, value)| (*value).to_owned())
+            })
         }
 
         fn handle(client: Client) -> Handle {
@@ -1616,7 +1610,6 @@ mod tests {
 
                 assert_eq!(shell.client(), None);
                 assert_eq!(shell.conversation(), None);
-                assert_eq!(shell.worktree(), Some(Path::new("/project")));
             }
         }
 

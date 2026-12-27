@@ -77,6 +77,22 @@ fn restart(program: &Path) -> Result<ExitCode, RestartError> {
         program: program.to_path_buf(),
         source,
     };
+    if program
+        .with_file_name(format!("tj-agent{}", std::env::consts::EXE_SUFFIX))
+        .is_file()
+    {
+        let refreshed = Command::new(program)
+            .arg("agents")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map_err(failed)?;
+        if !refreshed.success() {
+            return Err(failed(io::Error::other(
+                "cannot refresh the programs for chats in apps",
+            )));
+        }
+    }
     let mut command = Command::new(program);
     command.args(std::env::args_os().skip(1));
     #[cfg(unix)]

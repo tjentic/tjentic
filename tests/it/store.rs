@@ -22,7 +22,7 @@ use std::{
 use tj::sqlite::{OpenError, StorageError, Store};
 
 /// The baseline's tables, by name, with Diesel's record of the migrations it applied.
-const TABLES: [&str; 25] = [
+const TABLES: [&str; 24] = [
     "__diesel_schema_migrations",
     "copies",
     "copy_files",
@@ -45,7 +45,6 @@ const TABLES: [&str; 25] = [
     "sessions",
     "tracker_references",
     "transfers",
-    "trusted_folders",
     "worktree_claims",
     "worktree_ids",
 ];
@@ -137,7 +136,7 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
     let mut db = sql(root);
     db.batch_execute(
         "INSERT INTO __diesel_schema_migrations(version) VALUES('99990101000000');
-         INSERT INTO trusted_folders VALUES('/profile','/folder',1,'2026-12-04T00:00:00Z');",
+         INSERT INTO process_groups VALUES(1,'2026-12-04T00:00:00Z',2,'2026-12-04T00:00:00Z',NULL);",
     )
     .unwrap();
 
@@ -146,7 +145,7 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
         matches!(&refused, OpenError::Newer(version) if version.to_string() == "99990101000000")
     );
     assert!(refused.to_string().contains("99990101000000"), "{refused}");
-    assert_eq!(count(&mut db, "SELECT count(*) FROM trusted_folders"), 1);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM process_groups"), 1);
     assert_eq!(copies(root), Vec::<PathBuf>::new());
     let output = init(root);
     assert!(!output.status.success());
@@ -196,12 +195,17 @@ fn assert_holds_every_row(root: &Path) {
             count(&mut db, &format!("SELECT count(*) FROM old.{table}")) > 0,
             "{table} had no row to keep"
         );
+        let columns = if table == "loaded" {
+            "copy, process, started, held_at"
+        } else {
+            "*"
+        };
         for (from, to) in [("old", "main"), ("main", "old")] {
             assert_eq!(
                 count(
                     &mut db,
                     &format!(
-                        "SELECT count(*) FROM (SELECT * FROM {from}.{table} EXCEPT SELECT * FROM {to}.{table})"
+                        "SELECT count(*) FROM (SELECT {columns} FROM {from}.{table} EXCEPT SELECT {columns} FROM {to}.{table})"
                     )
                 ),
                 0,
@@ -209,6 +213,11 @@ fn assert_holds_every_row(root: &Path) {
             );
         }
     }
+    assert_eq!(
+        count(&mut db, "SELECT count(*) FROM loaded WHERE launch = ''"),
+        1
+    );
+    assert!(count(&mut db, "SELECT count(*) FROM old.trusted_folders") > 0);
     assert_eq!(count(&mut db, "SELECT count(*) FROM old.item_requests"), 1);
     assert_eq!(count(&mut db, "SELECT count(*) FROM item_requests"), 0);
 }

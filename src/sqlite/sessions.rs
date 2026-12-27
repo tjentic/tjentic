@@ -1135,3 +1135,72 @@ impl Store {
         Tables(&mut self.connection).launch(id)
     }
 }
+
+impl Store {
+    /// Move only the conversation this relay still owns, atomically with its launch.
+    pub(crate) fn move_chat(
+        &mut self,
+        id: TypedUuid<Launch>,
+        owner: session::Wrapper,
+        cwd: &Path,
+        worktree: Option<&Path>,
+        resume: Option<uuid::Uuid>,
+        host: Option<&session::Terminal>,
+    ) -> Result<(), StorageError> {
+        use crate::folders::PathExt as _;
+        let cwd = cwd.text().map_err(|e| StorageError::Constraint(e.into()))?;
+        let root = worktree
+            .map(|p| p.text())
+            .transpose()
+            .map_err(|e| StorageError::Constraint(e.into()))?;
+        self.connection.write(StorageError::from, |tx| {
+            let moved = diesel::update(
+                launches::table
+                    .filter(launches::launch_id.eq(id.to_string()))
+                    .filter(launches::wrapper_pid.eq(i64::from(owner.pid())))
+                    .filter(launches::wrapper_started_at.eq(owner.started_at().stamp()))
+                    .filter(launches::open.eq(true)),
+            )
+            .set((launches::cwd.eq(cwd), launches::worktree.eq(root)))
+            .execute(tx)?;
+            let bound = diesel::update(
+                sessions::table
+                    .filter(sessions::launch_id.eq(id.to_string()))
+                    .filter(sessions::ended_at.is_null()),
+            )
+            .set((sessions::cwd.eq(cwd), sessions::worktree.eq(root)))
+            .execute(tx)?;
+            if moved != 1 || bound != 1 {
+                return Err(StorageError::Constraint("chat is no longer open".into()));
+            }
+            if let Some(prepared) = resume {
+                use super::schema::loaded;
+                diesel::delete(loaded::table.filter(loaded::launch.eq(id.to_string())))
+                    .execute(tx)?;
+                diesel::update(
+                    loaded::table
+                        .filter(loaded::launch.eq(prepared.to_string()))
+                        .filter(loaded::process.eq(i64::from(owner.pid())))
+                        .filter(loaded::started.eq(owner.started_at().timestamp())),
+                )
+                .set(loaded::launch.eq(id.to_string()))
+                .execute(tx)?;
+            }
+            if let Some(host) = host {
+                diesel::update(launches::table.filter(launches::launch_id.eq(id.to_string())))
+                    .set((
+                        launches::terminal_kind.eq(host.kind()),
+                        launches::terminal_id.eq(host.id()),
+                    ))
+                    .execute(tx)?;
+                diesel::update(sessions::table.filter(sessions::launch_id.eq(id.to_string())))
+                    .set((
+                        sessions::terminal_kind.eq(host.kind()),
+                        sessions::terminal_id.eq(host.id()),
+                    ))
+                    .execute(tx)?;
+            }
+            Ok(())
+        })
+    }
+}

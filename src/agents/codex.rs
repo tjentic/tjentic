@@ -1,6 +1,7 @@
 //! Codex, as TJ starts it: the program on `PATH`, the settings that make it load TJ's plugins
 //! and tools, its app-server's calls, and the thread a launch started.
 
+pub(super) mod app;
 /// Which thread a new launch started.
 pub mod binding;
 /// Codex, driven by TJ through the session port.
@@ -11,8 +12,6 @@ pub mod instructions;
 pub mod server;
 /// The `-c` settings TJ passes.
 pub mod settings;
-/// Which folders Codex's own settings trust.
-pub mod trust;
 /// What Codex's account has left.
 pub mod usage;
 /// A session's notices and messages through `codex queue`.
@@ -30,6 +29,9 @@ use thiserror::Error;
 use crate::{
     development::CommandExt as _, domain::session::Caller, terminal, worktree::CommandExt as _,
 };
+
+/// What Codex loads by itself from the folder it starts in or one above it.
+pub const FILES: &[&str] = &[".codex", ".agents", "AGENTS.md", "AGENTS.override.md"];
 
 /// Codex couldn't be found.
 #[derive(Debug, Error)]

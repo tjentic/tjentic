@@ -182,4 +182,5 @@ if command -v uv >/dev/null && uv tool list 2>/dev/null | grep -q '^tjentic '; t
 fi
 found=$(PATH=$shell_path; command -v tj) || fail "tj isn't on PATH"
 [ "$found" = "$tj" ] || fail "$found comes before $tj on PATH; remove it"
+"$tj" agents
 echo "install.sh: installed $built at $tj"

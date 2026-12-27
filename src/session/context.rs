@@ -12,6 +12,11 @@ use crate::{
 pub struct Context(Option<Terminal>);
 
 impl Context {
+    /// The app that owns the tool's calling conversation.
+    pub fn recorded(host: Option<Terminal>) -> Self {
+        Self(host)
+    }
+
     /// Resolve the host once, before dispatching a command.
     pub fn current() -> Self {
         Self(app::current())

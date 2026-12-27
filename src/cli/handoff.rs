@@ -1,5 +1,5 @@
-//! `tj handoff`: give a task, or an item no session owns, to a new session in a terminal tab of
-//! its own, on the lane's model and effort; and `tj item status`, which shows what became of it.
+//! A task or an unowned item opens in its own terminal tab or app chat on the
+//! chosen lane. `tj item status` shows what became of it.
 
 use std::{
     ffi::OsString, fmt::Write as _, ops::ControlFlow, path::Path, process::ExitCode,
@@ -202,6 +202,22 @@ impl Sender {
 
 impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
+        if self.cancel.is_none()
+            && let ControlFlow::Break(code) = gate::require_current(
+                &invocation.caller,
+                &invocation.folders,
+                "handoff",
+                ExitCode::FAILURE,
+            )
+        {
+            return Ok(code);
+        }
+        let answer = self.dispatch(invocation)?;
+        println!("{answer}");
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn dispatch(self, invocation: &Invocation) -> Result<String> {
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
         let caller = invocation.identified("tj handoff")?;
         if let Some(task) = &self.item {
@@ -230,39 +246,45 @@ impl Handoff {
                 bail!("a recipient is opening transfer {id}, so it can't be cancelled now");
             };
             store.cancel_transfer(id)?;
-            println!("Cancelled transfer {id}.");
-            return Ok(ExitCode::SUCCESS);
-        }
-        if let ControlFlow::Break(code) = gate::require_current(
-            &invocation.caller,
-            &invocation.folders,
-            "handoff",
-            ExitCode::FAILURE,
-        ) {
-            return Ok(code);
+            return Ok(format!("Cancelled transfer {id}."));
         }
         let mut store = Runtime::of(invocation.folders.state()?).store()?;
-        let sender = Sender::find(&mut store, caller, invocation.folders.state()?)?;
-        let variable = |name: &str| sender.variable(name);
-        let settings = config::File::new(invocation.folders.config()?);
-        let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
-            // The desktop starts it there, so there must be one.
-            if cfg!(windows) {
-                System::detect(variable)?;
-            }
-            vec![Box::new(template)]
-        } else {
-            let (found, default) = terminal::detect(variable, &sender.ancestors);
-            if found.is_empty() {
-                default.with_context(|| {
-                    format!(
-                        "TJ can't open the recipient's window; the [terminal] table of {} can \
+        let app_launch = match (invocation.context.host(), caller) {
+            (Some(host), Some(handle)) => store
+                .session(handle)?
+                .filter(|s| {
+                    s.terminal() == Some(host)
+                        && matches!(s.state(), tj::domain::session::State::Active)
+                })
+                .and_then(|s| s.launch()),
+            _ => None,
+        };
+        let terminal = if app_launch.is_none() {
+            let sender = Sender::find(&mut store, caller, invocation.folders.state()?)?;
+            let variable = |name: &str| sender.variable(name);
+            let settings = config::File::new(invocation.folders.config()?);
+            let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
+                // The desktop starts it there, so there must be one.
+                if cfg!(windows) {
+                    System::detect(variable)?;
+                }
+                vec![Box::new(template)]
+            } else {
+                let (found, default) = terminal::detect(variable, &sender.ancestors);
+                if found.is_empty() {
+                    default.with_context(|| {
+                        format!(
+                            "TJ can't open the recipient's window; the [terminal] table of {} can \
                          give a command that does",
-                        settings.path().display()
-                    )
-                })?;
-            }
-            found
+                            settings.path().display()
+                        )
+                    })?;
+                }
+                found
+            };
+            Some((sender, terminals))
+        } else {
+            None
         };
         let id = match self.retry {
             Some(retry) => {
@@ -300,60 +322,84 @@ impl Handoff {
         let items = Items::new(&items, items::tracker(item.worktree()).as_ref());
         let title = item.title().map_or(item.name(), handoff::TabTitle::as_str);
         let title = items.name(title, &items, &Items::default());
-        let program = program::installed()?;
-        let command: Vec<OsString> = vec![
-            program.into(),
-            handoff.client.as_str().into(),
-            "--handoff".into(),
-            id.to_string().into(),
-        ];
-        // A client may keep its profile's folder from the commands it runs, while the transfer is
-        // in the store that this process's own folders name.
-        let environment: Vec<_> = PASSED
-            .into_iter()
-            .map(|name| {
-                let value = std::env::var_os(name).or_else(|| {
-                    let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
-                    is_profile.then(|| sender.variable(name)).flatten()
-                });
-                (name.into(), value)
-            })
-            .chain(tj::app::SESSION_VARIABLES.map(|name| (name.into(), None)))
-            .collect();
         eprintln!("TJ transfer {id}");
-        let script = Script::write(
-            &invocation.folders.state()?.join("transfers"),
-            &title,
-            &command,
-            &environment,
-        )?;
-        let tab = Tab {
-            title: &title,
-            script: &script,
-        };
-        let mut left = terminals.iter();
-        while let Some(terminal) = left.next() {
-            match terminal::open(
-                terminal.as_ref(),
-                tab,
-                &sender.environment,
-                &AtomicBool::new(false),
-            ) {
-                Ok(()) => {
-                    if let Some(whereabouts) = terminal.whereabouts(tab) {
-                        eprintln!("{whereabouts}");
-                    }
-                    break;
-                }
-                // One that may have opened the tab isn't followed by another.
-                Err(error @ (TabError::Run { .. } | TabError::Refused { .. }))
-                    if left.len() > 0 =>
-                {
-                    eprintln!("tj: {:#}; trying another way", anyhow::Error::new(error));
-                }
-                Err(error) => return Err(error.into()),
+        let thread = if let Some(launch) = app_launch {
+            let recipient = handoff
+                .transfer
+                .requested()
+                .map(|r| store.session(r))
+                .transpose()?
+                .flatten();
+            let host = recipient.as_ref().and_then(|r| r.terminal());
+            if handoff.transfer.requested().is_some() && host.is_none() {
+                bail!("the recipient has no recorded app thread");
             }
-        }
+            Some(
+                tj::app::open(invocation.folders.state()?, launch, &handoff, &title, host)
+                    .with_context(|| {
+                        format!(
+                            "cannot open the recipient chat. Retry with tj handoff --retry {id}"
+                        )
+                    })?,
+            )
+        } else {
+            let (sender, terminals) = terminal.context("no terminal for this handoff")?;
+            let program = program::installed()?;
+            let command: Vec<OsString> = vec![
+                program.into(),
+                handoff.client.as_str().into(),
+                "--handoff".into(),
+                id.to_string().into(),
+            ];
+            // A client may keep its profile's folder from the commands it runs, while the transfer is
+            // in the store that this process's own folders name.
+            let environment: Vec<_> = PASSED
+                .into_iter()
+                .map(|name| {
+                    let value = std::env::var_os(name).or_else(|| {
+                        let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
+                        is_profile.then(|| sender.variable(name)).flatten()
+                    });
+                    (name.into(), value)
+                })
+                .chain(tj::app::SESSION_VARIABLES.map(|name| (name.into(), None)))
+                .collect();
+            let script = Script::write(
+                &invocation.folders.state()?.join("transfers"),
+                &title,
+                &command,
+                &environment,
+            )?;
+            let tab = Tab {
+                title: &title,
+                script: &script,
+            };
+            let mut left = terminals.iter();
+            while let Some(terminal) = left.next() {
+                match terminal::open(
+                    terminal.as_ref(),
+                    tab,
+                    &sender.environment,
+                    &AtomicBool::new(false),
+                ) {
+                    Ok(()) => {
+                        if let Some(whereabouts) = terminal.whereabouts(tab) {
+                            eprintln!("{whereabouts}");
+                        }
+                        break;
+                    }
+                    // One that may have opened the tab isn't followed by another.
+                    Err(error @ (TabError::Run { .. } | TabError::Refused { .. }))
+                        if left.len() > 0 =>
+                    {
+                        eprintln!("tj: {:#}; trying another way", anyhow::Error::new(error));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+
+            None
+        };
         let lane = handoff.decision.as_ref().map(|decision| {
             json!({
                 "lane": decision.lane.to_string(),
@@ -363,21 +409,45 @@ impl Handoff {
                 "reason": decision.reason,
             })
         });
-        println!(
-            "{}",
-            json!({
-                "transfer": id.to_string(),
-                "item": item.name(),
-                "state": handoff.transfer.state().to_string(),
-                "tab": title,
-                "lane": lane,
-            })
-        );
-        eprintln!(
-            "Opened the recipient tab \"{title}\" for {}. It takes the item once its client records the session: Claude as it starts, a new Codex thread when it first registers a wait, or once its tab's Codex exits.",
-            item.name()
-        );
-        Ok(ExitCode::SUCCESS)
+        let mut receipt = json!({
+            "transfer": id.to_string(),
+            "item": item.name(),
+            "state": handoff.transfer.state().to_string(),
+            "tab": title,
+            "lane": lane,
+        });
+        if let Some(thread) = thread {
+            receipt["threadId"] = json!(thread);
+        } else {
+            eprintln!(
+                "Opened the recipient tab \"{title}\" for {}. It takes the item once its client records the session: Claude as it starts, a new Codex thread when it first registers a wait, or once its tab's Codex exits.",
+                item.name()
+            );
+        }
+        Ok(receipt.to_string())
+    }
+
+    pub(super) fn tool(
+        invocation: &Invocation,
+        task: String,
+        title: String,
+        lane: String,
+        reason: String,
+        next: Option<String>,
+    ) -> Result<String> {
+        Self {
+            item: Some(task),
+            retry: None,
+            cancel: None,
+            to: None,
+            next,
+            title: Some(title),
+            lane: Some(lane),
+            reason: Some(reason),
+            own_model: false,
+            host: None,
+        }
+        .dispatch(invocation)
     }
 
     /// Refuse to hand off any of `items`, of the project of `folder`, that a session owns.

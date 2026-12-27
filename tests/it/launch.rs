@@ -4,7 +4,7 @@
 
 use std::{
     fs::{self, File},
-    io::{BufRead as _, BufReader},
+    io::{BufRead as _, BufReader, Write as _},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -91,6 +91,7 @@ fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_ski
     let folder = rig.path("corrupt");
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join(".git"), "gitdir: missing/metadata\n").unwrap();
+    rig.trust(&folder);
 
     let output = rig.claude(&folder, None);
 
@@ -156,22 +157,6 @@ fn a_project_that_selects_a_plugin_asks_gh_for_a_token() {
 }
 
 #[test]
-fn a_codex_folder_not_trusted_starts_with_no_plugins_and_reads_nothing_from_github() {
-    let rig = Rig::new();
-    let _reaper = Reaper(rig.root.path());
-    rig.with_codex();
-    // The project selects `example`, but Codex won't load an untrusted folder's selection.
-    rig.github.state().down = true;
-    let asked = rig.record_gh();
-
-    let output = rig.codex_command(&rig.project).output().unwrap();
-
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
-    assert!(!asked.exists(), "gh was asked for a token");
-}
-
-#[test]
 fn codex_app_servers_keep_the_users_codex_settings_and_lose_only_the_session_markers() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
@@ -222,7 +207,6 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
         ],
         &[],
     );
-    trust_codex(&rig);
 
     let output = rig.codex_command(&rig.project).output().unwrap();
 
@@ -239,6 +223,7 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
 
 /// Have Codex trust `rig`'s project, where it loads the project's plugins only once trusted.
 pub(super) fn trust_codex(rig: &Rig) {
+    rig.trust(&rig.project);
     let codex = rig.path("codex");
     fs::create_dir_all(&codex).unwrap();
     fs::write(
@@ -303,7 +288,6 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_lo
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    trust_codex(&rig);
     codex_notes(&rig, Some("1.0.0"));
 
     let output = rig.codex_command(&rig.project).output().unwrap();
@@ -332,7 +316,6 @@ fn a_personal_plugin_codex_does_not_load_adds_nothing() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    trust_codex(&rig);
     codex_notes(&rig, None);
 
     let output = rig.codex_command(&rig.project).output().unwrap();
@@ -346,7 +329,6 @@ fn a_personal_plugin_codex_does_not_load_refuses_nothing_whatever_its_cache_hold
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    trust_codex(&rig);
     codex_notes(&rig, None);
     let cache = rig.path("codex/plugins/cache/journal/notes");
     fs::remove_dir_all(&cache).unwrap();
@@ -382,7 +364,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_the_marketplace_without_waiting_for_it_or_
 
 #[test]
 fn ctrl_c_ends_a_launch_that_waits_on_the_trust_question() {
-    let rig = Rig::new();
+    let rig = Rig::untrusted();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
     // A terminal for the question, which TJ asks only of one.
@@ -404,6 +386,125 @@ fn ctrl_c_ends_a_launch_that_waits_on_the_trust_question() {
     drop(terminal.master);
 
     assert_eq!(ended.and_then(|status| status.code()), Some(143));
+}
+
+/// `command` run with a terminal as its standard input, on which the user types `typed`.
+fn on_terminal(command: &mut Command, typed: &str) -> Output {
+    let terminal = nix::pty::openpty(None, None).unwrap();
+    let mut keyboard = File::from(terminal.master);
+    keyboard.write_all(typed.as_bytes()).unwrap();
+    // The keyboard stays open until the command has ended.
+    let output = command.stdin(Stdio::from(terminal.slave)).output().unwrap();
+    drop(keyboard);
+    output
+}
+
+/// `tj trust folder`, as from a plain shell in the rig's project.
+fn trusting(rig: &Rig, folder: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut command, rig.root.path());
+    command
+        .arg("trust")
+        .arg(folder)
+        .current_dir(&rig.project)
+        .env("HOME", rig.path("home"));
+    command
+}
+
+#[test]
+fn an_untrusted_repository_starts_no_client_and_no_git_command_runs_in_it() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let git = rig.path("bin/git");
+    fs::write(
+        &git,
+        "#!/bin/sh\nprintf '%s %s\\n' \"$PWD\" \"$*\" >> \"$0.asked\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    // Codex's own record, which Codex can write without asking, doesn't count.
+    fs::create_dir_all(rig.path("codex")).unwrap();
+    let project = fs::canonicalize(&rig.project).unwrap();
+    fs::write(
+        rig.path("codex/config.toml"),
+        format!(
+            "[projects.'{}']\ntrust_level = \"trusted\"\n",
+            project.display()
+        ),
+    )
+    .unwrap();
+
+    for mut start in [
+        rig.command(&rig.project, None),
+        rig.codex_command(&rig.project),
+    ] {
+        let output = start.output().unwrap();
+
+        assert!(!output.status.success());
+        let said = stderr(&output);
+        assert!(said.contains("you haven't trusted"), "{said}");
+        assert!(said.contains("tj trust "), "{said}");
+    }
+
+    assert!(!rig.path("args").exists(), "Claude started");
+    assert!(!rig.path("app-server.env").exists(), "Codex started");
+    let asked = fs::read_to_string(rig.path("bin/git.asked")).unwrap_or_default();
+    let project = rig.project.to_str().unwrap();
+    assert!(!asked.contains(project), "Git ran in the project: {asked}");
+}
+
+#[test]
+fn one_yes_starts_every_client_and_a_no_takes_it_back() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+
+    let refused = on_terminal(&mut rig.command(&rig.project, None), "n\n");
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("Do you trust"));
+    assert!(!rig.path("args").exists(), "Claude started");
+
+    let started = on_terminal(&mut rig.command(&rig.project, None), "y\n");
+    assert_eq!(started.status.code(), Some(EXIT), "{}", stderr(&started));
+    // Neither client is asked about it again.
+    let codex = rig.codex_command(&rig.project).output().unwrap();
+    assert!(codex.status.success(), "{}", stderr(&codex));
+
+    let forgotten = on_terminal(&mut trusting(&rig, &rig.project), "n\n");
+    assert!(forgotten.status.success(), "{}", stderr(&forgotten));
+    let codex = rig.codex_command(&rig.project).output().unwrap();
+    assert!(stderr(&codex).contains("you haven't trusted"));
+
+    let trusted = on_terminal(&mut trusting(&rig, &rig.project), "y\n");
+    assert!(trusted.status.success(), "{}", stderr(&trusted));
+    let codex = rig.codex_command(&rig.project).output().unwrap();
+    assert!(codex.status.success(), "{}", stderr(&codex));
+}
+
+#[test]
+fn tj_trust_takes_no_answer_from_an_agent_or_without_a_terminal() {
+    let rig = Rig::untrusted();
+    let session = Uuid::new_v4().to_string();
+    let mut inside = trusting(&rig, &rig.project);
+    inside
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_SESSION_ID", &session);
+
+    let from_an_agent = on_terminal(&mut inside, "y\n");
+    let without_a_terminal = trusting(&rig, &rig.project)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    for (refused, why) in [
+        (from_an_agent, "not an agent"),
+        (without_a_terminal, "asks on a terminal"),
+    ] {
+        assert!(!refused.status.success());
+        assert!(stderr(&refused).contains(why), "{}", stderr(&refused));
+    }
+    assert!(!state(rig.root.path()).join("trust.json").exists());
 }
 
 #[test]
@@ -1260,4 +1361,81 @@ fn a_session_closed_soon_after_the_computer_woke_is_told_nothing() {
     let messages = told_after_a_sleep(|_, _| thread::sleep(Duration::from_secs(3)));
 
     assert_eq!(messages, Vec::<String>::new());
+}
+
+/// A pair of installed names, with stand-ins that report where they ran.
+#[test]
+fn app_probes_move_out_of_an_untrusted_repository_and_unknown_starts_are_refused() {
+    let rig = Rig::untrusted();
+    let path = rig.path_with(
+        &["claude", "codex"],
+        "#!/bin/sh\npwd -P\nprintf '%s\\n' \"$@\"\n",
+    );
+    let program = rig.path("bin/tj");
+    copy_of_tj(&program);
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), rig.path("bin/tj-agent")).unwrap();
+    let run = |name: &str, args: &[&str]| {
+        let mut command = Command::new(rig.path("bin").join(name));
+        scratch(&mut command, rig.root.path());
+        command
+            .current_dir(&rig.project)
+            .env("HOME", rig.path("home"))
+            .env("PATH", &path)
+            .args(args);
+        output_of_a_copy(&mut command)
+    };
+    let names = run("tj", &["agents"]);
+    assert!(names.status.success(), "{names:?}");
+    let project = rig.project.to_str().unwrap();
+    for (name, args) in [
+        ("tj-claude", vec!["auth", "status"]),
+        (
+            "tj-claude",
+            vec!["--no-session-persistence", "--continue", "-p", "a title"],
+        ),
+        ("tj-codex", vec!["login", "status"]),
+        ("tj-codex", vec!["exec", "--cd", project, "one question"]),
+    ] {
+        let output = run(name, &args);
+        assert!(output.status.success(), "{output:?}");
+        assert!(stderr(&output).contains("tj trust"), "{output:?}");
+        let printed = String::from_utf8(output.stdout).unwrap();
+        let cwd = Path::new(printed.lines().next().unwrap());
+        assert_eq!(
+            cwd.parent().unwrap(),
+            fs::canonicalize(rig.path("state/tjentic")).unwrap()
+        );
+        assert!(!cwd.exists());
+        if args[0] == "exec" {
+            assert!(printed.contains("--skip-git-repo-check"));
+            assert!(!printed.contains(project));
+        }
+    }
+    for (name, args) in [
+        ("tj-claude", vec!["-p", "--resume", "none"]),
+        (
+            "tj-claude",
+            vec!["--input-format", "stream-json", "--continue"],
+        ),
+        (
+            "tj-codex",
+            vec!["app-server", "--listen", "ws://127.0.0.1:8080"],
+        ),
+        ("tj-codex", vec!["exec", "resume"]),
+        ("tj-codex", vec!["mcp-server"]),
+        ("tj-codex", vec!["-C", "relative", "exec", "one question"]),
+    ] {
+        let output = run(name, &args);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(!output.stderr.is_empty(), "{output:?}");
+    }
+    super::say_yes(rig.root.path(), &rig.path("state/tjentic"), &rig.project);
+    let probe = run("tj-codex", &["--version"]);
+    assert!(probe.status.success(), "{probe:?}");
+    let stdout = String::from_utf8(probe.stdout).unwrap();
+    assert_eq!(
+        Path::new(stdout.lines().next().unwrap()),
+        fs::canonicalize(&rig.project).unwrap()
+    );
 }

@@ -57,10 +57,9 @@ notice. The title names the recipient's tab and
 TJ refuses a handoff without `--lane` and `--reason`, and it sets the model and
 effort from the lane.
 
-A handoff opens separate work in a tab of its own. Each item has one owning
-session, and its work stays in that tab: TJ never moves an item to another tab.
-When the session's context fills, the client compacts it in the same tab. TJ
-refuses a session's handoff in these cases:
+In [T3 Code with TJ](../sessions/README.md#start-a-chat-in-t3-code), the same command or TJ's `handoff` tool opens a chat in the sender's project, worktree and environment. It uses the sender's provider for the same client. If the lane calls for another client with several providers, TJ lists them and refuses the handoff. A transfer ID on the first line gives the recipient the item once. A fork cannot claim it from the copied history.
+
+In a terminal, TJ opens a new tab. Each item has one owning session, and the client compacts its context there when it fills. TJ refuses a session's handoff in these cases:
 
 - The item, or the task's text, names an item the session owns that is still
   live. TJ knows a tracker item however ITEM writes it, such as `#N` or a URL,

@@ -14,11 +14,12 @@ use std::{
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use serde_with::{DeserializeAs, serde_as};
 
 use crate::{
     domain::review::ports::PassError,
     processes::child::{Child, Seat},
-    review::{POLL, Pass, unreadable},
+    review::{JsonObject, POLL, Pass, adapter::Unavailable, unreadable},
 };
 
 const INVALID: &str = "Codex sent an unexpected or incomplete response";
@@ -32,6 +33,7 @@ pub(super) struct Server<'a> {
     input: Option<Sender<Vec<u8>>>,
     output: Receiver<String>,
     next: u64,
+    routing_update: bool,
 }
 
 #[derive(Deserialize)]
@@ -76,7 +78,7 @@ struct Progress {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Item {
-    AgentMessage { text: String, phase: Option<String> },
+    AgentMessage { text: String, phase: Option<Phase> },
     EnteredReviewMode {},
     ExitedReviewMode { review: String },
     UserMessage {},
@@ -101,8 +103,17 @@ enum Response {
         role: String,
         content: Vec<Text>,
         status: Option<String>,
+        phase: Option<Phase>,
     },
     Reasoning {},
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    Commentary,
+    PartialAnswer,
+    FinalAnswer,
 }
 
 #[derive(Deserialize)]
@@ -123,9 +134,11 @@ struct Text {
 
 /// The built-in review returns this document before Codex formats it for display.
 /// Codex also accepts arbitrary prose as an exited review, so require the document.
+#[serde_as]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Native {
+    #[serde_as(as = "Vec<JsonObject>")]
     findings: Vec<Finding>,
     overall_correctness: String,
     overall_explanation: String,
@@ -139,6 +152,7 @@ struct Finding {
     body: String,
     confidence_score: f64,
     priority: Option<u8>,
+    #[serde(deserialize_with = "JsonObject::deserialize_as")]
     code_location: Location,
 }
 
@@ -146,6 +160,7 @@ struct Finding {
 #[serde(deny_unknown_fields)]
 struct Location {
     absolute_file_path: String,
+    #[serde(deserialize_with = "JsonObject::deserialize_as")]
     line_range: Lines,
 }
 
@@ -213,6 +228,7 @@ impl<'a> Server<'a> {
             started: Instant::now(),
             limit: pass.deadline.min(Duration::from_secs(60)),
             next: 0,
+            routing_update: false,
         };
         let _: Value = server.call("initialize", &json!({
             "clientInfo":{"name":"tjentic", "title":"TJentic", "version":env!("CARGO_PKG_VERSION")},
@@ -245,7 +261,11 @@ impl<'a> Server<'a> {
             .map_err(|_| unreadable("request")(INVALID))
     }
 
-    fn read(&self) -> Result<Message, PassError> {
+    pub(super) fn take_routing_update(&mut self) -> bool {
+        std::mem::take(&mut self.routing_update)
+    }
+
+    fn read(&mut self) -> Result<Message, PassError> {
         loop {
             let line = match self.output.recv_timeout(self.remaining()?.min(POLL)) {
                 Ok(line) => line,
@@ -260,16 +280,26 @@ impl<'a> Server<'a> {
                 || message.id.is_some() == message.method.is_some()
                 || matches!(
                     message.method.as_deref(),
-                    Some(
-                        "error"
-                            | "model/rerouted"
-                            | "account/updated"
-                            | "configWarning"
-                            | "thread/compacted"
-                    )
+                    Some("error" | "model/rerouted" | "configWarning" | "thread/compacted")
                 )
             {
                 return Err(unreadable("response")(INVALID));
+            }
+            if message.method.as_deref() == Some("account/updated") {
+                // Initial routing discovery can finish after sign-in. No other
+                // account event guarantees that the authenticated owner is unchanged.
+                let update = message
+                    .params
+                    .ok_or_else(|| unreadable("response")(INVALID))?;
+                if update.get("reason").and_then(Value::as_str) != Some("workspaceRoutingReady")
+                    || update
+                        .get("authMode")
+                        .is_some_and(|mode| !mode.is_null() && mode != "chatgpt")
+                {
+                    return Err(unreadable("response")(INVALID));
+                }
+                self.routing_update = true;
+                continue;
             }
             return Ok(message);
         }
@@ -308,6 +338,7 @@ impl<'a> Server<'a> {
         thread: &str,
         prompt: &str,
         schema: Option<&str>,
+        recheck: impl FnOnce(&mut Self) -> Result<(), Unavailable>,
     ) -> Result<String, PassError> {
         self.limit = self.pass.deadline;
         let started: Started = match schema {
@@ -337,6 +368,11 @@ impl<'a> Server<'a> {
         let answer = collect(thread, &started.turn.id, prompt, schema.is_none(), || {
             self.read()
         })?;
+        // Wait for turn completion before issuing another request, so no
+        // intervening stream event can be lost to an account lookup.
+        if self.take_routing_update() {
+            recheck(&mut self).map_err(|_| failed())?;
+        }
         drop(self.input.take());
         loop {
             let left = self.remaining()?;
@@ -412,6 +448,7 @@ fn collect(
                         role,
                         content,
                         status,
+                        phase,
                     } => {
                         if role == "user" && content.len() == 1 && content[0].text == prompt {
                             saw_prompt = true;
@@ -422,6 +459,11 @@ fn collect(
                                 || status.as_deref() != Some("completed")
                             {
                                 return Err(failed());
+                            }
+                            // Legacy models omit the phase. Preserve their single
+                            // completed answer, but never use progress as evidence.
+                            if matches!(phase, Some(Phase::Commentary | Phase::PartialAnswer)) {
+                                continue;
                             }
                             let [answer] = content.as_slice() else {
                                 return Err(failed());
@@ -444,9 +486,7 @@ fn collect(
                 let Some(Item::AgentMessage { text, phase }) = done.turn.items.last() else {
                     return Err(failed());
                 };
-                if text.trim().is_empty()
-                    || !matches!(phase.as_deref(), None | Some("final_answer"))
-                {
+                if text.trim().is_empty() || !matches!(phase, None | Some(Phase::FinalAnswer)) {
                     return Err(failed());
                 }
                 break text.clone();
@@ -463,7 +503,9 @@ fn collect(
             Err(failed())
         };
     }
-    if exited.as_deref() != Some(&answer) || !decode::<Native>(&text)?.check() {
+    if exited.as_deref() != Some(&answer)
+        || !JsonObject::parse::<Native>(&text).is_ok_and(|native| native.check())
+    {
         return Err(failed());
     }
     Ok(text)
@@ -481,6 +523,18 @@ fn decode<T: DeserializeOwned>(input: &str) -> Result<T, PassError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        agents::codex::Program,
+        domain::{
+            client::Effort,
+            review::{Change, Model},
+        },
+        review::{
+            adapter::Unavailable,
+            codex::{account::Binding, profile::Profile},
+        },
+    };
+    use std::sync::{Arc, atomic::AtomicBool};
 
     const CLEAN: &str = r#"{"findings":[],"overall_correctness":"patch is correct","overall_explanation":"Sound.","overall_confidence_score":0.95}"#;
 
@@ -505,10 +559,210 @@ mod tests {
     }
 
     fn result(events: Vec<Value>) -> Result<String, PassError> {
+        collect_events(events, true)
+    }
+
+    fn collect_events(events: Vec<Value>, native: bool) -> Result<String, PassError> {
         let mut events = events.into_iter();
-        collect("thread", "turn", "change", true, || {
+        collect("thread", "turn", "change", native, || {
             decode_value(events.next())
         })
+    }
+
+    #[test]
+    fn every_native_object_requires_named_fields_even_after_a_normal_mode_exit() {
+        let location = json!({"absolute_file_path":"a","line_range":{"start":1,"end":2}});
+        let mut valid = decode::<Value>(CLEAN).unwrap();
+        valid["findings"] = json!([{"title":"Title","body":"Details","confidence_score":0.95,"priority":1,"code_location":location}]);
+        assert!(result(evidence(&valid.to_string())).is_ok());
+        for (pointer, replacement) in [
+            ("", json!([[], "patch is correct", "Sound.", 0.95])),
+            (
+                "/findings/0",
+                json!(["Title", "Details", 0.95, 1, location]),
+            ),
+            (
+                "/findings/0/code_location",
+                json!(["a",{"start":1,"end":2}]),
+            ),
+            ("/findings/0/code_location/line_range", json!([1, 2])),
+        ] {
+            let mut answer = valid.clone();
+            *answer.pointer_mut(pointer).unwrap() = replacement;
+            assert!(result(evidence(&answer.to_string())).is_err(), "{pointer}");
+        }
+        assert!(
+            result(evidence(
+                &CLEAN.replace("\"findings\":[]", "\"findings\":[],\"findings\":[]")
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn either_pass_can_report_progress_before_its_one_terminal_answer() {
+        for native in [true, false] {
+            let reply = if native { CLEAN } else { r#"{"ok":true}"# };
+            let mut events = evidence(reply);
+            if !native {
+                events[4]["params"]["turn"]["items"][0]["text"] = json!(reply);
+                events.remove(3);
+                events.remove(0);
+            }
+            let index = events.len() - if native { 3 } else { 2 };
+            let mut progress = events[index].clone();
+            progress["params"]["item"]["content"][0]["text"] = json!("Looking at the change.");
+            for phase in ["commentary", "partial_answer"] {
+                progress["params"]["item"]["phase"] = json!(phase);
+                events.insert(index, progress.clone());
+            }
+            assert_eq!(collect_events(events.clone(), native).unwrap(), reply);
+            events[index + 2]["params"]["item"]["phase"] = json!("final_answer");
+            assert_eq!(collect_events(events.clone(), native).unwrap(), reply);
+            let mut duplicate = events.clone();
+            duplicate.insert(index + 2, duplicate[index + 2].clone());
+            assert!(collect_events(duplicate, native).is_err());
+            for phase in ["commentary", "partial_answer", "unknown"] {
+                events[index + 2]["params"]["item"]["phase"] = json!(phase);
+                assert!(collect_events(events.clone(), native).is_err());
+            }
+        }
+    }
+
+    // Feed the real connection code scripted app-server frames. The process
+    // handle only supplies an exit status. No installed agent is launched.
+    fn scripted(pass: &Pass, frames: Vec<Value>, check: impl FnOnce(Server<'_>, Profile)) {
+        let mut command = Command::new("git");
+        command
+            .arg("--version")
+            .env_clear()
+            .current_dir(&pass.scratch)
+            .stdout(Stdio::null());
+        let child = Child::start(command, Seat::Apart).unwrap();
+        let (input, _written) = mpsc::channel();
+        let (lines, output) = mpsc::channel();
+        for frame in frames {
+            lines.send(frame.to_string()).unwrap();
+        }
+        drop(lines);
+        let profile = Profile {
+            program: Program::at(pass.scratch.join("codex")),
+            home: pass.scratch.clone(),
+            index: pass.scratch.clone(),
+        };
+        check(
+            Server {
+                pass,
+                started: Instant::now(),
+                limit: pass.deadline,
+                child,
+                input: Some(input),
+                output,
+                next: 0,
+                routing_update: false,
+            },
+            profile,
+        );
+    }
+
+    fn pass(root: &tempfile::TempDir) -> Pass {
+        Pass::new(
+            root.path(),
+            root.path(),
+            Duration::from_secs(5),
+            Arc::new(AtomicBool::new(false)),
+            &Change::new(vec!["src.rs".into()]),
+        )
+    }
+
+    fn identity(id: u64, workspace: &str) -> [Value; 2] {
+        [
+            json!({"id":id,"result":{"account":{"type":"chatgpt"},"userId":"user","requiresOpenaiAuth":true,"workspaceRouting":{"chatgptAccountId":workspace}}}),
+            json!({"id":id+1,"result":{"activeSessionId":"login","sessions":[{"isActive":true,"sessionId":"login","userId":"user","selectedWorkspaceAccountId":workspace}]}}),
+        ]
+    }
+
+    fn routing_ready() -> Value {
+        json!({"method":"account/updated","params":{"reason":"workspaceRoutingReady","authMode":"chatgpt"}})
+    }
+
+    #[test]
+    fn routing_discovery_rechecks_the_same_owner_and_rejects_other_account_changes() {
+        let root = tempfile::tempdir().unwrap();
+        for (event, workspace, valid) in [
+            (routing_ready(), "A", true),
+            (routing_ready(), "B", false),
+            (json!({"method":"account/updated","params":{}}), "A", false),
+            (
+                json!({"method":"account/updated","params":{"reason":"unknown"}}),
+                "A",
+                false,
+            ),
+            (
+                json!({"method":"account/updated","params":{"reason":"workspaceRoutingReady","authMode":"apikey"}}),
+                "A",
+                false,
+            ),
+        ] {
+            let mut frames = identity(1, "A").to_vec();
+            frames.insert(1, event);
+            frames.extend(identity(3, workspace));
+            scripted(&pass(&root), frames, |mut server, profile| {
+                assert_eq!(Binding::read(profile, &mut server).is_ok(), valid);
+                if valid {
+                    assert_eq!(server.next, 4);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_routing_event_during_review_requires_the_original_login_after_the_turn() {
+        let root = tempfile::tempdir().unwrap();
+        for workspace in ["A", "B"] {
+            let mut frames = identity(1, "A").to_vec();
+            frames.push(json!({"id":3,"result":{"turn":{"id":"turn","status":"inProgress","items":[]},"reviewThreadId":"thread"}}));
+            let mut turn = evidence(CLEAN);
+            turn.insert(2, routing_ready());
+            frames.extend(turn);
+            frames.extend(identity(4, workspace));
+            scripted(&pass(&root), frames, |mut server, profile| {
+                let binding = Binding::read(profile, &mut server).unwrap();
+                let answer = server.run("thread", "change", None, |server| binding.check(server));
+                assert_eq!(answer.is_ok(), workspace == "A");
+            });
+        }
+    }
+
+    #[test]
+    fn a_foreign_usage_snapshot_can_establish_neither_availability_nor_a_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let model = Model::new("gpt-6.2-sol".into(), Effort::new("high".into()).unwrap()).unwrap();
+        for used in [0, 100] {
+            for (workspace, active) in [
+                (None, "A"),
+                (Some("A"), "A"),
+                (Some("B"), "A"),
+                (Some("A"), "B"),
+            ] {
+                let mut frames = identity(1, "A").to_vec();
+                frames.push(json!({"id":3,"result":{"data":[{"model":model.name(),"supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}}));
+                frames.push(json!({"id":4,"result":{"accountId":workspace,"rateLimits":{"limitId":"codex","primary":{"usedPercent":used}}}}));
+                frames.extend(identity(5, active));
+                scripted(&pass(&root), frames, |mut server, profile| {
+                    let binding = Binding::read(profile, &mut server).unwrap();
+                    let result = binding.offered(&mut server, &model);
+                    let expected = if workspace == Some("B") || active != "A" {
+                        Err(Unavailable::Unapproved)
+                    } else if used == 100 {
+                        Err(Unavailable::AtLimit)
+                    } else {
+                        Ok(model.clone())
+                    };
+                    assert_eq!(result, expected);
+                });
+            }
+        }
     }
 
     #[test]

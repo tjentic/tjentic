@@ -107,8 +107,7 @@ impl Adapter for Codex {
             .open(pass, false)
             .map_err(|_| Unavailable::NoConfinement)?;
         let binding = self.bind(&Binding::read(profile, &mut server)?)?;
-        let resolved = server.offered(model)?;
-        binding.check(&mut server)?;
+        let resolved = binding.offered(&mut server, model)?;
         if self.ready.get_or_init(|| resolved.clone()) != &resolved {
             return Err(Unavailable::UnsupportedModel);
         }
@@ -180,7 +179,7 @@ impl Prepared {
                 }
             }
         })?;
-        server.run(&thread, prompt, schema)
+        server.run(&thread, prompt, schema, |server| self.binding.check(server))
     }
 }
 

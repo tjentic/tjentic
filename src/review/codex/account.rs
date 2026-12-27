@@ -65,6 +65,18 @@ struct Login {
 
 impl Binding {
     pub(super) fn read(profile: Profile, server: &mut Server<'_>) -> Result<Self, Unavailable> {
+        let binding = Self::snapshot(profile, server)?;
+        // A routing event can fall between account/read and accountSession/list.
+        // Confirm both halves again on a stable connection before trusting them.
+        while server.take_routing_update() {
+            if Self::snapshot(binding.profile.clone(), server)? != binding {
+                return Err(Unavailable::Unapproved);
+            }
+        }
+        Ok(binding)
+    }
+
+    fn snapshot(profile: Profile, server: &mut Server<'_>) -> Result<Self, Unavailable> {
         let read: Identity = server
             .call("account/read", &json!({"refreshToken":false}))
             .map_err(|_| Unavailable::Unknown)?;
@@ -245,13 +257,25 @@ impl Offered {
     }
 }
 
-impl Server<'_> {
-    pub(super) fn offered(&mut self, requested: &Model) -> Result<Model, Unavailable> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Usage {
+    account_id: Option<String>,
+    #[serde(flatten)]
+    rates: wire::RateLimits,
+}
+
+impl Binding {
+    pub(super) fn offered(
+        &self,
+        server: &mut Server<'_>,
+        requested: &Model,
+    ) -> Result<Model, Unavailable> {
         let mut seen = HashSet::new();
         let mut offers = Vec::new();
         let mut cursor = None::<String>;
         loop {
-            let page: Page = self
+            let page: Page = server
                 .call(
                     "model/list",
                     &json!({"includeHidden":false, "cursor":cursor}),
@@ -267,10 +291,16 @@ impl Server<'_> {
             cursor = Some(next);
         }
         let selected = Offered::resolve(&offers, requested)?;
-        let rates: wire::RateLimits = self
+        let usage: Usage = server
             .call("account/rateLimits/read", &json!({}))
             .map_err(|_| Unavailable::Unknown)?;
-        if at_limit(rates, &selected) {
+        // A limit can change selection as surely as availability can. Require
+        // the same managed login and workspace before interpreting either.
+        self.check(server)?;
+        if usage.account_id.is_some_and(|id| id != self.workspace) {
+            return Err(Unavailable::Unapproved);
+        }
+        if at_limit(usage.rates, &selected) {
             return Err(Unavailable::AtLimit);
         }
         Ok(selected)

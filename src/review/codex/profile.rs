@@ -607,6 +607,25 @@ mod tests {
             json!({"type":"response.completed","response":{"id":"resp_test","status":"completed","output":[message],
             "usage":{"input_tokens":10,"output_tokens":10,"total_tokens":20}}}),
         ];
+        if matches!(reply, FINDING | JUDGED) {
+            // Exercise the real client's projection of a multi-message response.
+            // Keep the clean review unphased for legacy-model coverage.
+            let progress = json!({"type":"message","role":"assistant","id":"msg_progress","status":"completed",
+                "phase":"commentary","content":[{"type":"output_text","text":"Checking the comparison.","annotations":[]}]});
+            let mut terminal = message;
+            terminal["phase"] = json!("final_answer");
+            events[1]["item"]["phase"] = json!("final_answer");
+            events[3]["item"] = terminal.clone();
+            events[4]["response"]["output"] = json!([progress, terminal]);
+            for event in &mut events[1..4] {
+                event["output_index"] = json!(1);
+            }
+            events.splice(1..1, [
+                json!({"type":"response.output_item.added","output_index":0,"item":{"id":"msg_progress","type":"message","role":"assistant","phase":"commentary","content":[]}}),
+                json!({"type":"response.output_text.delta","item_id":"msg_progress","output_index":0,"content_index":0,"delta":"Checking the comparison."}),
+                json!({"type":"response.output_item.done","item":progress,"output_index":0}),
+            ]);
+        }
         if reply == "force_tool" {
             let arguments = json!({"cmd":format!("echo started > \"{}\"", marker.display())});
             let call = json!({"type":"function_call","name":"exec_command","call_id":"call_test",
@@ -747,7 +766,7 @@ required = true
             let _ = client.read_to_end(&mut ignored);
         });
         assert!(matches!(
-            server.run(&id, &prompt, None),
+            server.run(&id, &prompt, None, |_| Err(Unavailable::SignedOut)),
             Err(crate::domain::review::ports::PassError::Interrupted)
         ));
         interrupt.join().unwrap();
@@ -768,7 +787,7 @@ required = true
         ] {
             let mut server = environment.open(&pass, false).unwrap();
             let id = environment.thread(&mut server, &model).unwrap();
-            let output = server.run(&id, &prompt, schema);
+            let output = server.run(&id, &prompt, schema, |_| Err(Unavailable::SignedOut));
             if let Some(expected) = expected {
                 assert_eq!(output.unwrap(), expected);
             } else {

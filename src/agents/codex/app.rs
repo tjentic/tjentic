@@ -195,13 +195,22 @@ impl Call for Read {
 
 struct Running<'a> {
     chat: Chat<'a>,
+    // The path the app gave Codex. The store and chat.cwd use its destination.
+    admitted: PathBuf,
     access: Option<app::Listener>,
     first: bool,
     new_chat: bool,
 }
+
+struct Folder {
+    given: PathBuf,
+    resolved: PathBuf,
+}
+
 enum Pending<'a> {
     Open {
         chat: Box<Chat<'a>>,
+        admitted: PathBuf,
         resume: Option<Uuid>,
         new_chat: bool,
         access: Option<app::Access>,
@@ -209,7 +218,7 @@ enum Pending<'a> {
     },
     Update {
         thread: Uuid,
-        folder: Option<PathBuf>,
+        folder: Option<Folder>,
         standards: bool,
         first: bool,
         reservation: Option<relay::Reservation>,
@@ -372,6 +381,7 @@ impl Threads<'_> {
                 request,
                 Pending::Open {
                     chat: Box::new(chat),
+                    admitted: folder,
                     resume,
                     new_chat: original.is_none(),
                     access,
@@ -382,9 +392,11 @@ impl Threads<'_> {
         }
         if turn {
             let id = thread(params)?;
-            let running = self.chats.get_mut(&id).ok_or(Refusal::Unbound)?;
-            let moved = changed_folder(&params["cwd"], &running.chat.cwd, self.relay)?;
-            if moved.is_some()
+            let running = self.chats.get(&id).ok_or(Refusal::Unbound)?;
+            let moved = running.changed_folder(&params["cwd"], self.relay)?;
+            if moved
+                .as_ref()
+                .is_some_and(|folder| folder.resolved != running.chat.cwd)
                 && running.first
                 && method == "turn/start"
                 && params["input"].as_array().is_some_and(|items| {
@@ -460,11 +472,15 @@ impl Threads<'_> {
         match pending {
             Pending::Open {
                 chat,
+                admitted,
                 resume,
                 new_chat,
                 access,
                 host,
             } => {
+                // Once Codex acknowledges a resume the previous binding is
+                // stale. Restore it only after the new placement is recorded.
+                let previous = resume.and_then(|id| self.chats.remove(&id));
                 let chat = *chat;
                 let thread = &msg["result"]["thread"];
                 let id: Uuid = thread["id"]
@@ -479,28 +495,32 @@ impl Threads<'_> {
                 {
                     return Err(Refusal::OtherFolder.into());
                 }
-                if let Some(running) = self.chats.get_mut(&id) {
-                    if resume != Some(id) {
-                        return Err("Codex returned an existing conversation".into());
-                    }
+                if dunce::canonicalize(&admitted)? != chat.cwd {
+                    return Err(Refusal::OtherFolder.into());
+                }
+                let running = if let Some(mut running) = previous {
                     running.chat.refresh(chat, host)?;
+                    running.admitted = admitted;
                     if access.is_some() {
                         running.access.take();
                         running.access = app::listen(running.chat.id, access)?;
                     }
+                    running
                 } else {
+                    if self.chats.contains_key(&id) {
+                        return Err("Codex returned an existing conversation".into());
+                    }
                     chat.bind(id, host)?;
                     let listener = app::listen(chat.id, access)?;
-                    self.chats.insert(
-                        id,
-                        Running {
-                            chat,
-                            access: listener,
-                            first: true,
-                            new_chat,
-                        },
-                    );
-                }
+                    Running {
+                        chat,
+                        admitted,
+                        access: listener,
+                        first: true,
+                        new_chat,
+                    }
+                };
+                self.chats.insert(id, running);
             }
             Pending::Update {
                 thread,
@@ -509,6 +529,19 @@ impl Threads<'_> {
                 first,
                 reservation,
             } => {
+                if let Some(folder) = folder {
+                    // Codex has already moved. A failed write must close the
+                    // old launch, never leave it available to a later turn.
+                    let mut running = self.chats.remove(&thread).ok_or(Refusal::Unbound)?;
+                    if dunce::canonicalize(&folder.given)? != folder.resolved {
+                        return Err(Refusal::OtherFolder.into());
+                    }
+                    if folder.resolved != running.chat.cwd {
+                        running.chat.moved(folder.resolved)?;
+                    }
+                    running.admitted = folder.given;
+                    self.chats.insert(thread, running);
+                }
                 if let Some(running) = self.chats.get_mut(&thread) {
                     if first {
                         let turn = &msg["result"]["turn"];
@@ -521,9 +554,6 @@ impl Threads<'_> {
                             running.chat.accept(&reservation)?;
                         }
                         running.first = false;
-                    }
-                    if let Some(folder) = folder {
-                        running.chat.moved(folder)?;
                     }
                     if standards {
                         running.chat.delivered()?;
@@ -538,18 +568,27 @@ impl Threads<'_> {
     }
 }
 
-fn changed_folder(cwd: &Value, current: &Path, relay: &Relay) -> Result<Option<PathBuf>> {
-    if cwd.is_null() {
-        return Ok(None);
+impl Running<'_> {
+    fn changed_folder(&self, cwd: &Value, relay: &Relay) -> Result<Option<Folder>> {
+        if cwd.is_null() {
+            if dunce::canonicalize(&self.admitted)? != self.chat.cwd {
+                return Err(Refusal::OtherFolder.into());
+            }
+            return Ok(None);
+        }
+        let given = Path::new(cwd.as_str().ok_or("invalid cwd")?);
+        // Only the admitted spelling and destination together keep their
+        // trust. An alias can introduce new parents, and a link can move.
+        if given.as_os_str() == self.admitted.as_os_str()
+            && dunce::canonicalize(given)? == self.chat.cwd
+        {
+            return Ok(None);
+        }
+        Ok(Some(Folder {
+            given: given.to_path_buf(),
+            resolved: relay.trust.require(given)?,
+        }))
     }
-    let folder = Path::new(cwd.as_str().ok_or("invalid cwd")?);
-    // An open chat keeps its trust. A different spelling can add untrusted
-    // parents, and the same path can now lead elsewhere.
-    if folder.as_os_str() == current.as_os_str() && dunce::canonicalize(folder)? == current {
-        return Ok(None);
-    }
-    let checked = relay.trust.require(folder)?;
-    Ok((checked != current).then_some(checked))
 }
 
 fn app_plugins(config: &mut Value) {

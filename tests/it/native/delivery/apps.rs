@@ -164,6 +164,70 @@ fn check(model: &Model, prompt: &str, plugin: &str, other: &str) {
     assert_eq!(occurrences(&request, UNUSED), 0);
     assert_eq!(occurrences(&request, "App's own instruction"), 1);
 }
+
+fn withdraw(profile: &Profile, folder: &Path) {
+    let trust = tj::agents::trust::Trust::new(
+        &crate::state(&profile.folder("")),
+        Some(&profile.folder("home")),
+        tj::agents::files(),
+    );
+    for subject in trust.subjects(folder).unwrap() {
+        trust.forget(&subject).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_linked_folder_keeps_trust_only_for_the_admitted_path_and_destination() {
+    use std::os::unix::fs::symlink;
+
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let other = profile.project("other", &[]);
+    let link = profile.folder("link");
+    let alias = profile.folder("alias");
+    symlink(&folder, &link).unwrap();
+    symlink(&folder, &alias).unwrap();
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":link}))["thread"]["id"].clone();
+    withdraw(&profile, &folder);
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"cwd":link,"input":[{"type":"text","text":"original link"}]}),
+    );
+    let done = app.until(|m| m["method"] == "turn/completed");
+    assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
+    assert!(model.request_with("original link").is_some());
+
+    for path in [&alias, &link] {
+        if path == &link {
+            fs::remove_file(&link).unwrap();
+            symlink(&other, &link).unwrap();
+        }
+        app.send(&json!({"id":"changed","method":"turn/start","params":{"threadId":id,"cwd":path,"input":[{"type":"text","text":"must not run"}]}}));
+        let reply = app.until(|m| m["id"] == "changed");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("tj trust")),
+            "{reply}"
+        );
+    }
+    // Omitting cwd must not let Codex continue through the retargeted link.
+    app.send(&json!({"id":"implicit","method":"turn/start","params":{"threadId":id,"input":[{"type":"text","text":"must not run"}]}}));
+    let refused = app.until(|m| m["id"] == "implicit");
+    assert!(refused["error"].is_object(), "{refused}");
+    assert!(model.request_with("must not run").is_none());
+    fs::remove_file(&link).unwrap();
+    symlink(&folder, &link).unwrap();
+    app.call("thread/settings/update", &json!({"threadId":id,"cwd":link}));
+    app.turn(&id, "the restored link still works");
+}
+
 #[test]
 #[ignore = "runs the pinned Codex app-server"]
 fn withdrawing_trust_only_affects_new_starts_and_changed_paths() {
@@ -175,14 +239,7 @@ fn withdrawing_trust_only_affects_new_starts_and_changed_paths() {
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
     app.initialize();
     let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
-    let trust = tj::agents::trust::Trust::new(
-        &crate::state(&profile.folder("")),
-        Some(&profile.folder("home")),
-        tj::agents::files(),
-    );
-    for subject in trust.subjects(&folder).unwrap() {
-        trust.forget(&subject).unwrap();
-    }
+    withdraw(&profile, &folder);
     app.turn(&id, "no folder override");
     app.call(
         "thread/settings/update",

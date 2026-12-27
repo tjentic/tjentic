@@ -11,7 +11,7 @@ use std::{
 use tj::{
     domain::{
         client::Client,
-        session::{Handle, Role},
+        session::{Handle, Role, State},
         tracker::Reference,
     },
     sqlite::Store,
@@ -421,4 +421,104 @@ fn a_folder_change_and_a_first_turn_wait_for_one_another_in_either_order() {
     let done = app.until(|m| m["method"] == "turn/completed");
     assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
     assert!(model.request_with(message).is_some());
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn an_unrecorded_move_stops_only_that_chat_until_reopened() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    delay_requests(&profile);
+    let folder = project(&profile, "notes");
+    let other = project(&profile, "unpicked");
+    let (config, opened) = endpoint();
+    let mut app = App::start(
+        &profile,
+        &github,
+        "codex",
+        &folder,
+        &["app-server", "--listen", "stdio://"],
+    );
+    app.initialize();
+    let sender =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&sender, "sender ready");
+    let receipt = handoff(&profile, &folder, &sender, &["Check the sender"]);
+    let args = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+    let message = args["message"].as_str().unwrap();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    lose_move(&mut app, &profile, &id, &other, message);
+    app.turn(&sender, "the sender can continue");
+    assert!(model.request_with(message).is_none());
+    let state = crate::state(&profile.folder(""));
+    let mut store = Store::open(&state).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap().parse().unwrap();
+    assert!(
+        store
+            .handoff(transfer)
+            .unwrap()
+            .unwrap()
+            .transfer
+            .receiver()
+            .is_none()
+    );
+    let handle = Handle::new(Client::Codex, id.as_str().unwrap().parse().unwrap());
+    assert!(matches!(
+        store.session(handle).unwrap().unwrap().state(),
+        State::Ended { .. }
+    ));
+    // Codex has no saved rollout until the first turn. Retry the offer
+    // in a new chat and exercise reopening with its saved history.
+    let fresh = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&fresh, message);
+    assert_eq!(
+        store
+            .handoff(transfer)
+            .unwrap()
+            .unwrap()
+            .transfer
+            .receiver()
+            .unwrap()
+            .native_id()
+            .to_string(),
+        fresh
+    );
+
+    launch::say_yes(&profile, &other);
+    lose_move(&mut app, &profile, &fresh, &other, "stale follow-up");
+    launch::say_yes(&profile, &other);
+    app.call("thread/resume", &json!({"threadId":fresh, "cwd":other}));
+    app.turn(&fresh, "the reopened chat can continue");
+    assert!(model.request_with("stale follow-up").is_none());
+    let reopened = Handle::new(Client::Codex, fresh.as_str().unwrap().parse().unwrap());
+    assert_eq!(
+        store.session(reopened).unwrap().unwrap().cwd(),
+        dunce::canonicalize(&other).unwrap()
+    );
+}
+
+fn lose_move(app: &mut App, profile: &Profile, id: &Value, other: &std::path::Path, message: &str) {
+    app.send(&json!({"id":"defer","method":"thread/settings/update","params":{"threadId":id,"cwd":other}}));
+    // Wait until the relay has checked the move and handed it to the wrapper.
+    app.call("thread/loaded/list", &json!({}));
+    super::withdraw(profile, other);
+    app.send(&json!({"method":"test/release"}));
+    let refused = app.until(|m| m["id"] == "defer");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("tj trust")),
+        "{refused}"
+    );
+
+    app.send(&json!({"id":"stale","method":"turn/start","params":{"threadId":id,"input":[{"type":"text","text":message}]}}));
+    let stale = app.until(|m| m["id"] == "stale");
+    assert!(
+        stale["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("open this thread")),
+        "{stale}"
+    );
 }

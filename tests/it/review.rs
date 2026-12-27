@@ -3061,14 +3061,17 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
 }
 
 #[test]
-fn codex_is_refused_before_anything_is_fetched_or_set() {
+fn an_unregistered_reviewer_is_refused_before_anything_is_fetched_or_set() {
     let forge = Forge::new();
 
-    let output = forge.command(&["7", "--host", "codex"]).output().unwrap();
+    let output = forge
+        .command(&["7", "--host", "unregistered"])
+        .output()
+        .unwrap();
 
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains("can't review with Codex yet"),
+        stderr(&output).contains("no confined reviewer named \"unregistered\""),
         "{}",
         stderr(&output)
     );

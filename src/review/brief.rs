@@ -1,4 +1,4 @@
-//! The second pass's instructions, as Claude reads them.
+//! The second pass's instructions, shared by all reviewers.
 
 use std::fmt;
 
@@ -18,7 +18,7 @@ const LISTED: usize = 300;
 /// How TJ's review works by design, which the reviewer must not report as a finding. Each
 /// decision is recorded, with its reason, in the review gate's design.
 const SETTLED: &str = "These are settled decisions of TJ's review, not findings:\n\
-    - TJ doesn't count the built-in findings against what you keep and dismiss: the built-in \
+    - TJ doesn't count the first pass's findings against what you keep and dismiss: the first pass's \
     output is free text, you are the reviewer, and the comment shows that output in full.\n\
     - TJ gives each changed path a subject by fixed rules: a design where the repository's \
     design-paths match, none by default, critical code where its critical-paths match, \
@@ -37,7 +37,7 @@ const SETTLED: &str = "These are settled decisions of TJ's review, not findings:
 
 /// How the reviewer rates a finding, since a `CRITICAL` or `HIGH` one blocks the merge.
 const RATING: &str = "Rate its severity by how likely it is in real use and what it does then, \
-    whatever the built-in reviewer rated it. This overrides any rule in the procedures above on \
+    whatever the first reviewer rated it. This overrides any rule in the procedures above on \
     how to rate:\n\
     - CRITICAL: an immediately exploitable security, data-loss or catastrophic availability \
     defect.\n\
@@ -52,7 +52,7 @@ const RATING: &str = "Rate its severity by how likely it is in real use and what
     program or platform behaves, which nothing you read confirms, is MEDIUM at most, and \
     \"gaps\" says what would confirm it. A new finding you would recommend filing isn't HIGH.";
 
-/// The second pass's instructions: the range, the built-in reviewer's output, the conventions
+/// The second pass's instructions: the range, the first reviewer's output, the conventions
 /// and each subject's procedure.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Brief<'a> {
@@ -61,6 +61,7 @@ pub(super) struct Brief<'a> {
     native: &'a str,
     standards: &'a Standards,
     record: &'a Record,
+    in_prompt: bool,
 }
 
 impl<'a> Brief<'a> {
@@ -79,7 +80,12 @@ impl<'a> Brief<'a> {
             native,
             standards,
             record,
+            in_prompt: false,
         }
+    }
+
+    pub(super) fn in_prompt(self, in_prompt: bool) -> Self {
+        Self { in_prompt, ..self }
     }
 
     /// The earlier findings, one to a line, as the brief lists them.
@@ -184,7 +190,7 @@ impl fmt::Display for Parts<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
             "\n\nTJ gave each changed path a subject. Review each subject's paths as its \
-             procedure says, for everything except running the built-in reviewer and \
+             procedure says, for everything except running the first reviewer and \
              resolving conventions, which TJ did. A subject with TJ's default follows the \
              instructions below.",
         )?;
@@ -238,6 +244,13 @@ impl fmt::Display for Brief<'_> {
             .iter()
             .map(|path| Spelling(path).to_string())
             .collect();
+        if self.in_prompt {
+            f.write_str(
+                "The detached checkout's review inputs are supplied as text here. Read \
+                each named file from that text only. If any required material is missing, list \
+                it in unread. ",
+            )?;
+        }
         match self.candidate.since() {
             Some(since) => write!(
                 f,
@@ -268,8 +281,8 @@ impl fmt::Display for Brief<'_> {
              backslash or a control character, so a path there can be spelled otherwise than in \
              the list below; name a path as the list spells it. The pull request touches these \
              paths:\n{}\n\n\
-             TJ has already run the client's built-in reviewer on that range and resolved the \
-             conventions the repository selects. Don't run either again. The built-in \
+             TJ has already run the change review on that range and resolved the \
+             conventions the repository selects. Don't run either again. The first \
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\
              <native-review>\n{}\n</native-review>",
             Listing {
@@ -318,7 +331,7 @@ impl fmt::Display for Brief<'_> {
                  it. Each ⏎ adds a line the file doesn't have, so give a line number in such a \
                  file less the ⏎ breaks above it. Read each rendering in full, as you read \
                  the diff, and review what it holds: a file that is code or text is reviewed as \
-                 such. For an image you may Read the file itself instead.\n{}",
+                 such. For an image you may read the file itself instead.\n{}",
                 // Every rendering, since the diff names none of them.
                 Listing {
                     lines: &renderings,
@@ -381,7 +394,7 @@ impl fmt::Display for Brief<'_> {
         write!(f, "{}", Parts(self.standards.parts()))?;
         write!(
             f,
-            "\n\nVerify each built-in finding against the code, and apply each convention to \
+            "\n\nVerify each first-pass finding against the code, and apply each convention to \
              the changed behaviour. Return every finding that remains, other than an earlier \
              finding that is open, waived or filed: the maintainer decided each waived or filed \
              one, so don't report it again while the code it concerns is as it was, even when \
@@ -397,8 +410,8 @@ impl fmt::Display for Brief<'_> {
              true when the finding could expose a secret, credential or private file. Every \
              finding names a file: for \
              one about the whole change, such as missing tests, name the changed path it most \
-             concerns, with a null line. Set \"native\" to the built-in \
-             finding it keeps, or null. List each built-in finding you drop in \"dismissed\", \
+             concerns, with a null line. Set \"native\" to the first pass's \
+             finding it keeps, or null. List each first-pass finding you drop in \"dismissed\", \
              with the reason, and anything you could not check in \"gaps\". List in \"unread\" \
              the diff file of the change under review if you could not read all of it, and \
              each file that change touches and the head holds that you could not read in \
@@ -414,7 +427,7 @@ impl fmt::Display for Brief<'_> {
              \"file\" only for one worth an item of its own. A verdict that says fixed \
              recommends nothing: null. A file the change deletes, a rename's old path and a submodule \
              are read through the diff. A review that didn't read the whole change is no \
-             review: anything in \"unread\" ends it in error. In the paths, the built-in output, \
+             review: anything in \"unread\" ends it in error. In the paths, the first pass's output, \
              the conventions and the procedures, TJ shows each @ as ＠, so that no text there \
              attaches a file; on disk, a path's ＠ is @, and a path's control and invisible \
              characters are the escapes shown.",
@@ -453,7 +466,7 @@ mod tests {
         Record::new(NonZeroU32::new(7).unwrap(), Cap::default(), &candidate())
     }
 
-    /// #611 and #635 blocked on rare cases because an important built-in finding had to be HIGH.
+    /// #611 and #635 blocked on rare cases because an important first-pass finding had to be HIGH.
     #[test]
     fn the_brief_rates_by_likelihood_whatever_the_built_in_reviewer_rated() {
         let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());

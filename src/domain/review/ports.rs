@@ -180,23 +180,23 @@ pub trait Backlog {
     ) -> Result<Filed, FileError>;
 }
 
-/// The two passes of one client.
+/// TJ's two passes with one prepared reviewer.
 pub trait Passes {
-    /// Who reviews: the client, its lane, model and effort.
+    /// The agent, lane, model and effort of this attempt.
     fn reviewer(&self) -> &Reviewer;
 
     /// These passes on the next model that stands in for the lane's, now that theirs reached a
     /// usage or spend limit, if one is left.
-    fn stand_in(&self) -> Option<Self>
+    fn stand_in(&self) -> Result<Option<Self>, PassError>
     where
         Self: Sized;
 
-    /// The client's built-in review of the range `candidate`'s round reads: the whole pull
+    /// The change review of the range `candidate`'s round reads: the whole pull
     /// request, or the change since the last review, as the text it ends with.
-    fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
+    fn review(&self, candidate: &Candidate) -> Result<String, PassError>;
 
     /// The second pass: `candidate`, which touches `change`, checked against `standards` after
-    /// the built-in reviewer said `native`, as findings in TJ's schema, each naming one of the
+    /// the change review returned `native`, as findings in TJ's schema, each naming one of the
     /// conventions applied or none, with a verdict on each finding `record` holds open.
     fn judge(
         &self,

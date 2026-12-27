@@ -25,12 +25,13 @@ use strum::Display;
 use thiserror::Error;
 
 use super::{
-    client::{Client, Effort, Family},
+    client::Effort,
     forge::Oid,
     lane::Lane,
     part,
     plugin::{self, Identity, NameError, Revision},
     priority::Priority,
+    slug::Slug,
     standards,
 };
 
@@ -1123,63 +1124,91 @@ impl Standards {
     }
 }
 
-/// Who reviews: the client, the lane, and the model and effort the lane gives, or the model that
-/// stands in for the lane's.
+/// What one reviewer is asked to run. The adapter checks which names it can honour.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Model {
+    name: String,
+    effort: Effort,
+}
+
+/// A model needs a name that can be reported on one line.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("a review model needs a nonblank name without control characters")]
+pub struct ModelError;
+
+impl Model {
+    /// Keep the agent's own model identifier, including its release when known.
+    pub fn new(name: String, effort: Effort) -> Result<Self, ModelError> {
+        if name.trim().is_empty() || name.chars().any(char::is_control) {
+            return Err(ModelError);
+        }
+        Ok(Self { name, effort })
+    }
+
+    /// The identifier the adapter passes to the agent.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The reasoning effort, separate from the model's name.
+    pub fn effort(&self) -> &Effort {
+        &self.effort
+    }
+}
+
+/// Who ran both passes, on the lane the change required.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reviewer {
-    client: Client,
+    agent: Slug,
     lane: Lane,
-    model: Family,
-    effort: Effort,
-    /// The models that reached a limit before `model` stood in, the lane's own first.
-    limited: Vec<Family>,
+    model: Model,
+    /// The models that reached a limit before this one ran, in order.
+    limited: Vec<String>,
 }
 
 impl Reviewer {
-    /// `client` running `model` at `effort`, which `lane` gives it.
-    pub fn new(client: Client, lane: Lane, model: Family, effort: Effort) -> Self {
+    pub(crate) fn new(agent: Slug, lane: Lane, model: Model) -> Self {
         Self {
-            client,
+            agent,
             lane,
             model,
-            effort,
             limited: Vec::new(),
         }
     }
 
-    /// This reviewer on the next model that [stands in](Family::stand_ins) for the lane's, now
-    /// that its own reached a limit too, at the same effort. None once each has.
-    pub(crate) fn stand_in(&self) -> Option<Self> {
-        let lane = self.limited.first().copied().unwrap_or(self.model);
-        let model = *lane.stand_ins().get(self.limited.len())?;
+    /// Both passes start over on this agent, retaining the models that met a limit.
+    pub(crate) fn standing_in(&self, model: Model) -> Self {
         let mut limited = self.limited.clone();
-        limited.push(self.model);
-        Some(Self {
+        limited.push(self.model().to_owned());
+        Self {
             model,
             limited,
             ..self.clone()
-        })
+        }
     }
 
-    pub(crate) fn client(&self) -> Client {
-        self.client
+    /// The registered agent, independent of the authoring client.
+    pub fn agent(&self) -> &str {
+        self.agent.as_str()
     }
 
-    pub(crate) fn lane(&self) -> Lane {
+    /// The lane TJ chose from the subjects of the change.
+    pub fn lane(&self) -> Lane {
         self.lane
     }
 
-    pub(crate) fn model(&self) -> Family {
-        self.model
+    /// The model used for this attempt.
+    pub fn model(&self) -> &str {
+        self.model.name()
     }
 
-    /// The models that reached a limit before [`Self::model`] stood in, the lane's own first.
-    pub(crate) fn limited(&self) -> &[Family] {
+    pub(crate) fn limited(&self) -> &[String] {
         &self.limited
     }
 
-    pub(crate) fn effort(&self) -> &Effort {
-        &self.effort
+    /// The reasoning effort used for this attempt.
+    pub fn effort(&self) -> &Effort {
+        self.model.effort()
     }
 }
 
@@ -1322,7 +1351,6 @@ impl fmt::Display for Report<'_> {
         // First, because GitHub's length limit cuts a status's end.
         let limited = self.reviewer.limited();
         if !limited.is_empty() {
-            let limited: Vec<String> = limited.iter().map(Family::to_string).collect();
             write!(
                 f,
                 "By {}, as {} hit a limit: ",
@@ -1698,10 +1726,9 @@ mod tests {
     fn a_review_that_did_not_finish_says_why() {
         let candidate = candidate();
         let reviewer = Reviewer::new(
-            Client::Claude,
+            Slug::parse("claude").unwrap(),
             Lane::L4,
-            Family::Sonnet,
-            Effort::new("high".to_owned()).unwrap(),
+            Model::new("sonnet".to_owned(), Effort::new("high".to_owned()).unwrap()).unwrap(),
         );
         let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let failed = ports::Unfinished::Pass(ports::PassError::Interrupted);

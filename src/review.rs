@@ -2,6 +2,10 @@
 //! checkout, apart from the developer's session and TJ state, stopped with everything it
 //! started at its deadline or on Ctrl-C.
 
+pub mod adapter;
+mod brief;
+pub mod selection;
+
 /// Claude Code's two passes, with `claude -p`.
 pub mod claude;
 /// The file that keeps a finished review until GitHub has it.
@@ -41,7 +45,7 @@ use crate::{
     development::CommandExt as _,
     domain::part::{self, NameError, Parts},
     domain::review::{
-        Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
+        Blank, Change, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
         ports::{Cause, PassError, Said},
         record::{Action, FindingId, FindingIdError, Recommendation, Record, Verdict},
     },
@@ -49,6 +53,16 @@ use crate::{
     terminal,
     worktree::CommandExt as _,
 };
+
+/// Where a checkout holds the change's diff, relative to its root, for a pass that has no
+/// shell. It is inside `.git`, so it is never part of the checkout's status.
+pub const DIFF: &str = ".git/tj-review.diff";
+/// Where a checkout holds the diff of the change since an earlier review, relative to its root,
+/// for a later review, which reads that change in full and the whole [`DIFF`] for context.
+pub const SINCE_DIFF: &str = ".git/tj-review-since.diff";
+/// How a pass reads [`DIFF`], which can be longer than one read returns.
+const WHOLE_DIFF: &str = "Read all of it: when one read can't return the whole file, read it \
+                          in parts with offset and limit until you reach its end.";
 
 /// The variables by which TJ and the clients recognise a session. A reviewer started with
 /// them would act as the developer's session.
@@ -208,6 +222,7 @@ impl fmt::Display for Schema {
 /// Where and how each pass of one review runs.
 #[derive(Debug, Clone)]
 pub struct Pass {
+    change: Arc<Change>,
     checkout: PathBuf,
     scratch: PathBuf,
     deadline: Duration,
@@ -224,8 +239,10 @@ impl Pass {
         scratch: &Path,
         deadline: Duration,
         interrupted: Arc<AtomicBool>,
+        change: &Change,
     ) -> Self {
         Self {
+            change: Arc::new(change.clone()),
             checkout: checkout.to_owned(),
             scratch: scratch.to_owned(),
             deadline,
@@ -238,6 +255,11 @@ impl Pass {
     #[must_use]
     pub fn listing(self, parts: Parts) -> Self {
         Self { parts, ..self }
+    }
+
+    /// The checked manifest of paths, held files, renderings and unread files for both passes.
+    pub fn change(&self) -> &Change {
+        &self.change
     }
 
     /// The parts the base branch lists.

@@ -137,22 +137,30 @@ impl<'a> Comment<'a> {
                 candidate.range()
             ),
         };
+        // A model identifier can itself contain Markdown, including backticks.
+        let model = |name: &str| {
+            if name.contains('`') {
+                self.inline(name)
+            } else {
+                format!("`{name}`")
+            }
+        };
         let mut lines = vec![
             format!("## TJ review of `{}`", candidate.head().as_str()),
             String::new(),
             range,
             match report.standards().lead() {
                 Some(lead) => format!(
-                    "Reviewer: {}, `{}` at `{}` (lane {}, for its {lead}).",
-                    reviewer.client(),
-                    reviewer.model(),
+                    "Reviewer: {}, {} at `{}` (lane {}, for its {lead}).",
+                    reviewer.agent(),
+                    model(reviewer.model()),
                     reviewer.effort().as_str(),
                     reviewer.lane()
                 ),
                 None => format!(
-                    "Reviewer: {}, `{}` at `{}` (lane {}).",
-                    reviewer.client(),
-                    reviewer.model(),
+                    "Reviewer: {}, {} at `{}` (lane {}).",
+                    reviewer.agent(),
+                    model(reviewer.model()),
                     reviewer.effort().as_str(),
                     reviewer.lane()
                 ),
@@ -161,12 +169,14 @@ impl<'a> Comment<'a> {
         if let Some((lane, others)) = reviewer.limited().split_first() {
             let others: Vec<String> = others
                 .iter()
-                .map(|other| format!(" and `{other}`"))
+                .map(|other| format!(" and {}", model(other)))
                 .collect();
             lines.push(format!(
-                "`{}` did this review because `{lane}`, the lane's model,{others} reached a usage \
-                 or spend limit. The next review tries `{lane}` first.",
-                reviewer.model(),
+                "{} did this review because {}, the lane's model,{others} reached a usage \
+                 or spend limit. The next review tries {first} first.",
+                model(reviewer.model()),
+                model(lane),
+                first = model(lane),
                 others = others.concat()
             ));
         }
@@ -1081,16 +1091,17 @@ impl Pages {
 mod tests {
     use super::*;
     use crate::domain::{
-        client::{Client, Effort, Family},
+        client::Effort,
         forge::Oid,
         lane::Lane,
         plugin::{Name, Pin, Revision},
         review::{
-            Candidate, Dismissal, Filed, Findings, Kind, Location, Part, Procedure, Reviewer,
-            Scope, Severity, Skill, Standards,
+            Candidate, Dismissal, Filed, Findings, Kind, Location, Model, Part, Procedure,
+            Reviewer, Scope, Severity, Skill, Standards,
             ports::{CheckoutError, FileError, Unfinished},
             subject::Subject,
         },
+        slug::Slug,
         standards,
     };
 
@@ -1176,10 +1187,10 @@ mod tests {
             Self {
                 candidate: Candidate::new("main".to_owned(), oid('a'), oid('b')),
                 reviewer: Reviewer::new(
-                    Client::Claude,
+                    Slug::parse("claude").unwrap(),
                     Lane::L4,
-                    Family::Sonnet,
-                    Effort::new("high".to_owned()).unwrap(),
+                    Model::new("sonnet".to_owned(), Effort::new("high".to_owned()).unwrap())
+                        .unwrap(),
                 ),
                 standards: Standards::new(
                     vec![Revision::new(

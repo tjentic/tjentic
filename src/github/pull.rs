@@ -748,7 +748,7 @@ impl Forge for Pull {
         let description = format!(
             "TJ is reviewing {} with {}",
             candidate.short_range(),
-            reviewer.client()
+            reviewer.agent()
         );
         self.set(
             candidate.head(),

@@ -15,6 +15,14 @@ fn main() {
     if root.join("silent").exists() {
         return;
     }
+    if let Ok(message) = fs::read_to_string(root.join(format!("{name}-output"))) {
+        if root.join("redirect").exists() {
+            eprintln!("{message}");
+        } else {
+            println!("{message}");
+        }
+        return;
+    }
     let wrapped = program.with_file_name(format!("native{}", env::consts::EXE_SUFFIX));
     if name == "codex" && wrapped.exists() {
         eprintln!("wrapper diagnostics");

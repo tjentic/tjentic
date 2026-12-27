@@ -44,6 +44,8 @@ const PROTOCOL_QUERY: &str = "--tj-relay-protocol";
 /// The agent side of a launch. The host can run either protocol.
 pub(super) trait Protocol {
     fn program(&self) -> Result<Option<PathBuf>>;
+    /// The version field of one native `--version` output line.
+    fn version<'a>(&self, line: &'a str) -> Option<&'a str>;
     fn login(&self) -> &'static str;
     /// False when only a running client can say which personal skills it loads.
     fn check_personal(

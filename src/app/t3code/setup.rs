@@ -1,6 +1,16 @@
 //! T3 Code's local server settings. The server supplies a default instance for each
 //! built-in driver even when the file has no entry for it.
 
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as imp;
+#[cfg(windows)]
+use windows as imp;
+
 use std::{
     env, fs,
     io::{self, Read as _, Write as _},
@@ -148,11 +158,7 @@ fn read(file: &Path) -> Result<Option<Vec<u8>>> {
         Ok(_) => {
             let mut opened = fs::File::open(file)?;
             // Replacing one name of a hard link would silently detach the user's dotfiles.
-            #[cfg(unix)]
-            let links = std::os::unix::fs::MetadataExt::nlink(&opened.metadata()?);
-            #[cfg(windows)]
-            let links = winapi_util::file::information(&opened)?.number_of_links();
-            if links != 1 {
+            if imp::links(&opened)? != 1 {
                 return Err(
                     "settings have hard links. Change provider commands at their source".into(),
                 );

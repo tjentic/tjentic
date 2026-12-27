@@ -104,6 +104,10 @@ impl Protocol for StreamJson {
         }
     }
 
+    fn version<'a>(&self, line: &'a str) -> Option<&'a str> {
+        line.strip_suffix(" (Claude Code)")
+    }
+
     fn login(&self) -> &'static str {
         "claude auth login"
     }

@@ -269,10 +269,9 @@ fn probe(
     // Wrappers can add diagnostics or forward the native banner on either stream.
     // Never echo their output, which can include profile or credential details.
     if ![output.stdout, output.stderr].iter().any(|bytes| {
-        String::from_utf8_lossy(bytes).lines().any(|line| {
-            line.to_ascii_lowercase().contains(client.as_str())
-                && line.bytes().any(|b| b.is_ascii_digit())
-        })
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .any(|line| agents::version_banner(client, line))
     }) {
         return Err(format!("{client} --version returned no recognizable {client} version").into());
     }

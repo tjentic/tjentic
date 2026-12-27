@@ -20,6 +20,12 @@ pub(crate) fn native(client: Client) -> relay::Result<Option<(std::path::PathBuf
     Ok(protocol.program()?.map(|path| (path, protocol.login())))
 }
 
+pub(crate) fn version_banner(client: Client, line: &str) -> bool {
+    protocol(client)
+        .version(line.trim())
+        .is_some_and(|number| semver::Version::parse(number).is_ok())
+}
+
 pub(crate) fn check_personal(
     client: Client,
     folders: &Folders,

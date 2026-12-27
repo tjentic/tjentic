@@ -2683,6 +2683,7 @@ dependencies = [
  "process-wrap",
  "pulldown-cmark",
  "rmcp",
+ "semver",
  "serde",
  "serde-saphyr",
  "serde_json",

@@ -377,6 +377,60 @@ fn a_silent_success_is_not_a_version_but_a_forwarding_wrapper_works() {
 }
 
 #[test]
+fn successful_diagnostics_and_wrong_client_banners_never_configure_providers() {
+    let machine = Machine::new();
+    machine.clients();
+    fs::create_dir_all(machine.settings.parent().unwrap()).unwrap();
+    let root = machine.root.path();
+    for (claude, codex) in [
+        (
+            "/opt/claude: line 3: executable not found",
+            "codex-cli 0.9.0 failed to start",
+        ),
+        ("bad 2.1.0 (Claude Code)", "codex-cli 0.9.invalid"),
+        ("codex-cli 0.9.0", "2.1.0 (Claude Code)"),
+    ] {
+        fs::write(root.join("claude-output"), claude).unwrap();
+        fs::write(root.join("codex-output"), codex).unwrap();
+        let result = machine.run();
+        assert!(!machine.settings.exists(), "{result:?}");
+        assert!(!result.status.success());
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert!(output.contains("No usable native CLI"), "{output}");
+        assert!(!output.contains(claude) && !output.contains(codex));
+        fs::write(root.join("redirect"), "").unwrap();
+    }
+}
+
+#[test]
+fn native_banners_surrounded_by_diagnostics_work_on_either_stream() {
+    let machine = Machine::new();
+    machine.clients();
+    fs::create_dir_all(machine.settings.parent().unwrap()).unwrap();
+    let root = machine.root.path();
+    for (name, banner) in [
+        ("claude", "2.1.0 (Claude Code)"),
+        ("codex", "codex-cli 0.9.0-alpha.1"),
+    ] {
+        fs::write(
+            root.join(format!("{name}-output")),
+            format!("before\r\n{banner}\r\nafter"),
+        )
+        .unwrap();
+    }
+    for _ in 0..2 {
+        let result = machine.run();
+        assert!(result.status.success(), "{result:?}");
+        let saved: Value = serde_json::from_slice(&fs::read(&machine.settings).unwrap()).unwrap();
+        for driver in ["codex", "claudeAgent"] {
+            assert_eq!(saved["providerInstances"][driver]["driver"], driver);
+        }
+        fs::remove_file(&machine.settings).unwrap();
+        fs::write(root.join("redirect"), "").unwrap();
+    }
+}
+
+#[test]
 fn matching_old_relays_cannot_configure_a_provider() {
     let machine = Machine::new();
     machine.clients();

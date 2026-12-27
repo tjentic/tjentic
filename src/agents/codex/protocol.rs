@@ -49,6 +49,10 @@ impl Protocol for AppServer {
         }
     }
 
+    fn version<'a>(&self, line: &'a str) -> Option<&'a str> {
+        line.strip_prefix("codex-cli ")
+    }
+
     fn login(&self) -> &'static str {
         "codex login"
     }

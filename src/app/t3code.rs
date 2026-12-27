@@ -3,6 +3,7 @@
 mod model;
 mod presence;
 mod rpc;
+pub(super) mod setup;
 mod tools;
 
 use serde_json::{Value, json};

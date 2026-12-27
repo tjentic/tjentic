@@ -4,6 +4,11 @@ Failures hit with agents, and what prevents each, or that nothing does yet: [inc
 
 ## Current checkpoint
 
+**27 December 2026.** [New computer setup, #890](https://github.com/tjentic/tjentic/issues/890) builds on [#887](https://github.com/tjentic/tjentic/pull/887). Both installers now point to [`tj setup`](../../docs/sessions/README.md#set-up-a-new-computer). It asks for missing trust decisions, checks the installed programs, prepares local T3 Code commands and reads the project's pinned skills. Sign-in and first-request delivery are separate checks.
+
+- **Evidence.** On macOS, two runs after a scratch Unix install with pinned Codex left the same private T3 Code settings file in place. T3 Code 0.1.18's `doctor --dry-run` flagged a malformed control file and reported no settings error for the generated file. Both scratch homes lacked a server database. Separate loopback tests verified the first requests from two projects in one Codex server.
+- **Next action.** Check the installed command with both clients on Linux and Windows, then start a chat in a linked T3 Code environment after running setup on that machine. Check the first request against that project's selection.
+
 **27 December 2026.** [Claude and Codex in T3 Code, #853](https://github.com/tjentic/tjentic/issues/853) builds on merged [#790](https://github.com/tjentic/tjentic/pull/790). [App startup and handoffs](../../designs/anywhere/design.md#4-starting-a-conversation) share terminal preparation, trust and transfer acceptance. The store upgrade preserves sessions and drops the former Codex-only trust answers. The broader agent changes in #749 and #815 and notice delivery in #845 stay separate.
 
 - **Installed programs in T3 Code 0.1.18 on macOS.** An isolated local server, one scratch profile per pinned client and a loopback model served two unrelated Git projects. Each first request carried its project's always-on bodies exactly once (TJentic at `1e0c168` or Rust at `7ebd065`) and none of the other's. Both clients listed `tjentic:upgrades` and read its body on demand. A third project selected a missing plugin. Both turns failed by name before a model request.

@@ -42,6 +42,7 @@ use tj::{
         tracker::Reference,
         wait::{Candidate, ItemName},
     },
+    escape::StrExt as _,
     folders::Folders,
     gates::items::ownership::Change,
     github,
@@ -175,6 +176,8 @@ impl Table {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Prepare terminal and app commands and check this project's pinned standards.
+    Setup(arguments::GitHubApi),
     /// Refresh the agent programs to choose in an app, and print their paths.
     Agents,
     #[command(hide = true)]
@@ -921,6 +924,22 @@ impl Cli {
         let service = || -> Result<Service> { Ok(Service::at(state()?)) };
         let done = |()| ExitCode::SUCCESS;
         match self.command {
+            Action::Setup(api) => {
+                if invocation.caller.client().is_some() || invocation.context.host().is_some() {
+                    bail!("run tj setup in a terminal of your own, outside an agent session");
+                }
+                let report =
+                    tj::setup::run(&invocation.folders, invocation.directory()?, api.url());
+                let mut out = io::stdout().lock();
+                for line in report.lines() {
+                    writeln!(out, "{}", line.for_terminal())?;
+                }
+                Ok(if report.complete() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                })
+            }
             Action::Agents => {
                 for path in tj::agents::relay::install(&tj::update::program::installed()?)? {
                     println!("{}", path.display());

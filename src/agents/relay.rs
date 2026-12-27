@@ -38,6 +38,8 @@ const VERSION: u32 = 2;
 
 /// The agent side of a launch. The host can run either protocol.
 pub(super) trait Protocol {
+    fn program(&self) -> Result<Option<PathBuf>>;
+    fn login(&self) -> &'static str;
     fn run(&self, relay: &Relay, args: Vec<String>) -> Result<ExitCode>;
     fn place(&self, folders: &Folders) -> Result<Place>;
     fn settings(&self, start: &Start, folders: &Folders) -> Result<Settings>;
@@ -113,6 +115,20 @@ struct Prepared {
 
 /// Refresh the executable names next to an installed tj, replacing each only once ready.
 pub fn install(tj: &Path) -> io::Result<Vec<PathBuf>> {
+    names(tj, Existing::Refresh)
+}
+
+#[derive(Clone, Copy)]
+enum Existing {
+    Refresh,
+    Verify,
+}
+
+pub(crate) fn ensure(tj: &Path) -> io::Result<Vec<PathBuf>> {
+    names(tj, Existing::Verify)
+}
+
+fn names(tj: &Path, existing: Existing) -> io::Result<Vec<PathBuf>> {
     let source = tj.with_file_name(format!("tj-agent{}", env::consts::EXE_SUFFIX));
     // A previous Windows update may have renamed a running copy that
     // couldn't be deleted until its last chat ended.
@@ -132,11 +148,41 @@ pub fn install(tj: &Path) -> io::Result<Vec<PathBuf>> {
     let mut names = vec![];
     for agent in Client::VARIANTS {
         let target = tj.with_file_name(format!("tj-{agent}{}", env::consts::EXE_SUFFIX));
+        if matches!(existing, Existing::Verify) {
+            match fs::symlink_metadata(&target) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+                Ok(meta) => {
+                    // An older installation and a user's own program can have the same name.
+                    if !meta.is_file()
+                        || (file_id::get_file_id(&target)? != file_id::get_file_id(&source)?
+                            && (meta.len() != source.metadata()?.len()
+                                || fs::read(&source)? != fs::read(&target)?))
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            format!(
+                                "kept {} because it differs from {}. Move it aside or run tj agents to replace the app programs",
+                                target.display(),
+                                source.display()
+                            ),
+                        ));
+                    }
+                    names.push(target);
+                    continue;
+                }
+            }
+        }
         let staging = tj.with_file_name(format!(".tj-agent-{}", Uuid::new_v4()));
         if cfg!(windows) {
             fs::copy(&source, &staging)?;
         } else {
             fs::hard_link(&source, &staging)?;
+        }
+        if matches!(existing, Existing::Verify) {
+            tempfile::TempPath::try_from_path(staging)?.persist_noclobber(&target)?;
+            names.push(target);
+            continue;
         }
         let old = tj.with_file_name(format!(".tj-old-{}", Uuid::new_v4()));
         let moved = cfg!(windows) && target.exists();

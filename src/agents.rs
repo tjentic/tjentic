@@ -12,6 +12,11 @@ pub mod usage;
 
 use crate::domain::client::Client;
 
+pub(crate) fn native(client: Client) -> relay::Result<Option<(std::path::PathBuf, &'static str)>> {
+    let protocol = protocol(client);
+    Ok(protocol.program()?.map(|path| (path, protocol.login())))
+}
+
 fn protocol(client: Client) -> &'static dyn relay::Protocol {
     match client {
         Client::Claude => &claude::protocol::StreamJson,

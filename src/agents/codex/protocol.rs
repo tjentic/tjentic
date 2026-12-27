@@ -41,6 +41,18 @@ enum Refusal {
 }
 
 impl Protocol for AppServer {
+    fn program(&self) -> Result<Option<PathBuf>> {
+        match Program::find() {
+            Ok(program) => Ok(Some(program.path().to_owned())),
+            Err(super::FindError::Missing) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn login(&self) -> &'static str {
+        "codex login"
+    }
+
     fn place(&self, folders: &Folders) -> Result<Place> {
         Ok(Place::Codex(folders.codex()?.into()))
     }

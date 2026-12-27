@@ -1,6 +1,6 @@
 # TJentic
 
-TJentic opens Claude Code and Codex in your terminal. You can resume a conversation, hand off a task or follow a linked pull request after you close the tab.
+TJentic opens Claude Code and Codex in your terminal or in T3 Code. You can resume a conversation, hand off a task or follow a linked pull request after you close the tab.
 
 ```mermaid
 ---
@@ -19,7 +19,7 @@ flowchart TB
     Market[Plugin marketplace]:::outside
     Forge[GitHub and Azure Boards]:::outside
 
-    You -->|1 tj claude or tj codex| Tj
+    You -->|1 terminal or app command| Tj
     Tj -->|2 launches it with TJ's tools| Client
     Client -->|3 tool calls| Tj
     Tj -->|4 records sessions,<br>items and waits| Store
@@ -33,7 +33,7 @@ flowchart TB
 
 | # | What moves |
 | --- | --- |
-| 1 | You start each session from your project's directory |
+| 1 | You start each session in your project from a terminal or app |
 | 2 | The client runs unchanged, with TJ's tools and instructions added through its own options |
 | 3 | The agent creates tracker items and waits on pull requests through TJ's tools |
 | 4 | TJ's store, one SQLite database in your state folder |
@@ -45,9 +45,9 @@ flowchart TB
 
 To work on TJentic, read [what it is, who it's for and what it never does](https://github.com/tjentic/standards/blob/main/plugins/tjentic/skills/conventions/overview/SKILL.md) first.
 
-With TJentic and your preferred native CLI installed, run `tj claude` or `tj codex` from your project. The native session opens in that directory with TJentic's workflow tools.
+After [installing TJentic](docs/sessions/README.md#install-tjentic), run `tj setup` in your project. It checks the commands and the project's plugins and prepares local T3 Code providers. Start with `tj claude`, `tj codex` or a [new chat in T3 Code](docs/sessions/README.md#start-a-chat-in-t3-code).
 
-- [Install TJentic and open or resume a session](docs/sessions/README.md)
+- [Set up a new computer](docs/sessions/README.md#set-up-a-new-computer)
 - [Find and resume a past conversation](docs/sessions/README.md#find-a-past-conversation)
 - [Create a tracker item once](docs/items/README.md)
 - [Run a local check or hand off a task](docs/workflows/README.md)

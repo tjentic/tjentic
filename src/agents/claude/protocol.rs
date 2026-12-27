@@ -92,6 +92,18 @@ fn conversation(args: &[String]) -> std::result::Result<Option<(Uuid, bool)>, Re
 }
 
 impl Protocol for StreamJson {
+    fn program(&self) -> Result<Option<std::path::PathBuf>> {
+        match which::which("claude") {
+            Ok(path) => Ok(Some(path)),
+            Err(which::Error::CannotFindBinaryPath) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn login(&self) -> &'static str {
+        "claude auth login"
+    }
+
     fn place(&self, _: &Folders) -> Result<Place> {
         Ok(Place::Own)
     }

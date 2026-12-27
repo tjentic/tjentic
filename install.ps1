@@ -190,7 +190,8 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
     $found = (Get-Command tj -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if ($found -ne $tj) { Fail "$found comes before $tj on PATH; remove it" }
     Invoke $tj @('agents')
-    Write-Host "install.ps1: installed $built at $tj; open a new terminal to use it"
+    Write-Host "install.ps1: installed $built at $tj"
+    Write-Host "Open a new terminal in your project and run tj setup."
 } finally {
     foreach ($name in $saved.Keys) {
         # A $null would become an empty value instead of no variable.

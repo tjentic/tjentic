@@ -1,5 +1,5 @@
 //! Route app-server replies by request ID and keep each conversation independent.
-use super::Refusal;
+use super::{Refusal, parameters};
 use crate::{
     agents::{
         codex::{
@@ -187,150 +187,113 @@ impl<'a> Threads<'a> {
             return Err("wait for Codex to answer the pending request for this thread".into());
         }
         if opening || turn {
-            for (key, value) in params.as_object().ok_or("invalid Codex parameters")? {
+            // The chat checks its own cwd against the path it admitted.
+            // Every other folder in the request needs a fresh check.
+            for (key, value) in params.as_object().ok_or(Refusal::Parameters)? {
                 if key != "cwd" {
-                    check_paths(value, self.relay)?;
+                    parameters::check_field(key, value, &self.relay.trust)?;
                 }
-            }
-            if !params["cwds"].is_null() {
-                check_paths(&json!({"cwds":params["cwds"]}), self.relay)?;
             }
         }
         if opening {
-            let original = if method == "thread/start" {
-                None
-            } else {
-                Some(thread(params)?)
-            };
-            let resume = original.filter(|_| method == "thread/resume");
-            let folder = if params["cwd"].is_null() {
-                match original {
-                    Some(id) => self.saved(id)?,
-                    None => self.folder.clone(),
-                }
-            } else {
-                PathBuf::from(params["cwd"].as_str().ok_or("cwd must be a path")?)
-            };
-            params["cwd"] = json!(folder);
-            let chat = Chat::prepare(self.relay, &folder, resume, original)?;
-            // Preparation returns only the destination. Check the parents we
-            // will remember before forwarding the app's original path.
-            let admitted = ResolvedFolder::new(&folder)?;
-            if admitted.destination != chat.cwd {
-                return Err(Refusal::OtherFolder.into());
-            }
-            self.relay.trust.require_resolved(&admitted)?;
-            let config = &mut params["config"];
-            if config.is_null() {
-                *config = json!({});
-            }
-            if !config.is_object() {
-                return Err("Codex config must be an object".into());
-            }
-            app_plugins(config);
-            let (access, host) = app::configure(config)?;
-            for (k, v) in chat
-                .settings
-                .config
-                .as_object()
-                .ok_or("invalid TJ configuration")?
-            {
-                if k == "plugins" || k == "projects" || k == "hooks" {
-                    json_patch::merge(&mut config[k], v);
-                } else {
-                    config[k] = v.clone();
-                }
-            }
-            let own = match &params["developerInstructions"] {
-                Value::Null => "",
-                Value::String(text) => text.as_str(),
-                _ => return Err("Codex developerInstructions must be text".into()),
-            };
-            params["developerInstructions"] = json!(
-                [own, &chat.settings.instructions]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            );
-            self.pending.insert(
-                request,
-                Pending::Open {
-                    chat: Box::new(chat),
-                    admitted,
-                    resume,
-                    access,
-                    host,
-                },
-            );
+            self.open(request, &method, params)?;
             return Ok(true);
         }
         if turn {
-            let id = thread(params)?;
-            let running = self.chats.get(&id).ok_or(Refusal::Unbound)?;
-            let moved = running.changed_folder(&params["cwd"], self.relay)?;
-            if moved
-                .as_ref()
-                .is_some_and(|folder| folder.destination != running.chat.cwd)
-                && running.chat.is_first()
-                && method == "turn/start"
-                && params["input"].as_array().is_some_and(|items| {
-                    items
-                        .iter()
-                        .any(|item| item["text"].as_str().and_then(chat::handoff).is_some())
-                })
-            {
-                return Err("open the handoff in its intended folder".into());
-            }
-            // Codex only rebuilds developerInstructions at compaction. Until then,
-            // give it the changed text once, alongside the app's own context.
-            let mut standards = false;
-            if method == "turn/start"
-                && let Some(text) = running.chat.changed_standards()
-            {
-                let context = &mut params["additionalContext"];
-                if context.is_null() {
-                    *context = json!({});
-                }
-                let context = context
-                    .as_object_mut()
-                    .ok_or("invalid Codex additionalContext")?;
-                let mut key = String::from("tj-conventions");
-                while context.contains_key(&key) {
-                    key.push('-');
-                }
-                let update =
-                    format!("These project standards replace the previous TJ standards.\n{text}");
-                context.insert(key, json!({"kind":"application", "value":update}));
-                standards = true;
-            }
-            let first = if method == "turn/start" {
-                let text = params["input"]
-                    .as_array()
-                    .and_then(|a| a.iter().find_map(|s| s["text"].as_str()));
-                running.chat.first_turn(text)?
-            } else {
-                None
-            };
-            if first.is_some() || moved.is_some() || standards {
-                self.pending.insert(
-                    request,
-                    Pending::Update {
-                        thread: id,
-                        folder: moved,
-                        standards,
-                        first,
-                    },
-                );
-            }
-            return Ok(standards);
-        } else if method == "thread/unsubscribe" {
+            return self.update(request, &method, params);
+        }
+        if method == "thread/unsubscribe" {
             self.pending
                 .insert(request, Pending::Close(thread(params)?));
         } else {
-            check_paths(params, self.relay)?;
+            parameters::check_paths(params, &self.relay.trust)?;
         }
         Ok(false)
+    }
+
+    fn open(&mut self, request: String, method: &str, params: &mut Value) -> Result<()> {
+        let original = if method == "thread/start" {
+            None
+        } else {
+            Some(thread(params)?)
+        };
+        let resume = original.filter(|_| method == "thread/resume");
+        let folder = if params["cwd"].is_null() {
+            match original {
+                Some(id) => self.saved(id)?,
+                None => self.folder.clone(),
+            }
+        } else {
+            PathBuf::from(params["cwd"].as_str().ok_or("cwd must be a path")?)
+        };
+        params["cwd"] = json!(folder);
+        let chat = Chat::prepare(self.relay, &folder, resume, original)?;
+        // Preparation returns only the destination. Check the parents we
+        // will remember before forwarding the app's original path.
+        let admitted = ResolvedFolder::new(&folder)?;
+        if admitted.destination != chat.cwd {
+            return Err(Refusal::OtherFolder.into());
+        }
+        self.relay.trust.require_resolved(&admitted)?;
+        let (access, host) = parameters::configure(params, &chat.settings)?;
+        self.pending.insert(
+            request,
+            Pending::Open {
+                chat: Box::new(chat),
+                admitted,
+                resume,
+                access,
+                host,
+            },
+        );
+        Ok(())
+    }
+
+    fn update(&mut self, request: String, method: &str, params: &mut Value) -> Result<bool> {
+        let id = thread(params)?;
+        let running = self.chats.get(&id).ok_or(Refusal::Unbound)?;
+        let moved = running.changed_folder(&params["cwd"], self.relay)?;
+        if moved
+            .as_ref()
+            .is_some_and(|folder| folder.destination != running.chat.cwd)
+            && running.chat.is_first()
+            && method == "turn/start"
+            && params["input"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["text"].as_str().and_then(chat::handoff).is_some())
+            })
+        {
+            return Err("open the handoff in its intended folder".into());
+        }
+        let standards = if method == "turn/start"
+            && let Some(text) = running.chat.changed_standards()
+        {
+            parameters::standards(params, text)?;
+            true
+        } else {
+            false
+        };
+        let first = if method == "turn/start" {
+            let text = params["input"]
+                .as_array()
+                .and_then(|a| a.iter().find_map(|s| s["text"].as_str()));
+            running.chat.first_turn(text)?
+        } else {
+            None
+        };
+        if first.is_some() || moved.is_some() || standards {
+            self.pending.insert(
+                request,
+                Pending::Update {
+                    thread: id,
+                    folder: moved,
+                    standards,
+                    first,
+                },
+            );
+        }
+        Ok(standards)
     }
 
     fn answer(&mut self, msg: &Value) -> Result<()> {
@@ -439,80 +402,5 @@ impl Running<'_> {
         }
         relay.trust.require_resolved(&folder)?;
         Ok(Some(folder))
-    }
-}
-
-fn app_plugins(config: &mut Value) {
-    if let Some(table) = config.as_object_mut() {
-        if let Some(plugins) = table.get_mut("plugins") {
-            relay::app_plugins(plugins);
-        }
-        // Codex also accepts dotted overrides alongside whole tables.
-        table.retain(|key, _| {
-            let Some(name) = key.strip_prefix("plugins.") else {
-                return true;
-            };
-            let identity = name.strip_suffix(".enabled").unwrap_or(name);
-            !relay::managed(identity.trim_matches(['"', '\'']))
-        });
-    }
-}
-
-fn check_paths(value: &Value, relay: &Relay) -> Result<()> {
-    match value {
-        Value::Object(object) => {
-            for (k, v) in object {
-                if k == "cwd" && !v.is_null() {
-                    relay
-                        .trust
-                        .require(Path::new(v.as_str().ok_or("invalid cwd")?))?;
-                } else if k == "cwds" && !v.is_null() {
-                    for path in v.as_array().ok_or("invalid cwds")? {
-                        relay
-                            .trust
-                            .require(Path::new(path.as_str().ok_or("invalid cwd")?))?;
-                    }
-                } else {
-                    check_paths(v, relay)?;
-                }
-            }
-        }
-        Value::Array(values) => {
-            for v in values {
-                check_paths(v, relay)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_unrelated_app_plugin_overrides_survive() {
-        let mut config = json!({
-            "plugins": {
-                "other@tommystandards":{"enabled":true},
-                "old@tjentic-rust":{"enabled":true},
-                "other@tj-0123456789abcdef-0000000007":{"enabled":true},
-                "extra@elsewhere":{"enabled":true}
-            },
-            "plugins.other@tommystandards.enabled":true,
-            "plugins.\"old@tjentic\".enabled":true,
-            "plugins.extra@elsewhere.enabled":true,
-            "features.plugins":true
-        });
-        app_plugins(&mut config);
-        assert_eq!(
-            config,
-            json!({
-                "plugins":{"extra@elsewhere":{"enabled":true}},
-                "plugins.extra@elsewhere.enabled":true,
-                "features.plugins":true
-            })
-        );
     }
 }

@@ -1,4 +1,5 @@
 //! The app-server protocol. Messages are correlated by request ID, never by arrival order.
+mod parameters;
 mod threads;
 
 use self::threads::Threads;

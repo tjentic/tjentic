@@ -374,6 +374,14 @@ fn two_projects_in_one_server() {
     for (method, params) in [
         ("thread/start", json!({"cwd":untrusted})),
         (
+            "thread/start",
+            json!({"cwd":first, "cwds":[first,untrusted]}),
+        ),
+        (
+            "turn/start",
+            json!({"threadId":threads[0],"cwd":first,"nested":[{"cwd":untrusted}],"input":[]}),
+        ),
+        (
             "turn/start",
             json!({"threadId":threads[0],"cwd":untrusted,"input":[]}),
         ),

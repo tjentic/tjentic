@@ -129,6 +129,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dotted_server_fields_preserve_other_permissions() {
+        let mut config = json!({
+            "mcp_servers.t3-code.url":"http://localhost:9000",
+            "mcp_servers.t3-code.http_headers.Authorization":"test",
+            "mcp_servers.t3-code.enabled_tools":["delegate_task","schedule_task"],
+            "mcp_servers.t3-code.disabled_tools":["other"],
+            "mcp_servers.t3-code-direct.url":"http://localhost:9001"
+        });
+        assert!(configure(&mut config).unwrap().0.is_some());
+        let server = &config["mcp_servers.t3-code"];
+        assert_eq!(server["enabled_tools"], json!(["schedule_task"]));
+        assert!(
+            server["disabled_tools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("other"))
+        );
+        for name in tools::SERVERS {
+            assert!(
+                config[format!("mcp_servers.{name}")]["disabled_tools"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("t3_thread_launch"))
+            );
+        }
+    }
+
+    #[test]
     fn both_servers_are_restricted_when_only_the_second_supplies_access() -> Result<()> {
         let server = json!({
             "enabled_tools": ["delegate_task", "schedule_task"],

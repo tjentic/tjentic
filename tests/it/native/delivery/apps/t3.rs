@@ -357,6 +357,31 @@ fn a_named_handoff_never_reaches_a_fresh_chat_in_the_same_folder() {
     let intended =
         app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
     app.turn(&intended, "remember this conversation");
+    let refused = profile
+        .command(profile.folder("program/tj"))
+        .current_dir(&folder)
+        .env("CODEX_THREAD_ID", sender.as_str().unwrap())
+        .env("T3CODE_THREAD_ID", "sender")
+        .args([
+            "handoff",
+            "Active recipient",
+            "--to",
+            intended.as_str().unwrap(),
+            "--title",
+            "Active recipient",
+            "--lane",
+            "L1",
+            "--reason",
+            "Shared session behaviour",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !refused.status.success()
+            && String::from_utf8_lossy(&refused.stderr).contains("already open"),
+        "{refused:?}"
+    );
+    assert!(opened.try_recv().is_err());
     app.call("thread/unsubscribe", &json!({"threadId":intended}));
     handoff(
         &profile,
@@ -371,7 +396,7 @@ fn a_named_handoff_never_reaches_a_fresh_chat_in_the_same_folder() {
     app.send(&json!({"id":"wrong","method":"turn/start","params":{"threadId":wrong,"input":[{"type":"text","text":message}]}}));
     let refused = app.until(|m| m["id"] == "wrong");
     assert!(refused["error"].is_object(), "{refused}");
-    app.turn(&wrong, "a different assignment");
+    app.turn(&wrong, "TJ handoff fails on Windows, investigate why");
     assert!(model.request_with(message).is_none());
     app.call(
         "thread/resume",
@@ -574,4 +599,57 @@ fn lose_move(app: &mut App, profile: &Profile, id: &Value, other: &std::path::Pa
             .is_some_and(|s| s.contains("open this thread")),
         "{stale}"
     );
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_slow_open_does_not_block_an_existing_conversation() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let first = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    let real = which::which("codex").unwrap();
+    let wrapper = profile.bin().join("codex");
+    let hold = profile.folder("hold");
+    std::fs::write(&hold, "").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            r#"#!/bin/sh
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    test -f '{0}' || break
+    touch '{0}.waiting'
+    sleep 1
+done
+exec '{1}' "$@"
+"#,
+            hold.display(),
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    app.send(&json!({"id":"slow","method":"thread/start","params":{"cwd":folder}}));
+    let waiting = hold.with_extension("waiting");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !waiting.exists() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    app.send(&json!({"id":"live","method":"turn/start","params":{"threadId":first,"input":[{"type":"text","text":"still live"}]}}));
+    let answer = app.until(|msg| msg["id"] == "slow" || msg["id"] == "live");
+    assert!(
+        std::time::Instant::now() < deadline,
+        "turn stalled during preparation"
+    );
+    std::fs::remove_file(hold).unwrap();
+    assert_eq!(answer["id"], "live");
+    assert!(answer["error"].is_null(), "{answer}");
+    let opened = app.until(|msg| msg["id"] == "slow");
+    assert!(opened["result"]["thread"]["id"].is_string(), "{opened}");
 }

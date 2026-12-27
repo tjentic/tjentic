@@ -426,11 +426,11 @@ impl Opening {
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
         client: Client,
-    ) -> Result<Self, ResolveError> {
+    ) -> Result<(Self, Option<sqlite::handoffs::Handoff>), ResolveError> {
         let Some(id) = self.transfer else {
-            return Ok(self);
+            return Ok((self, None));
         };
-        let handoff = runtime
+        let mut handoff = runtime
             .block_on(worker.run(move |store| store.handoff(id)))??
             .ok_or(ResolveError::Unknown(id))?;
         if handoff.transfer.state() != State::Offered {
@@ -452,31 +452,26 @@ impl Opening {
             None => None,
         };
         let session = session.as_ref();
-        let mut items: Vec<_> = session.map_or_default(|s| s.owned().cloned().collect());
-        let mut had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
-        // A task's text that mentions an item is no item's name.
-        let handed = items::offered(&handoff.transfer, &handoff.item);
-        for item in &handed {
-            for list in [&mut items, &mut had] {
-                if !list.contains(item) {
-                    list.push(item.clone());
-                }
-            }
-        }
-        Ok(Self {
-            conversation: requested.map_or(Conversation::New, Conversation::Resume),
-            folder: handoff
-                .directory
-                .unwrap_or_else(|| handoff.item.worktree().to_path_buf()),
-            title: handoff.item.title().map(TabTitle::to_session_title),
-            items,
-            handed,
-            had,
-            saved: None,
-            setting: handoff.decision.map(|decision| decision.setting),
-            prompt: handoff.prompt,
-            transfer: Some(id),
-        })
+        let items: Vec<_> = session.map_or_default(|s| s.owned().cloned().collect());
+        let had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
+        Ok((
+            Self {
+                conversation: requested.map_or(Conversation::New, Conversation::Resume),
+                folder: handoff
+                    .directory
+                    .take()
+                    .unwrap_or_else(|| handoff.item.worktree().to_path_buf()),
+                title: handoff.item.title().map(TabTitle::to_session_title),
+                items,
+                handed: Vec::new(),
+                had,
+                saved: None,
+                setting: handoff.decision.take().map(|decision| decision.setting),
+                prompt: handoff.prompt.take(),
+                transfer: Some(id),
+            },
+            Some(handoff),
+        ))
     }
 
     /// This opening of a saved conversation with the items its session owns, and named when TJ
@@ -888,7 +883,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .transfer
         .map(|id| RecipientClaim::take(state, id)?.ok_or(OpenError::Claimed(id)))
         .transpose()?;
-    let opening = opening.resolve(&runtime, &worker, D::CLIENT)?;
+    let (mut opening, offer) = opening.resolve(&runtime, &worker, D::CLIENT)?;
     if !opening.folder.is_dir() {
         return Err(OpenError::NotFolder {
             client: D::CLIENT,
@@ -902,6 +897,17 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         return Ok(ExitCode::from(ENDED));
     }
     admitted?;
+    // Resolving a short tracker reference discovers the recipient's Git worktree.
+    if let Some(handoff) = offer {
+        opening.handed = items::offered(&handoff.transfer, &handoff.item);
+        for item in &opening.handed {
+            for list in [&mut opening.items, &mut opening.had] {
+                if !list.contains(item) {
+                    list.push(item.clone());
+                }
+            }
+        }
+    }
     let opening = opening.recorded(&runtime, &worker)?;
     let launch = TypedUuid::<Launch>::new_v4();
     // Which launch and folder hold the claim, so only the client's first conversation takes the

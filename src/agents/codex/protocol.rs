@@ -10,7 +10,7 @@ use super::{
     settings::{self, Loading},
 };
 use crate::{
-    agents::relay::{Protocol, Relay, Result, Settings, stream},
+    agents::relay::{Protocol, Relay, Result, Settings},
     domain::{plugin::replica::Place, session::Start},
     folders::Folders,
     update::program,
@@ -70,8 +70,9 @@ impl Protocol for AppServer {
         let mut folder = relay.folder.clone();
         let mut sub = None;
         let mut listen = None;
+        let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
         let mut i = 0;
-        while i < args.len() {
+        while i < end {
             let arg = &args[i];
             match arg.as_str() {
                 "--cd" | "-C" | "--listen" | "-c" | "--config" | "--enable" | "--disable"
@@ -94,7 +95,7 @@ impl Protocol for AppServer {
             }
             i += 1;
         }
-        let has = |s: &str| args.iter().any(|a| a == s);
+        let has = |s: &str| args[..end].iter().any(|a| a == s);
         let exec = matches!(sub.as_deref(), Some("exec" | "e"));
         if ["--help", "-h", "--version", "-V"].iter().any(|a| has(a))
             || matches!(
@@ -106,9 +107,9 @@ impl Protocol for AppServer {
             let empty = relay.one_off(&folder)?;
             if let Some(dir) = &empty {
                 if exec && !has("--skip-git-repo-check") {
-                    args.push("--skip-git-repo-check".into());
+                    args.insert(end, "--skip-git-repo-check".into());
                 }
-                replace_cd(&mut args, dir.path());
+                replace_cd(&mut args[..end], dir.path());
             }
             command.args(args);
             return Relay::pass(
@@ -124,9 +125,9 @@ impl Protocol for AppServer {
             return Err(Refusal::Arguments.into());
         }
         let empty = relay.empty()?;
-        replace_cd(&mut args, empty.path());
+        replace_cd(&mut args[..end], empty.path());
         command.args(args).current_dir(empty.path());
-        stream::run(command, Threads::new(relay, folder, empty.path()))
+        Threads::run(command, relay, folder, empty.path())
     }
 }
 

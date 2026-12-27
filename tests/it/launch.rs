@@ -1387,6 +1387,15 @@ fn app_probes_move_out_of_an_untrusted_repository_and_unknown_starts_are_refused
     let names = run("tj", &["agents"]);
     assert!(names.status.success(), "{names:?}");
     let project = rig.project.to_str().unwrap();
+    for prompt in ["--cd=literal", "resume", "one question"] {
+        let probe = run("tj-codex", &["exec", "--", prompt]);
+        assert!(probe.status.success(), "{probe:?}");
+        let args = String::from_utf8(probe.stdout).unwrap();
+        assert_eq!(
+            args.lines().skip(1).collect::<Vec<_>>(),
+            ["exec", "--skip-git-repo-check", "--", prompt]
+        );
+    }
     for (name, args) in [
         ("tj-claude", vec!["auth", "status"]),
         (

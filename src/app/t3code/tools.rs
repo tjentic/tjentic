@@ -13,9 +13,52 @@ pub(super) const BLOCKED: [&str; 4] = [
     "t3_thread_configure",
 ];
 
+/// Fold Codex's per-field overrides into the server before inspecting access
+/// or filtering tools. Reject conflicting definitions rather than guessing precedence.
+fn normalize_server(config: &mut Value, name: &str) -> Result<()> {
+    let key = format!("mcp_servers.{name}");
+    let prefix = format!("{key}.");
+    let table = config.as_object_mut().ok_or("invalid Codex settings")?;
+    let fields: Vec<_> = table
+        .keys()
+        .filter(|k| k.starts_with(&prefix))
+        .cloned()
+        .collect();
+    let nested = table.get("mcp_servers").and_then(|v| v.get(name)).is_some();
+    if nested && table.contains_key(&key) {
+        return Err("duplicate app tool server".into());
+    }
+    for field in fields {
+        let value = table.remove(&field).ok_or("missing app tool field")?;
+        let mut slot = if nested {
+            &mut table
+                .get_mut("mcp_servers")
+                .ok_or("missing app tool server")?[name]
+        } else {
+            table.entry(&key).or_insert_with(|| json!({}))
+        };
+        for part in field[prefix.len()..].split('.') {
+            if slot.is_null() {
+                *slot = json!({});
+            }
+            slot = slot
+                .as_object_mut()
+                .ok_or("invalid app tool field")?
+                .entry(part)
+                .or_insert(Value::Null);
+        }
+        if !slot.is_null() {
+            return Err("duplicate app tool field".into());
+        }
+        *slot = value;
+    }
+    Ok(())
+}
+
 pub(super) fn configure(config: &mut Value) -> Result<Option<Access>> {
     let mut access = None;
     for name in SERVERS {
+        normalize_server(config, name)?;
         let key = format!("mcp_servers.{name}");
         let server = if config.get(&key).is_some() {
             &mut config[&key]

@@ -198,6 +198,8 @@ fn a_new_agent_uses_the_same_gate_without_either_client_or_profile() {
             .env("HOME", root)
             .env("USERPROFILE", root)
             .env("PATH", &path)
+            // On Windows, which needs PATHEXT to find gh.exe and detect either client.
+            .env("PATHEXT", env::consts::EXE_SUFFIX)
             .env("FAKE_GH", root.join("gh"))
             .env("GIT_ALLOW_PROTOCOL", "file")
             .env("IT_REVIEW_ANSWER", answer)

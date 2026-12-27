@@ -4,7 +4,10 @@ mod conversation;
 use self::conversation::Conversation;
 use super::{DISALLOWED, Driver};
 use crate::{
-    agents::relay::{self, Protocol, Relay, Result, Settings, chat::Chat, stream},
+    agents::{
+        Host,
+        relay::{self, Protocol, Relay, Result, Settings, chat::Chat, stream},
+    },
     app,
     domain::{plugin::replica::Place, session::Start},
     folders::Folders,
@@ -114,8 +117,7 @@ impl Protocol for StreamJson {
                 copy.folder().to_string_lossy().into_owned(),
             ]);
         }
-        let mut tools = driver.tools();
-        tools["mcpServers"]["tj"]["args"] = json!(["mcp", "--app"]);
+        let tools = driver.tools(Host::App);
         arguments.extend(["--mcp-config".into(), tools.to_string()]);
         Ok(Settings {
             standards: None,
@@ -196,10 +198,16 @@ impl Protocol for StreamJson {
             .args(&chat.settings.arguments)
             .arg("--settings")
             .arg(settings.to_string());
-        command.args(app::denied_tools());
+        command.args(denied_tools());
         chat.bind(id, None, access)?;
         stream::run(command, Conversation::new(id, chat, init))
     }
+}
+
+fn denied_tools() -> impl Iterator<Item = String> {
+    app::SERVERS.into_iter().flat_map(|server| {
+        app::restricted_tools().map(move |tool| format!("--disallowedTools=mcp__{server}__{tool}"))
+    })
 }
 
 fn overlay(settings: &mut Value, selected: &Value) {
@@ -255,6 +263,22 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_app_servers_keep_scheduling_and_messaging_available() {
+        let flags = denied_tools().collect::<Vec<_>>();
+        assert_eq!(flags.len(), 8);
+        for server in ["t3-code", "t3-code-direct"] {
+            for name in [
+                "delegate_task",
+                "create_threads",
+                "t3_thread_launch",
+                "t3_thread_configure",
+            ] {
+                assert!(flags.contains(&format!("--disallowedTools=mcp__{server}__{name}")));
+            }
+        }
+    }
 
     #[test]
     fn app_settings_cannot_add_an_unselected_standard() {

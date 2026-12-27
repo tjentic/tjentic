@@ -8,7 +8,11 @@ use toml::{Table, Value};
 
 use super::wire::{HooksAnswer, PluginSetting};
 use crate::{
-    domain::plugin::{Marketplace, replica::Replica},
+    agents::Host,
+    domain::{
+        client::Client,
+        plugin::{Marketplace, replica::Replica},
+    },
     folders::{Folders, NotUnicodeError, PathExt as _},
 };
 
@@ -160,7 +164,7 @@ pub struct Screen {
 impl Screen {
     /// The `-c` settings, in order: TJ's tools as dotted keys, so the user's own servers stay.
     pub fn settings(&self) -> Result<Vec<(String, Value)>, NotUnicodeError> {
-        let mut settings = tools(&self.tj, false)?;
+        let mut settings = tools(&self.tj, Host::Terminal)?;
         settings.extend([
             // The tab keeps the title TJ gave it.
             ("tui.terminal_title".to_owned(), Value::Array(Vec::new())),
@@ -176,12 +180,13 @@ impl Screen {
 /// Session tools and behaviour shared by Codex's own screen and app conversations.
 pub(super) fn tools(
     tj: &std::path::Path,
-    app: bool,
+    host: Host,
 ) -> Result<Vec<(String, Value)>, NotUnicodeError> {
-    let mut args = vec!["mcp".into(), "--host".into(), "codex".into()];
-    if app {
-        args.push("--app".into());
-    }
+    let args = host
+        .mcp(Client::Codex)
+        .into_iter()
+        .map(Value::from)
+        .collect();
     let variables = Folders::VARIABLES
         .into_iter()
         .chain(TOOL_VARIABLES)

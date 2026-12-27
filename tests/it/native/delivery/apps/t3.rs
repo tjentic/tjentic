@@ -74,7 +74,10 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>, release: Option<&Receiver
                         {"id":"gpt-6.3-astra-mini","options":[{"id":"reasoningEffort","values":["high","xhigh"]}]}
                     ]}]})
                 }
-                "t3_thread_configure" => json!({}),
+                "t3_thread_configure" => {
+                    calls.send(msg["params"]["arguments"].clone()).unwrap();
+                    json!({})
+                }
                 "t3_thread_send" => {
                     let args = &msg["params"]["arguments"];
                     calls.send(args.clone()).unwrap();
@@ -363,6 +366,13 @@ fn a_named_handoff_never_reaches_a_fresh_chat_in_the_same_folder() {
         &folder,
         &sender,
         &["Check the sender", "--to", intended.as_str().unwrap()],
+    );
+    let configured = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        configured,
+        json!({"threadId":"intended","modelSelection":{
+            "instanceId":"my-codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"xhigh"}
+        }})
     );
     let args = opened.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(args["threadId"], "intended");

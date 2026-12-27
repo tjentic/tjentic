@@ -1,6 +1,7 @@
 //! Match the lane to a provider, model release and effort in T3 Code's catalog.
 
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::{
     agents::codex::wire::Model,
@@ -8,7 +9,23 @@ use crate::{
     domain::client::{Client, Family},
 };
 
-pub(super) fn selection(catalog: &Value, request: &Open) -> Result<Value> {
+/// Only a provider offering the selected model and effort can supply this value.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Selection<'a> {
+    instance_id: &'a str,
+    model: &'a str,
+    options: Options<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Options<'a> {
+    Effort(&'a str),
+    ReasoningEffort(&'a str),
+}
+
+pub(super) fn selection<'a>(catalog: &'a Value, request: &'a Open) -> Result<Selection<'a>> {
     let providers = catalog["providers"]
         .as_array()
         .ok_or("T3 Code returned no providers")?;
@@ -42,29 +59,42 @@ pub(super) fn selection(catalog: &Value, request: &Open) -> Result<Value> {
         .as_array()
         .ok_or("T3 Code returned no models")?;
     let family = Family::parse(&request.model, Client::parse(&request.agent)?)?;
-    let model = models
+    let (id, model) = models
         .iter()
-        .filter_map(|m| release(m["id"].as_str()?, family).map(|version| (version, m)))
+        .filter_map(|m| {
+            let id = m["id"].as_str()?;
+            release(id, family).map(|version| (version, (id, m)))
+        })
         .max_by(|(left, _), (right, _)| left.cmp(right))
         .map(|(_, model)| model)
         .ok_or_else(|| format!("T3 Code offers no {}", request.model))?;
-    let effort = model["options"]
+    let options = model["options"]
         .as_array()
         .and_then(|opts| {
-            opts.iter().find(|o| {
-                matches!(o["id"].as_str(), Some("effort" | "reasoningEffort"))
-                    && o["values"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|v| v == &request.effort))
+            opts.iter().find_map(|option| {
+                if !option["values"]
+                    .as_array()?
+                    .iter()
+                    .any(|v| v == &request.effort)
+                {
+                    return None;
+                }
+                match option["id"].as_str()? {
+                    "effort" => Some(Options::Effort(&request.effort)),
+                    "reasoningEffort" => Some(Options::ReasoningEffort(&request.effort)),
+                    _ => None,
+                }
             })
         })
-        .and_then(|o| o["id"].as_str())
         .ok_or("T3 Code cannot use this lane's effort")?;
-    Ok(json!({
-        "instanceId": provider["providerInstanceId"],
-        "model": model["id"],
-        "options": {(effort): request.effort}
-    }))
+    Ok(Selection {
+        instance_id: provider["providerInstanceId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("T3 Code returned no provider ID")?,
+        model: id,
+        options,
+    })
 }
 
 fn release(id: &str, family: Family) -> Option<Vec<u32>> {
@@ -85,6 +115,36 @@ fn release(id: &str, family: Family) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_selection_requires_a_named_provider_offering_the_lanes_effort() {
+        let request = Open {
+            title: "Check changes".into(),
+            folder: "project".into(),
+            id: uuid::Uuid::new_v4(),
+            agent: "claude".into(),
+            model: "opus".into(),
+            effort: "high".into(),
+            prompt: "Check the change".into(),
+            recipient: None,
+        };
+        let mut catalog = json!({"providers":[{
+            "driverKind":"claudeAgent",
+            "models":[{"id":"claude-opus-4-8","options":[{"id":"effort","values":["high"]}]}]
+        }]});
+        assert!(selection(&catalog, &request).is_err());
+        catalog["providers"][0]["providerInstanceId"] = json!("local");
+        let chosen = selection(&catalog, &request).unwrap();
+        assert_eq!(
+            json!(chosen),
+            json!({
+                "instanceId":"local","model":"claude-opus-4-8","options":{"effort":"high"}
+            })
+        );
+        catalog["providers"][0]["models"][0]["options"][0]["values"] = json!(["low"]);
+        assert!(selection(&catalog, &request).is_err());
+    }
 
     #[test]
     fn only_a_release_of_the_requested_family_matches() {

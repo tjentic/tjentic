@@ -5,17 +5,18 @@ mod presence;
 mod rpc;
 mod tools;
 
-use serde_json::{Value, json};
-
+use self::tools::{Call, Tool, Workspace};
 use super::{Open, Result};
 use crate::{domain::session::Terminal, session::presence::Presence};
 
-pub(super) const SESSION_VARIABLES: [&str; 2] = ["T3CODE_THREAD_ID", "T3CODE_CLI_PATH"];
+pub(super) const THREAD_ID: &str = "T3CODE_THREAD_ID";
+pub(super) const SESSION_VARIABLES: [&str; 2] = [THREAD_ID, "T3CODE_CLI_PATH"];
+pub(super) const SERVERS: [&str; 2] = ["t3-code", "t3-code-direct"];
 
 const HOST: &str = "t3";
 
 pub(super) fn current() -> Option<Terminal> {
-    host(&std::env::var("T3CODE_THREAD_ID").ok()?)
+    host(&std::env::var(THREAD_ID).ok()?)
 }
 
 pub(super) fn host(id: &str) -> Option<Terminal> {
@@ -50,27 +51,8 @@ pub(super) fn message(text: &str) -> Option<&str> {
     (!sender.is_empty() && !sender.contains(['\n', '"'])).then_some(message)
 }
 
-pub(super) fn denied() -> Vec<String> {
-    tools::SERVERS
-        .into_iter()
-        .flat_map(|server| {
-            tools::BLOCKED.map(|tool| format!("--disallowedTools=mcp__{server}__{tool}"))
-        })
-        .collect()
-}
-
-pub(super) fn configure(config: &mut Value) -> Result<(Option<Access>, Option<String>)> {
-    let thread = config["shell_environment_policy.set.T3CODE_THREAD_ID"]
-        .as_str()
-        .map(str::to_owned);
-    let access = tools::configure(config)?;
-    Ok((access, thread))
-}
-
-pub(super) fn access(servers: &Value) -> Option<Access> {
-    tools::SERVERS
-        .iter()
-        .find_map(|name| Access::read(&servers[name]))
+pub(super) fn restricted() -> impl Iterator<Item = &'static str> {
+    Tool::restricted()
 }
 
 /// Never serialised or logged. A chat's bearer header is valid only on its own local endpoint.
@@ -83,87 +65,35 @@ pub(super) struct Access {
 impl Access {
     pub(super) fn open(&mut self, request: &Open) -> Result<String> {
         self.initialize()?;
-        let catalog = self.call(
-            "orchestrator_capabilities",
-            &json!({"search": request.model}),
-        )?;
-        let model = model::selection(&catalog, request)?;
-        let result = if let Some(thread) = &request.recipient {
-            self.call(
-                "t3_thread_configure",
-                &json!({"threadId": thread, "modelSelection": model}),
-            )?;
-            self.call(
-                "t3_thread_send",
-                &json!({
-                    "threadId": thread,
-                    "message": request.prompt,
-                    "clientRequestId": request.id
-                }),
-            )?
+        let catalog = self.call(&Call::Catalog {
+            search: &request.model,
+        })?;
+        let model_selection = model::selection(&catalog, request)?;
+        let result = if let Some(thread_id) = &request.recipient {
+            self.call(&Call::Configure {
+                thread_id,
+                model_selection,
+            })?;
+            self.call(&Call::Send {
+                thread_id,
+                message: &request.prompt,
+                client_request_id: request.id,
+            })?
         } else {
             // The caller's authenticated session supplies its project and local environment.
-            self.call(
-                "t3_thread_launch",
-                &json!({
-                    "title": request.title,
-                    "message": request.prompt,
-                    "clientRequestId": request.id,
-                    "modelSelection": model,
-                    "workspaceStrategy": {
-                        "type": "existing_worktree",
-                        "worktreePath": request.folder
-                    }
-                }),
-            )?
+            self.call(&Call::Launch {
+                title: &request.title,
+                message: &request.prompt,
+                client_request_id: request.id,
+                model_selection,
+                workspace_strategy: Workspace::ExistingWorktree {
+                    worktree_path: &request.folder,
+                },
+            })?
         };
         Ok(result["threadId"]
             .as_str()
             .ok_or("T3 Code returned no thread")?
             .to_owned())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn both_servers_are_restricted_when_only_the_second_supplies_access() -> Result<()> {
-        let server = json!({
-            "enabled_tools": ["delegate_task", "schedule_task"],
-            "disabled_tools": ["other", "create_threads"]
-        });
-        let mut config = json!({
-            "shell_environment_policy.set.T3CODE_THREAD_ID": "sender",
-            "mcp_servers.t3-code": server,
-            "mcp_servers": {"t3-code-direct": server}
-        });
-        let direct = &mut config["mcp_servers"]["t3-code-direct"];
-        direct["url"] = json!("http://localhost/mcp");
-        direct["http_headers"] = json!({"Authorization": "Bearer fixture"});
-
-        let (access, thread) = configure(&mut config)?;
-        assert!(access.is_some());
-        assert_eq!(thread.as_deref(), Some("sender"));
-        for server in [
-            &config["mcp_servers.t3-code"],
-            &config["mcp_servers"]["t3-code-direct"],
-        ] {
-            assert_eq!(server["enabled_tools"], json!(["schedule_task"]));
-            let disabled = server["disabled_tools"].as_array().expect("disabled tools");
-            let expected = [
-                "other",
-                "create_threads",
-                "delegate_task",
-                "t3_thread_launch",
-                "t3_thread_configure",
-            ];
-            assert_eq!(disabled.len(), expected.len());
-            for name in expected {
-                assert!(disabled.iter().any(|tool| tool == name), "{name}");
-            }
-        }
-        Ok(())
     }
 }

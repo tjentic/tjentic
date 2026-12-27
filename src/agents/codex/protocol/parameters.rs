@@ -21,7 +21,7 @@ pub(super) fn configure(
         return Err("Codex config must be an object".into());
     }
     app_plugins(config);
-    let (access, host) = app::configure(config)?;
+    let (access, host) = servers(config)?;
     for (k, v) in settings
         .config
         .as_object()
@@ -46,6 +46,47 @@ pub(super) fn configure(
             .join("\n\n")
     );
     Ok((access, host))
+}
+
+/// Codex accepts both nested tables and dotted configuration overrides.
+fn servers(config: &mut Value) -> Result<(Option<app::Access>, Option<String>)> {
+    let thread = config[format!("shell_environment_policy.set.{}", app::THREAD_ID)]
+        .as_str()
+        .map(str::to_owned);
+    let mut access = None;
+    for name in app::SERVERS {
+        let key = format!("mcp_servers.{name}");
+        let server = if config.get(&key).is_some() {
+            &mut config[&key]
+        } else if config["mcp_servers"].get(name).is_some() {
+            &mut config["mcp_servers"][name]
+        } else {
+            continue;
+        };
+        if !server.is_object() {
+            return Err("invalid app tool server".into());
+        }
+        if access.is_none() {
+            access = app::Access::read(server);
+        }
+        if let Some(allow) = server
+            .get_mut("enabled_tools")
+            .and_then(Value::as_array_mut)
+        {
+            allow.retain(|v| !app::restricted_tools().any(|tool| v == tool));
+        }
+        let mut deny = server["disabled_tools"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for tool in app::restricted_tools() {
+            if !deny.iter().any(|v| v == tool) {
+                deny.push(json!(tool));
+            }
+        }
+        server["disabled_tools"] = json!(deny);
+    }
+    Ok((access, thread))
 }
 
 /// Codex rebuilds developer instructions at compaction. Until then send
@@ -161,5 +202,44 @@ mod tests {
                 "features.plugins":true
             })
         );
+    }
+
+    #[test]
+    fn both_servers_are_restricted_when_only_the_second_supplies_access() -> Result<()> {
+        let server = json!({
+            "enabled_tools": ["delegate_task", "schedule_task"],
+            "disabled_tools": ["other", "create_threads"]
+        });
+        let mut config = json!({
+            "shell_environment_policy.set.T3CODE_THREAD_ID": "sender",
+            "mcp_servers.t3-code": server,
+            "mcp_servers": {"t3-code-direct": server}
+        });
+        let direct = &mut config["mcp_servers"]["t3-code-direct"];
+        direct["url"] = json!("http://localhost/mcp");
+        direct["http_headers"] = json!({"Authorization": "Bearer fixture"});
+
+        let (access, thread) = servers(&mut config)?;
+        assert!(access.is_some());
+        assert_eq!(thread.as_deref(), Some("sender"));
+        for server in [
+            &config["mcp_servers.t3-code"],
+            &config["mcp_servers"]["t3-code-direct"],
+        ] {
+            assert_eq!(server["enabled_tools"], json!(["schedule_task"]));
+            let disabled = server["disabled_tools"].as_array().expect("disabled tools");
+            let expected = [
+                "other",
+                "create_threads",
+                "delegate_task",
+                "t3_thread_launch",
+                "t3_thread_configure",
+            ];
+            assert_eq!(disabled.len(), expected.len());
+            for name in expected {
+                assert!(disabled.iter().any(|tool| tool == name), "{name}");
+            }
+        }
+        Ok(())
     }
 }

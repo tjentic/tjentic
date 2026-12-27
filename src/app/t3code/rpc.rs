@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::Access;
+use super::{Access, tools::Call};
 use crate::app::Result;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
 impl Access {
-    pub(super) fn read(server: &Value) -> Option<Self> {
+    pub(in crate::app) fn read(server: &Value) -> Option<Self> {
         let url = url::Url::parse(server["url"].as_str()?).ok()?;
         if url.scheme() != "http" || !matches!(url.host_str()?, "127.0.0.1" | "[::1]" | "localhost")
         {
@@ -43,12 +43,13 @@ impl Access {
         Ok(())
     }
 
-    pub(super) fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
+    pub(super) fn call(&mut self, call: &Call<'_>) -> Result<Value> {
+        let name = call.tool().name();
         let result = self.send(&json!({
             "jsonrpc": "2.0",
             "id": uuid::Uuid::new_v4(),
             "method": "tools/call",
-            "params": {"name": name, "arguments": args}
+            "params": {"name": name, "arguments": call}
         }))?;
         let result: rmcp::model::CallToolResult = serde_json::from_value(result)?;
         if result.is_error == Some(true) {

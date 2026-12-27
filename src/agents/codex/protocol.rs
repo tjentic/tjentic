@@ -10,7 +10,10 @@ use super::{
     settings::{self, Loading},
 };
 use crate::{
-    agents::relay::{Protocol, Relay, Result, Settings, stream},
+    agents::{
+        Host,
+        relay::{Protocol, Relay, Result, Settings, stream},
+    },
     domain::{plugin::replica::Place, session::Start},
     folders::Folders,
     update::program,
@@ -53,7 +56,7 @@ impl Protocol for AppServer {
         let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
         let (loading, instructions, skills) = Driver::project(start, &mut server)?;
         server.close();
-        let tools = settings::tools(&program::installed()?, true)?;
+        let tools = settings::tools(&program::installed()?, Host::App)?;
         let mut config = json!({});
         for (key, value) in loading.settings()?.into_iter().chain(tools) {
             config[key] = serde_json::to_value(value)?;

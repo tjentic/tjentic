@@ -37,22 +37,30 @@ pub(crate) fn host(id: &str) -> Option<Terminal> {
     t3code::host(id)
 }
 
-pub(crate) fn configure(config: &mut Value) -> Result<(Option<Access>, Option<String>)> {
-    let (access, thread) = t3code::configure(config)?;
-    Ok((access.map(Access), thread))
+/// MCP servers supplied by the app. Each protocol translates the same
+/// restrictions into the settings its client accepts.
+pub(crate) const SERVERS: [&str; 2] = t3code::SERVERS;
+pub(crate) const THREAD_ID: &str = t3code::THREAD_ID;
+
+pub(crate) fn restricted_tools() -> impl Iterator<Item = &'static str> {
+    t3code::restricted()
+}
+
+impl Access {
+    pub(crate) fn read(server: &Value) -> Option<Self> {
+        t3code::Access::read(server).map(Self)
+    }
 }
 
 pub(crate) fn access(servers: &Value) -> Option<Access> {
-    t3code::access(servers).map(Access)
+    SERVERS
+        .into_iter()
+        .find_map(|name| Access::read(&servers[name]))
 }
 
 /// The first message from the sender, without a host's attribution.
 pub(crate) fn message(text: &str) -> &str {
     t3code::message(text).unwrap_or(text)
-}
-
-pub(crate) fn denied_tools() -> Vec<String> {
-    t3code::denied()
 }
 
 #[derive(Serialize, Deserialize)]

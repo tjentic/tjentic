@@ -1,51 +1,93 @@
-//! Tool restrictions keep delegation and model choice with TJ.
+//! T3 Code's tool names and the operations available to a handoff.
+use std::path::Path;
 
-use serde_json::{Value, json};
+use serde::Serialize;
+use strum::VariantArray;
+use uuid::Uuid;
 
-use super::Access;
-use crate::app::Result;
+use super::model::Selection;
 
-pub(super) const SERVERS: [&str; 2] = ["t3-code", "t3-code-direct"];
-pub(super) const BLOCKED: [&str; 4] = [
-    "delegate_task",
-    "create_threads",
-    "t3_thread_launch",
-    "t3_thread_configure",
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, VariantArray, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub(super) enum Tool {
+    DelegateTask,
+    CreateThreads,
+    T3ThreadLaunch,
+    T3ThreadConfigure,
+    T3ThreadSend,
+    OrchestratorCapabilities,
+    ScheduleTask,
+}
 
-pub(super) fn configure(config: &mut Value) -> Result<Option<Access>> {
-    let mut access = None;
-    for name in SERVERS {
-        let key = format!("mcp_servers.{name}");
-        let server = if config.get(&key).is_some() {
-            &mut config[&key]
-        } else if config["mcp_servers"].get(name).is_some() {
-            &mut config["mcp_servers"][name]
-        } else {
-            continue;
-        };
-        if !server.is_object() {
-            return Err("invalid app tool server".into());
-        }
-        if access.is_none() {
-            access = Access::read(server);
-        }
-        if let Some(allow) = server
-            .get_mut("enabled_tools")
-            .and_then(Value::as_array_mut)
-        {
-            allow.retain(|v| !BLOCKED.contains(&v.as_str().unwrap_or_default()));
-        }
-        let mut deny = server["disabled_tools"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        for tool in BLOCKED {
-            if !deny.iter().any(|v| v == tool) {
-                deny.push(json!(tool));
-            }
-        }
-        server["disabled_tools"] = json!(deny);
+impl Tool {
+    pub(super) fn name(self) -> &'static str {
+        self.into()
     }
-    Ok(access)
+
+    /// Agents could bypass TJ's lanes by choosing a model and effort directly.
+    /// The relay can still launch or configure a thread with the lane's selection.
+    fn reserved(self) -> bool {
+        match self {
+            Self::DelegateTask
+            | Self::CreateThreads
+            | Self::T3ThreadLaunch
+            | Self::T3ThreadConfigure => true,
+            Self::T3ThreadSend | Self::OrchestratorCapabilities | Self::ScheduleTask => false,
+        }
+    }
+
+    pub(super) fn restricted() -> impl Iterator<Item = &'static str> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .filter(|tool| tool.reserved())
+            .map(Self::name)
+    }
+}
+
+/// The relay can only send these requests. A launch or a change of model
+/// requires a selection checked against this chat's provider catalog.
+#[derive(Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub(super) enum Call<'a> {
+    Catalog {
+        search: &'a str,
+    },
+    Configure {
+        thread_id: &'a str,
+        model_selection: Selection<'a>,
+    },
+    Send {
+        thread_id: &'a str,
+        message: &'a str,
+        client_request_id: Uuid,
+    },
+    Launch {
+        title: &'a str,
+        message: &'a str,
+        client_request_id: Uuid,
+        model_selection: Selection<'a>,
+        workspace_strategy: Workspace<'a>,
+    },
+}
+
+impl Call<'_> {
+    pub(super) fn tool(&self) -> Tool {
+        match self {
+            Self::Catalog { .. } => Tool::OrchestratorCapabilities,
+            Self::Configure { .. } => Tool::T3ThreadConfigure,
+            Self::Send { .. } => Tool::T3ThreadSend,
+            Self::Launch { .. } => Tool::T3ThreadLaunch,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub(super) enum Workspace<'a> {
+    ExistingWorktree { worktree_path: &'a Path },
 }

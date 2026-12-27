@@ -101,6 +101,10 @@ For each start or resume, the relay runs the installed `tj` over private pipes. 
 
 A tool call uses the client's conversation ID to find the current folder. A handoff asks that conversation's relay to open a chat over a private socket. Only the relay keeps T3 Code's tool access, in memory. The recipient claims the transfer from its first message using the same store transaction as a terminal recipient.
 
+The host and client determine the arguments for `tj mcp`. In T3 Code, `app/t3code/tools.rs` names the tools TJ knows and says which ones would let an agent choose a model outside its lane. Claude's adapter turns those restrictions into command-line flags. Codex's adapter applies them to the chat's tool settings. Scheduling and ordinary messages remain available.
+
+The relay can ask T3 Code for its catalog, launch a chat, configure a thread or send a message. The Rust request types require a verified model selection to launch or configure a thread. TJ checks the provider, model and effort against the live catalog before it can build that selection. The T3 Code tests check the names and arguments that actually reach the server.
+
 ## Where state lives
 
 | Place | Holds | Read and written by |

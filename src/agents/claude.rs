@@ -23,6 +23,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
+    agents::Host,
     domain::{
         client::Client,
         item::handoff,
@@ -264,12 +265,12 @@ impl Driver {
     }
 
     /// `--mcp-config`, naming `tj mcp` as the server of TJ's tools, loaded with the session.
-    fn tools(&self) -> Value {
+    fn tools(&self, host: Host) -> Value {
         json!({
             "mcpServers": {
                 "tj": {
                     "command": self.tj,
-                    "args": ["mcp"],
+                    "args": host.mcp(Client::Claude),
                     "alwaysLoad": true,
                 }
             }
@@ -369,7 +370,7 @@ impl Driver {
         arguments.push("--settings".into());
         arguments.push(self.settings(start, listing)?.to_string().into());
         arguments.push("--mcp-config".into());
-        arguments.push(self.tools().to_string().into());
+        arguments.push(self.tools(Host::Terminal).to_string().into());
         if let Some(setting) = &start.setting {
             arguments.push("--model".into());
             arguments.push(setting.family().to_string().into());

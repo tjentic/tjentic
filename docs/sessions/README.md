@@ -30,10 +30,13 @@ Run `tj setup` again after installing another client or app, or in a different p
 | What you see | What to do |
 | --- | --- |
 | A missing client | Install it only if you want to use it. One working CLI is enough. On Windows use the native program or the supported Codex npm package. |
-| A command cannot be verified | Check `git --version`, `tj --version` and your client's `--version` in that terminal. Put the intended programs first on `PATH`. Setup runs the client's version check through its app program. |
+| A command cannot be verified | Check `git --version`, `tj --version` and your client's `--version` in that terminal. Put the intended programs first on `PATH`. Setup runs the client's version check through its app program. A wrapper must forward the native version output. |
+| An incompatible `tj-agent` | Rerun the TJ installer so `tj` and its app programs use the same protocol. Then reopen the app. |
 | A different program beside `tj` | Check the named file first. Move a custom command aside if you want to keep it. Use `tj agents` to replace the app programs from the installed `tj-agent`. |
 | A missing or unreadable plugin | Check `tj selection`, the project's [settings](../project-standards/README.md) and access to the named publisher. Setup downloads or repairs TJ's own pinned copies and reads their skills. It reports when it uses cached pins. |
 | A development build | Run the installed `tj setup` to change app settings. The checkout's build keeps separate folders. |
+
+For personal plugins from other marketplaces, setup checks the terminal's Claude Code profile when Claude Code is available. If an install is missing, follow the printed command in that profile. Codex reports the skills it loads only when it runs. Setup leaves those personal plugins and any separate app profiles unchecked.
 
 Setup exits unsuccessfully if a required check fails. It never installs clients, signs in or sends a model request. The checks cover the commands and the selected files. They cannot confirm which instructions reached a particular conversation.
 
@@ -47,7 +50,7 @@ To resume a **known session ID**, run `tj recover SESSION_UUID` from any directo
 
 1. [Run setup](#set-up-a-new-computer) on each machine that runs chats, including each linked environment. For a WSL server, install and run it inside the selected distribution. When the server uses `--base-dir`, set `T3CODE_HOME` to that same absolute directory before setup.
 2. In **Settings → Providers**, select the environment. Confirm the provider's **Command** (also called **Binary path**) matches the printed `tj-claude` or `tj-codex` path. The server needs the native `claude` or `codex` on its own `PATH`. Restart the server after changing its environment.
-3. Start a new chat with that provider. Check `tj sessions` on the same machine for the conversation. A missing required plugin stops the first request and TJ names it.
+3. Start a new chat with that provider. A missing required plugin stops the first request and TJ names it. If you know the native session ID, replace `SESSION_UUID` in `tj sessions show codex:SESSION_UUID` or `tj sessions show claude:SESSION_UUID` on the same machine. The record confirms TJ registered the conversation.
 
 Setup checks for T3 Code's launcher or local server data and edits its [server settings](https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md) in `~/.t3/userdata/settings.json` or under `T3CODE_HOME`. Avoid editing settings at the same time. It reads back the saved file. Server policy and project overrides can still affect which providers run.
 

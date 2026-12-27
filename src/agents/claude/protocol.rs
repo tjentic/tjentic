@@ -6,7 +6,11 @@ use super::{DISALLOWED, Driver};
 use crate::{
     agents::relay::{self, Protocol, Relay, Result, Settings, chat::Chat, stream},
     app,
-    domain::{plugin::replica::Place, session::Start},
+    domain::{
+        plugin::{Identity, replica::Place},
+        session::Start,
+        standards::Skills,
+    },
     folders::Folders,
     update::program,
 };
@@ -102,6 +106,17 @@ impl Protocol for StreamJson {
 
     fn login(&self) -> &'static str {
         "claude auth login"
+    }
+
+    fn check_personal(
+        &self,
+        folders: &Folders,
+        directory: &Path,
+        personal: &[Identity],
+        pinned: &Skills,
+    ) -> Result<bool> {
+        Driver::add_personal(folders.claude()?, directory, personal, &mut pinned.clone())?;
+        Ok(true)
     }
 
     fn place(&self, _: &Folders) -> Result<Place> {

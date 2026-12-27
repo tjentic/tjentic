@@ -28,7 +28,7 @@ use crate::{
         item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
-        standards::{SkillNameError, TagName, TwiceError},
+        standards::{SkillNameError, Skills, TagName, TwiceError},
     },
     escape::StrExt as _,
     folders::NotUnicodeError,
@@ -234,33 +234,49 @@ impl Driver {
     /// its subagents, in that list.
     fn skills(&self, start: &Start) -> Result<(String, usize), StartError> {
         let mut always_on = start.always_on.clone();
-        let mut listing = start.listing;
-        if !start.personal.is_empty() {
-            let installs = Installs::read(&self.profile)?;
-            for plugin in &start.personal {
-                let path = installs.find(plugin, &start.folder).ok_or_else(|| {
-                    StartError::NotInstalled {
-                        plugin: plugin.clone(),
-                        profile: self.profile.clone(),
-                    }
-                })?;
-                let name =
-                    TagName::parse(plugin.plugin()).map_err(|source| StartError::PluginName {
-                        plugin: plugin.clone(),
-                        source,
-                    })?;
-                let found =
-                    Install::new(name, path)
-                        .skills()
-                        .map_err(|source| StartError::Skills {
-                            plugin: plugin.clone(),
-                            source: Box::new(source),
-                        })?;
-                listing += found.listing;
-                always_on.add(found.always_on)?;
-            }
-        }
+        let listing = start.listing
+            + Self::add_personal(
+                &self.profile,
+                &start.folder,
+                &start.personal,
+                &mut always_on,
+            )?;
         Ok((always_on.to_string(), listing))
+    }
+
+    fn add_personal(
+        profile: &Path,
+        folder: &Path,
+        personal: &[Identity],
+        always_on: &mut Skills,
+    ) -> Result<usize, StartError> {
+        if personal.is_empty() {
+            return Ok(0);
+        }
+        let mut listing = 0;
+        let installs = Installs::read(profile)?;
+        for plugin in personal {
+            let path = installs
+                .find(plugin, folder)
+                .ok_or_else(|| StartError::NotInstalled {
+                    plugin: plugin.clone(),
+                    profile: profile.to_owned(),
+                })?;
+            let name =
+                TagName::parse(plugin.plugin()).map_err(|source| StartError::PluginName {
+                    plugin: plugin.clone(),
+                    source,
+                })?;
+            let found = Install::new(name, path)
+                .skills()
+                .map_err(|source| StartError::Skills {
+                    plugin: plugin.clone(),
+                    source: Box::new(source),
+                })?;
+            listing += found.listing;
+            always_on.add(found.always_on)?;
+        }
+        Ok(listing)
     }
 
     /// `--mcp-config`, naming `tj mcp` as the server of TJ's tools, loaded with the session.

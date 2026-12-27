@@ -5,11 +5,13 @@ pub(super) mod stream;
 
 use super::trust::Trust;
 use crate::{
+    command::Group,
     development::{self, CommandExt as _},
     domain::{
         client::Client,
-        plugin::{Marketplace, replica::Place},
+        plugin::{Identity, Marketplace, replica::Place},
         session::Start,
+        standards::Skills,
     },
     folders::{Folders, PathExt as _},
     plugins::revisions::copies,
@@ -25,6 +27,8 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
+    sync::atomic::AtomicBool,
+    time::Duration,
 };
 use strum::VariantArray;
 use url::Url;
@@ -35,11 +39,22 @@ pub(super) type Result<T> = std::result::Result<T, Failure>;
 // Version 1 accepted a handoff in one call. A relay must now hold
 // the claim across validation and acknowledgement by the client.
 const VERSION: u32 = 2;
+const PROTOCOL_QUERY: &str = "--tj-relay-protocol";
 
 /// The agent side of a launch. The host can run either protocol.
 pub(super) trait Protocol {
     fn program(&self) -> Result<Option<PathBuf>>;
     fn login(&self) -> &'static str;
+    /// False when only a running client can say which personal skills it loads.
+    fn check_personal(
+        &self,
+        _folders: &Folders,
+        _directory: &Path,
+        _personal: &[Identity],
+        _pinned: &Skills,
+    ) -> Result<bool> {
+        Ok(false)
+    }
     fn run(&self, relay: &Relay, args: Vec<String>) -> Result<ExitCode>;
     fn place(&self, folders: &Folders) -> Result<Place>;
     fn settings(&self, start: &Start, folders: &Folders) -> Result<Settings>;
@@ -124,12 +139,31 @@ enum Existing {
     Verify,
 }
 
-pub(crate) fn ensure(tj: &Path) -> io::Result<Vec<PathBuf>> {
-    names(tj, Existing::Verify)
+pub(crate) fn source(tj: &Path) -> PathBuf {
+    tj.with_file_name(format!("tj-agent{}", env::consts::EXE_SUFFIX))
+}
+
+pub(crate) fn ensure(tj: &Path) -> Result<Vec<PathBuf>> {
+    // The per-client --version requests bypass the protocol used to start a chat.
+    let mut command = Command::new(source(tj));
+    command
+        .without_repository()
+        .arg(PROTOCOL_QUERY)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = Group::new(command)
+        .spawn()?
+        .output_until(Duration::from_secs(15), &AtomicBool::new(false))?
+        .ok_or("the tj-agent protocol check timed out")?;
+    if !output.status.success() || output.stdout != format!("{VERSION}\n").as_bytes() {
+        return Err("tj-agent is incompatible with this tj. Reinstall both together".into());
+    }
+    Ok(names(tj, Existing::Verify)?)
 }
 
 fn names(tj: &Path, existing: Existing) -> io::Result<Vec<PathBuf>> {
-    let source = tj.with_file_name(format!("tj-agent{}", env::consts::EXE_SUFFIX));
+    let source = source(tj);
     // A previous Windows update may have renamed a running copy that
     // couldn't be deleted until its last chat ended.
     #[cfg(windows)]
@@ -216,6 +250,10 @@ pub fn run() -> Result<ExitCode> {
         .and_then(|n| n.to_str())
         .and_then(|s| s.strip_prefix("tj-"))
         .ok_or("choose a program from tj agents")?;
+    if name == "agent" && env::args_os().skip(1).eq([PROTOCOL_QUERY]) {
+        println!("{VERSION}");
+        return Ok(ExitCode::SUCCESS);
+    }
     let agent = Client::parse(name)?;
     let folders = Folders::from_environment()?;
     let state = folders.state()?.to_path_buf();

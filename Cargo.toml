@@ -59,6 +59,8 @@ wait-timeout = "0.2"
 which = "8"
 
 [target.'cfg(windows)'.dependencies]
+# Check a settings file's hard links without unstable Windows metadata APIs.
+winapi-util = "0.1.11"
 # Standard handles that children don't inherit (#391).
 filedescriptor = "0.8.3"
 # What `interprocess` takes a security descriptor's string in.

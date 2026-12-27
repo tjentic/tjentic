@@ -15,7 +15,7 @@ use crate::{
     agents::{self, relay, trust::Trust},
     app,
     command::Group,
-    domain::client::Client,
+    domain::{client::Client, plugin::Selection, standards::Skills},
     folders::Folders,
     plugins::{
         revisions::Tree,
@@ -60,11 +60,12 @@ impl Report {
         tj: &Path,
         directory: &Path,
         home: Option<&Path>,
-    ) -> Result<(), Failure> {
+    ) -> Result<Vec<Client>, Failure> {
+        let installed = file_id::get_file_id(tj)?;
         if which::which("tj")
             .ok()
             .and_then(|path| file_id::get_file_id(&path).ok())
-            != Some(file_id::get_file_id(tj)?)
+            != Some(installed)
         {
             self.problem(format!(
                 "Put {} first on PATH and reopen your terminal",
@@ -72,12 +73,17 @@ impl Report {
                     .expect("an installed program has a folder")
                     .display()
             ));
-            return Ok(());
+            return Ok(Vec::new());
         }
         let relays = relay::ensure(tj)?;
+        // Windows installs distinct copies, so check every name, including the source.
+        let mut own = vec![installed, file_id::get_file_id(relay::source(tj))?];
+        for relay in &relays {
+            own.push(file_id::get_file_id(relay)?);
+        }
         let mut programs = Vec::new();
         for (&client, relay) in Client::VARIANTS.iter().zip(relays) {
-            match probe(client, &relay, directory) {
+            match probe(client, &relay, directory, &own) {
                 Ok(Some((path, login))) => {
                     self.note(format!(
                         "tj {client} found {} through {}. If signed out, run {login}",
@@ -103,12 +109,13 @@ impl Report {
         } else {
             app::setup(home, &programs, self);
         }
-        Ok(())
+        Ok(programs.into_iter().map(|(client, _)| client).collect())
     }
 
     fn standards(
         &mut self,
-        state: &Path,
+        folders: &Folders,
+        clients: &[Client],
         directory: &Path,
         api: Option<&Url>,
     ) -> Result<(), Failure> {
@@ -122,9 +129,37 @@ impl Report {
         ));
         let selection = Checkout::new(worktree).selection()?;
         pinned::print_notes(&selection)?;
+        let personal: Vec<_> = selection.personal().map(|(id, _)| id.clone()).collect();
+        let pinned = self.pins(selection, folders.state()?, api)?;
+        if !personal.is_empty() {
+            let names = personal
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            for &client in clients {
+                let product = client.product();
+                match agents::check_personal(client, folders, directory, &personal, &pinned) {
+                    Ok(true) => self.note(format!("Verified {names} in the terminal's {product} profile")),
+                    Ok(false) => self.note(format!("{product} personal plugins unchecked ({names}). Only a running client can list the skills it loads")),
+                    Err(error) => self.problem(format!("Cannot verify {product} personal plugins. {}", error.display_full())),
+                }
+            }
+            self.note("Other profiles, including app-specific homes, are unchecked");
+        }
+        Ok(())
+    }
+
+    fn pins(
+        &mut self,
+        selection: Selection,
+        state: &Path,
+        api: Option<&Url>,
+    ) -> Result<Skills, Failure> {
+        let mut pinned = Skills::new([]);
         if selection.is_empty() {
             self.note("This project selects no pinned plugins");
-            return Ok(());
+            return Ok(pinned);
         }
         let stop = Arc::new(AtomicBool::new(false));
         let upstream = Upstream::new(api, &selection, &stop)?;
@@ -143,8 +178,9 @@ impl Report {
                 copy.revision(),
                 skills.always_on.len()
             ));
+            pinned.add(skills.always_on)?;
         }
-        Ok(())
+        Ok(pinned)
     }
 }
 
@@ -163,15 +199,19 @@ pub fn run(folders: &Folders, directory: &Path, api: Option<&Url>) -> Report {
         report.problem(error.display_full().to_string());
         return report;
     }
-    if let Err(error) = program::installed()
+    let clients = match program::installed()
         .map_err(Failure::from)
         .and_then(|tj| report.commands(&tj, directory, folders.home()))
     {
-        report.problem(format!(
-            "Check that tj-agent is installed beside tj or rerun the TJ installer. {}",
-            error.display_full()
-        ));
-    }
+        Ok(clients) => clients,
+        Err(error) => {
+            report.problem(format!(
+                "Check that tj-agent is installed beside tj or rerun the TJ installer. {}",
+                error.display_full()
+            ));
+            Vec::new()
+        }
+    };
     if let Err(error) = trust.require(directory) {
         report.problem(error.display_full().to_string());
         return report;
@@ -179,7 +219,7 @@ pub fn run(folders: &Folders, directory: &Path, api: Option<&Url>) -> Report {
     match which::which("git") {
         Ok(git) => {
             report.note(format!("Git found at {}", git.display()));
-            if let Err(error) = report.standards(state, directory, api) {
+            if let Err(error) = report.standards(folders, &clients, directory, api) {
                 report.problem(format!("Could not verify standards. Check tj selection and access to the selected plugins. {}", error.display_full()));
             }
         }
@@ -195,6 +235,7 @@ fn probe(
     client: Client,
     relay: &Path,
     directory: &Path,
+    own: &[file_id::FileId],
 ) -> Result<Option<(PathBuf, &'static str)>, Failure> {
     let Some((path, login)) = agents::native(client)? else {
         return Ok(None);
@@ -202,7 +243,7 @@ fn probe(
     if !path.is_absolute() {
         return Err("put the native CLI on PATH using an absolute directory".into());
     }
-    if file_id::get_file_id(&path)? == file_id::get_file_id(relay)? {
+    if own.contains(&file_id::get_file_id(&path)?) {
         return Err("the native command points back to TJ".into());
     }
     let mut command = Command::new(relay);
@@ -211,8 +252,8 @@ fn probe(
         .current_dir(directory)
         .arg("--version")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let output = Group::new(command)
         .spawn()?
         .output_until(Duration::from_secs(15), &AtomicBool::new(false))?
@@ -224,6 +265,16 @@ fn probe(
             output.status
         )
         .into());
+    }
+    // Wrappers can add diagnostics or forward the native banner on either stream.
+    // Never echo their output, which can include profile or credential details.
+    if ![output.stdout, output.stderr].iter().any(|bytes| {
+        String::from_utf8_lossy(bytes).lines().any(|line| {
+            line.to_ascii_lowercase().contains(client.as_str())
+                && line.bytes().any(|b| b.is_ascii_digit())
+        })
+    }) {
+        return Err(format!("{client} --version returned no recognizable {client} version").into());
     }
     Ok(Some((path, login)))
 }

@@ -3,7 +3,7 @@
 
 use std::{
     env, fs,
-    io::{self, Write as _},
+    io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -145,7 +145,22 @@ fn read(file: &Path) -> Result<Option<Vec<u8>>> {
         Ok(meta) if !meta.is_file() || meta.permissions().readonly() => {
             Err("expected a writable regular settings file".into())
         }
-        Ok(_) => Ok(Some(fs::read(file)?)),
+        Ok(_) => {
+            let mut opened = fs::File::open(file)?;
+            // Replacing one name of a hard link would silently detach the user's dotfiles.
+            #[cfg(unix)]
+            let links = std::os::unix::fs::MetadataExt::nlink(&opened.metadata()?);
+            #[cfg(windows)]
+            let links = winapi_util::file::information(&opened)?.number_of_links();
+            if links != 1 {
+                return Err(
+                    "settings have hard links. Change provider commands at their source".into(),
+                );
+            }
+            let mut bytes = Vec::new();
+            opened.read_to_end(&mut bytes)?;
+            Ok(Some(bytes))
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }

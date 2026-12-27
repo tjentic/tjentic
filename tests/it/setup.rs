@@ -43,8 +43,7 @@ impl Machine {
 
     fn clients(&self) {
         // The stand-in records its arguments and exits without opening a session.
-        let source =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/app_server.rs");
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/setup.rs");
         let status = Command::new("rustc")
             .arg(source)
             .args(["--edition", "2024", "-o"])
@@ -343,4 +342,137 @@ fn a_linked_settings_file_is_neither_followed_nor_replaced() {
     assert!(!result.status.success());
     assert!(machine.settings.is_symlink());
     assert_eq!(fs::read(target).unwrap(), b"{}");
+}
+
+#[test]
+fn neither_tj_nor_its_relay_can_be_a_native_command() {
+    let machine = Machine::new();
+    fs::create_dir_all(machine.settings.parent().unwrap()).unwrap();
+    fs::hard_link(machine.program("tj"), machine.program("codex")).unwrap();
+    fs::hard_link(machine.program("tj-agent"), machine.program("claude")).unwrap();
+    let result = machine.run();
+    assert!(!result.status.success(), "{result:?}");
+    let output = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(output.matches("points back to TJ").count(), 2, "{output}");
+    assert!(!machine.settings.exists());
+}
+
+#[test]
+fn a_silent_success_is_not_a_version_but_a_forwarding_wrapper_works() {
+    let machine = Machine::new();
+    machine.clients();
+    fs::create_dir_all(machine.settings.parent().unwrap()).unwrap();
+    let silent = machine.root.path().join("silent");
+    fs::write(&silent, "").unwrap();
+    let result = machine.run();
+    assert!(!result.status.success(), "{result:?}");
+    assert!(!machine.settings.exists());
+    fs::remove_file(silent).unwrap();
+    fs::copy(machine.program("codex"), machine.program("native")).unwrap();
+    let result = machine.run();
+    assert!(result.status.success(), "{result:?}");
+    assert!(machine.root.path().join("native-args").exists());
+    let saved: Value = serde_json::from_slice(&fs::read(machine.settings).unwrap()).unwrap();
+    assert_eq!(saved["providerInstances"]["codex"]["driver"], "codex");
+}
+
+#[test]
+fn matching_old_relays_cannot_configure_a_provider() {
+    let machine = Machine::new();
+    machine.clients();
+    fs::create_dir_all(machine.settings.parent().unwrap()).unwrap();
+    for name in ["tj-agent", "tj-claude", "tj-codex"] {
+        fs::copy(machine.program("codex"), machine.program(name)).unwrap();
+    }
+    let result = machine.run();
+    assert!(!result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("incompatible"));
+    assert!(!machine.settings.exists());
+    assert!(!machine.root.path().join("tj-codex-args").exists());
+}
+
+#[test]
+fn hard_linked_settings_keep_both_names() {
+    let machine = Machine::new();
+    machine.clients();
+    fs::create_dir_all(machine.settings.parent().unwrap()).unwrap();
+    let target = machine.root.path().join("dotfiles");
+    fs::write(&target, "{}").unwrap();
+    fs::hard_link(&target, &machine.settings).unwrap();
+    let result = machine.run();
+    assert!(!result.status.success(), "{result:?}");
+    assert_eq!(fs::read(&target).unwrap(), b"{}");
+    fs::write(&target, "changed").unwrap();
+    assert_eq!(fs::read(&machine.settings).unwrap(), b"changed");
+}
+
+#[test]
+fn a_personal_plugin_needs_a_local_install_even_with_no_pins() {
+    let machine = Machine::new();
+    machine.clients();
+    let root = machine.root.path();
+    let folder = root.join("project");
+    assert!(
+        Command::new("git")
+            .current_dir(&folder)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let layer = folder.join(".git/tjentic");
+    fs::create_dir_all(&layer).unwrap();
+    fs::write(layer.join("config.toml"), "plugins = ['notes@journal']\n").unwrap();
+    say_yes(root, &root.join("state/tjentic"), &folder);
+    let result = machine.run();
+    let output = String::from_utf8(result.stdout).unwrap();
+    assert!(!result.status.success(), "{output}");
+    assert!(
+        output.contains("claude plugin install notes@journal --scope local"),
+        "{output}"
+    );
+    let profile = root.join("claude/plugins");
+    let install = root.join("installed notes");
+    fs::create_dir_all(&profile).unwrap();
+    fs::create_dir_all(install.join(".claude-plugin")).unwrap();
+    fs::write(
+        install.join(".claude-plugin/plugin.json"),
+        r#"{"name":"notes"}"#,
+    )
+    .unwrap();
+    let record = json!({"version":2,"plugins":{"notes@journal":[{"scope":"local","projectPath":folder,"installPath":install}]}});
+    fs::write(profile.join("installed_plugins.json"), record.to_string()).unwrap();
+    let result = machine.run();
+    assert!(result.status.success(), "{result:?}");
+    let output = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        output.contains("notes@journal")
+            && output.contains("Codex")
+            && output.contains("unchecked"),
+        "{output}"
+    );
+}
+
+#[test]
+fn untrusted_setup_runs_neither_git_nor_any_probe() {
+    let machine = Machine::new();
+    machine.clients();
+    fs::create_dir_all(machine.root.path().join("project/.claude")).unwrap();
+    fs::write(
+        machine.root.path().join("project/.claude/settings.json"),
+        "{}",
+    )
+    .unwrap();
+    for name in ["git", "tj-agent"] {
+        fs::copy(machine.program("codex"), machine.program(name)).unwrap();
+    }
+    let result = machine.run();
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("tj trust"),
+        "{result:?}"
+    );
+    for name in ["git", "tj-agent", "claude", "codex"] {
+        assert!(!machine.root.path().join(format!("{name}-args")).exists());
+    }
 }

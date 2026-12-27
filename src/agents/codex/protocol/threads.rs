@@ -285,6 +285,7 @@ impl<'a> Threads<'a> {
             }
         }
         if opening {
+            parameters::check_overrides(&params["config"], &self.relay.trust)?;
             self.schedule(request, &method, msg)?;
             return Ok(Delivery::Consumed);
         }
@@ -348,6 +349,7 @@ impl<'a> Threads<'a> {
         self.relay.trust.require_resolved(&admitted)?;
         let (access, host) = parameters::configure(params, &chat.settings)?;
         // The app can withdraw trust while this opening is queued.
+        parameters::check_overrides(&params["config"], &self.relay.trust)?;
         parameters::check_paths(params, &self.relay.trust)?;
         self.pending.insert(
             request,

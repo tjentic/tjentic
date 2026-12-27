@@ -83,6 +83,22 @@ fn app_plugins(config: &mut Value) {
     }
 }
 
+// Only a thread opening carries Codex overrides. In that table the
+// server name and environment keys are arbitrary, including "cwd".
+pub(super) fn check_overrides(config: &Value, trust: &Trust) -> Result<()> {
+    if let Some(fields) = config.as_object() {
+        for (name, value) in fields {
+            if let Some((_, field @ ("cwd" | "cwds"))) = name
+                .strip_prefix("mcp_servers.")
+                .and_then(|path| path.split_once('.'))
+            {
+                check_field(field, value, trust)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_field(key: &str, value: &Value, trust: &Trust) -> Result<()> {
     if value.is_null() {
         return Ok(());
@@ -94,17 +110,6 @@ pub(super) fn check_field(key: &str, value: &Value, trust: &Trust) -> Result<()>
         "cwds" => {
             for path in value.as_array().ok_or("invalid cwds")? {
                 trust.require(Path::new(path.as_str().ok_or("invalid cwd")?))?;
-            }
-        }
-        // Codex interprets dotted config overrides as paths into tables.
-        // An ordinary JSON key outside config can contain a literal dot.
-        "config" => {
-            let Some(fields) = value.as_object() else {
-                return check_paths(value, trust);
-            };
-            for (name, field) in fields {
-                let key = name.rsplit_once('.').map_or(name.as_str(), |(_, key)| key);
-                check_field(key, field, trust)?;
             }
         }
         _ => check_paths(value, trust)?,

@@ -51,7 +51,7 @@ impl Protocol for App {
             .current_dir(&start.scratch)
             .args(settings::arguments(&initial.settings()?));
         let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
-        let (loading, instructions) = Driver::project(start, &mut server)?;
+        let (loading, instructions, skills) = Driver::project(start, &mut server)?;
         server.close();
         let tools = settings::tools(&program::installed()?, true)?;
         let mut config = json!({});
@@ -60,6 +60,7 @@ impl Protocol for App {
         }
         Ok(Settings {
             instructions,
+            standards: Some(skills.to_string()),
             config,
             ..Settings::default()
         })
@@ -206,7 +207,11 @@ enum Pending<'a> {
         access: Option<app::Access>,
         host: Option<String>,
     },
-    Move(Uuid, PathBuf),
+    Update {
+        thread: Uuid,
+        folder: Option<PathBuf>,
+        standards: bool,
+    },
     Close(Uuid),
 }
 struct Threads<'a> {
@@ -303,7 +308,7 @@ impl Threads<'_> {
                 PathBuf::from(params["cwd"].as_str().ok_or("cwd must be a path")?)
             };
             params["cwd"] = json!(folder);
-            let chat = self.relay.prepare(&folder, resume)?;
+            let chat = self.relay.prepare(&folder, resume, original)?;
             let config = &mut params["config"];
             if config.is_null() {
                 *config = json!({});
@@ -351,6 +356,7 @@ impl Threads<'_> {
         if turn {
             let id = thread(params)?;
             let running = self.chats.get_mut(&id).ok_or(Refusal::Unbound)?;
+            let mut moved = None;
             if !params["cwd"].is_null() {
                 let folder = PathBuf::from(params["cwd"].as_str().ok_or("invalid cwd")?);
                 if !crate::agents::trust::is_plain(&folder)
@@ -369,8 +375,30 @@ impl Threads<'_> {
                     {
                         return Err("open the handoff in its intended folder".into());
                     }
-                    self.pending.insert(request, Pending::Move(id, checked));
+                    moved = Some(checked);
                 }
+            }
+            // Codex only rebuilds developerInstructions at compaction. Until then,
+            // give it the changed text once, alongside the app's own context.
+            let mut standards = false;
+            if method == "turn/start"
+                && let Some(text) = running.chat.changed_standards()
+            {
+                let context = &mut params["additionalContext"];
+                if context.is_null() {
+                    *context = json!({});
+                }
+                let context = context
+                    .as_object_mut()
+                    .ok_or("invalid Codex additionalContext")?;
+                let mut key = String::from("tj-conventions");
+                while context.contains_key(&key) {
+                    key.push('-');
+                }
+                let update =
+                    format!("These project standards replace the previous TJ standards.\n{text}");
+                context.insert(key, json!({"kind":"application", "value":update}));
+                standards = true;
             }
             if method == "turn/start" && running.first {
                 if let Some(text) = params["input"]
@@ -381,6 +409,17 @@ impl Threads<'_> {
                 }
                 running.first = false;
             }
+            if moved.is_some() || standards {
+                self.pending.insert(
+                    request,
+                    Pending::Update {
+                        thread: id,
+                        folder: moved,
+                        standards,
+                    },
+                );
+            }
+            return Ok(standards);
         } else if method == "thread/unsubscribe" {
             self.pending
                 .insert(request, Pending::Close(thread(params)?));
@@ -442,9 +481,18 @@ impl Threads<'_> {
                     );
                 }
             }
-            Pending::Move(id, folder) => {
-                if let Some(running) = self.chats.get_mut(&id) {
-                    running.chat.moved(folder)?;
+            Pending::Update {
+                thread,
+                folder,
+                standards,
+            } => {
+                if let Some(running) = self.chats.get_mut(&thread) {
+                    if let Some(folder) = folder {
+                        running.chat.moved(folder)?;
+                    }
+                    if standards {
+                        running.chat.delivered()?;
+                    }
                 }
             }
             Pending::Close(id) => {

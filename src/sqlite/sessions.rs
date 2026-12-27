@@ -1137,6 +1137,38 @@ impl Store {
 }
 
 impl Store {
+    /// Which standards are already in the history a resumed or forked conversation inherits.
+    pub(crate) fn standards_seen(&mut self, handle: Handle) -> Result<Option<Vec<u8>>, ReadError> {
+        use super::schema::session_standards as seen;
+        Ok(seen::table
+            .find((handle.client().as_str(), handle.native_id().to_string()))
+            .select(seen::digest)
+            .first(&mut self.connection)
+            .optional()?)
+    }
+
+    /// Save a fingerprint, never the text of the project's instructions.
+    pub(crate) fn record_standards(
+        &mut self,
+        handle: Handle,
+        digest: &[u8],
+    ) -> Result<(), StorageError> {
+        use super::schema::session_standards as seen;
+        self.connection.write(StorageError::from, |tx| {
+            diesel::insert_into(seen::table)
+                .values((
+                    seen::host.eq(handle.client().as_str()),
+                    seen::native_id.eq(handle.native_id().to_string()),
+                    seen::digest.eq(digest),
+                ))
+                .on_conflict((seen::host, seen::native_id))
+                .do_update()
+                .set(seen::digest.eq(digest))
+                .execute(tx)?;
+            Ok(())
+        })
+    }
+
     /// Move only the conversation this relay still owns, atomically with its launch.
     pub(crate) fn move_chat(
         &mut self,

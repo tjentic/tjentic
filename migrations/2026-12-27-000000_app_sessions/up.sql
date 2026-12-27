@@ -13,3 +13,12 @@ CREATE TABLE loaded(
 INSERT INTO loaded(copy,process,started,held_at)
 SELECT copy,process,started,held_at FROM process_holds;
 DROP TABLE process_holds;
+
+-- A resume or fork can inherit instructions older than its current project selection.
+-- Keep only a digest of what the conversation has seen.
+CREATE TABLE session_standards(
+    host TEXT NOT NULL, native_id TEXT NOT NULL,
+    digest BLOB NOT NULL,
+    PRIMARY KEY(host, native_id),
+    FOREIGN KEY(host, native_id) REFERENCES sessions(host, native_id) ON DELETE CASCADE
+) STRICT;

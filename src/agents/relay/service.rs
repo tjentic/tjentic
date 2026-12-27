@@ -41,7 +41,11 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
     let owner = Wrapper::running(request.pid, &Table)?.ok_or("the app's relay has stopped")?;
     let mut store = Runtime::of(state).store()?;
     match request.action {
-        Action::Prepare { folder, resume } => {
+        Action::Prepare {
+            folder,
+            resume,
+            history,
+        } => {
             let cwd = trust.require(&folder)?;
             if let Some(thread) = resume {
                 wait(&mut store, Handle::new(client, thread), owner)?;
@@ -84,13 +88,27 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             if let Some(helper) = Wrapper::running(std::process::id(), &Table)? {
                 store.release_holds(helper)?;
             }
+            let seen = match history {
+                Some(thread) => store.standards_seen(Handle::new(client, thread))?,
+                None => settings.standards.as_deref().map(super::digest),
+            };
             return Ok(serde_json::to_value(Prepared {
+                seen,
                 settings,
                 locks,
                 cwd,
             })?);
         }
+        Action::Delivered { digest } => {
+            let session = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .and_then(|l| l.session())
+                .ok_or("the conversation is no longer open")?;
+            store.record_standards(session, &digest)?;
+        }
         Action::Bind {
+            seen,
             thread,
             folder,
             host,
@@ -111,7 +129,11 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             };
             let now = Utc::now();
             let launch = Launch::start(id, placement, owner, now);
-            store.open_launch(launch, Some(Handle::new(client, thread)), &Table, now)?;
+            let handle = Handle::new(client, thread);
+            store.open_launch(launch, Some(handle), &Table, now)?;
+            if let Some(digest) = seen {
+                store.record_standards(handle, &digest)?;
+            }
         }
         Action::Move {
             folder,

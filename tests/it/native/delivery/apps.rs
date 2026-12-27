@@ -251,6 +251,45 @@ fn two_projects_in_one_server() {
 }
 
 #[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_resume_and_a_fork_get_changed_standards_on_their_next_turn() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let first = project(&profile, "notes");
+    let second = project(&profile, "unpicked");
+    let mut app = App::start(&profile, &github, "codex", &first, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":first}))["thread"]["id"].clone();
+    app.turn(&id, "Store the original selection");
+    drop(app);
+    // Codex keeps the saved developer instructions in history up to compaction.
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        fs::copy(second.join(file), first.join(file)).unwrap();
+    }
+    let mut changed = App::start(&profile, &github, "codex", &second, &["app-server"]);
+    changed.initialize();
+    let fork =
+        changed.call("thread/fork", &json!({"threadId":id,"cwd":first}))["thread"]["id"].clone();
+    changed.turn(&fork, "Read the fork's current standards");
+    let request = model
+        .request_with("Read the fork's current standards")
+        .unwrap();
+    assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 1);
+    changed.call("thread/resume", &json!({"threadId":id}));
+    changed.turn(&id, "Run with the new selection");
+    let request = model.request_with("Run with the new selection").unwrap();
+    assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 1);
+    assert_eq!(occurrences(&request, UNUSED), 0);
+    changed.turn(&id, "Keep working with the new selection");
+    let request = model
+        .request_with("Keep working with the new selection")
+        .unwrap();
+    assert!(occurrences(&request, &format!("unpicked: {ALWAYS}")) <= 1);
+}
+
+#[test]
 #[ignore = "runs the pinned Claude Code"]
 fn two_projects_in_one_profile() {
     let model = Model::start();
@@ -281,13 +320,16 @@ fn two_projects_in_one_profile() {
             ],
         );
         let prompt = format!("First turn in {plugin}");
+        let before = model.requests().len();
         let call = model.call_claude("Skill", json!({"skill":format!("{plugin}:pace")}));
         app.send(&json!({"type":"user","session_id":id,"parent_tool_use_id":null,"message":{"role":"user","content":prompt}}));
         let result = app.until(|m| m["type"] == "result");
         assert_eq!(result["is_error"], false, "{result}");
         check(&model, &prompt, plugin, other);
         assert!(
-            model.requests().iter().any(|r| occurrences(r, UNUSED) > 0),
+            model.requests()[before..]
+                .iter()
+                .any(|r| occurrences(r, UNUSED) > 0),
             "{:?}",
             model.output(&call)
         );

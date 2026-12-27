@@ -43,6 +43,7 @@ pub(super) trait Protocol {
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Settings {
     pub(super) instructions: String,
+    pub(super) standards: Option<String>,
     pub(super) arguments: Vec<String>,
     pub(super) config: Value,
 }
@@ -52,8 +53,13 @@ enum Action {
     Prepare {
         folder: PathBuf,
         resume: Option<Uuid>,
+        history: Option<Uuid>,
+    },
+    Delivered {
+        digest: Vec<u8>,
     },
     Bind {
+        seen: Option<Vec<u8>>,
         thread: Uuid,
         folder: PathBuf,
         host: Option<String>,
@@ -80,6 +86,7 @@ struct Request {
 
 #[derive(Serialize, Deserialize)]
 struct Prepared {
+    seen: Option<Vec<u8>>,
     settings: Settings,
     locks: Vec<PathBuf>,
     cwd: PathBuf,
@@ -218,7 +225,12 @@ impl Relay {
         Ok(serde_json::from_slice(&output.stdout)?)
     }
 
-    pub(super) fn prepare(&self, folder: &Path, resume: Option<Uuid>) -> Result<Chat<'_>> {
+    pub(super) fn prepare(
+        &self,
+        folder: &Path,
+        resume: Option<Uuid>,
+        history: Option<Uuid>,
+    ) -> Result<Chat<'_>> {
         let id = Uuid::new_v4();
         // Unwind even a failed preparation. It may have written scratch files or
         // put holds in the store before the installed command lost its pipe.
@@ -228,19 +240,23 @@ impl Relay {
             settings: Settings::default(),
             cwd: folder.to_path_buf(),
             locks: Vec::new(),
+            seen: None,
         };
         let reply = self.request(
             id,
             Action::Prepare {
                 folder: folder.into(),
                 resume,
+                history,
             },
         )?;
         let Prepared {
+            seen,
             settings,
             locks,
             cwd,
         } = serde_json::from_value(reply)?;
+        chat.seen = seen;
         chat.settings = settings;
         chat.cwd = cwd;
         for path in locks {
@@ -292,12 +308,14 @@ pub(super) struct Chat<'a> {
     pub(super) cwd: PathBuf,
     pub(super) settings: Settings,
     locks: Vec<File>,
+    seen: Option<Vec<u8>>,
 }
 impl Chat<'_> {
     pub(super) fn bind(&self, thread: Uuid, host: Option<String>) -> Result<()> {
         self.relay.request(
             self.id,
             Action::Bind {
+                seen: self.seen.clone(),
                 thread,
                 folder: self.cwd.clone(),
                 host,
@@ -305,6 +323,25 @@ impl Chat<'_> {
         )?;
         Ok(())
     }
+    pub(super) fn changed_standards(&self) -> Option<&str> {
+        let text = self.settings.standards.as_deref()?;
+        (self.seen.as_ref() != Some(&digest(text))).then_some(text)
+    }
+
+    pub(super) fn delivered(&mut self) -> Result<()> {
+        if let Some(text) = self.changed_standards() {
+            let digest = digest(text);
+            self.relay.request(
+                self.id,
+                Action::Delivered {
+                    digest: digest.clone(),
+                },
+            )?;
+            self.seen = Some(digest);
+        }
+        Ok(())
+    }
+
     pub(super) fn moved(&mut self, folder: PathBuf) -> Result<()> {
         self.relay.request(
             self.id,
@@ -357,6 +394,11 @@ impl Drop for Chat<'_> {
             eprintln!("tj: ending chat: {e}");
         }
     }
+}
+
+fn digest(text: &str) -> Vec<u8> {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(text).to_vec()
 }
 
 pub(super) enum Event {

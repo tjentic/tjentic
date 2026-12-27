@@ -115,6 +115,7 @@ impl Protocol for App {
         tools["mcpServers"]["tj"]["args"] = json!(["mcp", "--app"]);
         arguments.extend(["--mcp-config".into(), tools.to_string()]);
         Ok(Settings {
+            standards: None,
             instructions: Driver::instructions(start, &body),
             arguments,
             config: driver.settings(start, listing)?,
@@ -140,7 +141,7 @@ impl Protocol for App {
                     .map_or(&relay.folder, tempfile::TempDir::path),
             );
         };
-        let chat = match relay.prepare(&relay.folder, resume.then_some(id)) {
+        let chat = match relay.prepare(&relay.folder, resume.then_some(id), None) {
             Ok(chat) => chat,
             Err(error) => return refused_start(id, &error.to_string()),
         };

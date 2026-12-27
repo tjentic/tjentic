@@ -264,7 +264,7 @@ impl Driver {
     pub(super) fn project(
         start: &Start,
         server: &mut Server,
-    ) -> Result<(Loading, String), StartError> {
+    ) -> Result<(Loading, String, standards::Skills), StartError> {
         let config = server.call(&ConfigRead {
             cwd: start.folder.clone(),
         })?;
@@ -286,13 +286,14 @@ impl Driver {
         let mut loading =
             Loading::new(start.folder.clone(), &start.plugins, &config.config.plugins);
         loading.trust_hooks(&hooks);
+        let skills = Self::always_on(start, &listed)?;
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
             start.notes.as_ref(),
-            &Self::always_on(start, &listed)?,
+            &skills,
         );
-        Ok((loading, instructions))
+        Ok((loading, instructions, skills))
     }
 
     /// Codex's screen for `start`, as [`Port::start`] gives it.
@@ -303,7 +304,7 @@ impl Driver {
             self.check_free(&first, handle.native_id(), &start.folder)?;
         }
         let mut server = self.server(&first)?;
-        let (loading, instructions) = Self::project(start, &mut server)?;
+        let (loading, instructions, _) = Self::project(start, &mut server)?;
         let model = match &start.setting {
             Some(setting) => Some((
                 newest(&mut server, setting.family())?,

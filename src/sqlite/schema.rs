@@ -227,6 +227,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    session_standards (host, native_id) {
+        host -> Text,
+        native_id -> Text,
+        digest -> Binary,
+    }
+}
+
+diesel::table! {
     sessions (id) {
         id -> Nullable<BigInt>,
         host -> Text,
@@ -322,6 +330,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     reports,
     session_links,
     session_resumes,
+    session_standards,
     sessions,
     tracker_references,
     transfers,

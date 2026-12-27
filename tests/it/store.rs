@@ -22,7 +22,7 @@ use std::{
 use tj::sqlite::{OpenError, StorageError, Store};
 
 /// The baseline's tables, by name, with Diesel's record of the migrations it applied.
-const TABLES: [&str; 24] = [
+const TABLES: [&str; 25] = [
     "__diesel_schema_migrations",
     "copies",
     "copy_files",
@@ -42,6 +42,7 @@ const TABLES: [&str; 24] = [
     "reports",
     "session_links",
     "session_resumes",
+    "session_standards",
     "sessions",
     "tracker_references",
     "transfers",
@@ -188,7 +189,12 @@ fn assert_holds_every_row(root: &Path) {
         .unwrap();
     for table in TABLES
         .into_iter()
-        .filter(|table| !matches!(*table, "item_requests" | "__diesel_schema_migrations"))
+        .filter(|table| {
+            !matches!(
+                *table,
+                "item_requests" | "__diesel_schema_migrations" | "session_standards"
+            )
+        })
         .chain(["sqlite_sequence"])
     {
         assert!(
@@ -218,6 +224,7 @@ fn assert_holds_every_row(root: &Path) {
         1
     );
     assert!(count(&mut db, "SELECT count(*) FROM old.trusted_folders") > 0);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM session_standards"), 0);
     assert_eq!(count(&mut db, "SELECT count(*) FROM old.item_requests"), 1);
     assert_eq!(count(&mut db, "SELECT count(*) FROM item_requests"), 0);
 }
@@ -279,14 +286,15 @@ fn a_connection_opened_before_the_update_is_refused_every_write_saying_why() {
     let root = &super::state(tmp.path());
     let mut older = Older::december_5(root);
     older.db.batch_execute(stores::ROWS).unwrap();
+    let before = tables(&mut older.db);
     Store::open(root).unwrap();
 
     // What a listening `tj watch` of that build reads every second.
     let refused = older.db.batch_execute("SELECT * FROM pr_waits");
     assert!(refused.unwrap_err().to_string().contains(MESSAGE));
-    for table in TABLES
+    for table in before
         .into_iter()
-        .filter(|table| *table != "__diesel_schema_migrations")
+        .filter(|table| table != "__diesel_schema_migrations")
     {
         for write in [
             format!("INSERT INTO {table} SELECT * FROM {table}"),

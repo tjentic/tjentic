@@ -380,6 +380,7 @@ impl Threads<'_> {
             }
         }
         if opening {
+            check_overrides(&params["config"], self.relay)?;
             let original = if method == "thread/start" {
                 None
             } else {
@@ -547,6 +548,7 @@ impl Threads<'_> {
             );
             // An opening can wait behind another download. Recheck all
             // directories in the final, normalized request before forwarding.
+            check_overrides(&params["config"], self.relay)?;
             check_paths(params, self.relay)?;
             self.pending.insert(
                 request,
@@ -709,6 +711,22 @@ fn app_plugins(config: &mut Value) {
     }
 }
 
+// Only a thread opening carries Codex overrides. In that table the
+// server name and environment keys are arbitrary, including "cwd".
+fn check_overrides(config: &Value, relay: &Relay) -> Result<()> {
+    if let Some(fields) = config.as_object() {
+        for (name, value) in fields {
+            if let Some((_, field @ ("cwd" | "cwds"))) = name
+                .strip_prefix("mcp_servers.")
+                .and_then(|path| path.split_once('.'))
+            {
+                check_field(field, value, relay)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_field(key: &str, value: &Value, relay: &Relay) -> Result<()> {
     if value.is_null() {
         return Ok(());
@@ -724,17 +742,6 @@ fn check_field(key: &str, value: &Value, relay: &Relay) -> Result<()> {
                 relay
                     .trust
                     .require(Path::new(path.as_str().ok_or("invalid cwd")?))?;
-            }
-        }
-        // Codex interprets dotted config overrides as paths into tables.
-        // An ordinary JSON key outside config can contain a literal dot.
-        "config" => {
-            let Some(fields) = value.as_object() else {
-                return check_paths(value, relay);
-            };
-            for (name, field) in fields {
-                let key = name.rsplit_once('.').map_or(name.as_str(), |(_, key)| key);
-                check_field(key, field, relay)?;
             }
         }
         _ => check_paths(value, relay)?,

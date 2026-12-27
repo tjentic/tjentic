@@ -370,6 +370,21 @@ fn two_projects_in_one_server() {
         assert!(request.contains("pace/SKILL.md"));
         assert!(fs::read_to_string(file).unwrap().contains(UNUSED));
     }
+    // Server names, environment variables and literal application data can
+    // look like directory overrides without naming any directory.
+    app.call(
+        "thread/start",
+        &json!({
+            "cwd":first,
+            "config":{
+                "mcp_servers.cwd":{"command":"true","enabled":false},
+                "mcp_servers.docs.command":"true",
+                "mcp_servers.docs.enabled":false,
+                "mcp_servers.docs.env.cwd":"inherit"
+            },
+            "metadata":{"config":{"editor.cwd":"inherit"}}
+        }),
+    );
     let untrusted = profile.project("not admitted", &[]);
     for (method, params) in [
         ("thread/start", json!({"cwd":untrusted})),

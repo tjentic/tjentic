@@ -143,15 +143,15 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn open<'a>(&self, pass: &'a Pass) -> Result<(server::Server<'a>, String), Cause> {
+    fn open<'a>(&self, pass: &'a Pass) -> Result<server::Server<'a>, Cause> {
         if Profile::find(pass)? != self.binding.profile {
             return Err(Unavailable::Unapproved.into());
         }
         let mut server = self.environment.open(pass, false)?;
         self.binding.check(&mut server)?;
-        let thread = self.environment.thread(&mut server, &self.model)?;
+        self.environment.thread(&mut server, &self.model)?;
         self.binding.check(&mut server)?;
-        Ok((server, thread))
+        Ok(server)
     }
 
     fn ask(
@@ -169,7 +169,7 @@ impl Prepared {
                 program: "codex".into(),
                 limit: self.pass.deadline,
             })?;
-        let (server, thread) = self.open(&pass).map_err(|source| {
+        let server = self.open(&pass).map_err(|source| {
             if pass.interrupted.load(Ordering::SeqCst) {
                 PassError::Interrupted
             } else {
@@ -179,7 +179,7 @@ impl Prepared {
                 }
             }
         })?;
-        server.run(&thread, prompt, schema, |server| self.binding.check(server))
+        server.run(prompt, schema, |server| self.binding.check(server))
     }
 }
 

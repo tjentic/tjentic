@@ -348,7 +348,7 @@ impl Environment {
             .and_then(|(_, value)| value.as_str().map(PathBuf::from))
     }
 
-    pub(super) fn thread(&self, server: &mut Server<'_>, model: &Model) -> Result<String, Cause> {
+    pub(super) fn thread(&self, server: &mut Server<'_>, model: &Model) -> Result<(), Cause> {
         let start: Started = server.call(
             "thread/start",
             &json!({
@@ -380,10 +380,9 @@ impl Environment {
         }
         // Distinguish the settings we requested from the tools present in this
         // specific thread. A server with unknown runtime status is unsafe too.
-        let mcp: Inventory = server.call(
-            "mcpServerStatus/list",
-            &json!({"threadId":thread.id,"detail":"toolsAndAuthOnly"}),
-        )?;
+        let query = json!({"threadId":thread.id,"detail":"toolsAndAuthOnly"});
+        server.bind_thread(thread);
+        let mcp: Inventory = server.call("mcpServerStatus/list", &query)?;
         if mcp.next_cursor.is_some()
             || mcp.data.iter().any(|entry| {
                 entry.runtime_status != "disabled"
@@ -393,7 +392,7 @@ impl Environment {
         {
             return Err(Unavailable::NoConfinement.into());
         }
-        Ok(thread.id)
+        Ok(())
     }
 }
 
@@ -545,8 +544,9 @@ struct Sandbox {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Thread {
-    id: String,
+pub(super) struct Thread {
+    pub(super) id: String,
+    cwd: String,
     cli_version: String,
     model: String,
     model_provider: String,
@@ -554,6 +554,34 @@ struct Thread {
     path: Option<String>,
     ephemeral: bool,
     environments: Vec<Value>,
+}
+
+impl Thread {
+    // The pinned client sends a full settings snapshot, including the model
+    // and effort inside the collaboration mode. A null environment selection
+    // means the server no longer reports it. Only an empty list confirms it.
+    pub(super) fn confirms(&self, update: &Value) -> bool {
+        let settings = &update["threadSettings"];
+        let mode = &settings["collaborationMode"];
+        let sandbox = &settings["sandboxPolicy"];
+        update["threadId"] == self.id
+            && settings["cwd"] == self.cwd
+            && settings["model"] == self.model
+            && settings["modelProvider"] == self.model_provider
+            && settings["effort"] == self.reasoning_effort
+            && settings["environments"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+            && settings["approvalPolicy"] == "never"
+            && sandbox["type"] == "readOnly"
+            && sandbox
+                .get("networkAccess")
+                .is_none_or(|value| value == false)
+            && mode["mode"] == "default"
+            && mode["settings"]["model"] == self.model
+            && mode["settings"]["reasoning_effort"] == self.reasoning_effort
+            && mode["settings"]["developer_instructions"].is_null()
+    }
 }
 
 #[cfg(test)]
@@ -580,6 +608,18 @@ mod tests {
     const FINDING: &str = r#"{"findings":[{"title":"[P1] Correct the comparison","body":"It accepts an expired token.","confidence_score":0.95,"priority":1,"code_location":{"absolute_file_path":"src.rs","line_range":{"start":4,"end":5}}}],"overall_correctness":"patch is incorrect","overall_explanation":"The comparison is reversed.","overall_confidence_score":0.95}"#;
     const JUDGED: &str = r#"{"ok":true}"#;
     const SCHEMA: &str = r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}"#;
+
+    impl Environment {
+        pub(in crate::review::codex) fn scripted(profile: Profile, dir: TempDir) -> Self {
+            Self {
+                profile,
+                dir,
+                flags: vec![("model_catalog_json".into(), "fixture.json".into())],
+                version: "fixture".into(),
+                provider: "openai",
+            }
+        }
+    }
 
     fn respond(listener: &TcpListener, reply: &str, marker: &Path) -> Value {
         let (mut socket, _) = listener.accept().unwrap();
@@ -755,7 +795,7 @@ required = true
         );
         // Interrupt a real in-flight review before it receives a single output token.
         let mut server = environment.open(&pass, false).unwrap();
-        let id = environment.thread(&mut server, &model).unwrap();
+        environment.thread(&mut server, &model).unwrap();
         let stop = pass.interrupted.clone();
         let peer = listener.try_clone().unwrap();
         let interrupt = thread::spawn(move || {
@@ -766,7 +806,7 @@ required = true
             let _ = client.read_to_end(&mut ignored);
         });
         assert!(matches!(
-            server.run(&id, &prompt, None, |_| Err(Unavailable::SignedOut)),
+            server.run(&prompt, None, |_| Err(Unavailable::SignedOut)),
             Err(crate::domain::review::ports::PassError::Interrupted)
         ));
         interrupt.join().unwrap();
@@ -786,8 +826,20 @@ required = true
             (Some(SCHEMA), None),
         ] {
             let mut server = environment.open(&pass, false).unwrap();
-            let id = environment.thread(&mut server, &model).unwrap();
-            let output = server.run(&id, &prompt, schema, |_| Err(Unavailable::SignedOut));
+            environment.thread(&mut server, &model).unwrap();
+            if matches!(expected, Some(FINDING | JUDGED)) {
+                // Request a real settings notification that leaves the model,
+                // effort and isolation intact before submitting either pass.
+                let _: Value = server
+                    .call(
+                        "thread/settings/update",
+                        &json!({
+                            "threadId":server.thread_id().unwrap(), "summary":"concise"
+                        }),
+                    )
+                    .unwrap();
+            }
+            let output = server.run(&prompt, schema, |_| Err(Unavailable::SignedOut));
             if let Some(expected) = expected {
                 assert_eq!(output.unwrap(), expected);
             } else {

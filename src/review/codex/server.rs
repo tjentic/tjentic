@@ -16,6 +16,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use serde_with::{DeserializeAs, serde_as};
 
+use super::profile::Thread;
 use crate::{
     domain::review::ports::PassError,
     processes::child::{Child, Seat},
@@ -34,6 +35,7 @@ pub(super) struct Server<'a> {
     output: Receiver<String>,
     next: u64,
     routing_update: bool,
+    thread: Option<Thread>,
 }
 
 #[derive(Deserialize)]
@@ -229,6 +231,7 @@ impl<'a> Server<'a> {
             limit: pass.deadline.min(Duration::from_secs(60)),
             next: 0,
             routing_update: false,
+            thread: None,
         };
         let _: Value = server.call("initialize", &json!({
             "clientInfo":{"name":"tjentic", "title":"TJentic", "version":env!("CARGO_PKG_VERSION")},
@@ -265,6 +268,17 @@ impl<'a> Server<'a> {
         std::mem::take(&mut self.routing_update)
     }
 
+    pub(super) fn bind_thread(&mut self, thread: Thread) {
+        self.thread = Some(thread);
+    }
+
+    pub(super) fn thread_id(&self) -> Result<&str, PassError> {
+        self.thread
+            .as_ref()
+            .map(|thread| thread.id.as_str())
+            .ok_or_else(|| unreadable("review")(INVALID))
+    }
+
     fn read(&mut self) -> Result<Message, PassError> {
         loop {
             let line = match self.output.recv_timeout(self.remaining()?.min(POLL)) {
@@ -280,10 +294,30 @@ impl<'a> Server<'a> {
                 || message.id.is_some() == message.method.is_some()
                 || matches!(
                     message.method.as_deref(),
-                    Some("error" | "model/rerouted" | "configWarning" | "thread/compacted")
+                    Some(
+                        "error"
+                            | "model/rerouted"
+                            | "configWarning"
+                            | "thread/compacted"
+                            | "thread/environment/connected"
+                    )
                 )
             {
                 return Err(unreadable("response")(INVALID));
+            }
+            // This private connection has just one ephemeral thread. Check
+            // updates here, including while awaiting inventory or account
+            // replies before sending any of the change.
+            if message.method.as_deref() == Some("thread/settings/updated") {
+                if !self
+                    .thread
+                    .as_ref()
+                    .zip(message.params.as_ref())
+                    .is_some_and(|(thread, update)| thread.confirms(update))
+                {
+                    return Err(unreadable("response")(INVALID));
+                }
+                continue;
             }
             if message.method.as_deref() == Some("account/updated") {
                 // Initial routing discovery can finish after sign-in. No other
@@ -335,11 +369,11 @@ impl<'a> Server<'a> {
 
     pub(super) fn run(
         mut self,
-        thread: &str,
         prompt: &str,
         schema: Option<&str>,
         recheck: impl FnOnce(&mut Self) -> Result<(), Unavailable>,
     ) -> Result<String, PassError> {
+        let thread = self.thread_id()?.to_owned();
         self.limit = self.pass.deadline;
         let started: Started = match schema {
             None => self.call(
@@ -361,11 +395,11 @@ impl<'a> Server<'a> {
         if started.turn.id.is_empty()
             || started.turn.status != "inProgress"
             || started.turn.error.is_some()
-            || started.review_thread_id.as_deref() != schema.is_none().then_some(thread)
+            || started.review_thread_id.as_deref() != schema.is_none().then_some(thread.as_str())
         {
             return Err(failed());
         }
-        let answer = collect(thread, &started.turn.id, prompt, schema.is_none(), || {
+        let answer = collect(&thread, &started.turn.id, prompt, schema.is_none(), || {
             self.read()
         })?;
         // Wait for turn completion before issuing another request, so no
@@ -531,7 +565,10 @@ mod tests {
         },
         review::{
             adapter::Unavailable,
-            codex::{account::Binding, profile::Profile},
+            codex::{
+                account::Binding,
+                profile::{Environment, Profile},
+            },
         },
     };
     use std::sync::{Arc, atomic::AtomicBool};
@@ -560,6 +597,16 @@ mod tests {
 
     fn result(events: Vec<Value>) -> Result<String, PassError> {
         collect_events(events, true)
+    }
+
+    fn pass_evidence(reply: &str, native: bool) -> Vec<Value> {
+        let mut events = evidence(reply);
+        if !native {
+            events[4]["params"]["turn"]["items"][0]["text"] = json!(reply);
+            events.remove(3);
+            events.remove(0);
+        }
+        events
     }
 
     fn collect_events(events: Vec<Value>, native: bool) -> Result<String, PassError> {
@@ -603,12 +650,7 @@ mod tests {
     fn either_pass_can_report_progress_before_its_one_terminal_answer() {
         for native in [true, false] {
             let reply = if native { CLEAN } else { r#"{"ok":true}"# };
-            let mut events = evidence(reply);
-            if !native {
-                events[4]["params"]["turn"]["items"][0]["text"] = json!(reply);
-                events.remove(3);
-                events.remove(0);
-            }
+            let mut events = pass_evidence(reply, native);
             let index = events.len() - if native { 3 } else { 2 };
             let mut progress = events[index].clone();
             progress["params"]["item"]["content"][0]["text"] = json!("Looking at the change.");
@@ -631,7 +673,11 @@ mod tests {
 
     // Feed the real connection code scripted app-server frames. The process
     // handle only supplies an exit status. No installed agent is launched.
-    fn scripted(pass: &Pass, frames: Vec<Value>, check: impl FnOnce(Server<'_>, Profile)) {
+    fn scripted<T>(
+        pass: &Pass,
+        frames: Vec<Value>,
+        check: impl FnOnce(Server<'_>, Profile) -> T,
+    ) -> T {
         let mut command = Command::new("git");
         command
             .arg("--version")
@@ -660,9 +706,10 @@ mod tests {
                 output,
                 next: 0,
                 routing_update: false,
+                thread: None,
             },
             profile,
-        );
+        )
     }
 
     fn pass(root: &tempfile::TempDir) -> Pass {
@@ -684,6 +731,145 @@ mod tests {
 
     fn routing_ready() -> Value {
         json!({"method":"account/updated","params":{"reason":"workspaceRoutingReady","authMode":"chatgpt"}})
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Stage {
+        Inventory,
+        Account,
+        Review,
+        Judgment,
+    }
+
+    const STAGES: [Stage; 4] = [
+        Stage::Inventory,
+        Stage::Account,
+        Stage::Review,
+        Stage::Judgment,
+    ];
+
+    // Report where the adapter stopped, so rejection after submitting the
+    // change cannot pass a test for a conflict observed before submission.
+    fn with_update(
+        stage: Stage,
+        workspace: &str,
+        change: impl FnOnce(&mut Value),
+    ) -> Result<String, Stage> {
+        let root = tempfile::tempdir().unwrap();
+        let model = Model::new("gpt-6.2-sol".into(), Effort::new("high".into()).unwrap()).unwrap();
+        let sandbox = json!({"type":"readOnly","networkAccess":false});
+        let mut event = json!({"method":"thread/settings/updated","params":{
+            "threadId":"thread","threadSettings":{
+                "cwd":root.path(),"approvalPolicy":"never","approvalsReviewer":"user",
+                "model":model.name(),"effort":"high","modelProvider":"openai",
+                "environments":[],"sandboxPolicy":sandbox,"summary":"auto",
+                "collaborationMode":{"mode":"default","settings":{
+                    "model":model.name(),"reasoning_effort":"high","developer_instructions":null
+                }}
+            }
+        }});
+        change(&mut event);
+        let mut frames = vec![
+            json!({"id":1,"result":{
+                "thread":{"id":"thread","cliVersion":"fixture","ephemeral":true,"environments":[],
+                    "cwd":root.path(),"model":model.name(),"modelProvider":"openai","reasoningEffort":"high"},
+                "model":model.name(),"modelProvider":"openai","reasoningEffort":"high",
+                "cwd":root.path(),"runtimeWorkspaceRoots":[],"instructionSources":[],
+                "approvalPolicy":"never","approvalsReviewer":"user","sandbox":sandbox
+            }}),
+            json!({"id":2,"result":{"data":[]}}),
+        ];
+        frames.extend(identity(3, "A"));
+        let native = !matches!(stage, Stage::Judgment);
+        let mut started = json!({"turn":{"id":"turn","status":"inProgress","items":[]}});
+        let mut turn = pass_evidence(CLEAN, native);
+        if native {
+            started["reviewThreadId"] = json!("thread");
+        }
+        frames.push(json!({"id":5,"result":started}));
+        match stage {
+            Stage::Inventory => frames.insert(1, event),
+            Stage::Account => frames.insert(3, event),
+            Stage::Review => turn.insert(2, event),
+            Stage::Judgment => turn.insert(1, event),
+        }
+        frames.extend(turn);
+        frames.extend(identity(6, workspace));
+        scripted(&pass(&root), frames, |mut server, profile| {
+            let environment = Environment::scripted(profile.clone(), root);
+            environment
+                .thread(&mut server, &model)
+                .map_err(|_| Stage::Inventory)?;
+            let binding = Binding::read(profile, &mut server).map_err(|_| Stage::Account)?;
+            server
+                .run("change", (!native).then_some("{}"), |server| {
+                    binding.check(server)
+                })
+                .map_err(|_| {
+                    if native {
+                        Stage::Review
+                    } else {
+                        Stage::Judgment
+                    }
+                })
+        })
+    }
+
+    #[test]
+    fn both_passes_require_the_same_settings_during_preparation_and_execution() {
+        for stage in STAGES {
+            assert_eq!(with_update(stage, "A", |_| {}).unwrap(), CLEAN);
+        }
+        for (field, value) in [
+            ("/model", json!("other")),
+            ("/effort", json!("low")),
+            ("/modelProvider", json!("other")),
+            (
+                "/environments",
+                json!([{"environmentId":"local","cwd":"/","runtimeWorkspaceRoots":[]}]),
+            ),
+            ("/environments", json!(null)),
+            ("/sandboxPolicy/type", json!("dangerFullAccess")),
+            ("/sandboxPolicy/networkAccess", json!(true)),
+            ("/approvalPolicy", json!("on-request")),
+            ("/cwd", json!("/elsewhere")),
+            ("/collaborationMode/mode", json!("plan")),
+            ("/collaborationMode/settings/model", json!("other")),
+            ("/collaborationMode/settings/reasoning_effort", json!("low")),
+            (
+                "/collaborationMode/settings/developer_instructions",
+                json!("untrusted"),
+            ),
+        ] {
+            let results = STAGES.map(|stage| {
+                with_update(stage, "A", |event| {
+                    *event["params"]["threadSettings"]
+                        .pointer_mut(field)
+                        .unwrap() = value.clone();
+                })
+            });
+            assert_eq!(results, STAGES.map(Err), "{field}");
+        }
+        for stage in STAGES {
+            assert_eq!(
+                with_update(stage, "A", |event| {
+                    event["params"]["threadId"] = json!("stale");
+                }),
+                Err(stage)
+            );
+        }
+    }
+
+    #[test]
+    fn an_environment_connection_invalidates_preparation_and_either_pass() {
+        let results = STAGES.map(|stage| {
+            with_update(stage, "A", |event| {
+                *event = json!({"method":"thread/environment/connected","params":{
+                    "threadId":"thread","environmentId":"local"
+                }});
+            })
+        });
+        assert_eq!(results, STAGES.map(Err));
     }
 
     #[test]
@@ -718,19 +904,9 @@ mod tests {
 
     #[test]
     fn a_routing_event_during_review_requires_the_original_login_after_the_turn() {
-        let root = tempfile::tempdir().unwrap();
         for workspace in ["A", "B"] {
-            let mut frames = identity(1, "A").to_vec();
-            frames.push(json!({"id":3,"result":{"turn":{"id":"turn","status":"inProgress","items":[]},"reviewThreadId":"thread"}}));
-            let mut turn = evidence(CLEAN);
-            turn.insert(2, routing_ready());
-            frames.extend(turn);
-            frames.extend(identity(4, workspace));
-            scripted(&pass(&root), frames, |mut server, profile| {
-                let binding = Binding::read(profile, &mut server).unwrap();
-                let answer = server.run("thread", "change", None, |server| binding.check(server));
-                assert_eq!(answer.is_ok(), workspace == "A");
-            });
+            let answer = with_update(Stage::Review, workspace, |event| *event = routing_ready());
+            assert_eq!(answer.is_ok(), workspace == "A");
         }
     }
 

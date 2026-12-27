@@ -228,6 +228,37 @@ fn stderr(output: &Output) -> String {
 
 #[cfg(unix)]
 #[test]
+fn a_handoff_tool_updates_without_replacing_the_running_server() {
+    use serde_json::json;
+
+    let install = Install::new(1);
+    install.builds(0);
+    let mut server =
+        super::mcp::Server::start(&mut install.command(&["mcp", "--host", "codex"], &[]));
+    for _ in 0..2 {
+        let (failed, text) = server.call(
+            "handoff",
+            &json!({"task":"Verify the update","title":"Verify","lane":"L1","reason":"Startup"}),
+            Some(json!({"threadId":super::THREAD})),
+        );
+        assert!(
+            failed && text.contains("restart") && text.contains("handoff"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        install
+            .builds_run()
+            .iter()
+            .filter(|line| line.starts_with("install --locked "))
+            .count(),
+        1
+    );
+    assert_eq!(install.started(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     let install = Install::new(1);
     install.builds(0);

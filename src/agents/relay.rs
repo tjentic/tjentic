@@ -3,7 +3,11 @@ mod service;
 use super::trust::Trust;
 use crate::{
     development::{self, CommandExt as _},
-    domain::{client::Client, plugin::replica::Place, session::Start},
+    domain::{
+        client::Client,
+        plugin::{Marketplace, replica::Place},
+        session::Start,
+    },
     folders::{Folders, PathExt as _},
     plugins::revisions::copies,
     processes::{
@@ -11,9 +15,11 @@ use crate::{
         ending,
         signals::{Endings, Work},
     },
+    session::startup::RecipientClaim,
     update::program,
     worktree::CommandExt as _,
 };
+use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -48,6 +54,21 @@ pub(super) struct Settings {
     pub(super) config: Value,
 }
 
+/// The installed command chose the standards before seeing the app's settings.
+/// Remove the app's choices for those plugins before adding TJ's own.
+pub(super) fn managed(identity: &str) -> bool {
+    Marketplace::covers(identity)
+        || identity
+            .rsplit_once('@')
+            .is_some_and(|(_, market)| copies::is_copy(market))
+}
+
+pub(super) fn app_plugins(plugins: &mut Value) {
+    if let Some(table) = plugins.as_object_mut() {
+        table.retain(|identity, _| !managed(identity));
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 enum Action {
     Prepare {
@@ -69,7 +90,8 @@ enum Action {
         resume: Option<Uuid>,
         host: Option<String>,
     },
-    Accept {
+    Handoff {
+        commit: bool,
         transfer: Uuid,
         new_chat: bool,
     },
@@ -371,21 +393,48 @@ impl Chat<'_> {
         Ok(())
     }
 
-    pub(super) fn accept(&self, text: &str, new_chat: bool) -> Result<()> {
-        if let Some(id) = crate::app::message(text)
+    pub(super) fn reserve(&self, text: &str, new_chat: bool) -> Result<Option<Reservation>> {
+        let Some(id) = crate::app::message(text)
             .lines()
             .next()
             .and_then(|line| line.strip_prefix("TJ handoff "))
-        {
-            self.relay.request(
-                self.id,
-                Action::Accept {
-                    transfer: id.parse()?,
-                    new_chat,
-                },
-            )?;
-        }
+        else {
+            return Ok(None);
+        };
+        let transfer = id.parse()?;
+        let claim =
+            RecipientClaim::take(&self.relay.state, TypedUuid::from_untyped_uuid(transfer))?
+                .ok_or("another recipient is opening this handoff")?;
+        let reservation = Reservation {
+            transfer,
+            new_chat,
+            _claim: claim,
+        };
+        self.relay.request(self.id, reservation.action(false))?;
+        Ok(Some(reservation))
+    }
+
+    pub(super) fn accept(&self, reservation: &Reservation) -> Result<()> {
+        self.relay.request(self.id, reservation.action(true))?;
         Ok(())
+    }
+}
+
+/// Keep other recipients and cancellation out until the client answers. Dropping
+/// this on a refused request or a broken pipe leaves the original offer intact.
+pub(super) struct Reservation {
+    transfer: Uuid,
+    new_chat: bool,
+    _claim: RecipientClaim,
+}
+
+impl Reservation {
+    fn action(&self, commit: bool) -> Action {
+        Action::Handoff {
+            transfer: self.transfer,
+            new_chat: self.new_chat,
+            commit,
+        }
     }
 }
 impl Drop for Chat<'_> {

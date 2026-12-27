@@ -262,6 +262,24 @@ impl Key {
     }
 }
 
+/// A private marketplace for a TJ copy, including one from another state
+/// folder that shares this Codex profile.
+pub(crate) fn is_copy(marketplace: &str) -> bool {
+    let Some((key, number)) = marketplace
+        .strip_prefix("tj-")
+        .and_then(|s| s.split_once('-'))
+    else {
+        return false;
+    };
+    key.len() == 16
+        && key.bytes().all(|b| b.is_ascii_hexdigit())
+        && number
+            .parse()
+            .ok()
+            .and_then(|n| Generation::new(n).ok())
+            .is_some_and(|generation| Key(key.to_owned()).marketplace(generation) == marketplace)
+}
+
 /// A Codex copy's folder, at `<marketplace>/<plugin>/<short commit>` where Codex looks for it in
 /// its cache. The marketplace folder is the copy's own.
 struct CodexFolder(PathBuf);

@@ -1,7 +1,6 @@
 //! The update check, which each command it gates runs before anything else.
 
 use std::{
-    error::Error as StdError,
     io::{self, Write},
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -38,41 +37,76 @@ pub fn require_current(
     } else {
         Audience::Person
     };
-    let mut messages = std::io::stderr().lock();
-    let refuse = |error: &dyn StdError, advice: &str| {
+    let next = check(folders, command, audience);
+    let refuse = |why: &str| {
         // A failed write is ignored, because nothing is left to report it to.
-        let _ = writeln!(std::io::stderr(), "tj: {}\n{advice}", error.display_full());
+        let _ = writeln!(std::io::stderr(), "tj: {why}");
         ControlFlow::Break(refused)
     };
-    let program = match program::installed() {
-        Ok(program) => program,
-        Err(error) => return refuse(&error, audience.advice()),
-    };
-    let check = Check {
+    match next {
+        Ok(Next::Start) => ControlFlow::Continue(()),
+        Ok(Next::Restart(program)) => match restart(&program) {
+            Ok(code) => ControlFlow::Break(code),
+            Err(error) => refuse(&format!("{}\n{}", error.display_full(), audience.advice())),
+        },
+        Err(error) => refuse(&error),
+    }
+}
+
+/// Check each invocation on an existing MCP connection. Replacing the server
+/// here would discard the pending tool request and its conversation.
+pub fn require_for_tool(folders: &Folders, command: &str) -> Result<(), String> {
+    match check(folders, command, Audience::Agent)? {
+        Next::Start => Ok(()),
+        Next::Restart(program) => {
+            refresh(&program).map_err(|error| error.display_full().to_string())?;
+            Err(format!(
+                "TJ was updated. Please restart the TJ tool server and retry {command}."
+            ))
+        }
+    }
+}
+
+fn check(folders: &Folders, command: &str, audience: Audience) -> Result<Next, String> {
+    let program = program::installed()
+        .map_err(|error| format!("{}\n{}", error.display_full(), audience.advice()))?;
+    Check {
         program: &program,
         cache: folders.cache().ok(),
         state: folders.state().ok(),
         command,
         at: chrono::Utc::now(),
-    };
-    let next = check.require_current(&mut messages);
-    drop(messages);
-    match next {
-        Ok(Next::Start) => ControlFlow::Continue(()),
-        Ok(Next::Restart(program)) => match restart(&program) {
-            Ok(code) => ControlFlow::Break(code),
-            Err(error) => refuse(&error, audience.advice()),
-        },
-        Err(error) => {
-            let advice = error.advice(audience);
-            refuse(&error, &advice)
-        }
     }
+    .require_current(&mut std::io::stderr().lock())
+    .map_err(|error| format!("{}\n{}", error.display_full(), error.advice(audience)))
 }
 
 /// Run `program`, the new build, with this command's arguments in place of this process, or
 /// on Windows as a child whose exit code this passes on.
 fn restart(program: &Path) -> Result<ExitCode, RestartError> {
+    let failed = |source| RestartError {
+        program: program.to_path_buf(),
+        source,
+    };
+    refresh(program)?;
+    let mut command = Command::new(program);
+    command.args(std::env::args_os().skip(1));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(failed(command.exec()))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = command.status().map_err(failed)?;
+        Ok(status
+            .code()
+            .and_then(|code| u8::try_from(code).ok())
+            .map_or(ExitCode::FAILURE, ExitCode::from))
+    }
+}
+
+fn refresh(program: &Path) -> Result<(), RestartError> {
     let failed = |source| RestartError {
         program: program.to_path_buf(),
         source,
@@ -93,19 +127,5 @@ fn restart(program: &Path) -> Result<ExitCode, RestartError> {
             )));
         }
     }
-    let mut command = Command::new(program);
-    command.args(std::env::args_os().skip(1));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        Err(failed(command.exec()))
-    }
-    #[cfg(not(unix))]
-    {
-        let status = command.status().map_err(failed)?;
-        Ok(status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .map_or(ExitCode::FAILURE, ExitCode::from))
-    }
+    Ok(())
 }

@@ -1349,14 +1349,7 @@ impl Opened {
         );
         self.naming.tried.store(true, Ordering::Release);
         match settled(accepted) {
-            Ok(kept) => {
-                for item in kept {
-                    let item = item.short(self.naming.tracker.as_ref());
-                    report(&format!(
-                        "another session came to own {item} while this offer waited, so this session doesn't own it"
-                    ));
-                }
-            }
+            Ok(kept) => report_conflicts(&kept, self.naming.tracker.as_ref()),
             Err(error) => {
                 report(&format!(
                     "the recipient couldn't take transfer {id}: {}",
@@ -1668,6 +1661,15 @@ where
     W: StdError + Send + Sync + 'static,
 {
     worked?.map_err(Into::into)
+}
+
+pub(crate) fn report_conflicts(kept: &[Reference], selected: Option<&tracker::Selection>) {
+    for item in kept {
+        let item = item.short(selected);
+        report(&format!(
+            "another session came to own {item} while this offer waited, so this session doesn't own it"
+        ));
+    }
 }
 
 /// Tell the developer about a failure that doesn't change how the session ended.

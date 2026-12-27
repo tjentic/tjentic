@@ -9,7 +9,15 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::{command::Group, domain::session::Terminal, session::presence::Presence};
+use crate::{
+    agents::codex::wire::Model,
+    command::Group,
+    domain::{
+        client::{Client, Family},
+        session::Terminal,
+    },
+    session::presence::Presence,
+};
 
 pub(super) const SESSION_VARIABLES: [&str; 2] = ["T3CODE_THREAD_ID", "T3CODE_CLI_PATH"];
 
@@ -326,21 +334,12 @@ fn selection(catalog: &Value, request: &Open) -> Result<Value> {
     let models = provider["models"]
         .as_array()
         .ok_or("T3 Code returned no models")?;
+    let family = Family::parse(&request.model, Client::parse(&request.agent)?)?;
     let model = models
         .iter()
-        .filter(|m| {
-            m["id"]
-                .as_str()
-                .is_some_and(|id| id.split('-').any(|word| word == request.model))
-        })
-        .max_by_key(|m| {
-            m["id"]
-                .as_str()
-                .unwrap_or_default()
-                .split(['-', '.'])
-                .filter_map(|n| n.parse::<u32>().ok())
-                .collect::<Vec<_>>()
-        })
+        .filter_map(|m| release(m["id"].as_str()?, family).map(|version| (version, m)))
+        .max_by(|(left, _), (right, _)| left.cmp(right))
+        .map(|(_, model)| model)
         .ok_or_else(|| format!("T3 Code offers no {}", request.model))?;
     let effort = model["options"]
         .as_array()
@@ -357,4 +356,34 @@ fn selection(catalog: &Value, request: &Open) -> Result<Value> {
     Ok(
         json!({"instanceId":provider["providerInstanceId"],"model":model["id"],"options":{(effort):request.effort}}),
     )
+}
+
+fn release(id: &str, family: Family) -> Option<Vec<u32>> {
+    match family.client() {
+        Client::Codex => Model {
+            model: id.to_owned(),
+        }
+        .release(family),
+        Client::Claude if id == family.to_string() => Some(Vec::new()),
+        Client::Claude => id
+            .strip_prefix(&format!("claude-{family}-"))?
+            .split('-')
+            .map(|part| part.parse().ok())
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_release_of_the_requested_family_matches() {
+        assert_eq!(release("gpt-5.10-terra", Family::Terra), Some(vec![5, 10]));
+        assert_eq!(release("gpt-5.10-terra-mini", Family::Terra), None);
+        assert_eq!(release("fable", Family::Fable), Some(vec![]));
+        assert_eq!(release("claude-fable-5-2", Family::Fable), Some(vec![5, 2]));
+        assert_eq!(release("claude-fable-5-2-mini", Family::Fable), None);
+        assert_eq!(release("other-fable-5-2", Family::Fable), None);
+    }
 }

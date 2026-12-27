@@ -211,6 +211,8 @@ enum Pending<'a> {
         thread: Uuid,
         folder: Option<PathBuf>,
         standards: bool,
+        first: bool,
+        reservation: Option<relay::Reservation>,
     },
     Close(Uuid),
 }
@@ -282,6 +284,15 @@ impl Threads<'_> {
                 return Err(Refusal::Parameters.into());
             }
         }
+        if (turn || matches!(method.as_str(), "thread/resume" | "thread/unsubscribe"))
+            && let id = thread(params)?
+            && self
+                .pending
+                .values()
+                .any(|p| matches!(p, Pending::Update {thread, first: true, ..} if *thread == id))
+        {
+            return Err("wait for Codex to answer the first turn request".into());
+        }
         if opening || turn {
             for (key, value) in params.as_object().ok_or("invalid Codex parameters")? {
                 if key != "cwd" {
@@ -316,6 +327,7 @@ impl Threads<'_> {
             if !config.is_object() {
                 return Err("Codex config must be an object".into());
             }
+            app_plugins(config);
             let (access, host) = app::configure(config)?;
             for (k, v) in chat
                 .settings
@@ -359,10 +371,8 @@ impl Threads<'_> {
             let mut moved = None;
             if !params["cwd"].is_null() {
                 let folder = PathBuf::from(params["cwd"].as_str().ok_or("invalid cwd")?);
-                if !crate::agents::trust::is_plain(&folder)
-                    || dunce::canonicalize(&folder)? != running.chat.cwd
-                {
-                    let checked = self.relay.trust.require(&folder)?;
+                let checked = self.relay.trust.require(&folder)?;
+                if checked != running.chat.cwd {
                     if running.first
                         && method == "turn/start"
                         && params["input"].as_array().is_some_and(|items| {
@@ -400,22 +410,24 @@ impl Threads<'_> {
                 context.insert(key, json!({"kind":"application", "value":update}));
                 standards = true;
             }
-            if method == "turn/start" && running.first {
-                if let Some(text) = params["input"]
+            let first = method == "turn/start" && running.first;
+            let mut reservation = None;
+            if first
+                && let Some(text) = params["input"]
                     .as_array()
                     .and_then(|a| a.iter().find_map(|s| s["text"].as_str()))
-                {
-                    running.chat.accept(text, running.new_chat)?;
-                }
-                running.first = false;
+            {
+                reservation = running.chat.reserve(text, running.new_chat)?;
             }
-            if moved.is_some() || standards {
+            if first || moved.is_some() || standards {
                 self.pending.insert(
                     request,
                     Pending::Update {
                         thread: id,
                         folder: moved,
                         standards,
+                        first,
+                        reservation,
                     },
                 );
             }
@@ -485,8 +497,22 @@ impl Threads<'_> {
                 thread,
                 folder,
                 standards,
+                first,
+                reservation,
             } => {
                 if let Some(running) = self.chats.get_mut(&thread) {
+                    if first {
+                        let turn = &msg["result"]["turn"];
+                        if turn["id"].as_str().is_none_or(str::is_empty)
+                            || turn["status"] != "inProgress"
+                        {
+                            return Err("Codex did not start the first turn".into());
+                        }
+                        if let Some(reservation) = reservation {
+                            running.chat.accept(&reservation)?;
+                        }
+                        running.first = false;
+                    }
                     if let Some(folder) = folder {
                         running.chat.moved(folder)?;
                     }
@@ -500,6 +526,22 @@ impl Threads<'_> {
             }
         }
         Ok(())
+    }
+}
+
+fn app_plugins(config: &mut Value) {
+    if let Some(table) = config.as_object_mut() {
+        if let Some(plugins) = table.get_mut("plugins") {
+            relay::app_plugins(plugins);
+        }
+        // Codex also accepts dotted overrides alongside whole tables.
+        table.retain(|key, _| {
+            let Some(name) = key.strip_prefix("plugins.") else {
+                return true;
+            };
+            let identity = name.strip_suffix(".enabled").unwrap_or(name);
+            !relay::managed(identity.trim_matches(['"', '\'']))
+        });
     }
 }
 
@@ -530,4 +572,34 @@ fn check_paths(value: &Value, relay: &Relay) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_unrelated_app_plugin_overrides_survive() {
+        let mut config = json!({
+            "plugins": {
+                "other@tommystandards":{"enabled":true},
+                "old@tjentic-rust":{"enabled":true},
+                "other@tj-0123456789abcdef-0000000007":{"enabled":true},
+                "extra@elsewhere":{"enabled":true}
+            },
+            "plugins.other@tommystandards.enabled":true,
+            "plugins.\"old@tjentic\".enabled":true,
+            "plugins.extra@elsewhere.enabled":true,
+            "features.plugins":true
+        });
+        app_plugins(&mut config);
+        assert_eq!(
+            config,
+            json!({
+                "plugins":{"extra@elsewhere":{"enabled":true}},
+                "plugins.extra@elsewhere.enabled":true,
+                "features.plugins":true
+            })
+        );
+    }
 }

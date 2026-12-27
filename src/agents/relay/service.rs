@@ -27,7 +27,7 @@ use crate::{
     project::items,
     session::{
         context::Context,
-        startup::{Preparation, RecipientClaim},
+        startup::{Preparation, report_conflicts},
     },
     sqlite::{Store, worker::Worker},
     worktree::Worktree,
@@ -152,7 +152,11 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 host.as_ref(),
             )?;
         }
-        Action::Accept { transfer, new_chat } => {
+        Action::Handoff {
+            transfer,
+            new_chat,
+            commit,
+        } => {
             let launch = store
                 .launch(id)?
                 .filter(|l| l.wrapper() == owner && l.state().is_open())
@@ -161,8 +165,6 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 .session()
                 .ok_or("the receiving conversation isn't known")?;
             let transfer = TypedUuid::from_untyped_uuid(transfer);
-            let _claim = RecipientClaim::take(state, transfer)?
-                .ok_or("another recipient is opening this handoff")?;
             let offer = store.handoff(transfer)?.ok_or("no such handoff")?;
             if offer
                 .transfer
@@ -182,8 +184,11 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             {
                 return Err("this handoff is not waiting for a chat here".into());
             }
-            let tracked = items::offered(&offer.transfer, &offer.item);
-            store.accept_transfer(transfer, recipient, &tracked, Utc::now())?;
+            if commit {
+                let tracked = items::offered(&offer.transfer, &offer.item);
+                let kept = store.accept_transfer(transfer, recipient, &tracked, Utc::now())?;
+                report_conflicts(&kept, items::tracker(target).as_ref());
+            }
         }
         Action::Close => {
             if let Some(launch) = store.launch(id)? {

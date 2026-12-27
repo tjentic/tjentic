@@ -8,7 +8,14 @@ use std::{
     thread,
     time::Duration,
 };
-use tj::sqlite::Store;
+use tj::{
+    domain::{
+        client::Client,
+        session::{Handle, Role},
+        tracker::Reference,
+    },
+    sqlite::Store,
+};
 
 fn tools() -> Value {
     let names = [
@@ -62,7 +69,10 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>) {
                 "orchestrator_capabilities" => {
                     json!({"inheritedProviderInstanceId":"my-codex","providers":[
                     {"driverKind":"codex","providerInstanceId":"other-codex","models":[]},
-                    {"driverKind":"codex","providerInstanceId":"my-codex","models":[{"id":"gpt-6.3-astra","options":[{"id":"reasoningEffort","values":["high","xhigh"]}]}]}]})
+                    {"driverKind":"codex","providerInstanceId":"my-codex","models":[
+                        {"id":"gpt-6.3-astra","options":[{"id":"reasoningEffort","values":["high","xhigh"]}]},
+                        {"id":"gpt-6.3-astra-mini","options":[{"id":"reasoningEffort","values":["high","xhigh"]}]}
+                    ]}]})
                 }
                 "t3_thread_launch" => {
                     calls.send(msg["params"]["arguments"].clone()).unwrap();
@@ -108,13 +118,37 @@ fn a_handoff_uses_the_senders_provider_and_only_one_chat_takes_the_item() {
     install(&profile);
     let folder = project(&profile, "notes");
     let (mut config, opened) = endpoint();
-    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    let log = profile.folder("app-errors");
+    let mut app = App::with_errors(
+        &profile,
+        &github,
+        "codex",
+        &folder,
+        &["app-server"],
+        std::fs::File::create(&log).unwrap().into(),
+    );
     app.initialize();
     let sender = app.call(
         "thread/start",
         &json!({"cwd":folder,"config":config,"approvalPolicy":"never","sandbox":"workspace-write"}),
     )["thread"]["id"]
         .clone();
+    #[cfg(unix)]
+    {
+        let links = profile.folder("links");
+        std::fs::create_dir_all(&links).unwrap();
+        std::fs::write(links.join(".mcp.json"), "{}").unwrap();
+        let link = links.join("project");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        app.send(&json!({"id":"link","method":"thread/settings/update","params":{"threadId":sender,"cwd":link}}));
+        let reply = app.until(|m| m["id"] == "link");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("tj trust")),
+            "{reply}"
+        );
+    }
     app.turn(&sender, "sending a handoff");
     let request = model.request_with("sending a handoff").unwrap();
     let tools = request["tools"].to_string();
@@ -127,6 +161,7 @@ fn a_handoff_uses_the_senders_provider_and_only_one_chat_takes_the_item() {
         assert!(!tools.contains(tool), "{tools}");
     }
     assert!(tools.contains("schedule_task"), "{tools}");
+    let address = "https://tracker.example/browse/KEY-3";
     let result = profile
         .command(profile.folder("program/tj"))
         .current_dir(&folder)
@@ -134,6 +169,8 @@ fn a_handoff_uses_the_senders_provider_and_only_one_chat_takes_the_item() {
         .env("T3CODE_THREAD_ID", "sender")
         .args([
             "handoff",
+            address,
+            "--next",
             "Check the sender",
             "--title",
             "Check sender",
@@ -169,8 +206,40 @@ fn a_handoff_uses_the_senders_provider_and_only_one_chat_takes_the_item() {
     let attributed = format!(
         "[T3 Code: the agent in T3 thread \"sender\" sent this message, not the user.]\n\n{message}"
     );
-    app.turn(&recipient, &attributed);
     let state = crate::state(&profile.folder(""));
+    app.send(&json!({"id":"invalid","method":"turn/start","params":{"threadId":recipient,"input":[{"type":"text","text":attributed},{"type":"invalid"}]}}));
+    let rejected = app.until(|m| m["id"] == "invalid");
+    assert!(rejected["error"].is_object(), "{rejected}");
+    let offer = Store::open(&state)
+        .unwrap()
+        .handoff(receipt["transfer"].as_str().unwrap().parse().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(offer.transfer.receiver().is_none());
+    assert_eq!(offer.item.owner().unwrap().native_id().to_string(), sender);
+    let other = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let other = Handle::new(Client::Codex, other);
+    let issue = Reference::parse(address, None).unwrap();
+    crate::link(
+        &mut Store::open(&state).unwrap(),
+        other,
+        issue.clone(),
+        Role::owner(),
+    );
+    app.turn(&recipient, &attributed);
+    assert_eq!(
+        Store::open(&state).unwrap().item_owner(&issue).unwrap(),
+        Some(other)
+    );
+    let errors = std::fs::read_to_string(log).unwrap();
+    assert!(
+        errors.contains("another session came to own KEY-3"),
+        "{errors}"
+    );
     let owner = || {
         let mut store = Store::open(&state).unwrap();
         let handoff = store

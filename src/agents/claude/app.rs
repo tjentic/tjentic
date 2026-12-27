@@ -188,7 +188,7 @@ impl Protocol for App {
                 }
             }
         }
-        merge(&mut settings, &chat.settings.config);
+        overlay(&mut settings, &chat.settings.config);
         command
             .args(&chat.settings.arguments)
             .arg("--settings")
@@ -199,18 +199,28 @@ impl Protocol for App {
         let mut pipes = Pipes::start(command)?;
         let mut initialized = false;
         let mut first = true;
+        let mut pending = None;
         let own = Uuid::new_v4().to_string();
         loop {
             match pipes.receive()? {
                 Event::Agent(bytes) => {
-                    if let Ok(msg) = serde_json::from_slice::<Value>(&bytes)
-                        && msg["type"] == "control_response"
-                        && msg["response"]["request_id"] == own
-                    {
-                        if msg["response"]["subtype"] == "error" {
-                            return refusal(id, "Claude refused TJ's initialization");
+                    if let Ok(msg) = serde_json::from_slice::<Value>(&bytes) {
+                        if msg["type"] == "control_response" && msg["response"]["request_id"] == own
+                        {
+                            if msg["response"]["subtype"] == "error" {
+                                return refusal(id, "Claude refused TJ's initialization");
+                            }
+                            continue;
                         }
-                        continue;
+                        if pending.is_some()
+                            && let Some(accepted) = acknowledged(&msg, id)
+                        {
+                            let offer = pending.take();
+                            if accepted && let Some(reservation) = offer {
+                                chat.accept(&reservation)?;
+                                first = false;
+                            }
+                        }
                     }
                     relay::output(&bytes)?;
                 }
@@ -246,13 +256,17 @@ impl Protocol for App {
                         listener = app::listen(chat.id, access)?;
                     }
                     if first && msg["type"] == "user" {
-                        first = false;
-                        let body = &msg["message"]["content"];
-                        if let Some(text) = body.as_str().or_else(|| body[0]["text"].as_str())
-                            && let Err(error) = chat.accept(text, !resume)
-                        {
-                            return refusal(id, &error.to_string());
+                        if pending.is_some() {
+                            return refusal(id, "wait for Claude to start the handoff");
                         }
+                        let body = &msg["message"]["content"];
+                        if let Some(text) = body.as_str().or_else(|| body[0]["text"].as_str()) {
+                            pending = match chat.reserve(text, !resume) {
+                                Ok(offer) => offer,
+                                Err(error) => return refusal(id, &error.to_string()),
+                            };
+                        }
+                        first = pending.is_some();
                     }
                     pipes.send(&bytes)?;
                 }
@@ -261,6 +275,26 @@ impl Protocol for App {
             }
         }
     }
+}
+
+// Initialization and tool traffic can precede the user message. Only a
+// response from this conversation acknowledges its turn.
+fn acknowledged(msg: &Value, id: Uuid) -> Option<bool> {
+    if msg["session_id"] != id.to_string() || !msg["parent_tool_use_id"].is_null() {
+        return None;
+    }
+    match msg["type"].as_str()? {
+        "assistant" if msg["message"]["role"] == "assistant" => Some(msg["error"].is_null()),
+        "result" => Some(msg["subtype"] == "success" && msg["is_error"] == false),
+        _ => None,
+    }
+}
+
+fn overlay(settings: &mut Value, selected: &Value) {
+    if let Some(plugins) = settings.get_mut("enabledPlugins") {
+        relay::app_plugins(plugins);
+    }
+    merge(settings, selected);
 }
 
 fn merge(target: &mut Value, source: &Value) {
@@ -315,4 +349,54 @@ fn refusal(id: Uuid, why: &str) -> Result<ExitCode> {
     }))?;
     eprintln!("tj: {why}");
     Ok(ExitCode::FAILURE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_settings_cannot_add_an_unselected_standard() {
+        let mut settings = json!({"enabledPlugins":{"extra@other":true, "old@tjentic":true, "other@tommystandards":true}, "theme":"dark"});
+        overlay(
+            &mut settings,
+            &json!({"enabledPlugins":{"selected@tommystandards":false}}),
+        );
+        assert_eq!(
+            settings,
+            json!({"enabledPlugins":{"extra@other":true,"selected@tommystandards":false}, "theme":"dark"})
+        );
+    }
+
+    #[test]
+    fn only_a_reply_to_this_turn_can_accept_the_assignment() {
+        let id = Uuid::new_v4();
+        for msg in [
+            json!({"type":"system","subtype":"init","session_id":id}),
+            json!({"type":"assistant","message":{"role":"assistant"},"session_id":Uuid::new_v4()}),
+            json!({"type":"assistant","message":{"role":"assistant"},"session_id":id,"parent_tool_use_id":"tool"}),
+        ] {
+            assert_eq!(acknowledged(&msg, id), None);
+        }
+        for (msg, accepted) in [
+            (
+                json!({"type":"result","subtype":"error_during_execution","is_error":true,"session_id":id}),
+                false,
+            ),
+            (
+                json!({"type":"assistant","message":{"role":"assistant"},"error":"authentication_failed","session_id":id}),
+                false,
+            ),
+            (
+                json!({"type":"assistant","message":{"role":"assistant"},"session_id":id}),
+                true,
+            ),
+            (
+                json!({"type":"result","subtype":"success","is_error":false,"session_id":id}),
+                true,
+            ),
+        ] {
+            assert_eq!(acknowledged(&msg, id), Some(accepted));
+        }
+    }
 }

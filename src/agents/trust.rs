@@ -336,7 +336,7 @@ impl Trust {
 
 /// Whether `folder` is a full path that names no folder by `.` or `..`, which would lead
 /// elsewhere than it reads once a link comes before it.
-pub(super) fn is_plain(folder: &Path) -> bool {
+fn is_plain(folder: &Path) -> bool {
     let text = folder.as_os_str().as_encoded_bytes();
     let mut names = text.split(|&byte| path::is_separator(char::from(byte)));
     folder.is_absolute() && names.all(|name| !matches!(name, b"." | b".."))

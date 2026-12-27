@@ -69,11 +69,22 @@ impl App {
         folder: &Path,
         args: &[&str],
     ) -> Self {
+        Self::with_errors(profile, github, client, folder, args, Stdio::inherit())
+    }
+    fn with_errors(
+        profile: &Profile,
+        github: &GitHub,
+        client: &str,
+        folder: &Path,
+        args: &[&str],
+        errors: Stdio,
+    ) -> Self {
         let mut command: Command = profile.command(profile.folder(&format!("program/tj-{client}")));
         let mut child = command
             .current_dir(folder)
             .env("TJ_TEST_GITHUB_API", github.api().as_str())
             .args(args)
+            .stderr(errors)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

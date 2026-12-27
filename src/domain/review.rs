@@ -94,8 +94,9 @@ impl Candidate {
         self.since.as_ref()
     }
 
-    /// `<tree>..<head>`, the change since an earlier review, or the whole range.
-    pub(crate) fn reviewed_range(&self) -> String {
+    /// The range to give the native reviewer, from an earlier review's tree or the merge
+    /// base to the head.
+    pub fn reviewed_range(&self) -> String {
         match &self.since {
             Some(since) => format!("{}..{}", since.tree().as_str(), self.head.as_str()),
             None => self.range(),

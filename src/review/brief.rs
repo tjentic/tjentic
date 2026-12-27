@@ -284,7 +284,7 @@ impl fmt::Display for Brief<'_> {
              backslash or a control character, so a path there can be spelled otherwise than in \
              the list below; name a path as the list spells it. The pull request touches these \
              paths:\n{}\n\n\
-             TJ has already run the change review on that range and resolved the \
+             TJ has already run the agent's native reviewer on that range and resolved the \
              conventions the repository selects. Don't run either again. The first \
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\
              <native-review>\n{}\n</native-review>",

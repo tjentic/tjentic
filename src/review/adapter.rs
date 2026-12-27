@@ -72,7 +72,8 @@ pub trait Adapter: Sync {
         Err(Unavailable::Unknown)
     }
 
-    /// Bind both passes to this model. Refuse before any pass if confinement is unavailable.
+    /// Bind both passes to this model. Refuse here if the agent lacks a native review
+    /// operation or cannot confine both passes.
     fn prepare(&self, pass: &Pass, model: &Model) -> Result<Box<dyn Confined>, Cause>;
 
     /// Permitted alternatives on this agent, in order, for a confirmed limit only.
@@ -85,7 +86,10 @@ pub trait Adapter: Sync {
 /// external tools, profile or repository settings. A protocol or isolation failure is an
 /// error, never a request to try with fewer restrictions.
 pub trait Confined {
-    /// Review the change in the round's range and return the evidence as plain text.
+    /// Invoke the agent's native review command or API for [`Candidate::reviewed_range`].
+    /// Verify completion and the response against the agent's protocol before returning
+    /// the evidence. A failed operation, ordinary reply or malformed result must return
+    /// an error, which prevents the standards pass from running.
     fn review(&self, candidate: &Candidate) -> Result<String, PassError>;
 
     /// Apply the instructions and return the JSON document itself, without a client envelope.
@@ -184,7 +188,7 @@ impl Passes for Selected<'_> {
     fn review(&self, candidate: &Candidate) -> Result<String, PassError> {
         let text = self.confined.review(candidate)?;
         if text.trim().is_empty() {
-            return Err(unreadable("review")("the change review returned nothing"));
+            return Err(unreadable("review")("the native review returned nothing"));
         }
         Ok(text)
     }

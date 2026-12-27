@@ -2690,6 +2690,12 @@ fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
 
         assert_eq!(code(&output), 2, "{file} {text}: {}", stderr(&output));
         assert_eq!(forge.states(), ["pending", "error"], "{file} {text}");
+        if file == "native" {
+            // Even a successful ordinary reply ("plain") lacks proof of /code-review.
+            let calls = forge.calls();
+            assert_eq!(calls.len(), 1, "{text}: the standards pass must not run");
+            assert_eq!(calls[0]["step"], "native", "{text}");
+        }
         let [comment] = forge.comments().try_into().unwrap();
         assert!(
             comment.contains("**The review did not finish:**"),

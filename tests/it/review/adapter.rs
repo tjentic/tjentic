@@ -10,6 +10,7 @@ use std::{
 };
 
 use chrono::Utc;
+use serde_json::{Value, json};
 use tj::{
     domain::{
         client::Effort,
@@ -42,6 +43,7 @@ const AGENT: &str = "paper-kite";
 const MODEL: &str = "studio/Silver.4:exp+3";
 const EVIDENCE: &str = "The change adds two lines to two files.";
 const RULE: &str = "Verify the value returned to every caller.";
+const NO_NATIVE: &str = "this version of Paper Kite has no native comparison API";
 
 /// No access to a client, tracker or publication API. The only material the two passes
 /// receive is a detached diff, the range and the brief.
@@ -72,6 +74,9 @@ impl Adapter for Paper {
         if self.answer == "unconfined" {
             return Err(Unavailable::NoConfinement.into());
         }
+        if self.answer == "no-native" {
+            return Err(NO_NATIVE.into());
+        }
         Ok(Box::new(Reader {
             diff: self.diff.clone(),
             answer: self.answer.clone(),
@@ -84,6 +89,25 @@ struct Reader {
     answer: String,
 }
 
+impl Reader {
+    /// Stand in for Paper Kite's native comparison API. Only a completion event for
+    /// the requested range proves that the reviewer ran, even if a chat reply agrees.
+    fn compare(&self, range: &str) -> Value {
+        assert!(self.diff.contains("+x = 2"));
+        assert!(self.diff.contains("+y = 1"));
+        assert!(!self.diff.contains("unrelated.txt"));
+        let mut reply = json!({"event": "comparison.complete", "range": range, "text": EVIDENCE});
+        match self.answer.as_str() {
+            "native-unconfirmed" => reply["event"] = json!("message"),
+            "native-stale" => reply["range"] = json!("another range"),
+            "native-malformed" => reply["text"] = json!([]),
+            "native-blank" => reply["text"] = json!(" "),
+            _ => {}
+        }
+        reply
+    }
+}
+
 impl Confined for Reader {
     fn in_prompt(&self) -> bool {
         true
@@ -91,18 +115,29 @@ impl Confined for Reader {
 
     fn review(&self, candidate: &Candidate) -> Result<String, PassError> {
         assert_ne!(candidate.merge_base(), candidate.head());
-        assert!(self.diff.contains("+x = 2"));
-        assert!(self.diff.contains("+y = 1"));
-        assert!(!self.diff.contains("unrelated.txt"));
-        Ok(if self.answer == "blank" {
-            " "
-        } else {
-            EVIDENCE
+        let range = candidate.reviewed_range();
+        let reply = self.compare(&range);
+        if reply["event"] != "comparison.complete" || reply["range"] != range {
+            return Err(PassError::Unreadable {
+                what: "review",
+                source: "Paper Kite did not confirm the requested comparison".into(),
+            });
         }
-        .to_owned())
+        reply["text"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| PassError::Unreadable {
+                what: "review",
+                source: "Paper Kite returned no review text".into(),
+            })
     }
 
     fn judge(&self, brief: &str, schema: &str) -> Result<String, PassError> {
+        assert!(
+            !self.answer.starts_with("native-"),
+            "the standards pass ran after {}",
+            self.answer
+        );
         assert!(brief.contains(EVIDENCE));
         assert!(brief.contains(RULE));
         assert!(brief.contains("feature.txt"));
@@ -179,7 +214,11 @@ fn a_new_agent_uses_the_same_gate_without_either_client_or_profile() {
     let incomplete = clean.replace(r#""unread":[]"#, r#""unread":["feature.txt"]"#);
     for (answer, status) in [
         ("unconfined", None),
-        ("blank", Some("error")),
+        ("no-native", None),
+        ("native-unconfirmed", Some("error")),
+        ("native-stale", Some("error")),
+        ("native-malformed", Some("error")),
+        ("native-blank", Some("error")),
         ("stop", Some("error")),
         ("crash", Some("error")),
         (&incomplete, Some("error")),
@@ -284,6 +323,10 @@ fn worker() {
     let selected = selection::select(&agents, Some(AGENT), None, lane, &Ladder::default(), &pass);
     if answer == "unconfined" {
         assert!(selected.is_err_and(|e| e.downcast_ref() == Some(&Unavailable::NoConfinement)));
+        return;
+    }
+    if answer == "no-native" {
+        assert!(selected.is_err_and(|e| e.to_string() == NO_NATIVE));
         return;
     }
     let selected = selected.unwrap();

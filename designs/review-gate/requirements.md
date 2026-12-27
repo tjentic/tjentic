@@ -30,11 +30,9 @@
 
 Requirement 2's conventions aren't yet resolved at the head: until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions), they are those of the `tommystandards` marketplace that a session in your clone loads ([D14](design.md#3-decisions)); the comment names a selected plugin of another marketplace as not reviewed against, and the [plan](../../plans/migration/PLAN.md) records that gap. Requirement 2's Codex case isn't met yet. Codex's read-only sandbox reads every file, so `tj review` refuses Codex until Codex can be confined; [the design's reviewer section](design.md#22-the-reviewer) records why.
 
+Tommy clarified requirement 2 on 27 December 2026 ([#870](https://github.com/tjentic/tjentic/issues/870)). Every agent must run its native reviewer first. The review procedure and conventions apply on top of that review. TJ must verify the native result before the second pass can start. Tommy also asked TJ to use a model the user provides or, by default, the one active in T3 Code or the terminal. [Section 2.2](design.md#reviewing-with-another-agent) records the proposed selection details.
+
 ---
-
-### Proposed amendment to requirement 2
-
-**For decision, 27 December 2026 ([#870](https://github.com/tjentic/tjentic/issues/870)).** The accepted requirement above still applies. Tommy asked for any capable agent and model, using an explicit model when provided and otherwise the one in use in T3 Code or the terminal. Every adapter must keep the same isolation, two passes, standards and evidence. TJ chooses the lane and alone validates and publishes the result for the reviewed head. Retrying publication preserves the original agent, model, lane, effort and evidence. The [proposal in section 2.2](design.md#reviewing-with-another-agent) covers agents without a built-in review command and how to proceed when the active model is unavailable.
 
 ## 2. Acceptance
 

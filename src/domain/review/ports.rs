@@ -191,12 +191,12 @@ pub trait Passes {
     where
         Self: Sized;
 
-    /// The change review of the range `candidate`'s round reads: the whole pull
-    /// request, or the change since the last review, as the text it ends with.
+    /// The verified output of the agent's native review of this round's range.
+    /// If that review is unavailable or unconfirmed, stop before [`Self::judge`].
     fn review(&self, candidate: &Candidate) -> Result<String, PassError>;
 
     /// The second pass: `candidate`, which touches `change`, checked against `standards` after
-    /// the change review returned `native`, as findings in TJ's schema, each naming one of the
+    /// the native review returned `native`, as findings in TJ's schema, each naming one of the
     /// conventions applied or none, with a verdict on each finding `record` holds open.
     fn judge(
         &self,

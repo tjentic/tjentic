@@ -131,6 +131,46 @@ struct Needed {
     above: Vec<Subject>,
 }
 
+/// Every path that contributes to a trust decision, even parents with no agent files yet.
+pub(super) struct ResolvedFolder {
+    pub(super) given: PathBuf,
+    pub(super) destination: PathBuf,
+    parents: Vec<PathBuf>,
+}
+
+impl ResolvedFolder {
+    pub(super) fn new(folder: &Path) -> Result<Self, CheckError> {
+        if !is_plain(folder) {
+            return Err(CheckError::Path(folder.to_path_buf()));
+        }
+        let leads = dunce::canonicalize(folder).map_err(|source| CheckError::Folder {
+            folder: folder.to_path_buf(),
+            source,
+        })?;
+        let parents = folder
+            .ancestors()
+            .skip(1)
+            .chain(leads.ancestors().skip(1))
+            .map(|parent| dunce::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()))
+            .collect();
+        Ok(Self {
+            given: folder.to_path_buf(),
+            destination: leads,
+            parents,
+        })
+    }
+
+    pub(super) fn still_current(&self) -> Result<bool, CheckError> {
+        Ok(self.same_as(&Self::new(&self.given)?))
+    }
+
+    pub(super) fn same_as(&self, other: &Self) -> bool {
+        self.given.as_os_str() == other.given.as_os_str()
+            && self.destination == other.destination
+            && self.parents == other.parents
+    }
+}
+
 impl Trust {
     /// The answers in TJ's state folder `state`, for the user whose home folder is `home` and
     /// agents that load `files` by themselves.
@@ -150,7 +190,7 @@ impl Trust {
     /// record it. Refused after any other answer, where no one can be asked, and once `stop` is
     /// set.
     pub fn admit(&self, folder: &Path, stop: &AtomicBool) -> Result<(), AdmitError> {
-        for subject in self.missing(folder)? {
+        for subject in self.missing(&ResolvedFolder::new(folder)?)? {
             if subject.ask(stop) == Some(true) {
                 self.record(&subject)?;
             } else {
@@ -165,24 +205,25 @@ impl Trust {
 
     /// Refuse instead of asking through an application's protocol pipes.
     pub(crate) fn require(&self, folder: &Path) -> Result<PathBuf, AdmitError> {
+        let resolved = ResolvedFolder::new(folder)?;
+        self.require_resolved(&resolved)?;
+        Ok(resolved.destination)
+    }
+
+    /// Check the same paths the app will remember for the conversation.
+    pub(super) fn require_resolved(&self, folder: &ResolvedFolder) -> Result<(), AdmitError> {
         if let Some(subject) = self.missing(folder)?.into_iter().next() {
             return Err(AdmitError::Untrusted(UntrustedError {
-                folder: folder.to_path_buf(),
+                folder: folder.given.clone(),
                 untrusted: subject.folder,
             }));
         }
-        dunce::canonicalize(folder).map_err(|source| {
-            CheckError::Folder {
-                folder: folder.to_path_buf(),
-                source,
-            }
-            .into()
-        })
+        Ok(())
     }
 
     /// Whether every yes an agent needs to start in `folder` is recorded.
     pub fn covers(&self, folder: &Path) -> Result<bool, CheckError> {
-        Ok(self.missing(folder)?.is_empty())
+        Ok(self.missing(&ResolvedFolder::new(folder)?)?.is_empty())
     }
 
     /// What `tj trust` asks about for `folder`, a full path: the folder's own yes, recorded or
@@ -195,14 +236,14 @@ impl Trust {
         } else {
             settled.as_path()
         };
-        let needed = match self.needed(given) {
+        let needed = match ResolvedFolder::new(given) {
             Err(CheckError::Folder { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
                 Needed {
                     own: None,
                     above: Vec::new(),
                 }
             }
-            needed => needed?,
+            resolved => self.needed(&resolved?),
         };
         let yeses = self.yeses()?;
         let mut subjects: Vec<Subject> = needed.own.into_iter().collect();
@@ -241,8 +282,8 @@ impl Trust {
     }
 
     /// The yeses an agent needs to start in `folder` that aren't recorded.
-    fn missing(&self, folder: &Path) -> Result<Vec<Subject>, CheckError> {
-        let Needed { own, above } = self.needed(folder)?;
+    fn missing(&self, folder: &ResolvedFolder) -> Result<Vec<Subject>, CheckError> {
+        let Needed { own, above } = self.needed(folder);
         let yeses = self.yeses()?;
         Ok(own
             .into_iter()
@@ -253,23 +294,14 @@ impl Trust {
 
     /// The yeses an agent needs to start in `folder`: its own, and those of the folders above it,
     /// both as the path is given and as its links lead, whose files agents load too.
-    fn needed(&self, folder: &Path) -> Result<Needed, CheckError> {
-        if !is_plain(folder) {
-            return Err(CheckError::Path(folder.to_path_buf()));
-        }
-        let leads = dunce::canonicalize(folder).map_err(|source| CheckError::Folder {
-            folder: folder.to_path_buf(),
-            source,
-        })?;
-        let own = self.subject(&leads);
+    fn needed(&self, folder: &ResolvedFolder) -> Needed {
+        let own = self.subject(&folder.destination);
         let mut above: Vec<Subject> = Vec::new();
-        let parents = folder.ancestors().skip(1);
-        for parent in parents.chain(leads.ancestors().skip(1)) {
-            let parent = dunce::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-            if self.held(&parent).is_empty() {
+        for parent in &folder.parents {
+            if self.held(parent).is_empty() {
                 continue;
             }
-            if let Some(subject) = self.subject(&parent)
+            if let Some(subject) = self.subject(parent)
                 && own
                     .iter()
                     .chain(&above)
@@ -278,7 +310,7 @@ impl Trust {
                 above.push(subject);
             }
         }
-        Ok(Needed { own, above })
+        Needed { own, above }
     }
 
     /// What needs a yes before an agent loads what `folder`, a path without links, holds: its
@@ -456,7 +488,10 @@ mod tests {
 
         /// The folders whose yes a start in `folder` still needs.
         fn missing(&self, folder: &Path) -> Vec<PathBuf> {
-            let missing = self.trust.missing(folder).unwrap();
+            let missing = self
+                .trust
+                .missing(&ResolvedFolder::new(folder).unwrap())
+                .unwrap();
             missing.into_iter().map(|subject| subject.folder).collect()
         }
 

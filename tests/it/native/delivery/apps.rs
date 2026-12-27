@@ -230,6 +230,61 @@ fn a_linked_folder_keeps_trust_only_for_the_admitted_path_and_destination() {
 
 #[test]
 #[ignore = "runs the pinned Codex app-server"]
+fn a_retargeted_parent_needs_trust_even_when_the_project_stays_put() {
+    use std::os::unix::fs::symlink;
+
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let first = profile.folder("first");
+    let second = profile.folder("second");
+    for parent in [&first, &second] {
+        fs::create_dir(parent).unwrap();
+        symlink(&folder, parent.join("project")).unwrap();
+    }
+    fs::write(second.join("AGENTS.md"), "untrusted parent").unwrap();
+    let link = profile.folder("link");
+    symlink(&first, &link).unwrap();
+    let cwd = link.join("project");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let explicit = app.call("thread/start", &json!({"cwd":cwd}))["thread"]["id"].clone();
+    let implicit = app.call("thread/start", &json!({"cwd":cwd}))["thread"]["id"].clone();
+    fs::remove_file(&link).unwrap();
+    symlink(&second, &link).unwrap();
+
+    let replies = [
+        json!({"threadId":explicit,"cwd":cwd}),
+        json!({"threadId":implicit}),
+    ]
+    .map(|mut params| {
+        params["input"] = json!([{"type":"text","text":"must not run"}]);
+        app.send(&json!({"id":"changed","method":"turn/start","params":params}));
+        app.until(|m| m["id"] == "changed")
+    });
+    assert!(
+        replies.iter().all(|reply| reply["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("tj trust"))),
+        "{replies:?}"
+    );
+    assert!(model.request_with("must not run").is_none());
+
+    launch::say_yes(&profile, &second);
+    app.turn(&implicit, "new parent admitted");
+    app.call(
+        "thread/settings/update",
+        &json!({"threadId":explicit,"cwd":cwd}),
+    );
+    withdraw(&profile, &second);
+    app.turn(&implicit, "keep the admitted parent");
+    app.turn(&explicit, "keep the updated parent");
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
 fn withdrawing_trust_only_affects_new_starts_and_changed_paths() {
     let model = Model::start();
     let profile = Profile::new(&model);

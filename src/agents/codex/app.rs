@@ -7,7 +7,10 @@ use super::{
     wire::{Call, Resumed},
 };
 use crate::{
-    agents::relay::{self, Chat, Event, Pipes, Protocol, Relay, Result, Settings},
+    agents::{
+        relay::{self, Chat, Event, Pipes, Protocol, Relay, Result, Settings},
+        trust::ResolvedFolder,
+    },
     app,
     domain::{plugin::replica::Place, session::Start},
     folders::Folders,
@@ -195,22 +198,16 @@ impl Call for Read {
 
 struct Running<'a> {
     chat: Chat<'a>,
-    // The path the app gave Codex. The store and chat.cwd use its destination.
-    admitted: PathBuf,
+    admitted: ResolvedFolder,
     access: Option<app::Listener>,
     first: bool,
     new_chat: bool,
 }
 
-struct Folder {
-    given: PathBuf,
-    resolved: PathBuf,
-}
-
 enum Pending<'a> {
     Open {
         chat: Box<Chat<'a>>,
-        admitted: PathBuf,
+        admitted: ResolvedFolder,
         resume: Option<Uuid>,
         new_chat: bool,
         access: Option<app::Access>,
@@ -218,7 +215,7 @@ enum Pending<'a> {
     },
     Update {
         thread: Uuid,
-        folder: Option<Folder>,
+        folder: Option<ResolvedFolder>,
         standards: bool,
         first: bool,
         reservation: Option<relay::Reservation>,
@@ -344,6 +341,13 @@ impl Threads<'_> {
             };
             params["cwd"] = json!(folder);
             let chat = self.relay.prepare(&folder, resume, original)?;
+            // Preparation returns only the destination. Check the parents we
+            // will remember before forwarding the app's original path.
+            let admitted = ResolvedFolder::new(&folder)?;
+            if admitted.destination != chat.cwd {
+                return Err(Refusal::OtherFolder.into());
+            }
+            self.relay.trust.require_resolved(&admitted)?;
             let config = &mut params["config"];
             if config.is_null() {
                 *config = json!({});
@@ -381,7 +385,7 @@ impl Threads<'_> {
                 request,
                 Pending::Open {
                     chat: Box::new(chat),
-                    admitted: folder,
+                    admitted,
                     resume,
                     new_chat: original.is_none(),
                     access,
@@ -396,7 +400,7 @@ impl Threads<'_> {
             let moved = running.changed_folder(&params["cwd"], self.relay)?;
             if moved
                 .as_ref()
-                .is_some_and(|folder| folder.resolved != running.chat.cwd)
+                .is_some_and(|folder| folder.destination != running.chat.cwd)
                 && running.first
                 && method == "turn/start"
                 && params["input"].as_array().is_some_and(|items| {
@@ -495,7 +499,7 @@ impl Threads<'_> {
                 {
                     return Err(Refusal::OtherFolder.into());
                 }
-                if dunce::canonicalize(&admitted)? != chat.cwd {
+                if !admitted.still_current()? {
                     return Err(Refusal::OtherFolder.into());
                 }
                 let running = if let Some(mut running) = previous {
@@ -533,13 +537,13 @@ impl Threads<'_> {
                     // Codex has already moved. A failed write must close the
                     // old launch, never leave it available to a later turn.
                     let mut running = self.chats.remove(&thread).ok_or(Refusal::Unbound)?;
-                    if dunce::canonicalize(&folder.given)? != folder.resolved {
+                    if !folder.still_current()? {
                         return Err(Refusal::OtherFolder.into());
                     }
-                    if folder.resolved != running.chat.cwd {
-                        running.chat.moved(folder.resolved)?;
+                    if folder.destination != running.chat.cwd {
+                        running.chat.moved(folder.destination.clone())?;
                     }
-                    running.admitted = folder.given;
+                    running.admitted = folder;
                     self.chats.insert(thread, running);
                 }
                 if let Some(running) = self.chats.get_mut(&thread) {
@@ -569,25 +573,21 @@ impl Threads<'_> {
 }
 
 impl Running<'_> {
-    fn changed_folder(&self, cwd: &Value, relay: &Relay) -> Result<Option<Folder>> {
-        if cwd.is_null() {
-            if dunce::canonicalize(&self.admitted)? != self.chat.cwd {
-                return Err(Refusal::OtherFolder.into());
-            }
+    fn changed_folder(&self, cwd: &Value, relay: &Relay) -> Result<Option<ResolvedFolder>> {
+        let given = match cwd {
+            Value::Null => &self.admitted.given,
+            Value::String(path) => Path::new(path),
+            _ => return Err("invalid cwd".into()),
+        };
+        let folder = ResolvedFolder::new(given)?;
+        if self.admitted.same_as(&folder) {
             return Ok(None);
         }
-        let given = Path::new(cwd.as_str().ok_or("invalid cwd")?);
-        // Only the admitted spelling and destination together keep their
-        // trust. An alias can introduce new parents, and a link can move.
-        if given.as_os_str() == self.admitted.as_os_str()
-            && dunce::canonicalize(given)? == self.chat.cwd
-        {
-            return Ok(None);
+        if cwd.is_null() && folder.destination != self.chat.cwd {
+            return Err(Refusal::OtherFolder.into());
         }
-        Ok(Some(Folder {
-            given: given.to_path_buf(),
-            resolved: relay.trust.require(given)?,
-        }))
+        relay.trust.require_resolved(&folder)?;
+        Ok(Some(folder))
     }
 }
 

@@ -647,7 +647,10 @@ exec '{1}' "$@"
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(20));
     }
-    app.send(&json!({"id":"fork","method":"thread/fork","params":{"threadId":source,"config":{"mcp_servers.t3-code.cwd":other}}}));
+    app.send(&json!({"id":"fork","method":"thread/fork","params":{
+        "threadId":source,
+        "config":{"mcp_servers.docs.command":"true","mcp_servers.docs.cwd":other}
+    }}));
     app.send(&json!({"id":"overtake","method":"turn/start","params":{"threadId":source,"input":[{"type":"text","text":"must wait"}]}}));
     let refused =
         app.until(|msg| msg["id"] == "overtake" || msg["id"] == "fork" || msg["id"] == "slow");
@@ -668,9 +671,14 @@ exec '{1}' "$@"
     std::fs::remove_file(hold).unwrap();
     assert_eq!(answer["id"], "live");
     assert!(answer["error"].is_null(), "{answer}");
-    let opened = app.until(|msg| msg["id"] == "slow");
+    // TJ can refuse the fork locally before Codex answers the resume.
+    let first = app.until(|msg| msg["id"] == "slow" || msg["id"] == "fork");
+    let (opened, fork) = if first["id"] == "slow" {
+        (first, app.until(|msg| msg["id"] == "fork"))
+    } else {
+        (app.until(|msg| msg["id"] == "slow"), first)
+    };
     assert_eq!(opened["result"]["thread"]["id"], saved, "{opened}");
-    let fork = app.until(|msg| msg["id"] == "fork");
     assert!(
         fork["error"]["message"]
             .as_str()

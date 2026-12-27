@@ -96,6 +96,17 @@ pub(super) fn check_field(key: &str, value: &Value, trust: &Trust) -> Result<()>
                 trust.require(Path::new(path.as_str().ok_or("invalid cwd")?))?;
             }
         }
+        // Codex interprets dotted config overrides as paths into tables.
+        // An ordinary JSON key outside config can contain a literal dot.
+        "config" => {
+            let Some(fields) = value.as_object() else {
+                return check_paths(value, trust);
+            };
+            for (name, field) in fields {
+                let key = name.rsplit_once('.').map_or(name.as_str(), |(_, key)| key);
+                check_field(key, field, trust)?;
+            }
+        }
         _ => check_paths(value, trust)?,
     }
     Ok(())

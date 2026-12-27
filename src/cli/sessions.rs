@@ -249,24 +249,11 @@ pub(super) fn open_here(
     // sessions after five seconds, then show unknown. Ownership checks still ask the live host.
     let mut remaining = std::time::Duration::from_secs(5);
     for session in store.sessions()? {
-        if caller == Some(session.id()) || !is_here(session.worktree().unwrap_or(session.cwd())) {
+        let Some(presence) = snapshot.listed(&session, &mut remaining, || {
+            is_here(session.worktree().unwrap_or(session.cwd()))
+        }) else {
             continue;
-        }
-        let presence = if session.detached_from_relay() {
-            if remaining.is_zero() {
-                Presence::Unknown
-            } else {
-                let started = std::time::Instant::now();
-                let result = snapshot.of(&session);
-                remaining = remaining.saturating_sub(started.elapsed());
-                result
-            }
-        } else {
-            snapshot.of(&session)
         };
-        if presence == Presence::Closed {
-            continue;
-        }
         table.add_row([
             session.id().to_string(),
             presence.as_str().to_owned(),

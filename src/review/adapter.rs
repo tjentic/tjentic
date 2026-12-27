@@ -207,7 +207,7 @@ impl Passes for Selected<'_> {
         let text = self
             .confined
             .judge(&brief.to_string(), &schema.to_string())?;
-        let returned: Returned = serde_json::from_str(&text).map_err(unreadable("findings"))?;
+        let returned: Returned = super::JsonObject::parse(&text).map_err(unreadable("findings"))?;
         let findings = Findings::try_from(returned).map_err(unreadable("findings"))?;
         schema.check(&findings).map_err(unreadable("findings"))?;
         Ok(findings.spelled_as(|entry| brief.path(entry)))

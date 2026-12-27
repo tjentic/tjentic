@@ -148,7 +148,7 @@ impl Headless {
             command.env_remove(variable);
         }
         let output = self.pass.run(command, input).map_err(Outcome::explain)?;
-        let result: Outcome = serde_json::from_str(&output).map_err(unreadable("result"))?;
+        let result: Outcome = super::JsonObject::parse(&output).map_err(unreadable("result"))?;
         if result.subtype != "success" || result.is_error {
             let limited = result.is_limited();
             // A result can report an error under the subtype `success`.
@@ -191,7 +191,7 @@ impl Confined for Headless {
             candidate.reviewed_range()
         );
         let output = self.ask(&[&prompt], None)?;
-        let result: Outcome = serde_json::from_str(&output).map_err(unreadable("review"))?;
+        let result: Outcome = super::JsonObject::parse(&output).map_err(unreadable("review"))?;
         // A Claude that stopped running `/code-review` as its command would answer as an
         // ordinary prompt, which is no built-in review.
         if result.local_command.as_deref() != Some(CODE_REVIEW) {
@@ -241,7 +241,7 @@ impl Outcome {
         else {
             return error;
         };
-        let (said, limited) = match serde_json::from_str::<Self>(said.as_str()) {
+        let (said, limited) = match super::JsonObject::parse::<Self>(said.as_str()) {
             Ok(outcome) => {
                 let limited = outcome.is_limited();
                 let text = outcome

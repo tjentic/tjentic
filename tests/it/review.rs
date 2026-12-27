@@ -2674,6 +2674,8 @@ fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
         ("native", "blank"),
         ("native", "plain"),
         ("native", "invalid-utf8"),
+        ("native", "array"),
+        ("findings.json", "[{},[],[],[],[]]"),
         ("findings.json", r#"{"findings":[],"gaps":[]}"#),
         (
             "findings.json",

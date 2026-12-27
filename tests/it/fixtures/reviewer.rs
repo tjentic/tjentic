@@ -227,6 +227,10 @@ fn main() {
             fs::write("stray.txt", "written by the reviewer\n").unwrap();
             refuse(",\"api_error\":\"usage_limit_reached\"", "Limit reached");
         }
+        "array" => {
+            println!(r#"["success",false,"No issues.","code_review",null]"#);
+            return;
+        }
         "invalid-utf8" => {
             io::stdout().write_all(b"{\"subtype\":\"success\",\"is_error\":false,\"local_command\":\"code_review\",\"result\":\"bad \xff\"}").unwrap();
             return;

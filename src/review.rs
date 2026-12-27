@@ -35,7 +35,9 @@ use process_wrap::std::JobObject;
 #[cfg(unix)]
 use process_wrap::std::ProcessGroup;
 use process_wrap::std::{ChildWrapper, CommandWrap, KillOnDrop};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::Error as _};
+use serde_json::value::RawValue;
+use serde_with::{DeserializeAs, MapPreventDuplicates, serde_as};
 use thiserror::Error;
 
 #[cfg(unix)]
@@ -452,12 +454,36 @@ impl Pass {
     }
 }
 
+/// Serde also accepts a positional array for a struct. Review evidence must name
+/// its fields. Decode the original JSON so duplicate fields remain visible.
+struct JsonObject;
+
+impl JsonObject {
+    fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> serde_json::Result<T> {
+        if !text.trim_start().starts_with('{') {
+            return Err(serde_json::Error::custom("expected a review object"));
+        }
+        serde_json::from_str(text)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> DeserializeAs<'de, T> for JsonObject {
+    fn deserialize_as<D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
+        let raw = <&RawValue>::deserialize(deserializer)?;
+        Self::parse(raw.get()).map_err(D::Error::custom)
+    }
+}
+
 /// The second pass's findings, as the client returns them in its [`Schema`].
+#[serde_as]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Returned {
+    #[serde_as(as = "MapPreventDuplicates<_, JsonObject>")]
     verdicts: BTreeMap<String, Judged>,
+    #[serde_as(as = "Vec<JsonObject>")]
     findings: Vec<Reported>,
+    #[serde_as(as = "Vec<JsonObject>")]
     dismissed: Vec<Dropped>,
     gaps: Vec<String>,
     unread: Vec<String>,
@@ -469,7 +495,7 @@ pub(crate) struct Returned {
 struct Judged {
     fixed: bool,
     evidence: String,
-    #[serde(deserialize_with = "present")]
+    #[serde(deserialize_with = "serde_with::As::<Option<JsonObject>>::deserialize")]
     recommendation: Option<Recommended>,
 }
 
@@ -534,6 +560,7 @@ struct Reported {
     exposes: bool,
     #[serde(deserialize_with = "present")]
     reopens: Option<String>,
+    #[serde(deserialize_with = "JsonObject::deserialize_as")]
     recommendation: Recommended,
     #[serde(deserialize_with = "present")]
     part: Option<String>,
@@ -707,7 +734,7 @@ mod tests {
     };
 
     fn parse(json: &str) -> serde_json::Result<Returned> {
-        serde_json::from_str(json)
+        JsonObject::parse(json)
     }
 
     /// A first review's record.
@@ -761,6 +788,31 @@ mod tests {
         format!(
             r#"{{"verdicts":{{}},"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","convention":null,"summary":"s","consequence":"c","native":0,"scope":"change","exposes":false,"reopens":null,"recommendation":{{"action":"file","reason":"r"}},"part":null{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"],"unread":[]}}"#
         )
+    }
+
+    #[test]
+    fn conflicting_verdicts_cannot_clear_a_blocker() {
+        let conflicting = document("").replace(
+            r#""verdicts":{}"#,
+            r#""verdicts":{"R1-1":{"fixed":false,"evidence":"Still here","recommendation":{"action":"fix","reason":"Fix it"}},"R1-1":{"fixed":true,"evidence":"Gone","recommendation":null}}"#,
+        );
+        assert!(parse(&conflicting).is_err());
+    }
+
+    #[test]
+    fn review_objects_cannot_be_positional_arrays() {
+        let valid = document("");
+        for malformed in [
+            "[{},[],[],[],[]]".to_owned(),
+            valid.replace(r#"{"native":1,"reason":"r"}"#, r#"[1,"r"]"#),
+            valid.replace(r#"{"action":"file","reason":"r"}"#, r#"["file","r"]"#),
+            valid.replace(
+                r#""verdicts":{}"#,
+                r#""verdicts":{"R1-1":[true,"Gone",null]}"#,
+            ),
+        ] {
+            assert!(parse(&malformed).is_err(), "{malformed}");
+        }
     }
 
     #[test]

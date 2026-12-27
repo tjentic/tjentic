@@ -121,10 +121,8 @@ impl Snapshot {
                 None => Some(Presence::Unknown),
             },
         };
-        // The app thread can outlive a launch or settle before a client exits.
         // An idle app can stop its agent without settling the thread.
-        let detached = matches!(session.state(), Recorded::Ended { reason, .. } if reason.as_str() == "relay-stopped");
-        if (active || detached)
+        if (active || session.detached_from_relay())
             && open != Some(Presence::Outside)
             && let Some(status) = session.terminal().and_then(app::presence)
             && (status != Presence::Closed || (open.is_none() && !matches!(ran, Some(Err(_)))))

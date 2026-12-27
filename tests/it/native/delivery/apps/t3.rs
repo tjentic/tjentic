@@ -623,6 +623,12 @@ fn a_slow_open_does_not_block_an_existing_conversation() {
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
     app.initialize();
     let first = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    let saved = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&saved, "make a saved conversation");
+    app.call("thread/unsubscribe", &json!({"threadId":saved}));
+    let source = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&source, "a forkable turn");
+    let other = project(&profile, "plans");
     let real = which::which("codex").unwrap();
     let wrapper = profile.bin().join("codex");
     let hold = profile.folder("hold");
@@ -644,13 +650,25 @@ exec '{1}' "$@"
     )
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    app.send(&json!({"id":"slow","method":"thread/start","params":{"cwd":folder}}));
+    app.send(&json!({"id":"slow","method":"thread/resume","params":{"threadId":saved}}));
     let waiting = hold.with_extension("waiting");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !waiting.exists() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(20));
     }
+    app.send(&json!({"id":"fork","method":"thread/fork","params":{"threadId":source,"config":{"mcp_servers.t3-code.cwd":other}}}));
+    app.send(&json!({"id":"overtake","method":"turn/start","params":{"threadId":source,"input":[{"type":"text","text":"must wait"}]}}));
+    let refused =
+        app.until(|msg| msg["id"] == "overtake" || msg["id"] == "fork" || msg["id"] == "slow");
+    assert_eq!(refused["id"], "overtake");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pending request")
+    );
+    super::withdraw(&profile, &other);
     app.send(&json!({"id":"live","method":"turn/start","params":{"threadId":first,"input":[{"type":"text","text":"still live"}]}}));
     let answer = app.until(|msg| msg["id"] == "slow" || msg["id"] == "live");
     assert!(
@@ -661,5 +679,12 @@ exec '{1}' "$@"
     assert_eq!(answer["id"], "live");
     assert!(answer["error"].is_null(), "{answer}");
     let opened = app.until(|msg| msg["id"] == "slow");
-    assert!(opened["result"]["thread"]["id"].is_string(), "{opened}");
+    assert_eq!(opened["result"]["thread"]["id"], saved, "{opened}");
+    let fork = app.until(|msg| msg["id"] == "fork");
+    assert!(
+        fork["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("tj trust")),
+        "{fork}"
+    );
 }

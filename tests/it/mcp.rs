@@ -321,6 +321,20 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
             .unwrap();
         assert!(status.success(), "{arguments:?}");
     }
+    // A server reused by an app must not freeze this project's enums
+    // into the schema for future projects.
+    {
+        let mut server = Server::start(&mut mcp(
+            root.path(),
+            &project,
+            &["--app", "--host", "codex"],
+        ));
+        let listed = server.request("tools/list", &json!({}));
+        let properties = &listed["result"]["tools"][1]["inputSchema"]["properties"];
+        for field in ["affects", "needs"] {
+            assert_eq!(properties[field]["items"], json!({"type":"string"}));
+        }
+    }
     // The GitHub CLI stand-in, holding issue 7 to be the parent.
     let fixtures = root.path().join("bin");
     std::fs::create_dir_all(fixtures.join("issues")).unwrap();

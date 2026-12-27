@@ -334,6 +334,15 @@ pub(super) struct Chat<'a> {
     locks: Vec<File>,
     seen: Option<Vec<u8>>,
 }
+pub(super) fn handoff(text: &str) -> Option<Uuid> {
+    crate::app::message(text)
+        .lines()
+        .next()?
+        .strip_prefix("TJ handoff ")?
+        .parse()
+        .ok()
+}
+
 impl Chat<'_> {
     pub(super) fn bind(&self, thread: Uuid, host: Option<String>) -> Result<()> {
         self.relay.request(
@@ -396,14 +405,9 @@ impl Chat<'_> {
     }
 
     pub(super) fn reserve(&self, text: &str, new_chat: bool) -> Result<Option<Reservation>> {
-        let Some(id) = crate::app::message(text)
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("TJ handoff "))
-        else {
+        let Some(transfer) = handoff(text) else {
             return Ok(None);
         };
-        let transfer = id.parse()?;
         let claim =
             RecipientClaim::take(&self.relay.state, TypedUuid::from_untyped_uuid(transfer))?
                 .ok_or("another recipient is opening this handoff")?;
@@ -453,6 +457,7 @@ fn digest(text: &str) -> Vec<u8> {
 }
 
 pub(super) enum Event {
+    Tick,
     App(Vec<u8>),
     Agent(Vec<u8>),
     Closed,
@@ -495,6 +500,7 @@ pub(super) struct Pipes {
     input: Option<ChildStdin>,
     events: Receiver<Event>,
     endings: Endings,
+    eof: bool,
     deadline: Option<Instant>,
 }
 impl Pipes {
@@ -504,7 +510,9 @@ impl Pipes {
             .on_own_profiles()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        let endings = Endings::take(Work::Service, |_| true)?;
+        // The callback handles cross-session refusals. Accepting one here
+        // would terminate every chat sharing this relay.
+        let endings = Endings::take(Work::Service, |_| false)?;
         let mut child = Child::start(command, Seat::Apart)?;
         let (input, output) = child.take_pipes().ok_or("cannot open agent pipes")?;
         let (tx, events) = mpsc::sync_channel(64);
@@ -515,6 +523,7 @@ impl Pipes {
             input: Some(input),
             events,
             endings,
+            eof: false,
             deadline: None,
         })
     }
@@ -527,8 +536,11 @@ impl Pipes {
     pub(super) fn message(&mut self, value: &Value) -> Result<()> {
         self.send(format!("{value}\n").as_bytes())
     }
-    pub(super) fn receive(&mut self) -> Result<Event> {
+    pub(super) fn receive(&mut self, drain: Option<Duration>, preparing: bool) -> Result<Event> {
         loop {
+            if self.eof && !preparing && self.input.take().is_some() {
+                self.deadline = drain.map(|limit| Instant::now() + limit);
+            }
             if self.endings.asked() || self.deadline.is_some_and(|d| Instant::now() >= d) {
                 return Ok(Event::Exited);
             }
@@ -536,12 +548,11 @@ impl Pipes {
                 Ok(Event::Closed) => {
                     // Drain through the protocol handler. The app can close its input
                     // while a request (including our own initialization) is in flight.
-                    self.input.take();
-                    self.deadline = Some(Instant::now() + Duration::from_secs(10));
+                    self.eof = true;
                 }
                 Ok(event) => return Ok(event),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(Event::Exited),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(Event::Tick),
             }
         }
     }

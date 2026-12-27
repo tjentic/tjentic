@@ -134,12 +134,55 @@ pub(super) fn denied() -> Vec<String> {
         .collect()
 }
 
+/// Fold Codex's per-field overrides into the server before inspecting access
+/// or filtering tools. Reject conflicting definitions rather than guessing precedence.
+fn normalize_server(config: &mut Value, name: &str) -> Result<()> {
+    let key = format!("mcp_servers.{name}");
+    let prefix = format!("{key}.");
+    let table = config.as_object_mut().ok_or("invalid Codex settings")?;
+    let fields: Vec<_> = table
+        .keys()
+        .filter(|k| k.starts_with(&prefix))
+        .cloned()
+        .collect();
+    let nested = table.get("mcp_servers").and_then(|v| v.get(name)).is_some();
+    if nested && table.contains_key(&key) {
+        return Err("duplicate app tool server".into());
+    }
+    for field in fields {
+        let value = table.remove(&field).ok_or("missing app tool field")?;
+        let mut slot = if nested {
+            &mut table
+                .get_mut("mcp_servers")
+                .ok_or("missing app tool server")?[name]
+        } else {
+            table.entry(&key).or_insert_with(|| json!({}))
+        };
+        for part in field[prefix.len()..].split('.') {
+            if slot.is_null() {
+                *slot = json!({});
+            }
+            slot = slot
+                .as_object_mut()
+                .ok_or("invalid app tool field")?
+                .entry(part)
+                .or_insert(Value::Null);
+        }
+        if !slot.is_null() {
+            return Err("duplicate app tool field".into());
+        }
+        *slot = value;
+    }
+    Ok(())
+}
+
 pub(super) fn configure(config: &mut Value) -> Result<(Option<super::Access>, Option<String>)> {
     let thread = config["shell_environment_policy.set.T3CODE_THREAD_ID"]
         .as_str()
         .map(str::to_owned);
     let mut access = None;
     for name in SERVERS {
+        normalize_server(config, name)?;
         let key = format!("mcp_servers.{name}");
         let server = if config.get(&key).is_some() {
             &mut config[&key]
@@ -376,6 +419,34 @@ fn release(id: &str, family: Family) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dotted_server_fields_preserve_other_permissions() {
+        let mut config = json!({
+            "mcp_servers.t3-code.url":"http://localhost:9000",
+            "mcp_servers.t3-code.http_headers.Authorization":"test",
+            "mcp_servers.t3-code.enabled_tools":["delegate_task","schedule_task"],
+            "mcp_servers.t3-code.disabled_tools":["other"],
+            "mcp_servers.t3-code-direct.url":"http://localhost:9001"
+        });
+        assert!(configure(&mut config).unwrap().0.is_some());
+        let server = &config["mcp_servers.t3-code"];
+        assert_eq!(server["enabled_tools"], json!(["schedule_task"]));
+        assert!(
+            server["disabled_tools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("other"))
+        );
+        for name in SERVERS {
+            assert!(
+                config[format!("mcp_servers.{name}")]["disabled_tools"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("t3_thread_launch"))
+            );
+        }
+    }
 
     #[test]
     fn only_a_release_of_the_requested_family_matches() {

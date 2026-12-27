@@ -73,8 +73,9 @@ impl Protocol for App {
         let mut folder = relay.folder.clone();
         let mut sub = None;
         let mut listen = None;
+        let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
         let mut i = 0;
-        while i < args.len() {
+        while i < end {
             let arg = &args[i];
             match arg.as_str() {
                 "--cd" | "-C" | "--listen" | "-c" | "--config" | "--enable" | "--disable"
@@ -97,7 +98,7 @@ impl Protocol for App {
             }
             i += 1;
         }
-        let has = |s: &str| args.iter().any(|a| a == s);
+        let has = |s: &str| args[..end].iter().any(|a| a == s);
         let exec = matches!(sub.as_deref(), Some("exec" | "e"));
         if ["--help", "-h", "--version", "-V"].iter().any(|a| has(a))
             || matches!(
@@ -109,9 +110,9 @@ impl Protocol for App {
             let empty = relay.one_off(&folder)?;
             if let Some(dir) = &empty {
                 if exec && !has("--skip-git-repo-check") {
-                    args.push("--skip-git-repo-check".into());
+                    args.insert(end, "--skip-git-repo-check".into());
                 }
-                replace_cd(&mut args, dir.path());
+                replace_cd(&mut args[..end], dir.path());
             }
             command.args(args);
             return Relay::pass(
@@ -127,44 +128,67 @@ impl Protocol for App {
             return Err(Refusal::Arguments.into());
         }
         let empty = relay.empty()?;
-        replace_cd(&mut args, empty.path());
+        replace_cd(&mut args[..end], empty.path());
         command.args(args).current_dir(empty.path());
-        let mut threads = Threads {
-            relay,
-            folder,
-            empty: empty.path(),
-            chats: HashMap::new(),
-            pending: HashMap::new(),
-        };
-        let mut pipes = Pipes::start(command)?;
-        loop {
-            match pipes.receive()? {
-                Event::App(bytes) => {
-                    let Ok(mut msg) = serde_json::from_slice::<Value>(&bytes) else {
-                        refuse(&Value::Null, "unreadable Codex request")?;
-                        continue;
-                    };
-                    match threads.request(&mut msg) {
-                        Ok(true) => pipes.message(&msg)?,
-                        Ok(false) => pipes.send(&bytes)?,
-                        Err(error) => refuse(&msg["id"], &error.to_string())?,
+        std::thread::scope(|scope| {
+            let (submit, jobs) = std::sync::mpsc::sync_channel::<Opening>(64);
+            let (done, ready) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                for job in jobs {
+                    let chat = relay.prepare(&job.folder, job.resume, job.original);
+                    if done.send((job, chat)).is_err() {
+                        break;
                     }
                 }
-                Event::Agent(bytes) => {
-                    if let Ok(msg) = serde_json::from_slice::<Value>(&bytes)
-                        && msg.get("method").is_none()
-                        && msg.get("id").is_some()
-                        && let Err(error) = threads.answer(&msg)
-                    {
-                        refuse(&msg["id"], &error.to_string())?;
-                        continue;
-                    }
-                    relay::output(&bytes)?;
+            });
+            let mut threads = Threads {
+                submit,
+                ready,
+                preparing: HashMap::new(),
+                relay,
+                folder,
+                empty: empty.path(),
+                chats: HashMap::new(),
+                pending: HashMap::new(),
+            };
+            let mut pipes = Pipes::start(command)?;
+            loop {
+                if let Some(message) = threads.prepared()? {
+                    pipes.message(&message)?;
                 }
-                Event::Closed | Event::Exited => return pipes.finish(),
-                Event::Failed(error) => return Err(error.into()),
+                match pipes.receive(
+                    Some(std::time::Duration::from_secs(10)),
+                    !threads.preparing.is_empty(),
+                )? {
+                    Event::App(bytes) => {
+                        let Ok(mut msg) = serde_json::from_slice::<Value>(&bytes) else {
+                            refuse(&Value::Null, "unreadable Codex request")?;
+                            continue;
+                        };
+                        match threads.request(&mut msg) {
+                            Ok(Forward::Edited) => pipes.message(&msg)?,
+                            Ok(Forward::Deferred) => {}
+                            Ok(Forward::Original) => pipes.send(&bytes)?,
+                            Err(error) => refuse(&msg["id"], &error.to_string())?,
+                        }
+                    }
+                    Event::Agent(bytes) => {
+                        if let Ok(msg) = serde_json::from_slice::<Value>(&bytes)
+                            && msg.get("method").is_none()
+                            && msg.get("id").is_some()
+                            && let Err(error) = threads.answer(&msg)
+                        {
+                            refuse(&msg["id"], &error.to_string())?;
+                            continue;
+                        }
+                        relay::output(&bytes)?;
+                    }
+                    Event::Tick => {}
+                    Event::Closed | Event::Exited => return pipes.finish(),
+                    Event::Failed(error) => return Err(error.into()),
+                }
             }
-        }
+        })
     }
 }
 
@@ -194,6 +218,12 @@ struct Read {
 impl Call for Read {
     const METHOD: &'static str = "thread/read";
     type Answer = Resumed;
+}
+
+enum Forward {
+    Original,
+    Edited,
+    Deferred,
 }
 
 struct Running<'a> {
@@ -240,7 +270,18 @@ impl Pending<'_> {
     }
 }
 
+/// A slow update or plugin download must not stop traffic for open chats.
+struct Opening {
+    message: Value,
+    folder: PathBuf,
+    resume: Option<Uuid>,
+    original: Option<Uuid>,
+}
+
 struct Threads<'a> {
+    submit: std::sync::mpsc::SyncSender<Opening>,
+    ready: std::sync::mpsc::Receiver<(Opening, Result<Chat<'a>>)>,
+    preparing: HashMap<String, Option<Uuid>>,
     relay: &'a Relay,
     folder: PathBuf,
     empty: &'a Path,
@@ -271,15 +312,15 @@ impl Threads<'_> {
         Ok(read.thread.cwd)
     }
 
-    fn request(&mut self, msg: &mut Value) -> Result<bool> {
+    fn request(&mut self, msg: &mut Value) -> Result<Forward> {
         let Some(method) = msg.get("method").and_then(Value::as_str).map(str::to_owned) else {
             if msg.get("result").is_some() || msg.get("error").is_some() {
-                return Ok(false);
+                return Ok(Forward::Original);
             }
             return Err("missing Codex method".into());
         };
         let request = msg["id"].to_string();
-        if self.pending.contains_key(&request) {
+        if self.pending.contains_key(&request) || self.preparing.contains_key(&request) {
             return Err(Refusal::RequestId.into());
         }
         let params = &mut msg["params"];
@@ -293,7 +334,7 @@ impl Threads<'_> {
                 | "account/read"
                 | "thread/loaded/list"
         ) {
-            return Ok(false);
+            return Ok(Forward::Original);
         }
         let opening = matches!(
             method.as_str(),
@@ -310,7 +351,8 @@ impl Threads<'_> {
         }
         if (turn || matches!(method.as_str(), "thread/resume" | "thread/unsubscribe"))
             && let id = thread(params)?
-            && self.pending.values().any(|pending| pending.changes(id))
+            && (self.pending.values().any(|pending| pending.changes(id))
+                || self.preparing.values().any(|v| *v == Some(id)))
         {
             return Err("wait for Codex to answer the pending request for this thread".into());
         }
@@ -340,7 +382,114 @@ impl Threads<'_> {
                 PathBuf::from(params["cwd"].as_str().ok_or("cwd must be a path")?)
             };
             params["cwd"] = json!(folder);
-            let chat = self.relay.prepare(&folder, resume, original)?;
+            let job = Opening {
+                message: msg.clone(),
+                folder,
+                resume,
+                original,
+            };
+            self.submit
+                .try_send(job)
+                .map_err(|_| "Codex preparation queue unavailable")?;
+            self.preparing.insert(request, resume);
+            return Ok(Forward::Deferred);
+        }
+        if turn {
+            let id = thread(params)?;
+            let running = self.chats.get(&id).ok_or(Refusal::Unbound)?;
+            let moved = running.changed_folder(&params["cwd"], self.relay)?;
+            if moved
+                .as_ref()
+                .is_some_and(|folder| folder.destination != running.chat.cwd)
+                && running.first
+                && method == "turn/start"
+                && params["input"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["text"]
+                            .as_str()
+                            .is_some_and(|text| relay::handoff(text).is_some())
+                    })
+                })
+            {
+                return Err("open the handoff in its intended folder".into());
+            }
+            // Codex only rebuilds developerInstructions at compaction. Until then,
+            // give it the changed text once, alongside the app's own context.
+            let mut standards = false;
+            if method == "turn/start"
+                && let Some(text) = running.chat.changed_standards()
+            {
+                let context = &mut params["additionalContext"];
+                if context.is_null() {
+                    *context = json!({});
+                }
+                let context = context
+                    .as_object_mut()
+                    .ok_or("invalid Codex additionalContext")?;
+                let mut key = String::from("tj-conventions");
+                while context.contains_key(&key) {
+                    key.push('-');
+                }
+                let update =
+                    format!("These project standards replace the previous TJ standards.\n{text}");
+                context.insert(key, json!({"kind":"application", "value":update}));
+                standards = true;
+            }
+            let first = method == "turn/start" && running.first;
+            let mut reservation = None;
+            if first
+                && let Some(text) = params["input"]
+                    .as_array()
+                    .and_then(|a| a.iter().find_map(|s| s["text"].as_str()))
+            {
+                reservation = running.chat.reserve(text, running.new_chat)?;
+            }
+            if first || moved.is_some() || standards {
+                self.pending.insert(
+                    request,
+                    Pending::Update {
+                        thread: id,
+                        folder: moved,
+                        standards,
+                        first,
+                        reservation,
+                    },
+                );
+            }
+            return Ok(if standards {
+                Forward::Edited
+            } else {
+                Forward::Original
+            });
+        } else if method == "thread/unsubscribe" {
+            self.pending
+                .insert(request, Pending::Close(thread(params)?));
+        } else {
+            check_paths(params, self.relay)?;
+        }
+        Ok(Forward::Original)
+    }
+
+    fn prepared(&mut self) -> Result<Option<Value>> {
+        use std::sync::mpsc::TryRecvError;
+        let (mut job, result) = match self.ready.try_recv() {
+            Ok(pair) => pair,
+            Err(TryRecvError::Empty) => return Ok(None),
+            Err(TryRecvError::Disconnected) => {
+                return Err("Codex preparation worker stopped".into());
+            }
+        };
+        let request = job.message["id"].to_string();
+        self.preparing.remove(&request);
+        let finish = || -> Result<()> {
+            let chat = result?;
+            let Opening {
+                ref mut message,
+                folder,
+                resume,
+                original,
+            } = job;
+            let params = &mut message["params"];
             // Preparation returns only the destination. Check the parents we
             // will remember before forwarding the app's original path.
             let admitted = ResolvedFolder::new(&folder)?;
@@ -392,78 +541,13 @@ impl Threads<'_> {
                     host,
                 },
             );
-            return Ok(true);
+            Ok(())
+        };
+        if let Err(error) = finish() {
+            refuse(&job.message["id"], &error.to_string())?;
+            return Ok(None);
         }
-        if turn {
-            let id = thread(params)?;
-            let running = self.chats.get(&id).ok_or(Refusal::Unbound)?;
-            let moved = running.changed_folder(&params["cwd"], self.relay)?;
-            if moved
-                .as_ref()
-                .is_some_and(|folder| folder.destination != running.chat.cwd)
-                && running.first
-                && method == "turn/start"
-                && params["input"].as_array().is_some_and(|items| {
-                    items.iter().any(|item| {
-                        item["text"]
-                            .as_str()
-                            .is_some_and(|text| app::message(text).starts_with("TJ handoff "))
-                    })
-                })
-            {
-                return Err("open the handoff in its intended folder".into());
-            }
-            // Codex only rebuilds developerInstructions at compaction. Until then,
-            // give it the changed text once, alongside the app's own context.
-            let mut standards = false;
-            if method == "turn/start"
-                && let Some(text) = running.chat.changed_standards()
-            {
-                let context = &mut params["additionalContext"];
-                if context.is_null() {
-                    *context = json!({});
-                }
-                let context = context
-                    .as_object_mut()
-                    .ok_or("invalid Codex additionalContext")?;
-                let mut key = String::from("tj-conventions");
-                while context.contains_key(&key) {
-                    key.push('-');
-                }
-                let update =
-                    format!("These project standards replace the previous TJ standards.\n{text}");
-                context.insert(key, json!({"kind":"application", "value":update}));
-                standards = true;
-            }
-            let first = method == "turn/start" && running.first;
-            let mut reservation = None;
-            if first
-                && let Some(text) = params["input"]
-                    .as_array()
-                    .and_then(|a| a.iter().find_map(|s| s["text"].as_str()))
-            {
-                reservation = running.chat.reserve(text, running.new_chat)?;
-            }
-            if first || moved.is_some() || standards {
-                self.pending.insert(
-                    request,
-                    Pending::Update {
-                        thread: id,
-                        folder: moved,
-                        standards,
-                        first,
-                        reservation,
-                    },
-                );
-            }
-            return Ok(standards);
-        } else if method == "thread/unsubscribe" {
-            self.pending
-                .insert(request, Pending::Close(thread(params)?));
-        } else {
-            check_paths(params, self.relay)?;
-        }
-        Ok(false)
+        Ok(Some(job.message))
     }
 
     fn answer(&mut self, msg: &Value) -> Result<()> {

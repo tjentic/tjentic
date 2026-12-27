@@ -202,7 +202,8 @@ impl Protocol for App {
         let mut pending = None;
         let own = Uuid::new_v4().to_string();
         loop {
-            match pipes.receive()? {
+            // Stream-json clients can close stdin long before the final result.
+            match pipes.receive(None, false)? {
                 Event::Agent(bytes) => {
                     if let Ok(msg) = serde_json::from_slice::<Value>(&bytes) {
                         if msg["type"] == "control_response" && msg["response"]["request_id"] == own
@@ -270,6 +271,7 @@ impl Protocol for App {
                     }
                     pipes.send(&bytes)?;
                 }
+                Event::Tick => {}
                 Event::Closed | Event::Exited => return pipes.finish(),
                 Event::Failed(e) => return Err(e.into()),
             }

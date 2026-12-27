@@ -375,11 +375,8 @@ impl Threads<'_> {
         if opening || turn {
             for (key, value) in params.as_object().ok_or("invalid Codex parameters")? {
                 if key != "cwd" {
-                    check_paths(value, self.relay)?;
+                    check_field(key, value, self.relay)?;
                 }
-            }
-            if !params["cwds"].is_null() {
-                check_paths(&json!({"cwds":params["cwds"]}), self.relay)?;
             }
         }
         if opening {
@@ -712,23 +709,44 @@ fn app_plugins(config: &mut Value) {
     }
 }
 
+fn check_field(key: &str, value: &Value, relay: &Relay) -> Result<()> {
+    if value.is_null() {
+        return Ok(());
+    }
+    match key {
+        "cwd" => {
+            relay
+                .trust
+                .require(Path::new(value.as_str().ok_or("invalid cwd")?))?;
+        }
+        "cwds" => {
+            for path in value.as_array().ok_or("invalid cwds")? {
+                relay
+                    .trust
+                    .require(Path::new(path.as_str().ok_or("invalid cwd")?))?;
+            }
+        }
+        // Codex interprets dotted config overrides as paths into tables.
+        // An ordinary JSON key outside config can contain a literal dot.
+        "config" => {
+            let Some(fields) = value.as_object() else {
+                return check_paths(value, relay);
+            };
+            for (name, field) in fields {
+                let key = name.rsplit_once('.').map_or(name.as_str(), |(_, key)| key);
+                check_field(key, field, relay)?;
+            }
+        }
+        _ => check_paths(value, relay)?,
+    }
+    Ok(())
+}
+
 fn check_paths(value: &Value, relay: &Relay) -> Result<()> {
     match value {
         Value::Object(object) => {
-            for (k, v) in object {
-                if k == "cwd" && !v.is_null() {
-                    relay
-                        .trust
-                        .require(Path::new(v.as_str().ok_or("invalid cwd")?))?;
-                } else if k == "cwds" && !v.is_null() {
-                    for path in v.as_array().ok_or("invalid cwds")? {
-                        relay
-                            .trust
-                            .require(Path::new(path.as_str().ok_or("invalid cwd")?))?;
-                    }
-                } else {
-                    check_paths(v, relay)?;
-                }
+            for (key, value) in object {
+                check_field(key, value, relay)?;
             }
         }
         Value::Array(values) => {

@@ -12,7 +12,6 @@ use std::{
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tj::sqlite::Store;
 
 use super::{ISSUE, THREAD};
 
@@ -654,6 +653,7 @@ fn a_session_can_not_wait_for_an_issue_another_open_session_owns() {
         session::{Handle, Role},
         tracker::Reference,
     };
+    use tj::sqlite::Store;
 
     let root = TempDir::new().unwrap();
     let _reaper = super::Reaper(root.path());

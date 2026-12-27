@@ -137,6 +137,11 @@ impl Role {
 pub struct EndReason(Slug);
 
 impl EndReason {
+    /// An app stopped its agent without declaring the conversation closed.
+    pub fn relay_stopped() -> Self {
+        Self::parse("relay-stopped").expect("the relay stop reason is a valid slug")
+    }
+
     /// Accept any lowercase reason.
     pub fn parse(text: &str) -> Result<Self, slug::ParseError> {
         Slug::parse(text).map(Self)
@@ -1010,6 +1015,12 @@ impl Session {
     /// The recorded lifecycle.
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// Whether the app may still hold this conversation after its relay stopped.
+    pub fn detached_from_relay(&self) -> bool {
+        self.terminal().is_some()
+            && matches!(self.state(), State::Ended { reason, .. } if reason == &EndReason::relay_stopped())
     }
 
     /// Linked tracker items, oldest first.

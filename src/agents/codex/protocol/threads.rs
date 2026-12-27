@@ -130,9 +130,38 @@ impl Pending<'_> {
 /// A slow update or plugin download must not stop traffic for open chats.
 struct Opening {
     message: Value,
-    folder: PathBuf,
+    folder: Option<PathBuf>,
     resume: Option<Uuid>,
     original: Option<Uuid>,
+}
+
+impl Opening {
+    fn prepare<'a>(&mut self, relay: &'a Relay, empty: &Path) -> Result<Chat<'a>> {
+        // Reading an uncached thread starts another app-server and can take
+        // just as long as installing the plugins for its folder.
+        if self.folder.is_none() {
+            self.folder = Some(Self::saved(
+                empty,
+                self.original.ok_or(Refusal::OtherThread)?,
+            )?);
+        }
+        let folder = self.folder.as_ref().ok_or(Refusal::OtherFolder)?;
+        self.message["params"]["cwd"] = json!(folder);
+        Chat::prepare(relay, folder, self.resume, self.original)
+    }
+    fn saved(empty: &Path, id: Uuid) -> Result<PathBuf> {
+        let mut command = Program::find()?.command();
+        command.current_dir(empty);
+        let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
+        let read = server.call(&Read {
+            thread_id: id,
+            include_turns: false,
+        })?;
+        if read.thread.id != id.to_string() {
+            return Err("Codex read another thread".into());
+        }
+        Ok(read.thread.cwd)
+    }
 }
 
 pub(super) struct Threads<'a> {
@@ -142,7 +171,6 @@ pub(super) struct Threads<'a> {
 
     relay: &'a Relay,
     folder: PathBuf,
-    empty: &'a Path,
     chats: HashMap<Uuid, Running<'a>>,
     pending: HashMap<String, Pending<'a>>,
 }
@@ -179,8 +207,8 @@ impl<'a> Threads<'a> {
             let (submit, jobs) = std::sync::mpsc::sync_channel::<Opening>(64);
             let (done, ready) = std::sync::mpsc::channel();
             scope.spawn(move || {
-                for job in jobs {
-                    let chat = Chat::prepare(relay, &job.folder, job.resume, job.original);
+                for mut job in jobs {
+                    let chat = job.prepare(relay, empty);
                     if done.send((job, chat)).is_err() {
                         break;
                     }
@@ -192,29 +220,11 @@ impl<'a> Threads<'a> {
                 preparing: HashMap::new(),
                 relay,
                 folder,
-                empty,
                 chats: HashMap::new(),
                 pending: HashMap::new(),
             };
             stream::run(command, threads)
         })
-    }
-
-    fn saved(&self, id: Uuid) -> Result<PathBuf> {
-        if let Some(running) = self.chats.get(&id) {
-            return Ok(running.chat.cwd.clone());
-        }
-        let mut command = Program::find()?.command();
-        command.current_dir(self.empty);
-        let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
-        let read = server.call(&Read {
-            thread_id: id,
-            include_turns: false,
-        })?;
-        if read.thread.id != id.to_string() {
-            return Err("Codex read another thread".into());
-        }
-        Ok(read.thread.cwd)
     }
 
     fn request(&mut self, mut msg: Value) -> Result<Delivery> {
@@ -254,7 +264,11 @@ impl<'a> Threads<'a> {
                 return Err(Refusal::Parameters.into());
             }
         }
-        if (turn || matches!(method.as_str(), "thread/resume" | "thread/unsubscribe"))
+        if (turn
+            || matches!(
+                method.as_str(),
+                "thread/fork" | "thread/resume" | "thread/unsubscribe"
+            ))
             && let id = thread(params)?
             && (self.pending.values().any(|pending| pending.changes(id))
                 || self.preparing.values().any(|v| *v == Some(id)))
@@ -290,8 +304,8 @@ impl<'a> Threads<'a> {
         Ok(Delivery::Pass)
     }
 
-    fn schedule(&mut self, request: String, method: &str, mut message: Value) -> Result<()> {
-        let params = &mut message["params"];
+    fn schedule(&mut self, request: String, method: &str, message: Value) -> Result<()> {
+        let params = &message["params"];
         let original = if method == "thread/start" {
             None
         } else {
@@ -300,13 +314,15 @@ impl<'a> Threads<'a> {
         let resume = original.filter(|_| method == "thread/resume");
         let folder = if params["cwd"].is_null() {
             match original {
-                Some(id) => self.saved(id)?,
-                None => self.folder.clone(),
+                Some(id) => self.chats.get(&id).map(|running| running.chat.cwd.clone()),
+                None => Some(self.folder.clone()),
             }
         } else {
-            PathBuf::from(params["cwd"].as_str().ok_or("cwd must be a path")?)
+            Some(PathBuf::from(
+                params["cwd"].as_str().ok_or("cwd must be a path")?,
+            ))
         };
-        params["cwd"] = json!(folder);
+
         self.submit
             .try_send(Opening {
                 message,
@@ -315,7 +331,7 @@ impl<'a> Threads<'a> {
                 original,
             })
             .map_err(|_| "Codex preparation queue unavailable")?;
-        self.preparing.insert(request, resume);
+        self.preparing.insert(request, original);
         Ok(())
     }
 
@@ -325,12 +341,14 @@ impl<'a> Threads<'a> {
         let resume = job.resume;
         // Preparation returns only the destination. Check the parents we
         // will remember before forwarding the app's original path.
-        let admitted = ResolvedFolder::new(&job.folder)?;
+        let admitted = ResolvedFolder::new(job.folder.as_deref().ok_or(Refusal::OtherFolder)?)?;
         if admitted.destination != chat.cwd {
             return Err(Refusal::OtherFolder.into());
         }
         self.relay.trust.require_resolved(&admitted)?;
         let (access, host) = parameters::configure(params, &chat.settings)?;
+        // The app can withdraw trust while this opening is queued.
+        parameters::check_paths(params, &self.relay.trust)?;
         self.pending.insert(
             request,
             Pending::Open {

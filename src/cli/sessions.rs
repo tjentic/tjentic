@@ -219,11 +219,14 @@ pub(super) fn open_here(
     let snapshot = Snapshot::read(folders, caller);
     let here = worktree.common_dir()?;
     // A session's folder may be gone, and then it is in no repository.
-    let is_here = |folder: &Path| {
-        Worktree::discover(folder)
-            .ok()
-            .and_then(|tree| tree.common_dir().ok())
-            .is_some_and(|common| common == here)
+    let mut locations = std::collections::HashMap::new();
+    let mut is_here = |folder: &Path| {
+        *locations.entry(folder.to_owned()).or_insert_with(|| {
+            Worktree::discover(folder)
+                .ok()
+                .and_then(|tree| tree.common_dir().ok())
+                .is_some_and(|common| common == here)
+        })
     };
     let mut table = Table::new();
     if let Some(caller) = caller {
@@ -242,12 +245,26 @@ pub(super) fn open_here(
                 .to_string(),
         ]);
     }
+    // A listing is advisory. Stop starting new host lookups for old app
+    // sessions after five seconds, then show unknown. Ownership checks still ask the live host.
+    let mut remaining = std::time::Duration::from_secs(5);
     for session in store.sessions()? {
-        let presence = snapshot.of(&session);
-        if caller == Some(session.id())
-            || presence == Presence::Closed
-            || !is_here(session.worktree().unwrap_or(session.cwd()))
-        {
+        if caller == Some(session.id()) || !is_here(session.worktree().unwrap_or(session.cwd())) {
+            continue;
+        }
+        let presence = if session.detached_from_relay() {
+            if remaining.is_zero() {
+                Presence::Unknown
+            } else {
+                let started = std::time::Instant::now();
+                let result = snapshot.of(&session);
+                remaining = remaining.saturating_sub(started.elapsed());
+                result
+            }
+        } else {
+            snapshot.of(&session)
+        };
+        if presence == Presence::Closed {
             continue;
         }
         table.add_row([

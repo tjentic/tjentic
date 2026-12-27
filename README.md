@@ -11,24 +11,28 @@ config:
 ---
 flowchart TB
     you(["You"]):::outside
+    repo[("Any repository")]:::outside
     subgraph boundary["TJentic"]
         tj["tj command"]:::inside
-        store[("SQLite store")]:::inside
         runtime["Background runtime"]:::inside
+        store[("SQLite store")]:::inside
     end
     market["Plugin marketplace"]:::outside
     client["Claude Code or Codex"]:::outside
     forge["GitHub and Azure Boards"]:::outside
 
-    you -->|"1 run tj claude<br>or tj codex"| tj
-    tj -->|"2 records work"| store
-    tj -->|"3 reads plugin<br>versions"| market
-    tj -->|"4 requests copies"| runtime
-    tj -->|"5 starts the client"| client
-    client -->|"6 calls TJ tools"| tj
-    tj -->|"7 creates items"| forge
-    runtime -->|"8 follows<br>pull requests"| forge
-    runtime -->|"9 sends notices"| client
+    you -->|"1 choose plugins"| repo
+    you -->|"2 run tj claude<br>or tj codex"| tj
+    tj -->|"3 reads plugin<br>choices"| repo
+    tj -->|"4 looks up pins"| market
+    tj -->|"5 requests copies"| runtime
+    tj -->|"6 records launch"| store
+    tj -->|"7 loads plugins<br>and skills"| client
+    client -->|"8 opens project"| repo
+    client -->|"9 calls TJ tools"| tj
+    tj -->|"10 creates items"| forge
+    runtime -->|"11 follows<br>pull requests"| forge
+    runtime -->|"12 sends notices"| client
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
@@ -36,15 +40,18 @@ flowchart TB
 
 | # | What moves |
 | --- | --- |
-| 1 | Start in your project directory |
-| 2 | TJ saves sessions, item ownership and pending waits in your state folder |
-| 3 | TJ looks up the pinned commit of each plugin your repository or your settings for this clone select. With no selection, TJ skips the marketplace |
-| 4 | TJ asks the runtime for copies of the selected plugins at those commits |
-| 5 | TJ starts the unmodified client with workflow tools and the selected plugins |
-| 6 | The agent can ask TJ to create a work item or follow a linked pull request |
-| 7 | TJ creates items on GitHub through your GitHub CLI login or on Azure Boards through its REST API |
-| 8 | TJ watches linked GitHub pull requests even after you close the tab |
-| 9 | When a pull request needs attention, TJ notifies the owning session. Codex receives the notice when you next open the session through TJ |
+| 1 | You can choose plugins for any repository, or use none |
+| 2 | Start in your project directory |
+| 3 | TJ reads the project's selection from .claude/settings.json and .codex/config.toml. You can add personal choices for one clone |
+| 4 | TJ looks up pinned commits for plugins from the supported marketplace only. The client decides whether to load plugins from other marketplaces according to its own settings |
+| 5 | The runtime prepares a checked copy of each pinned plugin |
+| 6 | TJ records the launch in your state folder once the selected plugins are ready |
+| 7 | TJ starts the unmodified client with workflow tools and the selected plugins, including their skills and hooks. Codex needs a trusted folder to load the project selection |
+| 8 | The client opens in your project directory |
+| 9 | The agent can ask TJ to create a work item or follow a linked pull request. TJ records the owner and wait when the agent registers a pull request to watch |
+| 10 | TJ creates items on GitHub through your GitHub CLI login or on Azure Boards through its REST API |
+| 11 | TJ watches linked GitHub pull requests even after you close the tab |
+| 12 | When a pull request needs attention, TJ notifies the owning session. Codex receives the notice when you next open the session through TJ |
 
 <details>
 <summary>Diagram spec</summary>
@@ -56,16 +63,20 @@ inside.tj = { name = "tj command" }
 inside.runtime = { name = "Background runtime" }
 inside.store = { name = "SQLite store", kind = "store" }
 outside.you = { name = "You", kind = "person" }
+outside.repo = { name = "Any repository", kind = "store" }
 outside.client = { name = "Claude Code or Codex" }
 outside.market = { name = "Plugin marketplace" }
 outside.forge = { name = "GitHub and Azure Boards" }
 moves = [
+    { source = "you", target = "repo", what = "choose plugins", detail = "You can choose plugins for any repository, or use none" },
     { source = "you", target = "tj", what = "run tj claude or tj codex", detail = "Start in your project directory" },
-    { source = "tj", target = "store", what = "records work", detail = "TJ saves sessions, item ownership and pending waits in your state folder" },
-    { source = "tj", target = "market", what = "reads plugin versions", detail = "TJ looks up the pinned commit of each plugin your repository or your settings for this clone select. With no selection, TJ skips the marketplace" },
-    { source = "tj", target = "runtime", what = "requests copies", detail = "TJ asks the runtime for copies of the selected plugins at those commits" },
-    { source = "tj", target = "client", what = "starts the client", detail = "TJ starts the unmodified client with workflow tools and the selected plugins" },
-    { source = "client", target = "tj", what = "calls TJ tools", detail = "The agent can ask TJ to create a work item or follow a linked pull request" },
+    { source = "tj", target = "repo", what = "reads plugin choices", detail = "TJ reads the project's selection from .claude/settings.json and .codex/config.toml. You can add personal choices for one clone" },
+    { source = "tj", target = "market", what = "looks up pins", detail = "TJ looks up pinned commits for plugins from the supported marketplace only. The client decides whether to load plugins from other marketplaces according to its own settings" },
+    { source = "tj", target = "runtime", what = "requests copies", detail = "The runtime prepares a checked copy of each pinned plugin" },
+    { source = "tj", target = "store", what = "records launch", detail = "TJ records the launch in your state folder once the selected plugins are ready" },
+    { source = "tj", target = "client", what = "loads plugins and skills", detail = "TJ starts the unmodified client with workflow tools and the selected plugins, including their skills and hooks. Codex needs a trusted folder to load the project selection" },
+    { source = "client", target = "repo", what = "opens project", detail = "The client opens in your project directory" },
+    { source = "client", target = "tj", what = "calls TJ tools", detail = "The agent can ask TJ to create a work item or follow a linked pull request. TJ records the owner and wait when the agent registers a pull request to watch" },
     { source = "tj", target = "forge", what = "creates items", detail = "TJ creates items on GitHub through your GitHub CLI login or on Azure Boards through its REST API" },
     { source = "runtime", target = "forge", what = "follows pull requests", detail = "TJ watches linked GitHub pull requests even after you close the tab" },
     { source = "runtime", target = "client", what = "sends notices", detail = "When a pull request needs attention, TJ notifies the owning session. Codex receives the notice when you next open the session through TJ" },
@@ -90,7 +101,9 @@ Skills guide the agent's judgement. TJ can load a skill, but it can't guarantee 
 
 ## Who chooses the standards?
 
-Publishers write the skills. Your repository [selects plugins](docs/project-standards/README.md) or uses none. The [standards for developing TJentic](https://github.com/tjentic/standards) work in the native clients on their own, and TJ runs without them.
+TJentic works in any codebase. Publishers write the skills. Your repository [selects plugins](docs/project-standards/README.md) in the client settings or uses none. Workflow policies such as [item ownership](docs/items/README.md#keep-an-item-with-its-owner) live separately in `.tjentic/config.toml`.
+
+The [standards for developing TJentic](https://github.com/tjentic/standards) work in the native clients on their own, and TJ runs without them.
 
 The goal is for any publisher to supply your standards. Today TJ manages pinned versions from [one marketplace](docs/project-standards/README.md#project-selection). Run `tj selection` to see which plugins and commits your project uses.
 

@@ -5,7 +5,7 @@ use self::conversation::Conversation;
 use super::{DISALLOWED, Driver};
 use crate::{
     agents::{
-        Host,
+        mcp::Host,
         relay::{self, Protocol, Relay, Result, Settings, chat::Chat, stream},
     },
     app,
@@ -263,22 +263,6 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn both_app_servers_keep_scheduling_and_messaging_available() {
-        let flags = denied_tools().collect::<Vec<_>>();
-        assert_eq!(flags.len(), 8);
-        for server in ["t3-code", "t3-code-direct"] {
-            for name in [
-                "delegate_task",
-                "create_threads",
-                "t3_thread_launch",
-                "t3_thread_configure",
-            ] {
-                assert!(flags.contains(&format!("--disallowedTools=mcp__{server}__{name}")));
-            }
-        }
-    }
 
     #[test]
     fn app_settings_cannot_add_an_unselected_standard() {

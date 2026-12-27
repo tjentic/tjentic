@@ -1440,6 +1440,35 @@ fn app_probes_move_out_of_an_untrusted_repository_and_unknown_starts_are_refused
     );
 }
 
+fn check_claude_tools(arguments: &str) {
+    let args: Vec<_> = arguments.split_terminator('\0').collect();
+    let tools = args
+        .windows(2)
+        .find(|pair| pair[0] == "--mcp-config")
+        .unwrap();
+    let servers: Value = serde_json::from_str(tools[1]).unwrap();
+    assert_eq!(servers["mcpServers"]["tj"]["args"], json!(["mcp", "--app"]));
+
+    let mut denied: Vec<_> = args
+        .iter()
+        .filter_map(|arg| arg.strip_prefix("--disallowedTools=mcp__"))
+        .collect();
+    denied.sort_unstable();
+    let mut expected = Vec::new();
+    for server in ["t3-code", "t3-code-direct"] {
+        for tool in [
+            "delegate_task",
+            "create_threads",
+            "t3_thread_launch",
+            "t3_thread_configure",
+        ] {
+            expected.push(format!("{server}__{tool}"));
+        }
+    }
+    expected.sort_unstable();
+    assert_eq!(denied, expected);
+}
+
 /// Both stand-ins echo the exact input and emit a last line only after EOF.
 #[test]
 fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
@@ -1447,24 +1476,30 @@ fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
     let _reaper = Reaper(rig.root.path());
     let path = rig.path_with(
         &["claude", "codex"],
-        "#!/bin/sh\ncat\nprintf 'finished\\n'\n",
+        "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$RELAY_ARGS\"\ncat\nprintf 'finished\\n'\n",
     );
     let plain = rig.path("plain");
     fs::create_dir(&plain).unwrap();
     copy_of_tj(&rig.path("bin/tj"));
     fs::copy(env!("CARGO_BIN_EXE_tj-agent"), rig.path("bin/tj-agent")).unwrap();
     let run = |name: &str, args: &[&str], input: &str| {
+        let arguments = rig.path("arguments");
+        fs::write(&arguments, "").unwrap();
         let file = rig.path("input");
         fs::write(&file, input).unwrap();
         let mut command = Command::new(rig.path("bin").join(name));
         scratch(&mut command, rig.root.path())
             .current_dir(&plain)
             .env("HOME", rig.path("home"))
+            .env("RELAY_ARGS", &arguments)
             .env("PATH", &path)
             .stdin(File::open(file).unwrap())
             .args(args);
         let output = output_of_a_copy(&mut command);
         assert!(output.status.success(), "{output:?}");
+        if name == "tj-claude" {
+            check_claude_tools(&fs::read_to_string(arguments).unwrap());
+        }
         String::from_utf8(output.stdout).unwrap()
     };
     run("tj", &["agents"], "");

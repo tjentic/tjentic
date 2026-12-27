@@ -23,7 +23,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    agents::Host,
+    agents::mcp::Host,
     domain::{
         client::Client,
         item::handoff,
@@ -270,7 +270,8 @@ impl Driver {
             "mcpServers": {
                 "tj": {
                     "command": self.tj,
-                    "args": host.mcp(Client::Claude),
+                    // Claude passes its session markers to the server.
+                    "args": host.arguments(None),
                     "alwaysLoad": true,
                 }
             }

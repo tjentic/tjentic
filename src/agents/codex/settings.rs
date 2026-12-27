@@ -8,7 +8,7 @@ use toml::{Table, Value};
 
 use super::wire::{HooksAnswer, PluginSetting};
 use crate::{
-    agents::Host,
+    agents::mcp::Host,
     domain::{
         client::Client,
         plugin::{Marketplace, replica::Replica},
@@ -182,8 +182,9 @@ pub(super) fn tools(
     tj: &std::path::Path,
     host: Host,
 ) -> Result<Vec<(String, Value)>, NotUnicodeError> {
+    // Codex omits its session markers from the server environment.
     let args = host
-        .mcp(Client::Codex)
+        .arguments(Some(Client::Codex))
         .into_iter()
         .map(Value::from)
         .collect();
@@ -331,6 +332,20 @@ mod tests {
         );
         assert_eq!(settings["features.hooks"].as_bool(), Some(true));
         assert_eq!(settings["features.memories"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn the_app_names_the_client_and_requests_app_tools() {
+        let settings = parsed(&tools(std::path::Path::new("/bin/tj"), Host::App).unwrap());
+        assert_eq!(
+            settings["mcp_servers.tj.args"],
+            Value::Array(vec![
+                "mcp".into(),
+                "--host".into(),
+                "codex".into(),
+                "--app".into()
+            ])
+        );
     }
 
     #[test]

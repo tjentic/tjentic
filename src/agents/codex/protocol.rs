@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     agents::{
-        Host,
+        mcp::Host,
         relay::{Protocol, Relay, Result, Settings, stream},
     },
     domain::{plugin::replica::Place, session::Start},

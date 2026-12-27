@@ -75,7 +75,7 @@ impl Client {
             (Self::Claude, Lane::L5) => (Family::Sonnet, "medium"),
             (Self::Claude, Lane::L6) => (Family::Sonnet, "low"),
             (Self::Codex, Lane::L1) => (Family::Astra, "xhigh"),
-            (Self::Codex, Lane::L2) => (Family::Sol, "xhigh"),
+            (Self::Codex, Lane::L2) => (Family::Astra, "high"),
             (Self::Codex, Lane::L3) => (Family::Sol, "high"),
             (Self::Codex, Lane::L4) => (Family::Terra, "high"),
             (Self::Codex, Lane::L5) => (Family::Luna, "high"),

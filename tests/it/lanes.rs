@@ -24,7 +24,7 @@ lane  client  model   effort
 L1    claude  fable   xhigh
 L1    codex   astra   xhigh
 L2    claude  opus    xhigh
-L2    codex   sol     xhigh
+L2    codex   astra   high
 L3    claude  opus    high
 L3    codex   sol     high
 L4    claude  sonnet  high
@@ -103,6 +103,19 @@ fn an_override_in_the_file_changes_only_that_lane_on_that_client() {
     profile.write(SETTINGS, "[lanes.codex.L3]\nmodel = \"terra\"\n");
 
     let expected = DEFAULTS.replace("L3    codex   sol     high", "L3    codex   terra   high");
+
+    assert_eq!(profile.table(profile.folder()), expected);
+}
+
+#[test]
+fn codex_l2_model_and_effort_can_be_overridden() {
+    let profile = Profile::new();
+    profile.write(
+        SETTINGS,
+        "[lanes.codex.L2]\nmodel = \"sol\"\neffort = \"xhigh\"\n",
+    );
+
+    let expected = DEFAULTS.replace("L2    codex   astra   high", "L2    codex   sol     xhigh");
 
     assert_eq!(profile.table(profile.folder()), expected);
 }

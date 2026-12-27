@@ -28,7 +28,7 @@ fn tools() -> Value {
     json!({"tools":names.map(|name| json!({"name":name,"inputSchema":{"type":"object","properties":{}},"description":name}))})
 }
 
-fn reply(mut stream: TcpStream, calls: &Sender<Value>) {
+fn reply(mut stream: TcpStream, calls: &Sender<Value>, release: Option<&Receiver<()>>) {
     let mut input = BufReader::new(&stream);
     let mut length = 0;
     let mut authenticated = false;
@@ -82,6 +82,9 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>) {
                 }
                 "t3_thread_launch" => {
                     calls.send(msg["params"]["arguments"].clone()).unwrap();
+                    if let Some(release) = release {
+                        release.recv_timeout(Duration::from_secs(25)).unwrap();
+                    }
                     json!({"threadId":"new-thread"})
                 }
                 other => panic!("unexpected tool {other}"),
@@ -99,12 +102,16 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>) {
 }
 
 fn endpoint() -> (Value, Receiver<Value>) {
+    server(None)
+}
+
+fn server(release: Option<Receiver<()>>) -> (Value, Receiver<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
-            reply(stream, &tx);
+            reply(stream, &tx, release.as_ref());
         }
     });
     let server = json!({"url":url,"http_headers":{"Authorization":"Bearer fixture"}});
@@ -140,6 +147,37 @@ fn handoff(
         .unwrap();
     assert!(result.status.success(), "{result:?}");
     serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_can_resume_while_its_last_handoff_waits_for_t3() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let (release, wait) = mpsc::channel();
+    let (config, opened) = server(Some(wait));
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let sender =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&sender, "sender ready");
+    let mut next = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    next.initialize();
+    thread::scope(|scope| {
+        let pending = scope.spawn(|| handoff(&profile, &folder, &sender, &["Check the sender"]));
+        opened.recv_timeout(Duration::from_secs(15)).unwrap();
+        // Close the first app's input, keeping the launch reply in flight until
+        // the other relay has tried to resume the same conversation.
+        app.child.stdin.take();
+        next.send(&json!({"id":9,"method":"thread/resume","params":{"threadId":sender}}));
+        let reply = next.until(|m| m["id"] == 9);
+        release.send(()).unwrap();
+        assert_eq!(reply["result"]["thread"]["id"], sender, "{reply}");
+        assert_eq!(pending.join().unwrap()["threadId"], "new-thread");
+    });
 }
 
 #[test]

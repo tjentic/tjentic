@@ -234,7 +234,11 @@ impl Reservation {
 }
 impl Drop for Chat<'_> {
     fn drop(&mut self) {
-        self.listener.take();
+        // A pending handoff can outlast the next relay's resume deadline.
+        // Record the close before dropping the listener joins its worker.
+        if let Some(listener) = &self.listener {
+            listener.stop();
+        }
         if let Err(e) = self.relay.request(self.id, Action::Close) {
             eprintln!("tj: ending chat: {e}");
         }

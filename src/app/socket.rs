@@ -29,11 +29,20 @@ pub(crate) struct Listener {
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
+impl Listener {
+    /// Stop taking new handoffs without waiting for a pending app reply.
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
+    }
+}
+
 impl Drop for Listener {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop();
         if let Some(worker) = self.worker.take() {
-            worker.thread().unpark();
             let _ = worker.join();
         }
     }
@@ -55,6 +64,9 @@ pub(crate) fn listen(launch: Uuid, access: Option<Access>) -> Result<Option<List
         while !stopping.load(Ordering::Acquire) {
             match socket.accept() {
                 Ok(mut stream) => {
+                    if stopping.load(Ordering::Acquire) {
+                        break;
+                    }
                     let result = (|| -> Result<String> {
                         stream.set_recv_timeout(Some(Duration::from_secs(10)))?;
                         let mut line = String::new();

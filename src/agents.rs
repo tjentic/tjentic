@@ -6,18 +6,18 @@ pub mod codex;
 pub mod notices;
 /// The executable names an app starts, and the operations it asks of TJ.
 pub mod relay;
+/// Whether you trust the folder an agent starts in.
+pub mod trust;
 pub mod usage;
 
 use crate::domain::client::Client;
 
 fn protocol(client: Client) -> &'static dyn relay::Protocol {
     match client {
-        Client::Claude => &claude::app::App,
-        Client::Codex => &codex::app::App,
+        Client::Claude => &claude::protocol::StreamJson,
+        Client::Codex => &codex::protocol::AppServer,
     }
 }
-/// Whether you trust the folder an agent starts in.
-pub mod trust;
 
 /// What any agent TJ starts loads from a folder by itself, whichever one starts.
 pub fn files() -> impl Iterator<Item = &'static str> {

@@ -1,8 +1,19 @@
-//! How TJ interacts with the application hosting a session.
+//! Application hosts open threads and report their activity. Terminals use `crate::terminal`.
+//! Each agent's protocol module handles the messages exchanged with a client.
 
-use crate::{domain::session::Terminal, session::presence::Presence};
-
+pub(crate) mod socket;
 mod t3code;
+
+use crate::{
+    domain::session::{Launch, Terminal},
+    session::presence::Presence,
+    sqlite::handoffs::Handoff,
+};
+use newtype_uuid::{GenericUuid as _, TypedUuid};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::Path;
+use uuid::Uuid;
 
 /// The app thread hosting this invocation, if any.
 pub(crate) fn current() -> Option<Terminal> {
@@ -17,43 +28,24 @@ pub(crate) fn presence(host: &Terminal) -> Option<Presence> {
 /// App-specific variables a new terminal must never inherit from its sender.
 pub const SESSION_VARIABLES: [&str; 2] = t3code::SESSION_VARIABLES;
 
-use crate::{
-    domain::session::Launch,
-    folders::Folders,
-    ipc::{endpoint::SocketPath, listener, runtime::Runtime},
-    sqlite::handoffs::Handoff,
-};
-use interprocess::local_socket::{
-    GenericFilePath, ListenerNonblockingMode, Stream, ToFsName, prelude::*,
-};
-use newtype_uuid::{GenericUuid as _, TypedUuid};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::{
-    io::{BufRead, BufReader, Write},
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
-};
-use uuid::Uuid;
-
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Failure>;
 
 pub(crate) struct Access(t3code::Access);
+
 pub(crate) fn host(id: &str) -> Option<Terminal> {
     t3code::host(id)
 }
+
 pub(crate) fn configure(config: &mut Value) -> Result<(Option<Access>, Option<String>)> {
-    t3code::configure(config)
+    let (access, thread) = t3code::configure(config)?;
+    Ok((access.map(Access), thread))
 }
+
 pub(crate) fn access(servers: &Value) -> Option<Access> {
     t3code::access(servers).map(Access)
 }
+
 /// The first message from the sender, without a host's attribution.
 pub(crate) fn message(text: &str) -> &str {
     t3code::message(text).unwrap_or(text)
@@ -73,64 +65,6 @@ struct Open {
     effort: String,
     prompt: String,
     recipient: Option<String>,
-}
-
-fn address(state: &Path, launch: Uuid) -> Result<SocketPath> {
-    let endpoint = Runtime::of(state).endpoint()?;
-    Ok(endpoint.chat(launch)?)
-}
-
-/// A private socket for one open chat. Only the relay holds its access.
-pub(crate) struct Listener {
-    stop: Arc<AtomicBool>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-impl Drop for Listener {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            worker.thread().unpark();
-            let _ = worker.join();
-        }
-    }
-}
-
-pub(crate) fn listen(launch: Uuid, access: Option<Access>) -> Result<Option<Listener>> {
-    let Some(Access(mut access)) = access else {
-        return Ok(None);
-    };
-    let folders = Folders::from_environment()?;
-    let state = folders.state()?;
-    let endpoint = Runtime::of(state).endpoint()?;
-    let address = address(state, launch)?;
-    let socket = listener::Listener::options(&endpoint, &address)?.create_sync()?;
-    socket.set_nonblocking(ListenerNonblockingMode::Accept)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopping = Arc::clone(&stop);
-    let worker = thread::Builder::new().spawn(move || {
-        while !stopping.load(Ordering::Acquire) {
-            match socket.accept() {
-                Ok(mut stream) => {
-                    let result = (|| -> Result<String> {
-                        stream.set_recv_timeout(Some(Duration::from_secs(10)))?;
-                        let mut line = String::new();
-                        BufReader::new(&stream).read_line(&mut line)?;
-                        access.open(&serde_json::from_str(&line)?)
-                    })()
-                    .map_err(|e| e.to_string());
-                    let _ = writeln!(stream, "{}", serde_json::json!(result));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::park_timeout(Duration::from_millis(100));
-                }
-                Err(_) => break,
-            }
-        }
-    })?;
-    Ok(Some(Listener {
-        stop,
-        worker: Some(worker),
-    }))
 }
 
 /// Why a handoff could not open in the sender's app.
@@ -187,12 +121,5 @@ pub fn open(
         prompt: handoff.prompt.clone().ok_or(OpenError::Incomplete)?,
         recipient,
     };
-    let address = address(state, launch.into_untyped_uuid()).map_err(OpenError::Locate)?;
-    let mut stream = Stream::connect(address.as_path().to_fs_name::<GenericFilePath>()?)?;
-    stream.set_recv_timeout(Some(Duration::from_secs(120)))?;
-    writeln!(stream, "{}", serde_json::to_string(&request)?)?;
-    let mut response = String::new();
-    BufReader::new(stream).read_line(&mut response)?;
-    let result: std::result::Result<String, String> = serde_json::from_str(&response)?;
-    result.map_err(OpenError::Refused)
+    socket::send(state, launch.into_untyped_uuid(), &request)
 }

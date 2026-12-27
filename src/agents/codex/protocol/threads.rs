@@ -1,147 +1,28 @@
-//! The app-server protocol. Messages are correlated by request ID, never by arrival order.
-use super::{
-    Program,
-    driver::Driver,
-    server::Server,
-    settings::{self, Loading},
-    wire::{Call, Resumed},
-};
+//! Route app-server replies by request ID and keep each conversation independent.
+use super::Refusal;
 use crate::{
     agents::{
+        codex::{
+            Program,
+            server::Server,
+            wire::{Call, Resumed},
+        },
         relay::{
-            self, Chat, FirstTurn, Protocol, Relay, Result, Settings,
-            stream::{self, Delivery, Handler},
+            self, Relay, Result,
+            chat::{self, Chat, FirstTurn},
+            stream::{Delivery, Handler},
         },
         trust::ResolvedFolder,
     },
     app,
-    domain::{plugin::replica::Place, session::Start},
-    folders::Folders,
-    update::program,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     path::{Path, PathBuf},
-    process::ExitCode,
 };
 use uuid::Uuid;
-
-pub(in crate::agents) struct App;
-
-#[derive(Debug, thiserror::Error)]
-enum Refusal {
-    #[error("TJ needs codex app-server on stdio:// for an app. Use tj codex for a terminal")]
-    Arguments,
-    #[error("missing or duplicate Codex request ID")]
-    RequestId,
-    #[error("missing Codex request parameters")]
-    Parameters,
-    #[error("open this thread through TJ before starting a turn")]
-    Unbound,
-    #[error("Codex resumed another conversation")]
-    OtherThread,
-    #[error("Codex opened another folder")]
-    OtherFolder,
-}
-
-impl Protocol for App {
-    fn place(&self, folders: &Folders) -> Result<Place> {
-        Ok(Place::Codex(folders.codex()?.into()))
-    }
-    fn settings(&self, start: &Start, _: &Folders) -> Result<Settings> {
-        let mut command = Program::find()?.command();
-        let initial = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
-        command
-            .current_dir(&start.scratch)
-            .args(settings::arguments(&initial.settings()?));
-        let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
-        let (loading, instructions, skills) = Driver::project(start, &mut server)?;
-        server.close();
-        let tools = settings::tools(&program::installed()?, true)?;
-        let mut config = json!({});
-        for (key, value) in loading.settings()?.into_iter().chain(tools) {
-            config[key] = serde_json::to_value(value)?;
-        }
-        Ok(Settings {
-            instructions,
-            standards: Some(skills.to_string()),
-            config,
-            ..Settings::default()
-        })
-    }
-    fn run(&self, relay: &Relay, mut args: Vec<String>) -> Result<ExitCode> {
-        let mut command = Program::find()?.command();
-        let mut folder = relay.folder.clone();
-        let mut sub = None;
-        let mut listen = None;
-        let mut i = 0;
-        while i < args.len() {
-            let arg = &args[i];
-            match arg.as_str() {
-                "--cd" | "-C" | "--listen" | "-c" | "--config" | "--enable" | "--disable"
-                | "-m" | "--model" | "-p" | "--profile" => {
-                    let value = args.get(i + 1).ok_or("missing Codex option value")?;
-                    match arg.as_str() {
-                        "--cd" | "-C" => folder = PathBuf::from(value),
-                        "--listen" => listen = Some(value.clone()),
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                _ if arg.starts_with("--cd=") => folder = PathBuf::from(&arg[5..]),
-                _ if arg.starts_with("-C") => {
-                    folder = PathBuf::from(arg[2..].trim_start_matches('='));
-                }
-                _ if arg.starts_with("--listen=") => listen = Some(arg[9..].to_owned()),
-                _ if !arg.starts_with('-') && sub.is_none() => sub = Some(arg.clone()),
-                _ => {}
-            }
-            i += 1;
-        }
-        let has = |s: &str| args.iter().any(|a| a == s);
-        let exec = matches!(sub.as_deref(), Some("exec" | "e"));
-        if ["--help", "-h", "--version", "-V"].iter().any(|a| has(a))
-            || matches!(
-                sub.as_deref(),
-                Some("login" | "logout" | "completion" | "features" | "mcp" | "plugin" | "debug")
-            )
-            || (exec && !has("resume"))
-        {
-            let empty = relay.one_off(&folder)?;
-            if let Some(dir) = &empty {
-                if exec && !has("--skip-git-repo-check") {
-                    args.push("--skip-git-repo-check".into());
-                }
-                replace_cd(&mut args, dir.path());
-            }
-            command.args(args);
-            return Relay::pass(
-                command,
-                empty
-                    .as_ref()
-                    .map_or(folder.as_path(), tempfile::TempDir::path),
-            );
-        }
-        if sub.as_deref() != Some("app-server")
-            || listen.as_deref().is_some_and(|s| s != "stdio://")
-        {
-            return Err(Refusal::Arguments.into());
-        }
-        let empty = relay.empty()?;
-        replace_cd(&mut args, empty.path());
-        command.args(args).current_dir(empty.path());
-        let threads = Threads {
-            relay,
-            folder,
-            empty: empty.path(),
-            chats: HashMap::new(),
-            pending: HashMap::new(),
-        };
-        stream::run(command, threads)
-    }
-}
 
 impl Handler for Threads<'_> {
     fn app(&mut self, message: serde_json::Result<Value>) -> Result<Delivery> {
@@ -166,19 +47,6 @@ impl Handler for Threads<'_> {
     }
 }
 
-fn replace_cd(args: &mut [String], folder: &Path) {
-    let mut next = false;
-    for arg in args {
-        if next {
-            *arg = folder.to_string_lossy().into_owned();
-            next = false;
-        } else if arg == "--cd" || arg == "-C" {
-            next = true;
-        } else if arg.starts_with("--cd=") || arg.starts_with("-C") {
-            *arg = format!("--cd={}", folder.display());
-        }
-    }
-}
 fn refuse(id: &Value, why: &str) -> Result<Delivery> {
     relay::reply(&json!({"id":id,"error":{"code":-32602,"message":why}}))?;
     Ok(Delivery::Consumed)
@@ -234,7 +102,7 @@ impl Pending<'_> {
     }
 }
 
-struct Threads<'a> {
+pub(super) struct Threads<'a> {
     relay: &'a Relay,
     folder: PathBuf,
     empty: &'a Path,
@@ -247,7 +115,17 @@ fn thread(params: &Value) -> Result<Uuid> {
         .ok_or("missing threadId")?
         .parse()?)
 }
-impl Threads<'_> {
+impl<'a> Threads<'a> {
+    pub(super) fn new(relay: &'a Relay, folder: PathBuf, empty: &'a Path) -> Self {
+        Self {
+            relay,
+            folder,
+            empty,
+            chats: HashMap::new(),
+            pending: HashMap::new(),
+        }
+    }
+
     fn saved(&self, id: Uuid) -> Result<PathBuf> {
         if let Some(running) = self.chats.get(&id) {
             return Ok(running.chat.cwd.clone());
@@ -334,7 +212,7 @@ impl Threads<'_> {
                 PathBuf::from(params["cwd"].as_str().ok_or("cwd must be a path")?)
             };
             params["cwd"] = json!(folder);
-            let chat = self.relay.prepare(&folder, resume, original)?;
+            let chat = Chat::prepare(self.relay, &folder, resume, original)?;
             // Preparation returns only the destination. Check the parents we
             // will remember before forwarding the app's original path.
             let admitted = ResolvedFolder::new(&folder)?;
@@ -399,7 +277,7 @@ impl Threads<'_> {
                 && params["input"].as_array().is_some_and(|items| {
                     items
                         .iter()
-                        .any(|item| item["text"].as_str().and_then(relay::handoff).is_some())
+                        .any(|item| item["text"].as_str().and_then(chat::handoff).is_some())
                 })
             {
                 return Err("open the handoff in its intended folder".into());

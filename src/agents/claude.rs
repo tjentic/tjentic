@@ -1,8 +1,8 @@
 //! Claude Code's own screen, as TJ starts it: the Claude adapter of the session's driver port.
 
-pub(super) mod app;
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
+pub(super) mod protocol;
 /// What would stop a session nobody watches from opening.
 pub mod questions;
 /// What Claude's account has left.

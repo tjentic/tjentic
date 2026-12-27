@@ -1,9 +1,10 @@
 //! The program an app starts. Only the installed command opens the store.
+pub(super) mod chat;
 mod service;
 pub(super) mod stream;
+
 use super::trust::Trust;
 use crate::{
-    app,
     development::{self, CommandExt as _},
     domain::{
         client::Client,
@@ -12,17 +13,15 @@ use crate::{
     },
     folders::{Folders, PathExt as _},
     plugins::revisions::copies,
-    session::startup::RecipientClaim,
     update::program,
     worktree::CommandExt as _,
 };
-use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     env,
     error::Error,
-    fs::{self, File},
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
@@ -36,6 +35,8 @@ pub(super) type Result<T> = std::result::Result<T, Failure>;
 // Version 1 accepted a handoff in one call. A relay must now hold
 // the claim across validation and acknowledgement by the client.
 const VERSION: u32 = 2;
+
+/// The agent side of a launch. The host can run either protocol.
 pub(super) trait Protocol {
     fn run(&self, relay: &Relay, args: Vec<String>) -> Result<ExitCode>;
     fn place(&self, folders: &Folders) -> Result<Place>;
@@ -243,57 +244,6 @@ impl Relay {
         Ok(serde_json::from_slice(&output.stdout)?)
     }
 
-    pub(super) fn prepare(
-        &self,
-        folder: &Path,
-        resume: Option<Uuid>,
-        history: Option<Uuid>,
-    ) -> Result<Chat<'_>> {
-        let id = Uuid::new_v4();
-        // Unwind even a failed preparation. It may have written scratch files or
-        // put holds in the store before the installed command lost its pipe.
-        let mut chat = Chat {
-            relay: self,
-            id,
-            settings: Settings::default(),
-            cwd: folder.to_path_buf(),
-            locks: Vec::new(),
-            seen: None,
-            listener: None,
-            progress: if resume.is_some() || history.is_some() {
-                Progress::WithHistory
-            } else {
-                Progress::New
-            },
-        };
-        let reply = self.request(
-            id,
-            Action::Prepare {
-                folder: folder.into(),
-                resume,
-                history,
-            },
-        )?;
-        let Prepared {
-            seen,
-            settings,
-            locks,
-            cwd,
-        } = serde_json::from_value(reply)?;
-        chat.seen = seen;
-        chat.settings = settings;
-        chat.cwd = cwd;
-        for path in locks {
-            let file = copies::lease(&self.state, &path)?;
-            file.lock_shared()?;
-            if !path.is_dir() {
-                return Err("plugin copy disappeared during startup".into());
-            }
-            chat.locks.push(file);
-        }
-        Ok(chat)
-    }
-
     pub(super) fn empty(&self) -> Result<tempfile::TempDir> {
         let dir = tempfile::Builder::new()
             .prefix("empty-")
@@ -323,188 +273,6 @@ impl Relay {
             folder.display()
         );
         Ok(Some(self.empty()?))
-    }
-}
-
-pub(super) struct Chat<'a> {
-    relay: &'a Relay,
-    id: Uuid,
-    pub(super) cwd: PathBuf,
-    pub(super) settings: Settings,
-    locks: Vec<File>,
-    seen: Option<Vec<u8>>,
-    listener: Option<app::Listener>,
-    progress: Progress,
-}
-
-enum Progress {
-    New,
-    WithHistory,
-    Started,
-}
-
-impl Chat<'_> {
-    pub(super) fn bind(
-        &mut self,
-        thread: Uuid,
-        host: Option<String>,
-        access: Option<app::Access>,
-    ) -> Result<()> {
-        self.relay.request(
-            self.id,
-            Action::Bind {
-                seen: self.seen.clone(),
-                thread,
-                folder: self.cwd.clone(),
-                host,
-            },
-        )?;
-        self.listen(access)
-    }
-
-    pub(super) fn listen(&mut self, access: Option<app::Access>) -> Result<()> {
-        // Release the previous socket before binding the replacement.
-        self.listener.take();
-        self.listener = app::listen(self.id, access)?;
-        Ok(())
-    }
-
-    pub(super) fn changed_standards(&self) -> Option<&str> {
-        let text = self.settings.standards.as_deref()?;
-        (self.seen.as_ref() != Some(&digest(text))).then_some(text)
-    }
-
-    pub(super) fn delivered(&mut self) -> Result<()> {
-        if let Some(text) = self.changed_standards() {
-            let digest = digest(text);
-            self.relay.request(
-                self.id,
-                Action::Delivered {
-                    digest: digest.clone(),
-                },
-            )?;
-            self.seen = Some(digest);
-        }
-        Ok(())
-    }
-
-    pub(super) fn moved(&mut self, folder: PathBuf) -> Result<()> {
-        self.relay.request(
-            self.id,
-            Action::Move {
-                folder: folder.clone(),
-                resume: None,
-                host: None,
-            },
-        )?;
-        self.cwd = folder;
-        Ok(())
-    }
-    /// Only after a successful resume, transfer the new holds to the existing
-    /// launch. Dropping the temporary preparation then releases only its scratch files.
-    pub(super) fn refresh(
-        &mut self,
-        mut prepared: Chat<'_>,
-        host: Option<String>,
-        access: Option<app::Access>,
-    ) -> Result<()> {
-        self.relay.request(
-            self.id,
-            Action::Move {
-                folder: prepared.cwd.clone(),
-                resume: Some(prepared.id),
-                host,
-            },
-        )?;
-        self.cwd.clone_from(&prepared.cwd);
-        std::mem::swap(&mut self.locks, &mut prepared.locks);
-        std::mem::swap(&mut self.settings, &mut prepared.settings);
-        if access.is_some() {
-            self.listen(access)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn is_first(&self) -> bool {
-        !matches!(self.progress, Progress::Started)
-    }
-
-    /// Keep the claim with the request. Dropping a refused request leaves the
-    /// first turn available for a retry.
-    pub(super) fn first_turn(&self, text: Option<&str>) -> Result<Option<FirstTurn>> {
-        if !self.is_first() {
-            return Ok(None);
-        }
-        let reservation = self.reserve(text)?;
-        Ok(Some(FirstTurn { reservation }))
-    }
-
-    fn reserve(&self, text: Option<&str>) -> Result<Option<Reservation>> {
-        let Some(id) = text.and_then(handoff) else {
-            return Ok(None);
-        };
-        let transfer = id.parse()?;
-        let claim =
-            RecipientClaim::take(&self.relay.state, TypedUuid::from_untyped_uuid(transfer))?
-                .ok_or("another recipient is opening this handoff")?;
-        let reservation = Reservation {
-            transfer,
-            new_chat: matches!(self.progress, Progress::New),
-            _claim: claim,
-        };
-        self.relay.request(self.id, reservation.action(false))?;
-        Ok(Some(reservation))
-    }
-
-    pub(super) fn started(&mut self, turn: FirstTurn) -> Result<()> {
-        if let Some(reservation) = turn.reservation {
-            self.relay.request(self.id, reservation.action(true))?;
-        }
-        self.progress = Progress::Started;
-        Ok(())
-    }
-}
-
-pub(super) fn handoff(text: &str) -> Option<&str> {
-    app::message(text)
-        .lines()
-        .next()?
-        .strip_prefix("TJ handoff ")
-}
-
-pub(super) struct FirstTurn {
-    reservation: Option<Reservation>,
-}
-
-impl FirstTurn {
-    pub(super) fn has_handoff(&self) -> bool {
-        self.reservation.is_some()
-    }
-}
-
-/// Keep other recipients and cancellation out until the client answers. Dropping
-/// this on a refused request or a broken pipe leaves the original offer intact.
-struct Reservation {
-    transfer: Uuid,
-    new_chat: bool,
-    _claim: RecipientClaim,
-}
-
-impl Reservation {
-    fn action(&self, commit: bool) -> Action {
-        Action::Handoff {
-            transfer: self.transfer,
-            new_chat: self.new_chat,
-            commit,
-        }
-    }
-}
-impl Drop for Chat<'_> {
-    fn drop(&mut self) {
-        self.listener.take();
-        if let Err(e) = self.relay.request(self.id, Action::Close) {
-            eprintln!("tj: ending chat: {e}");
-        }
     }
 }
 

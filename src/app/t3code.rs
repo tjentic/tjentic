@@ -59,11 +59,11 @@ pub(super) fn denied() -> Vec<String> {
         .collect()
 }
 
-pub(super) fn configure(config: &mut Value) -> Result<(Option<super::Access>, Option<String>)> {
+pub(super) fn configure(config: &mut Value) -> Result<(Option<Access>, Option<String>)> {
     let thread = config["shell_environment_policy.set.T3CODE_THREAD_ID"]
         .as_str()
         .map(str::to_owned);
-    let access = tools::configure(config)?.map(super::Access);
+    let access = tools::configure(config)?;
     Ok((access, thread))
 }
 

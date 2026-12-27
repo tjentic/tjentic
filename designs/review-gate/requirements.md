@@ -32,6 +32,10 @@ Requirement 2's conventions aren't yet resolved at the head: until [step 2h](../
 
 ---
 
+### Proposed amendment to requirement 2
+
+**For decision, 27 December 2026 ([#870](https://github.com/tjentic/tjentic/issues/870)).** The accepted requirement above still applies. Tommy asked for any capable agent and model, using an explicit model when provided and otherwise the one in use in T3 Code or the terminal. Every adapter must keep the same isolation, two passes, standards and evidence. TJ chooses the lane and alone validates and publishes the result for the reviewed head. Retrying publication preserves the original agent, model, lane, effort and evidence. The [proposal in section 2.2](design.md#reviewing-with-another-agent) covers agents without a built-in review command and how to proceed when the active model is unavailable.
+
 ## 2. Acceptance
 
 | Case | Shown by |

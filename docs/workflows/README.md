@@ -177,7 +177,9 @@ tj review 190
 tj review tjentic/tjentic#190 --host claude
 ```
 
-TJ finds the plugins itself. Claude reviews from a Claude or a Codex session without `--host`; a shell still adds `--host claude`.
+Only Claude is registered for review today. `--host` selects a [review adapter](../architecture/README.md#adding-a-review-agent) that ships with TJ. To choose another supported model or effort, change [your lane settings](#choose-a-lane). For example, `[lanes.claude.L4]` with `model = "opus"` changes ordinary reviews along with your other L4 work. The pull request can't change those settings.
+
+TJ finds the plugins itself.
 
 - **Which plugins.** Those the base branch's `.claude/settings.json` and `.codex/config.toml` select, plus those the pull request adds, plus your clone's personal layer. TJ adds no standards plugin of its own.
 - **At their pins.** TJ reads the [tommystandards marketplace](https://github.com/tommystandards/marketplace)'s pins from GitHub, or uses the pins it last read when GitHub can't be reached and says so. It holds each plugin in its own copy at its pin, through the state folder's runtime, as a session does.
@@ -188,7 +190,7 @@ The lane comes from what the pull request changes:
 
 - **Subjects.** Each changed path gets one: a design where one of the base branch's `design-paths` patterns matches, critical code where one of its `critical-paths` patterns does, documents for a Markdown file, and code otherwise. A path both patterns match is a design.
 - **Lane.** The review runs once, on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents.
-- **Comment.** It names each subject with its paths' count, lane and procedure, and the lane the review ran on.
+- **Comment.** It names each subject with its paths' count, lane and procedure, and the agent, model, effort and lane used for both passes. If publication fails, TJ can post the saved review for the same head without running either pass again. It keeps the original reviewer and evidence even if your settings have changed.
 - **A model at its limit.** When Claude says the lane's model reached a usage or spend limit, TJ runs both passes again on the next model, at the same effort:
 
   | The lane's model | Then |

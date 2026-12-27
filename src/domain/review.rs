@@ -303,7 +303,7 @@ pub struct Finding {
 
 impl Finding {
     /// A finding at `location`. `convention` names the rule a standards finding breaks, and
-    /// `native` the built-in reviewer's finding it keeps, counting from 0. A finding must say
+    /// `native` the first pass's finding it keeps, counting from 0. A finding must say
     /// what is wrong. A standards finding that names no convention breaks no rule the review
     /// applies, so it is a preference.
     pub(crate) fn new(
@@ -459,7 +459,7 @@ impl Finding {
 
 /// What a finding says on one line: whether it could expose something first, since that makes
 /// it block whatever its severity and a cut must keep it, then its summary and consequence, and
-/// the built-in finding it keeps.
+/// the first-pass finding it keeps.
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.exposes {
@@ -467,13 +467,13 @@ impl fmt::Display for Finding {
         }
         write!(f, "{} {}", self.summary, self.consequence)?;
         match self.native {
-            Some(native) => write!(f, " (built-in finding {native})"),
+            Some(native) => write!(f, " (first-pass finding {native})"),
             None => Ok(()),
         }
     }
 }
 
-/// A built-in reviewer's finding the second pass dropped, and why.
+/// A first-pass finding the second pass dropped, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Dismissal {
     native: u32,
@@ -481,7 +481,7 @@ pub struct Dismissal {
 }
 
 impl Dismissal {
-    /// The built-in finding `native`, counting from 0, dropped for `reason`.
+    /// The first-pass finding `native`, counting from 0, dropped for `reason`.
     pub(crate) fn new(native: u32, reason: String) -> Self {
         Self { native, reason }
     }
@@ -509,7 +509,7 @@ pub struct Findings {
 }
 
 impl Findings {
-    /// The findings, the dismissed built-in findings, and what the reviewer couldn't check.
+    /// The findings, the dismissed first-pass findings, and what the reviewer couldn't check.
     pub(crate) fn new(
         findings: Vec<Finding>,
         dismissed: Vec<Dismissal>,
@@ -678,7 +678,7 @@ impl Findings {
         (places.len(), outside().count() - filed_findings)
     }
 
-    /// The built-in findings the second pass dropped.
+    /// The first-pass findings the second pass dropped.
     pub(crate) fn dismissed(&self) -> &[Dismissal] {
         &self.dismissed
     }
@@ -1215,11 +1215,11 @@ impl Reviewer {
 /// How a review ended: what it found, or why it didn't finish.
 #[derive(Debug, Clone, Copy)]
 pub enum Outcome<'a> {
-    /// Both passes ran and returned `findings`; the built-in reviewer said `native`.
+    /// Both passes ran and returned `findings`; the first reviewer said `native`.
     Reviewed {
         /// What the second pass returned.
         findings: &'a Findings,
-        /// The built-in reviewer's output.
+        /// The first pass's output.
         native: &'a str,
     },
     /// A pass gave no result TJ can trust.
@@ -1536,7 +1536,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             finding.to_string(),
-            "x is wrong. It breaks. (built-in finding 2)"
+            "x is wrong. It breaks. (first-pass finding 2)"
         );
         assert!(
             finding
@@ -1720,6 +1720,14 @@ mod tests {
         findings.file(|_| "subject".to_owned(), |_| unreachable!("never filed"));
 
         assert_eq!(findings.kept[0].filed, None);
+    }
+
+    #[test]
+    fn a_review_model_must_have_a_name_that_fits_on_one_line() {
+        let effort = Effort::new("deep".to_owned()).unwrap();
+        for name in ["", "  ", "x\n## Second heading", "x\r", "x\0"] {
+            assert_eq!(Model::new(name.to_owned(), effort.clone()), Err(ModelError));
+        }
     }
 
     #[test]

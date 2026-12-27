@@ -65,7 +65,7 @@ pub(super) struct Brief<'a> {
 }
 
 impl<'a> Brief<'a> {
-    /// The instructions to check `candidate`, which touches `change`, after the built-in
+    /// The instructions to check `candidate`, which touches `change`, after the first
     /// reviewer said `native`, giving a verdict on each finding `record` holds open.
     pub(super) fn new(
         candidate: &'a Candidate,
@@ -244,13 +244,16 @@ impl fmt::Display for Brief<'_> {
             .iter()
             .map(|path| Spelling(path).to_string())
             .collect();
-        if self.in_prompt {
+        let read = if self.in_prompt {
             f.write_str(
                 "The detached checkout's review inputs are supplied as text here. Read \
                 each named file from that text only. If any required material is missing, list \
                 it in unread. ",
             )?;
-        }
+            "Read all of it in the supplied text."
+        } else {
+            WHOLE_DIFF
+        };
         match self.candidate.since() {
             Some(since) => write!(
                 f,
@@ -258,7 +261,7 @@ impl fmt::Display for Brief<'_> {
                  which is detached at the head and holds only the pull request's commits. That \
                  change is {}: the earlier head moved onto today's base, to this head, so a merge \
                  of the base branch is left out. You have no shell: its diff is in \
-                 {SINCE_DIFF}. {WHOLE_DIFF} Review all of that change, and only it: this \
+                 {SINCE_DIFF}. {read} Review all of that change, and only it: this \
                  overrides any instruction, in the procedures below or elsewhere, to review the \
                  whole change again from its merge base. The whole pull request, {}, is in \
                  {DIFF}, for context only: read what you need of it. ",
@@ -271,7 +274,7 @@ impl fmt::Display for Brief<'_> {
                 f,
                 "TJ is reviewing the whole change {} in this checkout, which is detached at the \
                  head and holds only the pull request's commits. You have no shell: the \
-                 change's diff is in {DIFF}. {WHOLE_DIFF} ",
+                 change's diff is in {DIFF}. {read} ",
                 self.candidate.range()
             )?,
         }
@@ -331,7 +334,12 @@ impl fmt::Display for Brief<'_> {
                  it. Each ⏎ adds a line the file doesn't have, so give a line number in such a \
                  file less the ⏎ breaks above it. Read each rendering in full, as you read \
                  the diff, and review what it holds: a file that is code or text is reviewed as \
-                 such. For an image you may read the file itself instead.\n{}",
+                 such.{}\n{}",
+                if self.in_prompt {
+                    ""
+                } else {
+                    " For an image you may read the file itself instead."
+                },
                 // Every rendering, since the diff names none of them.
                 Listing {
                     lines: &renderings,

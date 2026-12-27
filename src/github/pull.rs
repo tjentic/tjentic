@@ -246,7 +246,7 @@ impl Pull {
                 .trim_end_matches(['/', '\\'])
                 .to_owned();
             // Windows paths can reach the text with either separator, and with each backslash
-            // doubled inside JSON, as the built-in reviewer's output is.
+            // doubled inside JSON, as the first pass's output is.
             for text in [text.replace('\\', "\\\\"), text.replace('\\', "/"), text] {
                 if !text.is_empty() && !self.hidden.0.iter().any(|(hidden, _)| *hidden == text) {
                     self.hidden.0.push((text, shown));

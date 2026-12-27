@@ -211,7 +211,7 @@ pub trait Passes {
 /// The review's stage at which the checkout is checked: after its first pass or its last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage {
-    /// The built-in reviewer's: a stop may end the check, since the review ends anyway.
+    /// The first pass: a stop may end the check, since the review ends anyway.
     First,
     /// The second pass: a stop then only stops the filing, so the findings still need the
     /// whole check.

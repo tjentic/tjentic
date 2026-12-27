@@ -152,6 +152,12 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog, K: Keep>(
     // A failed pass leaves the record as it was, so the whole review can run again.
     let mut stand_in: Option<P> = None;
     while let Err(Unfinished::Pass(PassError::Failed { limited: true, .. })) = &passed {
+        // A failed pass returned before its checkout check. No substitute may inherit
+        // changes made by the previous reviewer.
+        if let Err(error) = checkout.require_unchanged(Stage::First) {
+            passed = Err(Unfinished::Checkout(error));
+            break;
+        }
         let next = match stand_in.as_ref().unwrap_or(passes).stand_in() {
             Ok(Some(next)) => next,
             Ok(None) => break,

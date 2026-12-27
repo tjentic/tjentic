@@ -3,7 +3,7 @@
 //! It records where and how each pass ran, then answers as the folder `FAKE_REVIEWER` names
 //! says: `native` and `judge` hold how that pass behaves (`answer`, `blank`, `crash`, `error`,
 //! `hang`, `limit` and the models at their limit, `linger`, `nap`, `plain`, `refuse`, `silent`,
-//! `throttle` or `write`), `native-text` the built-in review's text and
+//! `throttle`, `write`, `write-limit` or `invalid-utf8`), `native-text` the built-in review's text and
 //! `findings.json` the second pass's findings. Each call, with the diffs it was given, is appended to `log` there as one JSON
 //! line. Named `codex`, it only records that it ran.
 
@@ -149,6 +149,21 @@ fn main() {
     files(&cwd, "", &mut found);
     found.sort();
     let variable = |name: &str| env::var(name).map_or("null".to_owned(), |value| quote(&value));
+    // Record a leaked marker's name only. Its value belongs to the calling session.
+    let session = [
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDECODE",
+        "CLAUDE_PID",
+        "CODEX_THREAD_ID",
+        "CODEX_SESSION_ID",
+        "CODEX_TOOL_CALL_ID",
+        "T3CODE_THREAD_ID",
+        "T3CODE_CLI_PATH",
+        "TJ_HOST",
+    ]
+    .into_iter()
+    .find(|name| env::var_os(name).is_some())
+    .map_or_else(|| "null".to_owned(), quote);
     let entry = format!(
         "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"pat\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"since\":{},\"identity\":{},\"renderings\":{},\"overrides\":{},\"blockers\":{},\"parent\":{}}}",
         quote(&client),
@@ -159,7 +174,7 @@ fn main() {
         quote(&head),
         list(found),
         variable(if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_STATE_HOME" }),
-        variable("CLAUDE_CODE_SESSION_ID"),
+        session,
         variable("GH_TOKEN"),
         variable("AZURE_DEVOPS_EXT_PAT"),
         list(refs.lines().map(str::to_owned)),
@@ -208,6 +223,14 @@ fn main() {
             process::exit(1);
         }
         "throttle" => refuse("", "Server is temporarily limiting requests"),
+        "write-limit" => {
+            fs::write("stray.txt", "written by the reviewer\n").unwrap();
+            refuse(",\"api_error\":\"usage_limit_reached\"", "Limit reached");
+        }
+        "invalid-utf8" => {
+            io::stdout().write_all(b"{\"subtype\":\"success\",\"is_error\":false,\"local_command\":\"code_review\",\"result\":\"bad \xff\"}").unwrap();
+            return;
+        }
         "hang" => thread::sleep(Duration::from_mins(2)),
         // What a sleep does to a review: `tj` stops for longer than any pause, and finds its
         // reviewer gone when it goes on. The next run answers.

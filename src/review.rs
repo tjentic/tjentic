@@ -49,6 +49,7 @@ use crate::{
         ports::{Cause, PassError, Said},
         record::{Action, FindingId, FindingIdError, Recommendation, Record, Verdict},
     },
+    domain::session::Caller,
     domain::standards::Skills,
     terminal,
     worktree::CommandExt as _,
@@ -64,12 +65,11 @@ pub const SINCE_DIFF: &str = ".git/tj-review-since.diff";
 const WHOLE_DIFF: &str = "Read all of it: when one read can't return the whole file, read it \
                           in parts with offset and limit until you reach its end.";
 
-/// The variables by which TJ and the clients recognise a session. A reviewer started with
-/// them would act as the developer's session.
+/// A client's process and turn identifiers, in addition to the session markers TJ reads.
 const SESSION_VARIABLES: [&str; 4] = [
-    "CLAUDE_CODE_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CODEX_SESSION_ID",
+    "CODEX_TOOL_CALL_ID",
     "TJ_HOST",
 ];
 /// GitHub tokens and the Azure DevOps token TJ files with, which a reviewer the pull request
@@ -282,8 +282,11 @@ impl Pass {
             command.env("PATH", path);
         }
         command.on_own_profiles();
-        for variable in SESSION_VARIABLES
+        // The parent needs its identity to select a reviewer. Each child starts without it.
+        for variable in Caller::MARKERS
             .into_iter()
+            .chain(SESSION_VARIABLES)
+            .chain(crate::app::SESSION_VARIABLES)
             .chain(TOKEN_VARIABLES)
             .chain(terminal::ADDRESS)
         {
@@ -416,12 +419,11 @@ impl Pass {
         let stdout = stdout.finish_by(release);
         if status.success() {
             // Output that stayed open past the release is lost, not empty.
-            return stdout
-                .map(|stdout| String::from_utf8_lossy(&stdout).into_owned())
-                .ok_or_else(|| PassError::Lost {
-                    program,
-                    source: "its output stayed open after it exited".into(),
-                });
+            let bytes = stdout.ok_or_else(|| PassError::Lost {
+                program,
+                source: "its output stayed open after it exited".into(),
+            })?;
+            return String::from_utf8(bytes).map_err(unreadable("result"));
         }
         let stdout = String::from_utf8_lossy(&stdout.unwrap_or_default()).into_owned();
         let stderr =
@@ -594,7 +596,7 @@ impl From<Graded> for Severity {
     }
 }
 
-/// One built-in finding the client dropped.
+/// One first-pass finding the client dropped.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Dropped {

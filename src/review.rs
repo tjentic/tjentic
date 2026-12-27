@@ -8,6 +8,8 @@ pub mod selection;
 
 /// Claude Code's two passes, with `claude -p`.
 pub mod claude;
+pub mod codex;
+
 /// The file that keeps a finished review until GitHub has it.
 pub mod unposted;
 

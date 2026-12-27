@@ -310,13 +310,16 @@ impl Binding {
 fn at_limit(mut rates: wire::RateLimits, selected: &Model) -> bool {
     // Preserve spend and credit data on *all* snapshots. Count only the account
     // and this exact release, including a model outside TJ's named families.
-    if let Some(each) = rates.rate_limits_by_limit_id.as_mut() {
-        for snapshot in each.values_mut() {
-            if snapshot.normal_model_slug.as_deref() == Some(selected.name()) {
-                snapshot.limit_id = None;
-            } else {
-                snapshot.normal_model_slug = None;
-            }
+    // The driver falls back to the single snapshot if the map is absent or empty.
+    let snapshots = rates
+        .rate_limits_by_limit_id
+        .iter_mut()
+        .flat_map(|each| each.values_mut());
+    for snapshot in snapshots.chain([&mut rates.rate_limits]) {
+        if snapshot.normal_model_slug.as_deref() == Some(selected.name()) {
+            snapshot.limit_id = None;
+        } else {
+            snapshot.normal_model_slug = None;
         }
     }
     Limits::from(rates) != Limits::default()
@@ -353,6 +356,32 @@ mod tests {
                 Offered::resolve(&offers, &model(name, effort)),
                 Err(Unavailable::UnsupportedModel)
             );
+        }
+    }
+
+    #[test]
+    fn a_single_model_limit_stops_only_the_exact_release_even_outside_known_families() {
+        let cases = [
+            ("gpt-6.1-astra", "gpt-6.2-sol", false),
+            ("gpt-6.1-astra", "gpt-6.2-astra", false),
+            ("gpt-6.1-astra", "gpt-6.1-astra", true),
+            ("other-model", "other-model", true),
+            ("other-model", "another-model", false),
+        ];
+        for map in [None, Some(json!(null)), Some(json!({}))] {
+            let actual = cases.map(|(slug, selected, _)| {
+                let mut read = json!({"rateLimits":{
+                    "limitId":"alias","normalModelSlug":slug,"primary":{"usedPercent":100}
+                }});
+                if let Some(each) = &map {
+                    read["rateLimitsByLimitId"] = each.clone();
+                }
+                at_limit(
+                    serde_json::from_value(read).unwrap(),
+                    &model(selected, "high"),
+                )
+            });
+            assert_eq!(actual, cases.map(|(_, _, limited)| limited), "{map:?}");
         }
     }
 

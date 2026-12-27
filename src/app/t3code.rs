@@ -1,108 +1,44 @@
-//! T3 Code thread identity and activity. A quiet thread is still open until settled or archived.
+//! Identify T3 Code threads and open handoffs through the sender's tool server.
 
-use std::{
-    path::PathBuf,
-    process::{Command, Stdio},
-    sync::atomic::AtomicBool,
-    time::Duration,
-};
+mod model;
+mod presence;
+mod rpc;
+mod tools;
 
-use serde::Deserialize;
+use serde_json::{Value, json};
 
-use crate::{
-    agents::codex::wire::Model,
-    command::Group,
-    domain::{
-        client::{Client, Family},
-        session::Terminal,
-    },
-    session::presence::Presence,
-};
+use super::{Open, Result};
+use crate::{domain::session::Terminal, session::presence::Presence};
 
 pub(super) const SESSION_VARIABLES: [&str; 2] = ["T3CODE_THREAD_ID", "T3CODE_CLI_PATH"];
 
 const HOST: &str = "t3";
 
-pub(crate) fn current() -> Option<Terminal> {
-    let id = std::env::var("T3CODE_THREAD_ID")
-        .ok()
-        .filter(|id| !id.is_empty())?;
-    Some(Terminal::new(HOST, Some(&id)).expect("t3 is a valid host name"))
+pub(super) fn current() -> Option<Terminal> {
+    host(&std::env::var("T3CODE_THREAD_ID").ok()?)
 }
 
-#[derive(Deserialize)]
-struct Reply {
-    thread: Status,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Status {
-    thread_id: String,
-    archived: bool,
-    settled: bool,
-    // A missing field is not evidence that the thread has no active run.
-    #[serde(deserialize_with = "Option::deserialize")]
-    active_run_id: Option<String>,
-}
-
-/// Only a matching reply from the host can release an item. Never use a title, branch or
-/// shared pull request to infer which thread owns a conversation.
-pub(crate) fn presence(host: &Terminal) -> Option<Presence> {
-    (host.kind() == HOST).then(|| host.id().and_then(lookup).unwrap_or(Presence::Unknown))
-}
-
-fn lookup(id: &str) -> Option<Presence> {
-    if id.is_empty() || id.starts_with('-') {
+pub(super) fn host(id: &str) -> Option<Terminal> {
+    if id.is_empty() {
         return None;
     }
-    // Outside an app thread use the launcher installed by T3 Code, never a repository's PATH.
-    let path = match std::env::var_os("T3CODE_CLI_PATH") {
-        Some(path) => PathBuf::from(path),
-        None => std::env::home_dir()?
-            .join(".t3/bin")
-            .join(format!("t3{}", std::env::consts::EXE_SUFFIX)),
-    };
-    if !path.is_absolute() {
-        return None;
-    }
-    let mut command = Command::new(path);
-    command
-        .args(["thread", "show", id, "--messages", "0", "--json"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let output = Group::new(command)
-        .spawn()
-        .ok()?
-        .output_until(Duration::from_secs(5), &AtomicBool::new(false))
-        .ok()??;
-    if !output.status.success() {
-        return None;
-    }
-    let thread = serde_json::from_slice::<Reply>(&output.stdout).ok()?.thread;
-    if thread.thread_id != id {
-        return None;
-    }
-    Some(
-        if thread.active_run_id.is_none() && (thread.settled || thread.archived) {
-            Presence::Closed
-        } else {
-            Presence::Running
-        },
-    )
+    Terminal::new(HOST, Some(id)).ok()
 }
 
-use super::{Open, Result};
-use serde_json::{Value, json};
+pub(super) fn thread(host: &Terminal) -> Option<&str> {
+    (host.kind() == HOST)
+        .then(|| host.id())
+        .flatten()
+        .filter(|id| !id.is_empty())
+}
 
-const SERVERS: [&str; 2] = ["t3-code", "t3-code-direct"];
-const BLOCKED: [&str; 4] = [
-    "delegate_task",
-    "create_threads",
-    "t3_thread_launch",
-    "t3_thread_configure",
-];
+pub(super) fn presence(host: &Terminal) -> Option<Presence> {
+    (host.kind() == HOST).then(|| {
+        host.id()
+            .and_then(presence::lookup)
+            .unwrap_or(Presence::Unknown)
+    })
+}
 
 /// T3 attributes messages from another thread even on the first turn. Only remove
 /// its complete header, never search a quoted message or the conversation history.
@@ -114,23 +50,12 @@ pub(super) fn message(text: &str) -> Option<&str> {
     (!sender.is_empty() && !sender.contains(['\n', '"'])).then_some(message)
 }
 
-pub(super) fn thread(host: &Terminal) -> Option<&str> {
-    (host.kind() == HOST)
-        .then(|| host.id())
-        .flatten()
-        .filter(|id| !id.is_empty())
-}
-
-pub(super) fn host(id: &str) -> Option<Terminal> {
-    if id.is_empty() {
-        return None;
-    }
-    Terminal::new(HOST, Some(id)).ok()
-}
 pub(super) fn denied() -> Vec<String> {
-    SERVERS
+    tools::SERVERS
         .into_iter()
-        .flat_map(|server| BLOCKED.map(|tool| format!("--disallowedTools=mcp__{server}__{tool}")))
+        .flat_map(|server| {
+            tools::BLOCKED.map(|tool| format!("--disallowedTools=mcp__{server}__{tool}"))
+        })
         .collect()
 }
 
@@ -138,43 +63,14 @@ pub(super) fn configure(config: &mut Value) -> Result<(Option<super::Access>, Op
     let thread = config["shell_environment_policy.set.T3CODE_THREAD_ID"]
         .as_str()
         .map(str::to_owned);
-    let mut access = None;
-    for name in SERVERS {
-        let key = format!("mcp_servers.{name}");
-        let server = if config.get(&key).is_some() {
-            &mut config[&key]
-        } else if config["mcp_servers"].get(name).is_some() {
-            &mut config["mcp_servers"][name]
-        } else {
-            continue;
-        };
-        if !server.is_object() {
-            return Err("invalid app tool server".into());
-        }
-        if access.is_none() {
-            access = Access::read(server).map(super::Access);
-        }
-        if let Some(allow) = server
-            .get_mut("enabled_tools")
-            .and_then(Value::as_array_mut)
-        {
-            allow.retain(|v| !BLOCKED.contains(&v.as_str().unwrap_or_default()));
-        }
-        let mut deny = server["disabled_tools"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        for tool in BLOCKED {
-            if !deny.iter().any(|v| v == tool) {
-                deny.push(json!(tool));
-            }
-        }
-        server["disabled_tools"] = json!(deny);
-    }
+    let access = tools::configure(config)?.map(super::Access);
     Ok((access, thread))
 }
+
 pub(super) fn access(servers: &Value) -> Option<Access> {
-    SERVERS.iter().find_map(|name| Access::read(&servers[name]))
+    tools::SERVERS
+        .iter()
+        .find_map(|name| Access::read(&servers[name]))
 }
 
 /// Never serialised or logged. A chat's bearer header is valid only on its own local endpoint.
@@ -183,193 +79,48 @@ pub(super) struct Access {
     authorization: String,
     session: Option<String>,
 }
-impl Access {
-    fn read(server: &Value) -> Option<Self> {
-        let url = url::Url::parse(server["url"].as_str()?).ok()?;
-        if url.scheme() != "http" || !matches!(url.host_str()?, "127.0.0.1" | "[::1]" | "localhost")
-        {
-            return None;
-        }
-        let authorization = ["http_headers", "headers"]
-            .into_iter()
-            .find_map(|key| server[key]["Authorization"].as_str())?
-            .to_owned();
-        Some(Self {
-            url,
-            authorization,
-            session: None,
-        })
-    }
 
-    fn send(&mut self, body: &Value) -> Result<Value> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .proxy(None)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build()
-            .into();
-        let mut post = agent
-            .post(self.url.as_str())
-            .header("Authorization", &self.authorization)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream");
-        if let Some(id) = &self.session {
-            post = post
-                .header("Mcp-Session-Id", id)
-                .header("MCP-Protocol-Version", "2025-06-18");
-        }
-        let mut response = post
-            .send(body.to_string().as_bytes())
-            .map_err(|_| "T3 Code's local tool server did not answer")?;
-        if let Some(value) = response.headers().get("mcp-session-id") {
-            self.session = Some(value.to_str()?.to_owned());
-        }
-        if body.get("id").is_none() {
-            return Ok(Value::Null);
-        }
-        let text = response.body_mut().read_to_string()?;
-        let reply: Value = serde_json::from_str(&text).or_else(|_| {
-            let data = text
-                .lines()
-                .filter_map(|s| s.strip_prefix("data:"))
-                .find(|s| serde_json::from_str::<Value>(s).is_ok_and(|v| v["id"] == body["id"]))
-                .unwrap_or("");
-            serde_json::from_str(data)
-        })?;
-        if reply["id"] != body["id"] || reply.get("error").is_some() {
-            return Err("T3 Code refused the request".into());
-        }
-        Ok(reply["result"].clone())
-    }
-    fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
-        let result = self.send(&json!({
-            "jsonrpc":"2.0", "id":uuid::Uuid::new_v4(), "method":"tools/call",
-            "params":{"name":name,"arguments":args}
-        }))?;
-        let result: rmcp::model::CallToolResult = serde_json::from_value(result)?;
-        if result.is_error == Some(true) {
-            return Err(format!("T3 Code refused {name}").into());
-        }
-        result
-            .structured_content
-            .or_else(|| {
-                result
-                    .content
-                    .first()?
-                    .as_text()
-                    .and_then(|t| serde_json::from_str(&t.text).ok())
-            })
-            .ok_or_else(|| format!("T3 Code returned no result for {name}").into())
-    }
+impl Access {
     pub(super) fn open(&mut self, request: &Open) -> Result<String> {
-        self.session = None;
-        self.send(&json!({
-            "jsonrpc":"2.0","id":1,"method":"initialize",
-            "params":{
-                "protocolVersion":"2025-06-18","capabilities":{},
-                "clientInfo":{"name":"tj","version":env!("CARGO_PKG_VERSION")}
-            }
-        }))?;
-        self.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        self.initialize()?;
         let catalog = self.call(
             "orchestrator_capabilities",
-            &json!({"search":request.model}),
+            &json!({"search": request.model}),
         )?;
-        let model = selection(&catalog, request)?;
-        let result =
-            if let Some(thread) = &request.recipient {
-                self.call(
-                    "t3_thread_configure",
-                    &json!({"threadId":thread,"modelSelection":model}),
-                )?;
-                self.call(
+        let model = model::selection(&catalog, request)?;
+        let result = if let Some(thread) = &request.recipient {
+            self.call(
+                "t3_thread_configure",
+                &json!({"threadId": thread, "modelSelection": model}),
+            )?;
+            self.call(
                 "t3_thread_send",
-                &json!({"threadId":thread,"message":request.prompt,"clientRequestId":request.id}),
+                &json!({
+                    "threadId": thread,
+                    "message": request.prompt,
+                    "clientRequestId": request.id
+                }),
             )?
-            } else {
-                // The caller's authenticated session supplies its project and local environment.
-                self.call("t3_thread_launch", &json!({
-                "title":request.title, "message":request.prompt,
-                "clientRequestId":request.id, "modelSelection":model,
-                "workspaceStrategy":{"type":"existing_worktree","worktreePath":request.folder}
-            }))?
-            };
+        } else {
+            // The caller's authenticated session supplies its project and local environment.
+            self.call(
+                "t3_thread_launch",
+                &json!({
+                    "title": request.title,
+                    "message": request.prompt,
+                    "clientRequestId": request.id,
+                    "modelSelection": model,
+                    "workspaceStrategy": {
+                        "type": "existing_worktree",
+                        "worktreePath": request.folder
+                    }
+                }),
+            )?
+        };
         Ok(result["threadId"]
             .as_str()
             .ok_or("T3 Code returned no thread")?
             .to_owned())
-    }
-}
-
-fn selection(catalog: &Value, request: &Open) -> Result<Value> {
-    let providers = catalog["providers"]
-        .as_array()
-        .ok_or("T3 Code returned no providers")?;
-    let choices: Vec<_> = providers
-        .iter()
-        .filter(|p| {
-            p["driverKind"]
-                .as_str()
-                .is_some_and(|s| s.trim_end_matches("Agent") == request.agent)
-        })
-        .collect();
-    let provider = match choices.as_slice() {
-        [] => return Err(format!("T3 Code has no {} provider", request.agent).into()),
-        [only] => *only,
-        _ => choices
-            .iter()
-            .copied()
-            .find(|p| p["providerInstanceId"] == catalog["inheritedProviderInstanceId"])
-            .ok_or_else(|| {
-                format!(
-                    "choose one T3 Code provider: {}",
-                    choices
-                        .iter()
-                        .filter_map(|p| p["providerInstanceId"].as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            })?,
-    };
-    let models = provider["models"]
-        .as_array()
-        .ok_or("T3 Code returned no models")?;
-    let family = Family::parse(&request.model, Client::parse(&request.agent)?)?;
-    let model = models
-        .iter()
-        .filter_map(|m| release(m["id"].as_str()?, family).map(|version| (version, m)))
-        .max_by(|(left, _), (right, _)| left.cmp(right))
-        .map(|(_, model)| model)
-        .ok_or_else(|| format!("T3 Code offers no {}", request.model))?;
-    let effort = model["options"]
-        .as_array()
-        .and_then(|opts| {
-            opts.iter().find(|o| {
-                matches!(o["id"].as_str(), Some("effort" | "reasoningEffort"))
-                    && o["values"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|v| v == &request.effort))
-            })
-        })
-        .and_then(|o| o["id"].as_str())
-        .ok_or("T3 Code cannot use this lane's effort")?;
-    Ok(
-        json!({"instanceId":provider["providerInstanceId"],"model":model["id"],"options":{(effort):request.effort}}),
-    )
-}
-
-fn release(id: &str, family: Family) -> Option<Vec<u32>> {
-    match family.client() {
-        Client::Codex => Model {
-            model: id.to_owned(),
-        }
-        .release(family),
-        Client::Claude if id == family.to_string() => Some(Vec::new()),
-        Client::Claude => id
-            .strip_prefix(&format!("claude-{family}-"))?
-            .split('-')
-            .map(|part| part.parse().ok())
-            .collect(),
     }
 }
 
@@ -378,12 +129,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_release_of_the_requested_family_matches() {
-        assert_eq!(release("gpt-5.10-terra", Family::Terra), Some(vec![5, 10]));
-        assert_eq!(release("gpt-5.10-terra-mini", Family::Terra), None);
-        assert_eq!(release("fable", Family::Fable), Some(vec![]));
-        assert_eq!(release("claude-fable-5-2", Family::Fable), Some(vec![5, 2]));
-        assert_eq!(release("claude-fable-5-2-mini", Family::Fable), None);
-        assert_eq!(release("other-fable-5-2", Family::Fable), None);
+    fn both_servers_are_restricted_when_only_the_second_supplies_access() -> Result<()> {
+        let server = json!({
+            "enabled_tools": ["delegate_task", "schedule_task"],
+            "disabled_tools": ["other", "create_threads"]
+        });
+        let mut config = json!({
+            "shell_environment_policy.set.T3CODE_THREAD_ID": "sender",
+            "mcp_servers.t3-code": server,
+            "mcp_servers": {"t3-code-direct": server}
+        });
+        let direct = &mut config["mcp_servers"]["t3-code-direct"];
+        direct["url"] = json!("http://localhost/mcp");
+        direct["http_headers"] = json!({"Authorization": "Bearer fixture"});
+
+        let (access, thread) = configure(&mut config)?;
+        assert!(access.is_some());
+        assert_eq!(thread.as_deref(), Some("sender"));
+        for server in [
+            &config["mcp_servers.t3-code"],
+            &config["mcp_servers"]["t3-code-direct"],
+        ] {
+            assert_eq!(server["enabled_tools"], json!(["schedule_task"]));
+            let disabled = server["disabled_tools"].as_array().expect("disabled tools");
+            let expected = [
+                "other",
+                "create_threads",
+                "delegate_task",
+                "t3_thread_launch",
+                "t3_thread_configure",
+            ];
+            assert_eq!(disabled.len(), expected.len());
+            for name in expected {
+                assert!(disabled.iter().any(|tool| tool == name), "{name}");
+            }
+        }
+        Ok(())
     }
 }

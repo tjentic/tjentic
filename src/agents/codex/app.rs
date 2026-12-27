@@ -133,9 +133,10 @@ impl Protocol for App {
         std::thread::scope(|scope| {
             let (submit, jobs) = std::sync::mpsc::sync_channel::<Opening>(64);
             let (done, ready) = std::sync::mpsc::channel();
+            let empty = empty.path();
             scope.spawn(move || {
-                for job in jobs {
-                    let chat = relay.prepare(&job.folder, job.resume, job.original);
+                for mut job in jobs {
+                    let chat = job.prepare(relay, empty);
                     if done.send((job, chat)).is_err() {
                         break;
                     }
@@ -147,7 +148,7 @@ impl Protocol for App {
                 preparing: HashMap::new(),
                 relay,
                 folder,
-                empty: empty.path(),
+
                 chats: HashMap::new(),
                 pending: HashMap::new(),
             };
@@ -273,34 +274,28 @@ impl Pending<'_> {
 /// A slow update or plugin download must not stop traffic for open chats.
 struct Opening {
     message: Value,
-    folder: PathBuf,
+    folder: Option<PathBuf>,
     resume: Option<Uuid>,
     original: Option<Uuid>,
 }
 
-struct Threads<'a> {
-    submit: std::sync::mpsc::SyncSender<Opening>,
-    ready: std::sync::mpsc::Receiver<(Opening, Result<Chat<'a>>)>,
-    preparing: HashMap<String, Option<Uuid>>,
-    relay: &'a Relay,
-    folder: PathBuf,
-    empty: &'a Path,
-    chats: HashMap<Uuid, Running<'a>>,
-    pending: HashMap<String, Pending<'a>>,
-}
-fn thread(params: &Value) -> Result<Uuid> {
-    Ok(params["threadId"]
-        .as_str()
-        .ok_or("missing threadId")?
-        .parse()?)
-}
-impl Threads<'_> {
-    fn saved(&self, id: Uuid) -> Result<PathBuf> {
-        if let Some(running) = self.chats.get(&id) {
-            return Ok(running.chat.cwd.clone());
+impl Opening {
+    fn prepare<'a>(&mut self, relay: &'a Relay, empty: &Path) -> Result<Chat<'a>> {
+        // Reading an uncached thread starts another app-server and can take
+        // just as long as installing the plugins for its folder.
+        if self.folder.is_none() {
+            self.folder = Some(Self::saved(
+                empty,
+                self.original.ok_or(Refusal::OtherThread)?,
+            )?);
         }
+        let folder = self.folder.as_ref().ok_or(Refusal::OtherFolder)?;
+        self.message["params"]["cwd"] = json!(folder);
+        relay.prepare(folder, self.resume, self.original)
+    }
+    fn saved(empty: &Path, id: Uuid) -> Result<PathBuf> {
         let mut command = Program::find()?.command();
-        command.current_dir(self.empty);
+        command.current_dir(empty);
         let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
         let read = server.call(&Read {
             thread_id: id,
@@ -311,7 +306,24 @@ impl Threads<'_> {
         }
         Ok(read.thread.cwd)
     }
+}
 
+struct Threads<'a> {
+    submit: std::sync::mpsc::SyncSender<Opening>,
+    ready: std::sync::mpsc::Receiver<(Opening, Result<Chat<'a>>)>,
+    preparing: HashMap<String, Option<Uuid>>,
+    relay: &'a Relay,
+    folder: PathBuf,
+    chats: HashMap<Uuid, Running<'a>>,
+    pending: HashMap<String, Pending<'a>>,
+}
+fn thread(params: &Value) -> Result<Uuid> {
+    Ok(params["threadId"]
+        .as_str()
+        .ok_or("missing threadId")?
+        .parse()?)
+}
+impl Threads<'_> {
     fn request(&mut self, msg: &mut Value) -> Result<Forward> {
         let Some(method) = msg.get("method").and_then(Value::as_str).map(str::to_owned) else {
             if msg.get("result").is_some() || msg.get("error").is_some() {
@@ -349,7 +361,11 @@ impl Threads<'_> {
                 return Err(Refusal::Parameters.into());
             }
         }
-        if (turn || matches!(method.as_str(), "thread/resume" | "thread/unsubscribe"))
+        if (turn
+            || matches!(
+                method.as_str(),
+                "thread/fork" | "thread/resume" | "thread/unsubscribe"
+            ))
             && let id = thread(params)?
             && (self.pending.values().any(|pending| pending.changes(id))
                 || self.preparing.values().any(|v| *v == Some(id)))
@@ -375,13 +391,15 @@ impl Threads<'_> {
             let resume = original.filter(|_| method == "thread/resume");
             let folder = if params["cwd"].is_null() {
                 match original {
-                    Some(id) => self.saved(id)?,
-                    None => self.folder.clone(),
+                    Some(id) => self.chats.get(&id).map(|running| running.chat.cwd.clone()),
+                    None => Some(self.folder.clone()),
                 }
             } else {
-                PathBuf::from(params["cwd"].as_str().ok_or("cwd must be a path")?)
+                Some(PathBuf::from(
+                    params["cwd"].as_str().ok_or("cwd must be a path")?,
+                ))
             };
-            params["cwd"] = json!(folder);
+
             let job = Opening {
                 message: msg.clone(),
                 folder,
@@ -391,7 +409,7 @@ impl Threads<'_> {
             self.submit
                 .try_send(job)
                 .map_err(|_| "Codex preparation queue unavailable")?;
-            self.preparing.insert(request, resume);
+            self.preparing.insert(request, original);
             return Ok(Forward::Deferred);
         }
         if turn {
@@ -492,7 +510,7 @@ impl Threads<'_> {
             let params = &mut message["params"];
             // Preparation returns only the destination. Check the parents we
             // will remember before forwarding the app's original path.
-            let admitted = ResolvedFolder::new(&folder)?;
+            let admitted = ResolvedFolder::new(folder.as_deref().ok_or(Refusal::OtherFolder)?)?;
             if admitted.destination != chat.cwd {
                 return Err(Refusal::OtherFolder.into());
             }
@@ -530,6 +548,9 @@ impl Threads<'_> {
                     .collect::<Vec<_>>()
                     .join("\n\n")
             );
+            // An opening can wait behind another download. Recheck all
+            // directories in the final, normalized request before forwarding.
+            check_paths(params, self.relay)?;
             self.pending.insert(
                 request,
                 Pending::Open {

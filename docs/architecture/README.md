@@ -176,6 +176,12 @@ Start with the [review gate's boundary](../../designs/review-gate/design.md#22-t
 5. For the second pass use TJ's brief and schema and unwrap just the original JSON document. Parsing and re-encoding it can hide duplicate keys. TJ checks the findings, conventions, earlier verdicts and unread files, checks the checkout and publishes against the reviewed head. The adapter receives no forge or status port.
 6. Exercise the [review fixtures](../../tests/it/review.rs) for unavailable and unconfirmed native reviews as well as clean, blocking, malformed, failed, interrupted and stale reviews and a saved publication. The synthetic agent uses its own comparison API with both client programs and profiles absent. Register a production adapter in `review::adapter::adapters` only once confinement and the selection path are verified.
 
+### Large Codex review inputs
+
+The [Codex adapter](../../src/review/codex.rs) sends the native reviewer one complete prompt. For the separate standards pass, Codex 0.172.0 accepts 1,048,576 Unicode characters in a turn. TJ sends any earlier text as [ordered messages](../../src/review/codex/server/history.rs) in the same private thread. It checks each message before starting the turn and checks the final input before accepting the answer. This does not start additional reviews.
+
+TJ limits each assembled prompt to 4 MiB of UTF-8. The model also needs room for the review. If either limit prevents complete delivery or Codex compacts the input, split the change and retry. The adapter remains unregistered pending caller and account verification.
+
 ---
 
 ## Current limits

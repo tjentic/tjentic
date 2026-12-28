@@ -1,6 +1,8 @@
 //! One private stdio connection. Unlike a session's short request/response calls, a
 //! pass must keep reading notifications and remain interruptible even while writing.
 
+mod history;
+
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
@@ -45,6 +47,35 @@ struct Message {
     result: Option<Value>,
     params: Option<Value>,
     error: Option<Value>,
+}
+
+impl Message {
+    fn check_context(&self) -> Result<(), PassError> {
+        let field = |path| self.params.as_ref()?.pointer(path)?.as_str();
+        let method = self.method.as_deref();
+        if method == Some("thread/compacted")
+            || matches!(method, Some("item/started" | "item/completed"))
+                && field("/item/type") == Some("contextCompaction")
+        {
+            return Err(unreadable("review input")(
+                "Codex compacted the review context. Split the change and retry",
+            ));
+        }
+        let input_error = self
+            .error
+            .as_ref()
+            .and_then(|error| error.pointer("/data/input_error_code"))
+            .and_then(Value::as_str);
+        if input_error == Some("input_too_large")
+            || field("/error/codexErrorInfo") == Some("contextWindowExceeded")
+            || field("/turn/error/codexErrorInfo") == Some("contextWindowExceeded")
+        {
+            return Err(unreadable("review input")(
+                "the complete change does not fit the Codex review context. Split the change and retry",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -102,7 +133,7 @@ enum Response {
         tools: Vec<Namespace>,
     },
     Message {
-        role: String,
+        role: Role,
         content: Vec<Text>,
         status: Option<String>,
         phase: Option<Phase>,
@@ -130,8 +161,37 @@ struct Tool {
 }
 
 #[derive(Deserialize)]
-struct Text {
-    text: String,
+#[serde(rename_all = "snake_case")]
+enum Role {
+    Developer,
+    User,
+    Assistant,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Text {
+    InputText { text: String },
+    OutputText { text: String },
+}
+
+fn matches_input(content: &[Text], expected: &str) -> bool {
+    matches!(content, [Text::InputText { text }] if text == expected)
+}
+
+// This built-in prompt is unavailable in Default and native review modes.
+// Neither TJ nor a human will answer a request.
+fn check_tools(tools: &[Namespace]) -> Result<(), PassError> {
+    if !tools.iter().all(|scope| {
+        scope.name == "functions"
+            && scope
+                .tools
+                .iter()
+                .all(|tool| tool.name == "request_user_input")
+    }) {
+        return Err(unreadable("review")(INVALID));
+    }
+    Ok(())
 }
 
 /// The built-in review returns this document before Codex formats it for display.
@@ -290,6 +350,7 @@ impl<'a> Server<'a> {
             };
             // Never quote the wire or Codex's own errors. They may carry account details.
             let message: Message = decode(&line)?;
+            message.check_context()?;
             if message.error.is_some()
                 || message.id.is_some() == message.method.is_some()
                 || matches!(
@@ -298,7 +359,6 @@ impl<'a> Server<'a> {
                         "error"
                             | "model/rerouted"
                             | "configWarning"
-                            | "thread/compacted"
                             | "thread/environment/connected"
                     )
                 )
@@ -339,13 +399,17 @@ impl<'a> Server<'a> {
         }
     }
 
+    fn request(&mut self, method: &str, params: &Value) -> Result<(), PassError> {
+        self.next += 1;
+        self.send(&json!({"id":self.next,"method":method,"params":params}))
+    }
+
     pub(super) fn call<T: DeserializeOwned>(
         &mut self,
         method: &str,
         params: &Value,
     ) -> Result<T, PassError> {
-        self.next += 1;
-        self.send(&json!({"id":self.next,"method":method,"params":params}))?;
+        self.request(method, params)?;
         loop {
             let message = self.read()?;
             if message.id == Some(self.next) {
@@ -355,7 +419,8 @@ impl<'a> Server<'a> {
                 || matches!(
                     message.method.as_deref(),
                     Some(
-                        "turn/completed"
+                        "turn/started"
+                            | "turn/completed"
                             | "item/started"
                             | "item/completed"
                             | "rawResponseItem/completed"
@@ -375,6 +440,15 @@ impl<'a> Server<'a> {
     ) -> Result<String, PassError> {
         let thread = self.thread_id()?.to_owned();
         self.limit = self.pass.deadline;
+        let prompt = if schema.is_some() {
+            let (earlier, last) = history::split(prompt);
+            if !earlier.is_empty() {
+                self.history(&thread, &earlier)?;
+            }
+            last
+        } else {
+            prompt
+        };
         let started: Started = match schema {
             None => self.call(
                 "review/start",
@@ -435,6 +509,7 @@ fn collect(
     let mut exited = None;
     let mut original = None;
     let mut saw_prompt = false;
+    let mut saw_summary = false;
     let answer = loop {
         let event = next()?;
         match event.method.as_deref() {
@@ -465,46 +540,55 @@ fn collect(
                     return Err(failed());
                 }
                 match raw.item {
-                    // This built-in prompt is unavailable in Default and native
-                    // review modes. Neither TJ nor a human will answer a request.
-                    Response::AdditionalTools { tools } => {
-                        if !tools.iter().all(|scope| {
-                            scope.name == "functions"
-                                && scope
-                                    .tools
-                                    .iter()
-                                    .all(|tool| tool.name == "request_user_input")
-                        }) {
+                    Response::AdditionalTools { tools } => check_tools(&tools)?,
+                    Response::Message {
+                        role: Role::Developer,
+                        ..
+                    } if !saw_prompt => {}
+                    Response::Message {
+                        role: Role::User,
+                        content,
+                        status: None,
+                        phase: None,
+                    } => {
+                        if !saw_prompt && matches_input(&content, prompt) {
+                            saw_prompt = true;
+                        } else if native
+                            && original.is_some()
+                            && !saw_summary
+                            && exited.is_none()
+                            && matches!(content.as_slice(), [Text::InputText { text }]
+                                if text.starts_with("<user_action>\n")
+                                    && text.trim_end().ends_with("</user_action>"))
+                        {
+                            // Native review appends a display summary after its answer.
+                            saw_summary = true;
+                        } else {
                             return Err(failed());
                         }
                     }
                     Response::Message {
-                        role,
+                        role: Role::Assistant,
+                        status: None,
+                        ..
+                    } if saw_summary => {}
+                    Response::Message {
+                        role: Role::Assistant,
                         content,
-                        status,
+                        status: Some(status),
                         phase,
-                    } => {
-                        if role == "user" && content.len() == 1 && content[0].text == prompt {
-                            saw_prompt = true;
+                    } if saw_prompt && original.is_none() && status == "completed" => {
+                        // Legacy models omit the phase. Preserve their single
+                        // completed answer, but never use progress as evidence.
+                        if matches!(phase, Some(Phase::Commentary | Phase::PartialAnswer)) {
+                            continue;
                         }
-                        if role == "assistant" && status.is_some() {
-                            if !saw_prompt
-                                || original.is_some()
-                                || status.as_deref() != Some("completed")
-                            {
-                                return Err(failed());
-                            }
-                            // Legacy models omit the phase. Preserve their single
-                            // completed answer, but never use progress as evidence.
-                            if matches!(phase, Some(Phase::Commentary | Phase::PartialAnswer)) {
-                                continue;
-                            }
-                            let [answer] = content.as_slice() else {
-                                return Err(failed());
-                            };
-                            original = Some(answer.text.clone());
-                        }
+                        let [Text::OutputText { text }] = content.as_slice() else {
+                            return Err(failed());
+                        };
+                        original = Some(text.clone());
                     }
+                    Response::Message { .. } => return Err(failed()),
                     Response::Reasoning {} => {}
                 }
             }
@@ -581,11 +665,11 @@ mod tests {
             event("item/completed", json!({"type":"enteredReviewMode"})),
             event(
                 "rawResponseItem/completed",
-                json!({"type":"message","role":"user","content":[{"text":"change"}]}),
+                json!({"type":"message","role":"user","content":[{"type":"input_text","text":"change"}]}),
             ),
             event(
                 "rawResponseItem/completed",
-                json!({"type":"message","role":"assistant","status":"completed","content":[{"text":answer}]}),
+                json!({"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":answer}]}),
             ),
             event(
                 "item/completed",
@@ -614,6 +698,32 @@ mod tests {
         collect("thread", "turn", "change", native, || {
             decode_value(events.next())
         })
+    }
+
+    #[test]
+    fn both_passes_require_one_exact_input_before_any_answer() {
+        for native in [true, false] {
+            let events = pass_evidence(CLEAN, native);
+            let user = usize::from(native);
+            let mut duplicate = events.clone();
+            duplicate.insert(user, events[user].clone());
+            assert!(collect_events(duplicate, native).is_err());
+            let mut early = events.clone();
+            early.swap(user, user + 1);
+            assert!(collect_events(early, native).is_err());
+            let mut shortened = events.clone();
+            shortened[user]["params"]["item"]["content"][0]["text"] = json!("chang");
+            assert!(collect_events(shortened, native).is_err());
+            let mut foreign = events.clone();
+            foreign[user]["params"]["turnId"] = json!("auto-compact-0");
+            assert!(collect_events(foreign, native).is_err());
+            let mut summary = events;
+            let mut action = summary[user].clone();
+            action["params"]["item"]["content"][0]["text"] =
+                json!("<user_action>\nreview\n</user_action>");
+            summary.insert(user + 2, action);
+            assert_eq!(collect_events(summary, native).is_ok(), native);
+        }
     }
 
     #[test]
@@ -720,6 +830,87 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             &Change::new(vec!["src.rs".into()]),
         )
+    }
+
+    #[test]
+    fn context_failures_offer_a_next_step_without_repeating_the_wire() {
+        for event in [
+            json!({"method":"thread/compacted"}),
+            json!({"method":"item/started","params":{"item":{"type":"contextCompaction"}}}),
+            json!({"id":1,"error":{"data":{"input_error_code":"input_too_large"},"message":"private"}}),
+            json!({"method":"error","params":{"error":{"codexErrorInfo":"contextWindowExceeded","message":"private"}}}),
+            json!({"method":"turn/completed","params":{"turn":{"error":{"codexErrorInfo":"contextWindowExceeded"}}}}),
+        ] {
+            let message: Message = decode_value(Some(event)).unwrap();
+            let Err(PassError::Unreadable { source, .. }) = message.check_context() else {
+                panic!("context loss must stop the review")
+            };
+            assert!(source.to_string().contains("Split the change"));
+            assert!(!source.to_string().contains("private"));
+        }
+    }
+
+    #[test]
+    fn only_the_expected_history_can_precede_a_standards_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let reply = json!({"id":1,"result":{}});
+        let echo = |text| {
+            json!({"method":"rawResponseItem/completed","params":{
+                "turnId":"auto-compact-0","threadId":"thread",
+                "item":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}
+            }})
+        };
+        let confirm = |frames| {
+            scripted(&pass(&root), frames, |mut server, _| {
+                server.history("thread", &["first", "second"])
+            })
+        };
+        let frames = vec![reply.clone(), echo("first"), echo("second")];
+        confirm(frames.clone()).unwrap();
+        confirm(vec![echo("first"), echo("second"), reply.clone()]).unwrap();
+        for index in 0..frames.len() {
+            let mut missing = frames.clone();
+            missing.remove(index);
+            assert!(confirm(missing).is_err());
+        }
+        let mut reordered = frames.clone();
+        reordered.swap(1, 2);
+        assert!(confirm(reordered).is_err());
+        for (pointer, value) in [
+            ("/0/id", json!(2)),
+            ("/1/params/threadId", json!("foreign")),
+            ("/1/params/turnId", json!("turn")),
+            ("/1/params/item/role", json!("assistant")),
+            ("/2/params/item/content/0/text", json!("secon")),
+            ("/2/params/item/content/0/type", json!("output_text")),
+        ] {
+            let mut changed = Value::Array(frames.clone());
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                confirm(changed.as_array().unwrap().clone()).is_err(),
+                "{pointer}"
+            );
+        }
+        for unexpected in [
+            echo("first"),
+            reply.clone(),
+            json!({"method":"turn/started"}),
+            json!({"method":"thread/compacted"}),
+            json!({"method":"item/completed","params":{"item":{"type":"contextCompaction"}}}),
+            json!({"method":"rawResponseItem/completed","params":{
+                "threadId":"thread","turnId":"auto-compact-0",
+                "item":{"type":"additional_tools","tools":[{"name":"functions","tools":[{"name":"exec"}]}]}
+            }}),
+        ] {
+            let mut altered = frames.clone();
+            altered.insert(2, unexpected);
+            assert!(confirm(altered).is_err());
+        }
+        // Ordinary RPCs still reject pre-response messages, even if an echo
+        // matches the expected text and history ID.
+        scripted(&pass(&root), vec![echo("first"), reply], |mut server, _| {
+            assert!(server.call::<Value>("turn/start", &json!({})).is_err());
+        });
     }
 
     fn identity(id: u64, workspace: &str) -> [Value; 2] {

@@ -25,10 +25,11 @@ use crate::{
     review::{DIFF, Pass, SINCE_DIFF},
 };
 
-/// Bound the complete prompt, including the brief. Both 0.172.0 passes delivered this
-/// many bytes intact to the loopback model. A smaller model context may still refuse it.
-const MAX: usize = 1_000_000;
-const TOO_LARGE: &str = "the complete review exceeds Codex's inline input limit";
+/// Bound the assembled prompt separately from the client's character limit.
+/// Allow a whole standards turn even at four UTF-8 bytes per character.
+const MAX: usize = 4 * 1024 * 1024;
+const TOO_LARGE: &str =
+    "the complete Codex prompt exceeds TJ's 4 MiB budget. Split the change and retry";
 const MISMATCH: &str = "the detached Git objects do not match the review manifest";
 
 pub(super) struct Material(String);
@@ -419,6 +420,27 @@ mod tests {
         fs::write(folder.join("image"), [0, 2]).unwrap();
         let nonempty = Candidate::new("main".into(), base, commit(&folder));
         assert!(Material::read(&pass, &nonempty).is_err());
+    }
+
+    #[test]
+    fn large_changes_keep_the_whole_diff_and_head_for_both_passes() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("checkout");
+        fs::create_dir(&folder).unwrap();
+        git(&folder, &["init", "--quiet"]);
+        fs::write(folder.join("code"), "old").unwrap();
+        let base = commit(&folder);
+        let source = format!("start{}end", "x".repeat(1_080_000));
+        fs::write(folder.join("code"), &source).unwrap();
+        let candidate = Candidate::new("main".into(), base, commit(&folder));
+        let pass = pass(&folder, &Change::new(vec!["code".into()]));
+        fs::write(folder.join(DIFF), format!("+{source}")).unwrap();
+        let material = Material::read(&pass, &candidate).unwrap();
+        for instructions in ["native review", "standards and native findings"] {
+            let prompt = material.prompt(instructions).unwrap();
+            assert!(prompt.starts_with(instructions));
+            assert_eq!(prompt.matches(&source).count(), 2);
+        }
     }
 
     #[test]

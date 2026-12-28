@@ -179,7 +179,19 @@ impl Prepared {
                 }
             }
         })?;
-        server.run(prompt, schema, |server| self.binding.check(server))
+        server
+            .run(prompt, schema, |server| self.binding.check(server))
+            .map_err(|error| match error {
+                PassError::Unreadable { source, .. } => {
+                    let what = if schema.is_some() {
+                        "Codex standards response"
+                    } else {
+                        "Codex native review response"
+                    };
+                    unreadable(what)(source)
+                }
+                other => other,
+            })
     }
 }
 
@@ -197,7 +209,7 @@ impl Confined for Prepared {
             if self.pass.interrupted.load(Ordering::SeqCst) {
                 PassError::Interrupted
             } else {
-                unreadable("detached inputs")(source)
+                unreadable("Codex native review inputs")(source)
             }
         })?;
         let prompt = inputs
@@ -205,7 +217,7 @@ impl Confined for Prepared {
                 "Review the change {}.",
                 candidate.reviewed_range()
             ))
-            .map_err(unreadable("detached inputs"))?;
+            .map_err(unreadable("Codex native review inputs"))?;
         let review = self.ask(started, &prompt, None)?;
         self.inputs
             .set(inputs)
@@ -221,7 +233,7 @@ impl Confined for Prepared {
             .ok_or_else(|| unreadable("review")("missing change review"))?;
         let prompt = inputs
             .prompt(brief)
-            .map_err(unreadable("detached inputs"))?;
+            .map_err(unreadable("Codex standards inputs"))?;
         self.ask(started, &prompt, Some(schema))
     }
 }

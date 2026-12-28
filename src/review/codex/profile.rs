@@ -813,17 +813,20 @@ required = true
         pass.interrupted
             .store(false, std::sync::atomic::Ordering::SeqCst);
 
+        // Exercise both passes above the standards turn limit. Check the actual
+        // provider request as well as the events the adapter used to accept it.
+        let large = format!("HEADER{}😀{prompt}", "x".repeat(1_937_519));
         let path = marker.clone();
         let service = thread::spawn(move || {
             [CLEAN, JUDGED, "incomplete", FINDING, "force_tool"]
                 .map(|reply| respond(&listener, reply, &path))
         });
-        for (schema, expected) in [
-            (None, Some(CLEAN)),
-            (Some(SCHEMA), Some(JUDGED)),
-            (None, None),
-            (None, Some(FINDING)),
-            (Some(SCHEMA), None),
+        for (schema, expected, input) in [
+            (None, Some(CLEAN), &large),
+            (Some(SCHEMA), Some(JUDGED), &large),
+            (None, None, &prompt),
+            (None, Some(FINDING), &prompt),
+            (Some(SCHEMA), None, &prompt),
         ] {
             let mut server = environment.open(&pass, false).unwrap();
             environment.thread(&mut server, &model).unwrap();
@@ -839,7 +842,7 @@ required = true
                     )
                     .unwrap();
             }
-            let output = server.run(&prompt, schema, |_| Err(Unavailable::SignedOut));
+            let output = server.run(input, schema, |_| Err(Unavailable::SignedOut));
             if let Some(expected) = expected {
                 assert_eq!(output.unwrap(), expected);
             } else {
@@ -847,16 +850,21 @@ required = true
             }
         }
         let requests = service.join().unwrap();
-        for request in &requests {
+        for (index, request) in requests.iter().enumerate() {
             assert_eq!(request["model"], model.name());
             assert_eq!(request["reasoning"]["effort"], "xhigh");
             assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
             let input = request["input"].as_array().unwrap();
-            let received = input.last().unwrap()["content"][0]["text"]
-                .as_str()
-                .unwrap();
+            let messages: Vec<_> = input
+                .iter()
+                .filter(|item| item["role"] == "user")
+                .flat_map(|item| item["content"].as_array().unwrap())
+                .map(|part| part["text"].as_str().unwrap())
+                .collect();
+            let expected = if index < 2 { &large } else { &prompt };
+            assert_eq!(messages.len(), if index == 1 { 2 } else { 1 });
             assert!(
-                received.bytes().eq(prompt.bytes()),
+                messages.concat() == *expected,
                 "the model received a different prompt"
             );
             for extra in input

@@ -104,7 +104,7 @@ TJentic brings deterministic software and non-deterministic AI together. The goa
 
 Suppose your project has a review skill that asks the reviewer to look for missing test cases.
 
-- **Deliver the skill.** Your repository chooses the plugin. For a plugin TJ manages, TJ checks its files against the pinned version. If TJ can't get that version, it stops the launch.
+- **Deliver the skill.** For each plugin TJ manages, it prepares a checked copy at the pinned version or stops the launch. Codex loads project and personal plugins only in trusted folders.
 - **Review the fix.** The skill guides the agent as it looks for a case the patch missed. Two reviewers can reach different conclusions. Loading the skill can't guarantee that an agent follows it.
 - **Require review of the latest commit.** [`tj review`](docs/workflows/README.md#review-a-pull-request) records a status on the exact commit it reviewed. If someone pushes another commit, the old review doesn't cover it. Your repository can require the new commit to pass review on GitHub before merging.
 
@@ -122,7 +122,7 @@ See the [current limits](docs/architecture/README.md#current-limits) and [migrat
 
 ## Who chooses the standards?
 
-TJentic works in any codebase. Publishers write the skills. Your repository [selects plugins](docs/project-standards/README.md) in the client settings or uses none. Workflow policies such as [item ownership](docs/items/README.md#keep-an-item-with-its-owner) live separately in `.tjentic/config.toml`.
+Any codebase can use TJentic with its own standards. Publishers write the skills. Your repository [selects plugins](docs/project-standards/README.md) in the client settings or uses none. Workflow policies such as [item ownership](docs/items/README.md#keep-an-item-with-its-owner) live separately in `.tjentic/config.toml`.
 
 The [standards for developing TJentic](https://github.com/tjentic/standards) work in the native clients on their own, and TJ runs without them.
 

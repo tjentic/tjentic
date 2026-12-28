@@ -45,13 +45,14 @@ fn main() {
         .iter()
         .find_map(|arg| arg.strip_prefix("model_reasoning_effort="))
         .unwrap_or("null");
-    let catalog = args
-        .iter()
-        .find_map(|arg| arg.strip_prefix("model_catalog_json="))
-        .unwrap_or("null");
     let active = if effort == "null" {
         String::new()
     } else {
+        let catalog = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("model_catalog_json="))
+            .map(catalog_json)
+            .unwrap();
         format!(
             r#""model_catalog_json":{catalog},"model":"gpt-6.2-sol","review_model":"gpt-6.2-sol","model_reasoning_effort":{effort},"#
         )
@@ -136,6 +137,25 @@ fn main() {
         let reply = reply.replace("gpt-6.2-sol", &model);
         println!(r#"{{"id":{id},"result":{reply}}}"#);
     }
+}
+
+// TJ passes TOML on the command line. Windows paths usually use literal
+// quotes, including triple quotes when the path contains an apostrophe.
+fn catalog_json(value: &str) -> String {
+    for quotes in ["'''", "'"] {
+        if let Some(path) = value
+            .strip_prefix(quotes)
+            .and_then(|v| v.strip_suffix(quotes))
+        {
+            let escaped = path
+                .replace('\\', r"\\")
+                .replace('"', r#"\""#)
+                .replace('\t', r"\t");
+            return format!(r#""{escaped}""#);
+        }
+    }
+    // A basic double-quoted path already carries the JSON escapes.
+    value.to_owned()
 }
 
 // Echo the original JSON string, including escaped quotes inside TJ's prompt.

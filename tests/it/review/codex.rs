@@ -104,6 +104,44 @@ fn passes(methods: &str) -> Vec<&str> {
 }
 
 #[test]
+fn the_fixture_returns_windows_catalog_paths_as_json() {
+    use std::io::Write as _;
+    use tj::agents::codex::settings;
+
+    let session = Session::new(DEFAULT);
+    fs::write(session.profile.join("scenario"), "success").unwrap();
+    let program = session.forge.path().join("bin").join(executable("codex"));
+    for path in [
+        r"C:\Users\Tester Name\tmp\catalog.json",
+        r"\\server\share\review\catalog.json",
+        r"C:\Users\O'Brien\catalog.json",
+    ] {
+        let flags = settings::arguments(&[
+            ("model_catalog_json".into(), path.into()),
+            ("model_reasoning_effort".into(), "high".into()),
+        ]);
+        let mut server = crate::scratch(Command::new(&program).env_clear(), session.forge.path())
+            .args(["-c", "notify=[]", "app-server", "--strict-config"])
+            .args(&flags)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            server.stdin.take().unwrap(),
+            "{}",
+            json!({"id":1,"method":"config/read"})
+        )
+        .unwrap();
+        let output = server.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let response: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{flags:?} {error}"));
+        assert_eq!(response["result"]["config"]["model_catalog_json"], path);
+    }
+}
+
+#[test]
 fn the_shell_uses_the_named_account_and_never_looks_for_a_calling_turn() {
     let session = Session::new(DEFAULT);
     let mut command = session.forge.command(&["7", "--host", "codex"]);

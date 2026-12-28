@@ -190,14 +190,14 @@ impl<'a> Threads<'a> {
     }
 
     pub(in crate::agents) fn turn<'t>(
-        &self,
+        &mut self,
         id: Uuid,
         cwd: Option<&Path>,
         mut texts: impl Iterator<Item = &'t str>,
     ) -> Result<Option<Update>> {
-        let running = self.live.get(&id).ok_or(Refusal::Unbound)?;
+        let running = self.live.get_mut(&id).ok_or(Refusal::Unbound)?;
         let folder = running.changed_folder(cwd)?;
-        let chat = &running.chat;
+        let chat = &mut running.chat;
         let text = texts.next();
         if folder.as_ref().is_some_and(|f| f.destination != chat.cwd)
             && chat.is_first()
@@ -209,7 +209,7 @@ impl<'a> Threads<'a> {
             return Err("open the handoff in its intended folder".into());
         }
         let first = chat.first_turn(text)?;
-        let standards = chat.changed_standards().map(str::to_owned);
+        let standards = chat.begin_delivery()?;
         if first.is_none() && standards.is_none() && folder.is_none() {
             return Ok(None);
         }

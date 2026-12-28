@@ -588,6 +588,67 @@ fn a_close_can_release_the_chat_before_the_standards_reply() {
     );
 }
 
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_reopened_chat_restores_the_original_selection_after_a_late_reply() {
+    use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
+
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let real = which::which("codex").unwrap();
+    let wrapper = profile.bin().join("codex");
+    // Let Codex write the turn to history but hold its reply until after reopening.
+    fs::write(
+        &wrapper,
+        format!(
+            r#"#!/bin/sh
+if [ "$2" != "--listen" ]; then exec '{0}' "$@"; fi
+'{0}' "$@" | while IFS= read -r line; do
+    case "$line" in
+        *'"id":"defer"'*) held=$line; continue ;;
+        *'"id":"release"'*) printf '%s\n' "$held" ;;
+    esac
+    printf '%s\n' "$line"
+done
+"#,
+            real.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let (mut app, resume, _) = hold_standards_turn(&profile, &github);
+    let id = &resume["threadId"];
+    let done = app.until(|m| m["method"] == "turn/completed");
+    assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
+    app.call("thread/unsubscribe", &json!({"threadId":id}));
+    let folder = Path::new(resume["cwd"].as_str().unwrap());
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        fs::copy(
+            folder.join(file).with_extension("original"),
+            folder.join(file),
+        )
+        .unwrap();
+    }
+    app.call("thread/resume", &resume);
+    app.send(&json!({"id":"release","method":"thread/loaded/list","params":{}}));
+    let reply = app.until(|m| m["id"] == "defer" || m["id"] == "release");
+    assert!(
+        reply["id"] == "defer" && reply["result"].is_object(),
+        "{reply}"
+    );
+    let prompt = "Use the restored selection";
+    app.turn(id, prompt);
+    let request = model.request_with(prompt).unwrap().to_string();
+    let latest = request.rfind(&format!("notes: {}", super::ALWAYS));
+    let previous = request.rfind(&format!("unpicked: {}", super::ALWAYS));
+    assert!(
+        latest.is_some() && latest > previous,
+        "notes at {latest:?}, unpicked at {previous:?}"
+    );
+}
+
 fn hold_standards_turn(profile: &Profile, github: &super::GitHub) -> (App, Value, Value) {
     let folder = project(profile, "notes");
     let other = project(profile, "unpicked");
@@ -605,6 +666,11 @@ fn hold_standards_turn(profile: &Profile, github: &super::GitHub) -> (App, Value
 
     // The next turn keeps the same folder and has no first-turn claim.
     for file in [".claude/settings.json", ".codex/config.toml"] {
+        std::fs::copy(
+            folder.join(file),
+            folder.join(file).with_extension("original"),
+        )
+        .unwrap();
         std::fs::copy(other.join(file), folder.join(file)).unwrap();
     }
     let resume = json!({"threadId":id,"cwd":folder});

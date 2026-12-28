@@ -109,20 +109,34 @@ impl<'a> Chat<'a> {
         self.listener.take().inspect(app::socket::Listener::stop)
     }
 
-    pub(super) fn changed_standards(&self) -> Option<&str> {
-        let text = self.settings.standards.as_deref()?;
-        (self.seen.as_ref() != Some(&digest(text))).then_some(text)
+    pub(super) fn begin_delivery(&mut self) -> Result<Option<String>> {
+        let Some(text) = &self.settings.standards else {
+            return Ok(None);
+        };
+        if self.seen.as_ref() == Some(&digest(text)) {
+            return Ok(None);
+        }
+        let replacement = text.clone();
+        // The client may write the new instructions to history even if its reply
+        // never arrives. A later resume must then send whichever selection is current.
+        if self.seen.is_some() {
+            self.record(None)?;
+        }
+        Ok(Some(replacement))
     }
 
     pub(super) fn delivered(&mut self, text: &str) -> Result<()> {
-        let digest = digest(text);
+        self.record(Some(digest(text)))
+    }
+
+    fn record(&mut self, digest: Option<Vec<u8>>) -> Result<()> {
         self.relay.request(
             self.id,
-            Action::Delivered {
+            Action::Standards {
                 digest: digest.clone(),
             },
         )?;
-        self.seen = Some(digest);
+        self.seen = digest;
         Ok(())
     }
 

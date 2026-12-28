@@ -1150,14 +1150,21 @@ impl Store {
             .optional()?)
     }
 
-    /// Save a fingerprint, never the text of the project's instructions.
+    /// Keep only the confirmed fingerprint. An unanswered replacement makes history uncertain.
     pub(crate) fn record_standards(
         &mut self,
         handle: Handle,
-        digest: &[u8],
+        digest: Option<&[u8]>,
     ) -> Result<(), StorageError> {
         use super::schema::session_standards as seen;
         self.connection.write(StorageError::from, |tx| {
+            let Some(digest) = digest else {
+                diesel::delete(
+                    seen::table.find((handle.client().as_str(), handle.native_id().to_string())),
+                )
+                .execute(tx)?;
+                return Ok(());
+            };
             diesel::insert_into(seen::table)
                 .values((
                     seen::host.eq(handle.client().as_str()),

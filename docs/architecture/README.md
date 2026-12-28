@@ -99,6 +99,8 @@ The app starts `tj-agent` under the name `tj-claude` or `tj-codex`. Both use the
 
 For a new client, use `agents/relay/threads.rs` to open, resume or fork a conversation and prepare each turn. The adapter supplies the client's conversation ID and folder, and decides which reply confirms the change. Claude gets the ID at launch and checks the first assistant message or result for a handoff. Codex matches each reply to a request in `agents/codex/protocol/requests.rs`. When a turn delivers changed standards, a resume of that thread must wait for the reply. Other threads can keep working.
 
+The client can save new standards in its history before it replies. TJ clears the previous fingerprint before sending a replacement and records the new one when the client confirms the turn. If the chat closes first, the next launch sends the current selection even if the project switched back to its original standards. A late reply belongs to the old launch.
+
 For each start or resume, the relay runs the installed `tj` over private pipes. That command checks for updates, checks trust before Git discovery and uses the same project preparation as a terminal launch. It hands back the settings and plugin paths, then exits. Only the installed command opens the store. The relay holds file locks outside the copies, so even a sweep from a replacement store leaves an open chat's copies alone.
 
 A tool call uses the client's conversation ID to find the current folder. A handoff asks that conversation's relay to open a chat over a private socket. Only the relay keeps T3 Code's tool access, in memory. The recipient claims the transfer from its first message using the same store transaction as a terminal recipient.

@@ -34,9 +34,8 @@ use uuid::Uuid;
 
 pub(super) type Failure = Box<dyn Error + Send + Sync>;
 pub(super) type Result<T> = std::result::Result<T, Failure>;
-// Version 1 accepted a handoff in one call. A relay must now hold
-// the claim across validation and acknowledgement by the client.
-const VERSION: u32 = 2;
+// A relay must clear the previous standards record before sending a replacement.
+const VERSION: u32 = 3;
 
 /// The agent side of a launch. The host can run either protocol.
 pub(super) trait Protocol {
@@ -75,8 +74,8 @@ enum Action {
         resume: Option<Uuid>,
         history: Option<Uuid>,
     },
-    Delivered {
-        digest: Vec<u8>,
+    Standards {
+        digest: Option<Vec<u8>>,
     },
     Bind {
         seen: Option<Vec<u8>>,

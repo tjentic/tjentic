@@ -1,8 +1,9 @@
 //! Installs and runs the client entry points that connect an app to TJ's session service.
 
-pub(super) mod chat;
+mod chat;
 mod service;
 pub(super) mod stream;
+pub(super) mod threads;
 
 use super::trust::Trust;
 use crate::{

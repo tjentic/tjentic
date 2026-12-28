@@ -456,6 +456,60 @@ done | '{0}' "$@"
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_resume_waits_for_the_turn_delivering_changed_standards() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    delay_requests(&profile);
+    let folder = project(&profile, "notes");
+    let other = project(&profile, "unpicked");
+    let mut app = App::start(
+        &profile,
+        &github,
+        "codex",
+        &folder,
+        &["app-server", "--listen", "stdio://"],
+    );
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&id, "Finish the first turn");
+    let independent = app.call("thread/start", &json!({"cwd":other}))["thread"]["id"].clone();
+
+    // The next turn keeps the same folder and has no first-turn claim.
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        std::fs::copy(other.join(file), folder.join(file)).unwrap();
+    }
+    let resume = json!({"threadId":id,"cwd":folder});
+    app.call("thread/resume", &resume);
+    let prompt = "Deliver the revised selection";
+    app.send(&json!({"id":"defer","method":"turn/start","params":{
+        "threadId":id,"input":[{"type":"text","text":prompt}]
+    }}));
+    app.send(&json!({"id":"blocked","method":"thread/resume","params":resume}));
+    let refused = app.until(|m| m["id"] == "blocked");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("pending request")),
+        "{refused}"
+    );
+    app.turn(&independent, "Continue in another thread");
+    app.send(&json!({"method":"test/release"}));
+    let reply = app.until(|m| m["id"] == "defer");
+    assert!(reply["result"].is_object(), "{reply}");
+    let done = app.until(|m| m["method"] == "turn/completed");
+    assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
+    let request = model.request_with(prompt).unwrap();
+    assert_eq!(
+        super::occurrences(&request, &format!("unpicked: {}", super::ALWAYS)),
+        1
+    );
+    app.call("thread/resume", &resume);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
 fn a_folder_change_and_a_first_turn_wait_for_one_another_in_either_order() {
     let model = Model::start();
     let profile = Profile::new(&model);

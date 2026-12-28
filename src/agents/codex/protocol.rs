@@ -1,9 +1,9 @@
 //! Prepares the Codex app server and routes its traffic through TJ's shared relay.
 
 mod parameters;
-mod threads;
+mod requests;
 
-use self::threads::Threads;
+use self::requests::Requests;
 use super::{
     Program,
     driver::Driver,
@@ -36,12 +36,8 @@ enum Refusal {
     RequestId,
     #[error("missing Codex request parameters")]
     Parameters,
-    #[error("open this thread through TJ before starting a turn")]
-    Unbound,
     #[error("Codex resumed another conversation")]
     OtherThread,
-    #[error("Codex opened another folder")]
-    OtherFolder,
 }
 
 impl Protocol for AppServer {
@@ -131,7 +127,7 @@ impl Protocol for AppServer {
         let empty = relay.empty()?;
         replace_cd(&mut args[..end], empty.path());
         command.args(args).current_dir(empty.path());
-        Threads::run(command, relay, folder, empty.path())
+        Requests::run(command, relay, folder, empty.path())
     }
 }
 

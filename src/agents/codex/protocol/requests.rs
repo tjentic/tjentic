@@ -14,10 +14,9 @@ use crate::{
         },
         relay::{
             self, Relay, Result,
-            chat::{self, Chat, FirstTurn},
             stream::{self, Delivery, Handler},
+            threads::{Opening, Origin, Threads, Update},
         },
-        trust::ResolvedFolder,
     },
     app,
 };
@@ -31,7 +30,7 @@ use std::{
 use strum::EnumString;
 use uuid::Uuid;
 
-impl Handler for Threads<'_> {
+impl Handler for Requests<'_> {
     fn preparing(&self) -> bool {
         !self.preparing.is_empty()
     }
@@ -48,7 +47,7 @@ impl Handler for Threads<'_> {
             }
         };
         self.preparing.remove(&job.request);
-        match result.and_then(|chat| self.open(&mut job, chat)) {
+        match result.and_then(|opening| self.open(&mut job, opening)) {
             Ok(()) => Ok(Some(job.message)),
             Err(error) => {
                 refuse(&job.request, &error.to_string())?;
@@ -154,22 +153,14 @@ impl Call for Read {
     type Answer = Resumed;
 }
 
-struct Running<'a> {
-    chat: Chat<'a>,
-    admitted: ResolvedFolder,
-}
-
 enum Pending<'a> {
     Open {
-        chat: Box<Chat<'a>>,
-        admitted: ResolvedFolder,
-        resume: Option<Uuid>,
+        opening: Box<Opening<'a>>,
         access: Option<app::Access>,
         host: Option<String>,
     },
     Update {
-        thread: Uuid,
-        folder: Option<ResolvedFolder>,
+        update: Update,
         change: Change,
     },
     Close(Uuid),
@@ -177,10 +168,7 @@ enum Pending<'a> {
 
 enum Change {
     Settings,
-    Turn {
-        standards: bool,
-        first: Option<FirstTurn>,
-    },
+    Turn,
 }
 
 impl Change {
@@ -188,7 +176,7 @@ impl Change {
         if !result.is_object() {
             return Err("missing Codex update result".into());
         }
-        if let Self::Turn { .. } = self {
+        if let Self::Turn = self {
             let turn: Turn = result_object(&result["turn"])?;
             if turn.id.is_empty()
                 || !matches!(turn.status, TurnStatus::InProgress)
@@ -202,46 +190,35 @@ impl Change {
 }
 
 impl Pending<'_> {
-    // A handoff needs the same launch and folder from reservation until
-    // acknowledgement. Check either order, without blocking other chats.
+    // A resume must wait even for a turn that only delivers standards.
+    // Otherwise its reply could credit a different selection.
     fn changes(&self, id: Uuid) -> bool {
         match self {
-            Self::Open { resume, .. } => *resume == Some(id),
-            Self::Update {
-                thread,
-                folder,
-                change,
-            } => {
-                *thread == id
-                    && (folder.is_some() || matches!(change, Change::Turn { first: Some(_), .. }))
-            }
+            Self::Open { opening, .. } => opening.resumes(id),
+            Self::Update { update, .. } => update.thread() == id,
             Self::Close(thread) => *thread == id,
         }
     }
 }
 
 /// A slow update or plugin download must not stop traffic for open chats.
-struct Opening {
+struct Job {
     request: RequestId,
     message: Value,
     folder: Option<PathBuf>,
-    resume: Option<Uuid>,
-    original: Option<Uuid>,
+    origin: Origin,
 }
 
-impl Opening {
-    fn prepare<'a>(&mut self, relay: &'a Relay, empty: &Path) -> Result<Chat<'a>> {
+impl Job {
+    fn prepare<'a>(&mut self, relay: &'a Relay, empty: &Path) -> Result<Opening<'a>> {
         // Reading an uncached thread starts another app-server and can take
         // just as long as installing the plugins for its folder.
-        if self.folder.is_none() {
-            self.folder = Some(Self::saved(
-                empty,
-                self.original.ok_or(Refusal::OtherThread)?,
-            )?);
-        }
-        let folder = self.folder.as_ref().ok_or(Refusal::OtherFolder)?;
+        let folder = match &self.folder {
+            Some(folder) => folder.clone(),
+            None => Self::saved(empty, self.origin.original().ok_or(Refusal::OtherThread)?)?,
+        };
         self.message["params"]["cwd"] = json!(folder);
-        Chat::prepare(relay, folder, self.resume, self.original)
+        Opening::prepare(relay, &folder, self.origin)
     }
     fn saved(empty: &Path, id: Uuid) -> Result<PathBuf> {
         let mut command = Program::find()?.command();
@@ -258,33 +235,18 @@ impl Opening {
     }
 }
 
-pub(super) struct Threads<'a> {
-    submit: std::sync::mpsc::SyncSender<Opening>,
-    ready: std::sync::mpsc::Receiver<(Opening, Result<Chat<'a>>)>,
+pub(super) struct Requests<'a> {
+    submit: std::sync::mpsc::SyncSender<Job>,
+    ready: std::sync::mpsc::Receiver<(Job, Result<Opening<'a>>)>,
     preparing: HashMap<RequestId, Option<Uuid>>,
 
     relay: &'a Relay,
     folder: PathBuf,
-    chats: HashMap<Uuid, Running<'a>>,
     pending: HashMap<RequestId, Pending<'a>>,
+    threads: Threads<'a>,
 }
 
-impl Drop for Threads<'_> {
-    fn drop(&mut self) {
-        // Release every conversation for resume before waiting for any
-        // handoff. A slow reply in one chat must not keep another open.
-        let listeners: Vec<_> = self
-            .chats
-            .values_mut()
-            .filter_map(|running| running.chat.stop_listening())
-            .collect();
-        self.chats.clear();
-        self.pending.clear();
-        drop(listeners);
-    }
-}
-
-impl<'a> Threads<'a> {
+impl<'a> Requests<'a> {
     pub(super) fn run(
         command: std::process::Command,
         relay: &'a Relay,
@@ -292,26 +254,26 @@ impl<'a> Threads<'a> {
         empty: &'a Path,
     ) -> Result<std::process::ExitCode> {
         std::thread::scope(|scope| {
-            let (submit, jobs) = std::sync::mpsc::sync_channel::<Opening>(64);
+            let (submit, jobs) = std::sync::mpsc::sync_channel::<Job>(64);
             let (done, ready) = std::sync::mpsc::channel();
             scope.spawn(move || {
                 for mut job in jobs {
-                    let chat = job.prepare(relay, empty);
-                    if done.send((job, chat)).is_err() {
+                    let opening = job.prepare(relay, empty);
+                    if done.send((job, opening)).is_err() {
                         break;
                     }
                 }
             });
-            let threads = Threads {
+            let requests = Requests {
                 submit,
                 ready,
                 preparing: HashMap::new(),
                 relay,
                 folder,
-                chats: HashMap::new(),
+                threads: Threads::default(),
                 pending: HashMap::new(),
             };
-            stream::run(command, threads)
+            stream::run(command, requests)
         })
     }
 
@@ -347,13 +309,12 @@ impl<'a> Threads<'a> {
                     .insert(id, Pending::Close(subscription.thread_id));
                 Ok(Delivery::Pass)
             }
-            Request::Start { params } => self.schedule(id?, msg, params.cwd, None, None),
+            Request::Start { params } => self.schedule(id?, msg, params.cwd, Origin::New),
             Request::Resume { params } => {
-                let thread = Some(params.thread_id);
-                self.schedule(id?, msg, params.cwd, thread, thread)
+                self.schedule(id?, msg, params.cwd, Origin::Resume(params.thread_id))
             }
             Request::Fork { params } => {
-                self.schedule(id?, msg, params.cwd, Some(params.thread_id), None)
+                self.schedule(id?, msg, params.cwd, Origin::Fork(params.thread_id))
             }
             Request::Turn { params } => self.update(id?, msg, &params.target, Some(&params.input)),
             Request::Settings { params } => self.update(id?, msg, &params, None),
@@ -384,52 +345,41 @@ impl<'a> Threads<'a> {
         request: RequestId,
         message: Value,
         cwd: Option<PathBuf>,
-        original: Option<Uuid>,
-        resume: Option<Uuid>,
+        origin: Origin,
     ) -> Result<Delivery> {
+        let original = origin.original();
         if let Some(thread) = original {
             self.available(thread)?;
         }
         self.check_folders(&message["params"])?;
         parameters::check_overrides(&message["params"]["config"], &self.relay.trust)?;
         let folder = cwd.or_else(|| match original {
-            Some(id) => self.chats.get(&id).map(|running| running.chat.cwd.clone()),
+            Some(id) => self.threads.folder(id).map(Path::to_path_buf),
             None => Some(self.folder.clone()),
         });
 
         self.submit
-            .try_send(Opening {
+            .try_send(Job {
                 request: request.clone(),
                 message,
                 folder,
-                resume,
-                original,
+                origin,
             })
             .map_err(|_| "Codex preparation queue unavailable")?;
         self.preparing.insert(request, original);
         Ok(Delivery::Consumed)
     }
 
-    fn open(&mut self, job: &mut Opening, chat: Chat<'a>) -> Result<()> {
+    fn open(&mut self, job: &mut Job, opening: Opening<'a>) -> Result<()> {
         let params = &mut job.message["params"];
-        let resume = job.resume;
-        // Preparation returns only the destination. Check the parents we
-        // will remember before forwarding the app's original path.
-        let admitted = ResolvedFolder::new(job.folder.as_deref().ok_or(Refusal::OtherFolder)?)?;
-        if admitted.destination != chat.cwd {
-            return Err(Refusal::OtherFolder.into());
-        }
-        self.relay.trust.require_resolved(&admitted)?;
-        let (access, host) = parameters::configure(params, &chat.settings)?;
+        let (access, host) = parameters::configure(params, opening.settings()?)?;
         // The app can withdraw trust while this opening is queued.
         parameters::check_overrides(&params["config"], &self.relay.trust)?;
         parameters::check_paths(params, &self.relay.trust)?;
         self.pending.insert(
             job.request.clone(),
             Pending::Open {
-                chat: Box::new(chat),
-                admitted,
-                resume,
+                opening: Box::new(opening),
                 access,
                 host,
             },
@@ -447,148 +397,52 @@ impl<'a> Threads<'a> {
         let id = target.thread_id;
         self.available(id)?;
         self.check_folders(&message["params"])?;
-        let running = self.chats.get(&id).ok_or(Refusal::Unbound)?;
-        let folder = running.changed_folder(target.cwd.as_deref(), self.relay)?;
-        let mut delivery = Delivery::Pass;
-        let change = if let Some(input) = input {
-            if folder
-                .as_ref()
-                .is_some_and(|f| f.destination != running.chat.cwd)
-                && running.chat.is_first()
-                && input
-                    .iter()
-                    .filter_map(Input::text)
-                    .any(|text| chat::handoff(text).is_some())
-            {
-                return Err("open the handoff in its intended folder".into());
-            }
-            let standards = running.chat.changed_standards();
-            if let Some(text) = standards {
-                parameters::standards(&mut message["params"], text)?;
-                delivery = Delivery::Replace(message);
-            }
-            let first = running
-                .chat
-                .first_turn(input.iter().find_map(Input::text))?;
-            if first.is_none() && standards.is_none() && folder.is_none() {
-                return Ok(Delivery::Pass);
-            }
-            Change::Turn {
-                standards: standards.is_some(),
-                first,
-            }
-        } else if folder.is_some() {
-            Change::Settings
-        } else {
+        let cwd = target.cwd.as_deref();
+        let (update, change) = match input {
+            Some(input) => (
+                self.threads
+                    .turn(id, cwd, input.iter().filter_map(Input::text))?,
+                Change::Turn,
+            ),
+            None => (self.threads.relocate(id, cwd)?, Change::Settings),
+        };
+        let Some(update) = update else {
             return Ok(Delivery::Pass);
         };
-        self.pending.insert(
-            request,
-            Pending::Update {
-                thread: id,
-                folder,
-                change,
-            },
-        );
+        let delivery = if let Some(text) = update.standards() {
+            parameters::standards(&mut message["params"], text)?;
+            Delivery::Replace(message)
+        } else {
+            Delivery::Pass
+        };
+        self.pending
+            .insert(request, Pending::Update { update, change });
         Ok(delivery)
     }
 
     fn answer(&mut self, pending: Pending<'a>, result: &Value) -> Result<()> {
         match pending {
             Pending::Open {
-                chat,
-                admitted,
-                resume,
+                opening,
                 access,
                 host,
             } => {
-                // Once Codex acknowledges a resume the previous binding is
-                // stale. Restore it only after the new placement is recorded.
-                let previous = resume.and_then(|id| self.chats.remove(&id));
-                let mut chat = *chat;
-                let Thread { id, cwd, .. } = result_object(&result["thread"])?;
-                if resume.is_some_and(|expected| expected != id) {
-                    return Err(Refusal::OtherThread.into());
-                }
-                if !cwd.is_absolute() || dunce::canonicalize(cwd)? != chat.cwd {
-                    return Err(Refusal::OtherFolder.into());
-                }
-                if !admitted.still_current()? {
-                    return Err(Refusal::OtherFolder.into());
-                }
-                let running = if let Some(mut running) = previous {
-                    running.chat.refresh(chat, host, access)?;
-                    running.admitted = admitted;
-                    running
-                } else {
-                    if self.chats.contains_key(&id) {
-                        return Err("Codex returned an existing conversation".into());
-                    }
-                    chat.bind(id, host, access)?;
-                    Running { chat, admitted }
-                };
-                self.chats.insert(id, running);
+                let reply = result_object::<Thread>(&result["thread"])
+                    .map(|thread| (thread.id, thread.cwd));
+                self.threads.opened(*opening, reply, host, access)?;
             }
-            Pending::Update {
-                thread,
-                folder,
-                change,
-            } => {
-                if let Err(error) = change.confirm(result) {
-                    // A malformed answer leaves the actual working folder uncertain.
-                    if folder.is_some() {
-                        self.chats.remove(&thread);
-                    }
-                    return Err(error);
-                }
-                if let Some(folder) = folder {
-                    // Codex has already moved. A failed write must close the
-                    // old launch, never leave it available to a later turn.
-                    let mut running = self.chats.remove(&thread).ok_or(Refusal::Unbound)?;
-                    if !folder.still_current()? {
-                        return Err(Refusal::OtherFolder.into());
-                    }
-                    if folder.destination != running.chat.cwd {
-                        running.chat.moved(folder.destination.clone())?;
-                    }
-                    running.admitted = folder;
-                    self.chats.insert(thread, running);
-                }
-                if let Change::Turn { standards, first } = change
-                    && let Some(running) = self.chats.get_mut(&thread)
-                {
-                    if let Some(first) = first {
-                        running.chat.started(first)?;
-                    }
-                    if standards {
-                        running.chat.delivered()?;
-                    }
-                }
+            Pending::Update { update, change } => {
+                self.threads.confirm(update, change.confirm(result))?;
             }
             Pending::Close(id) => match SubscriptionStatus::deserialize(&result["status"])? {
                 SubscriptionStatus::Unsubscribed
                 | SubscriptionStatus::NotSubscribed
                 | SubscriptionStatus::NotLoaded => {
-                    self.chats.remove(&id);
+                    self.threads.close(id);
                 }
             },
         }
         Ok(())
-    }
-}
-
-impl Running<'_> {
-    fn changed_folder(&self, cwd: Option<&Path>, relay: &Relay) -> Result<Option<ResolvedFolder>> {
-        let given = cwd.unwrap_or(&self.admitted.given);
-        let folder = ResolvedFolder::new(given)?;
-        if self.admitted.same_as(&folder) {
-            return Ok(None);
-        }
-        if cwd.is_none() && folder.destination != self.chat.cwd {
-            return Err(Refusal::OtherFolder.into());
-        }
-        relay.trust.require_resolved(&folder)?;
-        Ok(Some(folder))
     }
 }
 
@@ -606,10 +460,7 @@ mod tests {
 
     #[test]
     fn only_a_started_turn_can_deliver_standards_or_confirm_a_move() {
-        let turn = Change::Turn {
-            standards: true,
-            first: None,
-        };
+        let turn = Change::Turn;
         for result in [
             Value::Null,
             json!({}),

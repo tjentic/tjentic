@@ -7,7 +7,10 @@ use super::{DISALLOWED, Driver};
 use crate::{
     agents::{
         mcp::Host,
-        relay::{self, Protocol, Relay, Result, Settings, chat::Chat, stream},
+        relay::{
+            self, Protocol, Relay, Result, Settings, stream,
+            threads::{Opening, Origin, Threads},
+        },
     },
     app,
     domain::{plugin::replica::Place, session::Start},
@@ -148,8 +151,13 @@ impl Protocol for StreamJson {
                     .map_or(&relay.folder, tempfile::TempDir::path),
             );
         };
-        let mut chat = match Chat::prepare(relay, &relay.folder, resume.then_some(id), None) {
-            Ok(chat) => chat,
+        let origin = if resume {
+            Origin::Resume(id)
+        } else {
+            Origin::New
+        };
+        let opening = match Opening::prepare(relay, &relay.folder, origin) {
+            Ok(opening) => opening,
             Err(error) => return refused_start(id, &error.to_string()),
         };
         let mut init = vec![];
@@ -195,14 +203,20 @@ impl Protocol for StreamJson {
                 }
             }
         }
-        overlay(&mut settings, &chat.settings.config);
+        let selected = match opening.settings() {
+            Ok(settings) => settings,
+            Err(error) => return refused_start(id, &error.to_string()),
+        };
+        overlay(&mut settings, &selected.config);
         command
-            .args(&chat.settings.arguments)
+            .args(&selected.arguments)
             .arg("--settings")
             .arg(settings.to_string());
         command.args(denied_tools());
-        chat.bind(id, None, access)?;
-        stream::run(command, Conversation::new(id, chat, init))
+        let instructions = selected.instructions.clone();
+        let mut threads = Threads::default();
+        threads.opened(opening, Ok((id, relay.folder.clone())), None, access)?;
+        stream::run(command, Conversation::new(id, threads, init, instructions))
     }
 }
 

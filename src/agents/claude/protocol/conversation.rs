@@ -5,8 +5,8 @@ use super::{Control, Input};
 use crate::{
     agents::relay::{
         self, Result,
-        chat::{Chat, FirstTurn},
         stream::{Delivery, Handler},
+        threads::{Threads, Update},
     },
     app,
 };
@@ -19,18 +19,23 @@ use uuid::Uuid;
 
 pub(super) struct Conversation<'a> {
     id: Uuid,
-    chat: Chat<'a>,
-    init: Option<Vec<String>>,
+    threads: Threads<'a>,
+    init: Option<(Vec<String>, String)>,
     own: Option<String>,
-    pending: Option<FirstTurn>,
+    pending: Option<Update>,
 }
 
 impl<'a> Conversation<'a> {
-    pub(super) fn new(id: Uuid, chat: Chat<'a>, init: Vec<String>) -> Self {
+    pub(super) fn new(
+        id: Uuid,
+        threads: Threads<'a>,
+        init: Vec<String>,
+        instructions: String,
+    ) -> Self {
         Self {
             id,
-            chat,
-            init: Some(init),
+            threads,
+            init: Some((init, instructions)),
             own: None,
             pending: None,
         }
@@ -234,7 +239,7 @@ impl Handler for Conversation<'_> {
             // A refusal releases the reservation and permits another first turn.
             let turn = self.pending.take();
             if accepted && let Some(turn) = turn {
-                self.chat.started(turn)?;
+                self.threads.confirm(turn, Ok(()))?;
             }
         }
         Ok(Delivery::Pass)
@@ -244,19 +249,19 @@ impl Handler for Conversation<'_> {
         let mut msg = message?;
         let input = Input::read(&msg)?;
         let mut delivery = Delivery::Pass;
-        if let Some(mut init) = self.init.take() {
+        if let Some((mut init, instructions)) = self.init.take() {
             if let Input::ControlRequest {
                 request: Control::Initialize { prompt },
                 ..
             } = input
             {
                 init.extend(prompt);
-                init.push(self.chat.settings.instructions.clone());
+                init.push(instructions);
                 msg["request"]["appendSystemPrompt"] = json!(init.join("\n\n"));
                 return Ok(Delivery::Replace(msg));
             }
             self.own = Some(Uuid::new_v4().to_string());
-            init.push(self.chat.settings.instructions.clone());
+            init.push(instructions);
             delivery = Delivery::Prepend(json!({
                 "type":"control_request", "request_id":self.own,
                 "request":{"subtype":"initialize","appendSystemPrompt":init.join("\n\n")}
@@ -267,7 +272,7 @@ impl Handler for Conversation<'_> {
             ..
         } = &input
         {
-            self.chat.listen(app::access(servers))?;
+            self.threads.listen(self.id, app::access(servers))?;
         }
         if matches!(input, Input::User) {
             if self.pending.is_some() {
@@ -275,10 +280,10 @@ impl Handler for Conversation<'_> {
                     .map(Delivery::Stop);
             }
             let text = Block::first_text(&msg["message"]["content"]);
-            match self.chat.first_turn(text) {
+            match self.threads.turn(self.id, None, text.into_iter()) {
                 Ok(Some(turn)) if turn.has_handoff() => self.pending = Some(turn),
                 // Ordinary stream input has no request ID or start reply.
-                Ok(Some(turn)) => self.chat.started(turn)?,
+                Ok(Some(turn)) => self.threads.confirm(turn, Ok(()))?,
                 Ok(None) => {}
                 Err(error) => return refusal(self.id, &error.to_string()).map(Delivery::Stop),
             }

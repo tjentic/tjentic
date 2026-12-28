@@ -10,11 +10,11 @@ use std::{
 };
 use uuid::Uuid;
 
-pub(in crate::agents) struct Chat<'a> {
-    relay: &'a Relay,
+pub(super) struct Chat<'a> {
+    pub(super) relay: &'a Relay,
     id: Uuid,
-    pub(in crate::agents) cwd: PathBuf,
-    pub(in crate::agents) settings: Settings,
+    pub(super) cwd: PathBuf,
+    pub(super) settings: Settings,
     locks: Vec<File>,
     seen: Option<Vec<u8>>,
     listener: Option<app::socket::Listener>,
@@ -28,7 +28,7 @@ enum Progress {
 }
 
 impl<'a> Chat<'a> {
-    pub(in crate::agents) fn prepare(
+    pub(super) fn prepare(
         relay: &'a Relay,
         folder: &Path,
         resume: Option<Uuid>,
@@ -79,7 +79,7 @@ impl<'a> Chat<'a> {
         Ok(chat)
     }
 
-    pub(in crate::agents) fn bind(
+    pub(super) fn bind(
         &mut self,
         thread: Uuid,
         host: Option<String>,
@@ -97,7 +97,7 @@ impl<'a> Chat<'a> {
         self.listen(access)
     }
 
-    pub(in crate::agents) fn listen(&mut self, access: Option<app::Access>) -> Result<()> {
+    pub(super) fn listen(&mut self, access: Option<app::Access>) -> Result<()> {
         // Release the previous socket before binding the replacement.
         self.listener.take();
         self.listener = app::socket::listen(self.id, access)?;
@@ -105,30 +105,28 @@ impl<'a> Chat<'a> {
     }
 
     /// Dropping the returned listener waits for a handoff already in flight.
-    pub(in crate::agents) fn stop_listening(&mut self) -> Option<app::socket::Listener> {
+    pub(super) fn stop_listening(&mut self) -> Option<app::socket::Listener> {
         self.listener.take().inspect(app::socket::Listener::stop)
     }
 
-    pub(in crate::agents) fn changed_standards(&self) -> Option<&str> {
+    pub(super) fn changed_standards(&self) -> Option<&str> {
         let text = self.settings.standards.as_deref()?;
         (self.seen.as_ref() != Some(&digest(text))).then_some(text)
     }
 
-    pub(in crate::agents) fn delivered(&mut self) -> Result<()> {
-        if let Some(text) = self.changed_standards() {
-            let digest = digest(text);
-            self.relay.request(
-                self.id,
-                Action::Delivered {
-                    digest: digest.clone(),
-                },
-            )?;
-            self.seen = Some(digest);
-        }
+    pub(super) fn delivered(&mut self, text: &str) -> Result<()> {
+        let digest = digest(text);
+        self.relay.request(
+            self.id,
+            Action::Delivered {
+                digest: digest.clone(),
+            },
+        )?;
+        self.seen = Some(digest);
         Ok(())
     }
 
-    pub(in crate::agents) fn moved(&mut self, folder: PathBuf) -> Result<()> {
+    pub(super) fn moved(&mut self, folder: PathBuf) -> Result<()> {
         self.relay.request(
             self.id,
             Action::Move {
@@ -142,7 +140,7 @@ impl<'a> Chat<'a> {
     }
     /// Only after a successful resume, transfer the new holds to the existing
     /// launch. Dropping the temporary preparation then releases only its scratch files.
-    pub(in crate::agents) fn refresh(
+    pub(super) fn refresh(
         &mut self,
         mut prepared: Chat<'_>,
         host: Option<String>,
@@ -165,13 +163,13 @@ impl<'a> Chat<'a> {
         Ok(())
     }
 
-    pub(in crate::agents) fn is_first(&self) -> bool {
+    pub(super) fn is_first(&self) -> bool {
         !matches!(self.progress, Progress::Started)
     }
 
     /// Keep the claim with the request. Dropping a refused request leaves the
     /// first turn available for a retry.
-    pub(in crate::agents) fn first_turn(&self, text: Option<&str>) -> Result<Option<FirstTurn>> {
+    pub(super) fn first_turn(&self, text: Option<&str>) -> Result<Option<FirstTurn>> {
         if !self.is_first() {
             return Ok(None);
         }
@@ -196,7 +194,7 @@ impl<'a> Chat<'a> {
         Ok(Some(reservation))
     }
 
-    pub(in crate::agents) fn started(&mut self, turn: FirstTurn) -> Result<()> {
+    pub(super) fn started(&mut self, turn: FirstTurn) -> Result<()> {
         if let Some(reservation) = turn.reservation {
             self.relay.request(self.id, reservation.action(true))?;
         }
@@ -205,7 +203,7 @@ impl<'a> Chat<'a> {
     }
 }
 
-pub(in crate::agents) fn handoff(text: &str) -> Option<Uuid> {
+pub(super) fn handoff(text: &str) -> Option<Uuid> {
     app::message(text)
         .lines()
         .next()?
@@ -214,12 +212,12 @@ pub(in crate::agents) fn handoff(text: &str) -> Option<Uuid> {
         .ok()
 }
 
-pub(in crate::agents) struct FirstTurn {
+pub(super) struct FirstTurn {
     reservation: Option<Reservation>,
 }
 
 impl FirstTurn {
-    pub(in crate::agents) fn has_handoff(&self) -> bool {
+    pub(super) fn has_handoff(&self) -> bool {
         self.reservation.is_some()
     }
 }

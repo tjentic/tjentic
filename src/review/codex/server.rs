@@ -38,6 +38,7 @@ pub(super) struct Server<'a> {
     output: Receiver<String>,
     next: u64,
     routing_update: bool,
+    limits_update: bool,
     thread: Option<Thread>,
 }
 
@@ -51,6 +52,25 @@ struct Message {
 }
 
 impl Message {
+    // Outside a turn, an unsolicited reply or any turn evidence is invalid.
+    fn check_idle(&self) -> Result<(), PassError> {
+        if self.id.is_some()
+            || matches!(
+                self.method.as_deref(),
+                Some(
+                    "turn/started"
+                        | "turn/completed"
+                        | "item/started"
+                        | "item/completed"
+                        | "rawResponseItem/completed"
+                )
+            )
+        {
+            return Err(unreadable("response")(INVALID));
+        }
+        Ok(())
+    }
+
     fn check_context(&self) -> Result<(), PassError> {
         let field = |path| self.params.as_ref()?.pointer(path)?.as_str();
         let method = self.method.as_deref();
@@ -302,6 +322,7 @@ impl<'a> Server<'a> {
             limit: pass.deadline.min(Duration::from_secs(60)),
             next: 0,
             routing_update: false,
+            limits_update: false,
             thread: None,
         };
         let _: Value = server.call("initialize", &json!({
@@ -339,6 +360,21 @@ impl<'a> Server<'a> {
         std::mem::take(&mut self.routing_update)
     }
 
+    /// Include notifications already queued behind the last setup reply.
+    /// No request is outstanding here, so no reply or turn can be accepted.
+    pub(super) fn allowance_changed(&mut self) -> Result<bool, PassError> {
+        while !self.limits_update && !self.routing_update {
+            let Ok(line) = self.output.try_recv() else {
+                break;
+            };
+            self.remaining()?;
+            if let Some(message) = self.process(&line)? {
+                message.check_idle()?;
+            }
+        }
+        Ok(self.limits_update || self.routing_update)
+    }
+
     pub(super) fn bind_thread(&mut self, thread: Thread) {
         self.thread = Some(thread);
     }
@@ -359,55 +395,62 @@ impl<'a> Server<'a> {
                     return Err(unreadable("response")(INVALID));
                 }
             };
-            // Never quote the wire or Codex's own errors. They may carry account details.
-            let message: Message = decode(&line)?;
-            message.check_context()?;
-            if message.error.is_some()
-                || message.id.is_some() == message.method.is_some()
-                || matches!(
-                    message.method.as_deref(),
-                    Some(
-                        "error"
-                            | "model/rerouted"
-                            | "configWarning"
-                            | "thread/environment/connected"
-                    )
-                )
+            if let Some(message) = self.process(&line)? {
+                return Ok(message);
+            }
+        }
+    }
+
+    fn process(&mut self, line: &str) -> Result<Option<Message>, PassError> {
+        // Never quote the wire or Codex's own errors. They may carry account details.
+        let message: Message = decode(line)?;
+        message.check_context()?;
+        if message.error.is_some()
+            || message.id.is_some() == message.method.is_some()
+            || matches!(
+                message.method.as_deref(),
+                Some("error" | "model/rerouted" | "configWarning" | "thread/environment/connected")
+            )
+        {
+            return Err(unreadable("response")(INVALID));
+        }
+        // This private connection has just one ephemeral thread. Check
+        // updates here, including while awaiting inventory or account
+        // replies before sending any of the change.
+        if message.method.as_deref() == Some("thread/settings/updated") {
+            if !self
+                .thread
+                .as_ref()
+                .zip(message.params.as_ref())
+                .is_some_and(|(thread, update)| thread.confirms(update))
             {
                 return Err(unreadable("response")(INVALID));
             }
-            // This private connection has just one ephemeral thread. Check
-            // updates here, including while awaiting inventory or account
-            // replies before sending any of the change.
-            if message.method.as_deref() == Some("thread/settings/updated") {
-                if !self
-                    .thread
-                    .as_ref()
-                    .zip(message.params.as_ref())
-                    .is_some_and(|(thread, update)| thread.confirms(update))
-                {
-                    return Err(unreadable("response")(INVALID));
-                }
-                continue;
-            }
-            if message.method.as_deref() == Some("account/updated") {
-                // Initial routing discovery can finish after sign-in. No other
-                // account event guarantees that the authenticated owner is unchanged.
-                let update = message
-                    .params
-                    .ok_or_else(|| unreadable("response")(INVALID))?;
-                if update.get("reason").and_then(Value::as_str) != Some("workspaceRoutingReady")
-                    || update
-                        .get("authMode")
-                        .is_some_and(|mode| !mode.is_null() && mode != "chatgpt")
-                {
-                    return Err(unreadable("response")(INVALID));
-                }
-                self.routing_update = true;
-                continue;
-            }
-            return Ok(message);
+            return Ok(None);
         }
+        if message.method.as_deref() == Some("account/rateLimits/updated") {
+            // This notification is sparse. Only a fresh read can confirm
+            // included usage for the selected account and model.
+            self.limits_update = true;
+            return Ok(None);
+        }
+        if message.method.as_deref() == Some("account/updated") {
+            // Initial routing discovery can finish after sign-in. No other
+            // account event guarantees that the authenticated owner is unchanged.
+            let update = message
+                .params
+                .ok_or_else(|| unreadable("response")(INVALID))?;
+            if update.get("reason").and_then(Value::as_str) != Some("workspaceRoutingReady")
+                || update
+                    .get("authMode")
+                    .is_some_and(|mode| !mode.is_null() && mode != "chatgpt")
+            {
+                return Err(unreadable("response")(INVALID));
+            }
+            self.routing_update = true;
+            return Ok(None);
+        }
+        Ok(Some(message))
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Result<(), PassError> {
@@ -420,6 +463,9 @@ impl<'a> Server<'a> {
         method: &str,
         params: &Value,
     ) -> Result<T, PassError> {
+        if method == "account/rateLimits/read" {
+            self.limits_update = false;
+        }
         self.request(method, params)?;
         self.response(|_| Err(unreadable("response")(INVALID)))
     }
@@ -437,19 +483,7 @@ impl<'a> Server<'a> {
                 on_start(message)?;
                 continue;
             }
-            if message.id.is_some()
-                || matches!(
-                    message.method.as_deref(),
-                    Some(
-                        "turn/completed"
-                            | "item/started"
-                            | "item/completed"
-                            | "rawResponseItem/completed"
-                    )
-                )
-            {
-                return Err(unreadable("response")(INVALID));
-            }
+            message.check_idle()?;
         }
     }
 
@@ -457,14 +491,20 @@ impl<'a> Server<'a> {
         mut self,
         prompt: &str,
         schema: Option<&str>,
+        mut authorize: impl FnMut(&mut Self) -> Result<(), PassError>,
         recheck: impl FnOnce(&mut Self) -> Result<(), Unavailable>,
     ) -> Result<String, PassError> {
         let thread = self.thread_id()?.to_owned();
+        authorize(&mut self)?;
         // Confirm injected input within the existing local setup budget.
         let prompt = if schema.is_some() {
             let (earlier, last) = history::split(prompt);
             if !earlier.is_empty() {
                 self.history(&thread, &earlier)?;
+                // The allowance may have changed while confirming the input.
+                if self.allowance_changed()? {
+                    authorize(&mut self)?;
+                }
             }
             last
         } else {
@@ -863,6 +903,7 @@ mod tests {
                 output,
                 next: 0,
                 routing_update: false,
+                limits_update: false,
                 thread: None,
             },
             profile,
@@ -1072,9 +1113,12 @@ mod tests {
                 .map_err(|_| Stage::Inventory)?;
             let binding = Binding::read(profile, &mut server).map_err(|_| Stage::Account)?;
             server
-                .run("change", (!native).then_some("{}"), |server| {
-                    binding.check(server)
-                })
+                .run(
+                    "change",
+                    (!native).then_some("{}"),
+                    |_| Ok(()),
+                    |server| binding.check(server),
+                )
                 .map_err(|_| {
                     if native {
                         Stage::Review
@@ -1234,6 +1278,88 @@ mod tests {
         for workspace in ["A", "B"] {
             let answer = with_update(Stage::Review, workspace, |event| *event = routing_ready());
             assert_eq!(answer.is_ok(), workspace == "A");
+        }
+    }
+
+    #[test]
+    fn a_quota_update_during_history_must_be_checked_before_starting_the_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let frames = vec![
+            json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+                "limitId":"codex","primary":{"usedPercent":100}
+            }}}),
+            json!({"id":1,"result":{}}),
+            json!({"method":"rawResponseItem/completed","params":{
+                "turnId":"auto-compact-0","threadId":"thread",
+                "item":{"type":"message","role":"user","content":[{"type":"input_text","text":"x"}]}
+            }}),
+        ];
+        scripted(&pass(&root), frames, |mut server, _| {
+            server.bind_thread(serde_json::from_value(json!({
+                "id":"thread","cliVersion":"fixture","ephemeral":true,"environments":[],
+                "cwd":root.path(),"model":"other-model","modelProvider":"openai","reasoningEffort":"high"
+            })).unwrap());
+            let (input, written) = mpsc::channel();
+            server.input = Some(input);
+            let prompt = "x".repeat(1_048_577);
+            let mut checks = 0;
+            let result = server.run(
+                &prompt,
+                Some("{}"),
+                |_| {
+                    checks += 1;
+                    if checks == 1 {
+                        Ok(())
+                    } else {
+                        Err(PassError::Start {
+                            program: PROGRAM.into(),
+                            source: Unavailable::AtLimit.into(),
+                        })
+                    }
+                },
+                |_| Ok(()),
+            );
+            assert!(result.is_err());
+            assert_eq!(checks, 2);
+            let requests: Vec<_> = written
+                .into_iter()
+                .map(|wire| serde_json::from_slice::<Value>(&wire).unwrap()["method"].clone())
+                .collect();
+            assert_eq!(requests, [json!("thread/inject_items")]);
+        });
+    }
+
+    #[test]
+    fn a_sparse_quota_update_requires_a_fresh_snapshot_and_matching_login() {
+        let root = tempfile::tempdir().unwrap();
+        let model = Model::new("other-model".into(), Effort::new("high".into()).unwrap()).unwrap();
+        for (position, used, workspace, expected) in [
+            (4, 35, "A", Ok(())),
+            (4, 100, "A", Err(Unavailable::AtLimit)),
+            (4, 35, "B", Err(Unavailable::Unapproved)),
+            // Already queued just after the identity response.
+            (5, 100, "A", Err(Unavailable::AtLimit)),
+        ] {
+            let mut frames = identity(1, "A").to_vec();
+            let snapshot = |id, used| {
+                json!({"id":id,"result":{"ordinaryUsageAllowed":true,
+                "rateLimits":{"limitId":"codex","primary":{"usedPercent":used}}}})
+            };
+            frames.push(snapshot(3, 35));
+            frames.extend(identity(4, "A"));
+            frames.insert(
+                position,
+                json!({"method":"account/rateLimits/updated","params":{
+                    "rateLimits":{"limitId":"codex","primary":{"usedPercent":used}}
+                }}),
+            );
+            frames.push(snapshot(6, used));
+            frames.extend(identity(7, workspace));
+            scripted(&pass(&root), frames, |mut server, profile| {
+                let binding = Binding::read(profile, &mut server).unwrap();
+                assert_eq!(binding.allowance(&mut server, &model), expected);
+                assert_eq!(server.next, 8);
+            });
         }
     }
 

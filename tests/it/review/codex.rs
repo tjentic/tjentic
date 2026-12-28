@@ -304,6 +304,36 @@ fn an_incomplete_native_review_cannot_start_the_standards_pass() {
 }
 
 #[test]
+fn a_quota_update_during_the_login_check_stops_native_review() {
+    quota_update("updated-before-native", &[]);
+}
+
+#[test]
+fn a_quota_update_during_the_login_check_stops_the_standards_turn() {
+    quota_update("updated-after-native", &["review/start"]);
+}
+
+fn quota_update(scenario: &str, sent: &[&str]) {
+    let session = Session::new(DEFAULT);
+    let mut command = session.forge.command(&["7", "--host", "codex"]);
+    let (why, methods) = session.run(&mut command, scenario, 2);
+    assert_eq!(passes(&methods), sent);
+    assert!(
+        methods.lines().collect::<Vec<_>>().ends_with(&[
+            "account/rateLimits/read",
+            "account/read",
+            "accountSession/list",
+            "account/rateLimits/read",
+            "account/read",
+            "accountSession/list",
+        ]),
+        "{methods}"
+    );
+    assert_eq!(session.forge.states(), ["pending", "error"]);
+    assert!(why.contains("included allowance"), "{why}");
+}
+
+#[test]
 fn neither_pass_starts_if_only_credits_remain_after_preparation() {
     for (scenario, sent) in [
         ("exhausted-before-native", &[][..]),

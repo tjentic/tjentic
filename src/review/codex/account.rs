@@ -306,14 +306,24 @@ impl Binding {
         server: &mut Server<'_>,
         selected: &Model,
     ) -> Result<(), Unavailable> {
-        let usage: Usage = server
-            .call("account/rateLimits/read", &json!({}))
-            .map_err(|_| Unavailable::Unknown)?;
-        self.check(server)?;
-        if usage.account_id.is_some_and(|id| id != self.workspace) {
-            return Err(Unavailable::Unapproved);
+        // A fresh read covers earlier notifications. If another arrives while
+        // reading usage or confirming its owner, repeat both within the same
+        // setup deadline. Never authorize a pass from the older snapshot.
+        loop {
+            let usage: Usage = server
+                .call("account/rateLimits/read", &json!({}))
+                .map_err(|_| Unavailable::Unknown)?;
+            self.check(server)?;
+            if usage.account_id.is_some_and(|id| id != self.workspace) {
+                return Err(Unavailable::Unapproved);
+            }
+            if !server
+                .allowance_changed()
+                .map_err(|_| Unavailable::Unknown)?
+            {
+                return included(usage.rates, selected);
+            }
         }
-        included(usage.rates, selected)
     }
 }
 

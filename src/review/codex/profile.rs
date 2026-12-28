@@ -829,7 +829,7 @@ required = true
             let _ = client.read_to_end(&mut ignored);
         });
         assert!(matches!(
-            server.run(&prompt, None, |_| Err(Unavailable::SignedOut)),
+            server.run(&prompt, None, |_| Ok(()), |_| Err(Unavailable::SignedOut)),
             Err(crate::domain::review::ports::PassError::Interrupted)
         ));
         interrupt.join().unwrap();
@@ -868,7 +868,7 @@ required = true
                     )
                     .unwrap();
             }
-            let output = server.run(input, schema, |_| Err(Unavailable::SignedOut));
+            let output = server.run(input, schema, |_| Ok(()), |_| Err(Unavailable::SignedOut));
             assert!(!notified.exists());
             if valid {
                 assert_eq!(output.unwrap(), reply);

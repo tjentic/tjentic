@@ -68,6 +68,7 @@ fn main() {
         .append(true)
         .open(home.join("methods"))
         .unwrap();
+    let mut checking_usage = false;
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         let method = line
@@ -90,6 +91,19 @@ fn main() {
             .parse::<u64>()
             .unwrap();
         writeln!(log, "{method}").unwrap();
+        if checking_usage
+            && method == "account/read"
+            && effort != "null"
+            && (scenario == "updated-before-native"
+                || (scenario == "updated-after-native" && home.join("reviewed").exists()))
+            && !home.join("exhausted").exists()
+        {
+            println!(
+                r#"{{"method":"account/rateLimits/updated","params":{{"rateLimits":{{"limitId":"codex","primary":{{"usedPercent":100}}}}}}}}"#
+            );
+            fs::write(home.join("exhausted"), "").unwrap();
+        }
+        checking_usage = method == "account/rateLimits/read";
         let reply = match method {
             "initialize" => "{}".to_owned(),
             "config/read" => format!(r#"{{"layers":[],"config":{{{active}"notify":{notify},"model_provider":"openai","web_search":"disabled","features":{{{off}}},"mcp_servers":{{}},"skills":{{"bundled":{{"enabled":false}}}},"history":{{"persistence":"none"}},"chatgpt_base_url":"https://chatgpt.com/backend-api/"}}}}"#),
@@ -126,6 +140,9 @@ fn main() {
             }
             "mcpServerStatus/list" => r#"{"data":[]}"#.to_owned(),
             "review/start" | "turn/start" => {
+                if scenario == "updated-after-native" && method == "review/start" {
+                    fs::write(home.join("reviewed"), "").unwrap();
+                }
                 if scenario == "exhausted-after-native" && method == "review/start" {
                     fs::write(home.join("exhausted"), "").unwrap();
                 }

@@ -196,26 +196,28 @@ impl Prepared {
                 program: "codex".into(),
                 limit: self.pass.deadline,
             })?;
-        // The native review or concurrent work may have used the remaining
-        // allowance. Check again on this pass's connection before any input.
-        let server = self
-            .open(&pass)
-            .and_then(|mut server| {
-                self.binding.allowance(&mut server, &self.model)?;
-                Ok(server)
-            })
-            .map_err(|source| {
-                if pass.interrupted.load(Ordering::SeqCst) {
-                    PassError::Interrupted
-                } else {
-                    PassError::Start {
-                        program: "codex".into(),
-                        source: super::selection::explain("codex", source),
-                    }
+        let start_error = |source| {
+            if pass.interrupted.load(Ordering::SeqCst) {
+                PassError::Interrupted
+            } else {
+                PassError::Start {
+                    program: "codex".into(),
+                    source: super::selection::explain("codex", source),
                 }
-            })?;
-        server
-            .run(prompt, schema, |server| self.binding.check(server))
+            }
+        };
+        self.open(&pass)
+            .map_err(start_error)?
+            .run(
+                prompt,
+                schema,
+                |server| {
+                    self.binding
+                        .allowance(server, &self.model)
+                        .map_err(|reason| start_error(reason.into()))
+                },
+                |server| self.binding.check(server),
+            )
             .map_err(|error| match error {
                 PassError::Unreadable { source, .. } => {
                     let what = if schema.is_some() {

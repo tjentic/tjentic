@@ -1,4 +1,5 @@
-//! Claude Code's single-conversation stream-json transport.
+//! Start Claude with the app's settings and TJ's standards or answer the SDK locally
+//! when conversation preparation fails.
 mod conversation;
 
 use self::conversation::Conversation;
@@ -13,6 +14,7 @@ use crate::{
     folders::Folders,
     update::program,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -234,28 +236,71 @@ fn merge(target: &mut Value, source: &Value) {
         (target, source) => target.clone_from(source),
     }
 }
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Input {
+    ControlRequest {
+        request_id: String,
+        request: Control,
+    },
+    User,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "subtype", rename_all = "snake_case")]
+enum Control {
+    Initialize {
+        #[serde(rename = "appendSystemPrompt")]
+        prompt: Option<String>,
+    },
+    McpSetServers {
+        servers: Value,
+    },
+    #[serde(other)]
+    Other,
+}
+
+impl Input {
+    fn read(msg: &Value) -> serde_json::Result<Self> {
+        if !msg["type"].is_string() {
+            return Ok(Self::Other);
+        }
+        let input = Self::deserialize(msg)?;
+        if matches!(input, Self::ControlRequest { .. }) && !msg["request"]["subtype"].is_string() {
+            return Ok(Self::Other);
+        }
+        Ok(input)
+    }
+}
+
 /// The SDK retries a process that exits before the turn starts. Finish its
 /// initialization locally, then answer the first user message with Claude's
 /// error result. No client, plugin, hook or tool server has been started.
 fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
     for line in io::stdin().lock().lines() {
-        let message: Value = serde_json::from_str(&line?)?;
-        if message["type"] == "user" {
-            break;
-        }
-        if message["type"] == "control_request" {
-            let response = match message["request"]["subtype"].as_str() {
-                Some("initialize") => json!({
-                    "commands":[],"agents":[],"output_style":"default","available_output_styles":[],
-                    "models":[],"account":{},"pid":std::process::id()
-                }),
-                Some("mcp_set_servers") => json!({"added":[],"removed":[],"errors":{}}),
-                _ => json!({}),
-            };
-            relay::reply(&json!({"type":"control_response","response":{
-                "subtype":"success","request_id":message["request_id"],"response":response
-            }}))?;
-        }
+        let message = Input::read(&serde_json::from_str(&line?)?)?;
+        let (request_id, request) = match message {
+            Input::User => break,
+            Input::Other => continue,
+            Input::ControlRequest {
+                request_id,
+                request,
+            } => (request_id, request),
+        };
+        let response = match request {
+            Control::Initialize { .. } => json!({
+                "commands":[],"agents":[],"output_style":"default","available_output_styles":[],
+                "models":[],"account":{},"pid":std::process::id()
+            }),
+            Control::McpSetServers { .. } => json!({"added":[],"removed":[],"errors":{}}),
+            Control::Other => json!({}),
+        };
+        relay::reply(&json!({"type":"control_response","response":{
+            "subtype":"success","request_id":request_id,"response":response
+        }}))?;
     }
     conversation::refusal(id, why)
 }

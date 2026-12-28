@@ -1,4 +1,6 @@
-//! One stream-json conversation, including initialization and the first user message.
+//! Add standards to the first stream-json request and hold a handoff until Claude
+//! acknowledges this conversation's first user message.
+use super::{Control, Input};
 use crate::{
     agents::relay::{
         self, Result,
@@ -7,15 +9,18 @@ use crate::{
     },
     app,
 };
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
+use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
 use std::process::ExitCode;
+use strum::EnumString;
 use uuid::Uuid;
 
 pub(super) struct Conversation<'a> {
     id: Uuid,
     chat: Chat<'a>,
     init: Option<Vec<String>>,
-    own: String,
+    own: Option<String>,
     pending: Option<FirstTurn>,
 }
 
@@ -25,22 +30,147 @@ impl<'a> Conversation<'a> {
             id,
             chat,
             init: Some(init),
-            own: Uuid::new_v4().to_string(),
+            own: None,
             pending: None,
+        }
+    }
+}
+
+#[serde_as]
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Output {
+    ControlResponse {
+        response: Reply,
+    },
+    Assistant {
+        session_id: Uuid,
+        parent_tool_use_id: Option<IgnoredAny>,
+        message: Message,
+        error: Option<IgnoredAny>,
+    },
+    Result {
+        session_id: Uuid,
+        parent_tool_use_id: Option<IgnoredAny>,
+        #[serde(default)]
+        #[serde_as(as = "DefaultOnError")]
+        subtype: Outcome,
+        #[serde(default)]
+        #[serde_as(as = "DefaultOnError")]
+        is_error: Option<bool>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[serde_as]
+#[derive(Deserialize)]
+struct Reply {
+    request_id: String,
+    // Keep the ID even when Claude sends an unreadable outcome.
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnError")]
+    subtype: Outcome,
+    error: Option<IgnoredAny>,
+}
+
+#[derive(Default, EnumString, DeserializeFromStr)]
+#[strum(serialize_all = "snake_case")]
+enum Outcome {
+    Success,
+    Error,
+    #[default]
+    Unknown,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    role: Role,
+}
+
+// A nested Serde tag can also be a numeric variant index.
+#[derive(EnumString, DeserializeFromStr)]
+#[strum(serialize_all = "snake_case")]
+enum Role {
+    Assistant,
+    User,
+}
+
+impl Output {
+    fn read(msg: &Value) -> serde_json::Result<Self> {
+        let output = Self::deserialize(msg)?;
+        // A positional array can deserialize as a struct but carries no named fields.
+        match output {
+            Self::Assistant { .. } if !msg["message"].is_object() => Ok(Self::Other),
+            Self::ControlResponse { .. } if !msg["response"].is_object() => Ok(Self::Other),
+            _ => Ok(output),
+        }
+    }
+
+    fn acknowledged(&self, id: Uuid) -> Option<bool> {
+        match self {
+            Self::Assistant {
+                session_id,
+                parent_tool_use_id: None,
+                message: Message {
+                    role: Role::Assistant,
+                },
+                error,
+            } if *session_id == id => Some(error.is_none()),
+            Self::Result {
+                session_id,
+                parent_tool_use_id: None,
+                subtype,
+                is_error,
+            } if *session_id == id => {
+                Some(matches!(subtype, Outcome::Success) && *is_error == Some(false))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Block<'a> {
+    Text {
+        text: &'a str,
+    },
+    #[serde(other)]
+    Other,
+}
+
+impl<'a> Block<'a> {
+    fn first_text(content: &'a Value) -> Option<&'a str> {
+        if let Some(text) = content.as_str() {
+            return Some(text);
+        }
+        match Self::deserialize(content.get(0)?).ok()? {
+            Self::Text { text } => Some(text),
+            Self::Other => None,
         }
     }
 }
 
 impl Handler for Conversation<'_> {
     fn agent(&mut self, msg: &Value) -> Result<Delivery> {
-        if msg["type"] == "control_response" && msg["response"]["request_id"] == self.own {
-            if msg["response"]["subtype"] == "error" {
-                return refusal(self.id, "Claude refused TJ's initialization").map(Delivery::Stop);
+        if self.own.is_none() && self.pending.is_none() {
+            return Ok(Delivery::Pass);
+        }
+        let Ok(output) = Output::read(msg) else {
+            return Ok(Delivery::Pass);
+        };
+        if let Output::ControlResponse { response } = &output
+            && self.own.as_ref() == Some(&response.request_id)
+        {
+            self.own = None;
+            if matches!(response.subtype, Outcome::Success) && response.error.is_none() {
+                return Ok(Delivery::Consumed);
             }
-            return Ok(Delivery::Consumed);
+            return refusal(self.id, "Claude refused TJ's initialization").map(Delivery::Stop);
         }
         if self.pending.is_some()
-            && let Some(accepted) = acknowledged(msg, self.id)
+            && let Some(accepted) = output.acknowledged(self.id)
         {
             // A refusal releases the reservation and permits another first turn.
             let turn = self.pending.take();
@@ -53,35 +183,39 @@ impl Handler for Conversation<'_> {
 
     fn app(&mut self, message: serde_json::Result<Value>) -> Result<Delivery> {
         let mut msg = message?;
+        let input = Input::read(&msg)?;
         let mut delivery = Delivery::Pass;
         if let Some(mut init) = self.init.take() {
-            let initialize =
-                msg["type"] == "control_request" && msg["request"]["subtype"] == "initialize";
-            if initialize && let Some(prompt) = msg["request"]["appendSystemPrompt"].as_str() {
-                init.push(prompt.to_owned());
-            }
-            init.push(self.chat.settings.instructions.clone());
-            let text = init.join("\n\n");
-            if initialize {
-                msg["request"]["appendSystemPrompt"] = json!(text);
+            if let Input::ControlRequest {
+                request: Control::Initialize { prompt },
+                ..
+            } = input
+            {
+                init.extend(prompt);
+                init.push(self.chat.settings.instructions.clone());
+                msg["request"]["appendSystemPrompt"] = json!(init.join("\n\n"));
                 return Ok(Delivery::Replace(msg));
             }
+            self.own = Some(Uuid::new_v4().to_string());
+            init.push(self.chat.settings.instructions.clone());
             delivery = Delivery::Prepend(json!({
                 "type":"control_request", "request_id":self.own,
-                "request":{"subtype":"initialize","appendSystemPrompt":text}
+                "request":{"subtype":"initialize","appendSystemPrompt":init.join("\n\n")}
             }));
         }
-        if msg["type"] == "control_request" && msg["request"]["subtype"] == "mcp_set_servers" {
-            // The SDK can send (and replace) servers after initialization.
-            self.chat.listen(app::access(&msg["request"]["servers"]))?;
+        if let Input::ControlRequest {
+            request: Control::McpSetServers { servers },
+            ..
+        } = &input
+        {
+            self.chat.listen(app::access(servers))?;
         }
-        if msg["type"] == "user" {
+        if matches!(input, Input::User) {
             if self.pending.is_some() {
                 return refusal(self.id, "wait for Claude to start the handoff")
                     .map(Delivery::Stop);
             }
-            let body = &msg["message"]["content"];
-            let text = body.as_str().or_else(|| body[0]["text"].as_str());
+            let text = Block::first_text(&msg["message"]["content"]);
             match self.chat.first_turn(text) {
                 Ok(Some(turn)) if turn.has_handoff() => self.pending = Some(turn),
                 // Ordinary stream input has no request ID or start reply.
@@ -91,19 +225,6 @@ impl Handler for Conversation<'_> {
             }
         }
         Ok(delivery)
-    }
-}
-
-// Initialization and tool traffic can precede the user message. Only a
-// response from this conversation acknowledges its turn.
-fn acknowledged(msg: &Value, id: Uuid) -> Option<bool> {
-    if msg["session_id"] != id.to_string() || !msg["parent_tool_use_id"].is_null() {
-        return None;
-    }
-    match msg["type"].as_str()? {
-        "assistant" if msg["message"]["role"] == "assistant" => Some(msg["error"].is_null()),
-        "result" => Some(msg["subtype"] == "success" && msg["is_error"] == false),
-        _ => None,
     }
 }
 
@@ -123,16 +244,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_leading_text_block_can_offer_a_handoff() {
+        let text = json!({"type":"text","text":"first","extra":42});
+        let image = json!({"type":"image","text":"metadata"});
+        assert_eq!(Block::first_text(&json!([text, image])), Some("first"));
+        assert_eq!(Block::first_text(&json!([image, text])), None);
+        assert_eq!(
+            Block::first_text(&json!([{"type":0,"text":"invalid"}])),
+            None
+        );
+    }
+
+    #[test]
     fn only_a_reply_to_this_turn_can_accept_the_assignment() {
         let id = Uuid::new_v4();
         for msg in [
             json!({"type":"system","subtype":"init","session_id":id}),
+            json!({"type":"assistant","message":{"role":"user"},"session_id":id}),
             json!({"type":"assistant","message":{"role":"assistant"},"session_id":Uuid::new_v4()}),
             json!({"type":"assistant","message":{"role":"assistant"},"session_id":id,"parent_tool_use_id":"tool"}),
         ] {
-            assert_eq!(acknowledged(&msg, id), None);
+            assert_eq!(Output::read(&msg).unwrap().acknowledged(id), None);
         }
+        let malformed = json!({"type":"assistant","message":{"role":0},"session_id":id});
+        assert_ne!(
+            Output::read(&malformed)
+                .ok()
+                .and_then(|msg| msg.acknowledged(id)),
+            Some(true)
+        );
         for (msg, accepted) in [
+            (
+                json!({"type":"result","subtype":"future","is_error":false,"session_id":id}),
+                false,
+            ),
+            (
+                json!({"type":"result","subtype":"success","session_id":id}),
+                false,
+            ),
+            (
+                json!({"type":"result","subtype":"success","is_error":true,"session_id":id}),
+                false,
+            ),
             (
                 json!({"type":"result","subtype":"error_during_execution","is_error":true,"session_id":id}),
                 false,
@@ -150,7 +303,7 @@ mod tests {
                 true,
             ),
         ] {
-            assert_eq!(acknowledged(&msg, id), Some(accepted));
+            assert_eq!(Output::read(&msg).unwrap().acknowledged(id), Some(accepted));
         }
     }
 }

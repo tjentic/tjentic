@@ -1,4 +1,5 @@
-//! Check folders named in app-server parameters and apply TJ's settings to a request.
+//! Identify app-server requests that change a conversation, check their paths and
+//! apply TJ's settings without discarding the app's own fields.
 use crate::{
     agents::{
         relay::{self, Result, Settings},
@@ -6,8 +7,94 @@ use crate::{
     },
     app,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::Path;
+use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
+use std::path::{Path, PathBuf};
+use strum::EnumString;
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(tag = "method")]
+pub(super) enum Request {
+    #[serde(rename = "thread/start")]
+    Start { params: Start },
+    #[serde(rename = "thread/resume")]
+    Resume { params: Target },
+    #[serde(rename = "thread/fork")]
+    Fork { params: Target },
+    #[serde(rename = "turn/start")]
+    Turn { params: Turn },
+    #[serde(rename = "thread/settings/update")]
+    Settings { params: Target },
+    #[serde(rename = "thread/unsubscribe")]
+    Unsubscribe { params: Subscription },
+    #[serde(
+        rename = "config/read",
+        alias = "skills/list",
+        alias = "thread/read",
+        alias = "thread/list",
+        alias = "model/list",
+        alias = "account/read",
+        alias = "thread/loaded/list"
+    )]
+    Inspect,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Start {
+    pub(super) cwd: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Subscription {
+    pub(super) thread_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Target {
+    pub(super) thread_id: Uuid,
+    pub(super) cwd: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Turn {
+    #[serde(flatten)]
+    pub(super) target: Target,
+    pub(super) input: Vec<Input>,
+}
+
+#[serde_as]
+#[derive(Deserialize)]
+pub(super) struct Input {
+    #[serde(rename = "type")]
+    #[serde_as(as = "DefaultOnError")]
+    kind: Kind,
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnError")]
+    text: Option<String>,
+}
+
+#[derive(Default, EnumString, DeserializeFromStr)]
+#[strum(serialize_all = "camelCase")]
+enum Kind {
+    Text,
+    #[default]
+    Other,
+}
+
+impl Input {
+    pub(super) fn text(&self) -> Option<&str> {
+        match self.kind {
+            Kind::Text => self.text.as_deref(),
+            Kind::Other => None,
+        }
+    }
+}
 
 pub(super) fn configure(
     params: &mut Value,
@@ -221,6 +308,24 @@ pub(super) fn check_paths(value: &Value, trust: &Trust) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_text_input_can_name_a_handoff() {
+        let id = Uuid::new_v4();
+        let msg = json!({"method":"turn/start","params":{"threadId":id,"input":[
+            {"type":"image","url":"https://example.org/image","text":"extension field"},
+            {"type":0,"text":"invalid"},
+            {"type":"text","text":"first user text","text_elements":[]}
+        ]}});
+        let Request::Turn { params } = Request::deserialize(&msg).unwrap() else {
+            panic!("expected a turn");
+        };
+        assert_eq!(params.target.thread_id, id);
+        assert_eq!(
+            params.input.iter().find_map(Input::text),
+            Some("first user text")
+        );
+    }
 
     #[test]
     fn a_standards_update_preserves_the_apps_context() {

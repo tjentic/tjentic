@@ -1,6 +1,5 @@
-//! What a launch keeps from the environment and the repository it was started from, and what it
-//! does when it is asked to end or can't start, through `tj claude`, `tj codex` and the commands
-//! beside them, on the scratch user and local GitHub of the Claude rig.
+//! Exercise terminal launches, app relays and handoffs through installed commands with
+//! scratch profiles, stand-in clients and a local GitHub fixture.
 
 use std::{
     fs::{self, File},
@@ -1523,7 +1522,7 @@ fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
     let messages = format!("{wire}{first}\n{quote}\n");
     let initialize = json!({
         "type":"control_request", "request_id":"app",
-        "request":{"subtype":"initialize","appendSystemPrompt":"from app"}
+        "request":{"subtype":"initialize","appendSystemPrompt":"from app","extra":{"future":true}}
     });
     // Claude needs one initialization, whether supplied by the app or inserted by TJ.
     for init in [String::new(), format!("{initialize}\n")] {
@@ -1542,6 +1541,7 @@ fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
         assert_eq!(request["request"]["subtype"], "initialize");
         if !init.is_empty() {
             assert_eq!(request["request_id"], "app");
+            assert_eq!(request["request"]["extra"], initialize["request"]["extra"]);
             assert!(
                 request["request"]["appendSystemPrompt"]
                     .as_str()
@@ -1551,4 +1551,103 @@ fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
         }
         assert_eq!(rest, format!("{messages}finished\n"));
     }
+}
+
+/// Supply replies a real pinned client wouldn't send, through the actual relay pipes.
+fn relay_fixture(rig: &Rig, client: &str, script: &str, input: &str) -> Command {
+    let path = rig.path_with(&[client], script);
+    let plain = rig.path("plain");
+    fs::create_dir(&plain).unwrap();
+    copy_of_tj(&rig.path("bin/tj"));
+    let program = rig.path(&format!("bin/tj-{client}"));
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), &program).unwrap();
+    let file = rig.path("input");
+    fs::write(&file, input).unwrap();
+    let mut command = Command::new(program);
+    scratch(&mut command, rig.root.path())
+        .current_dir(plain)
+        .env("HOME", rig.path("home"))
+        .env("PATH", path)
+        .stdin(File::open(file).unwrap());
+    command
+}
+
+#[test]
+fn only_explicit_success_answers_the_relays_own_initialization() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let script = r#"#!/bin/sh
+IFS= read -r init
+id=$(printf '%s\n' "$init" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+cat >/dev/null
+printf '  {"type":"control_response","response":{"request_id":"app","subtype":"future"}}\r\n'
+printf '{"type":"control_response","response":{"request_id":"%s"%s}}\n' "$id" "$REPLY"
+"#;
+    let app = "  {\"type\":\"control_response\",\"response\":{\"request_id\":\"app\",\"subtype\":\"future\"}}\r\n";
+    let input = "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n";
+    let mut command = relay_fixture(&rig, "claude", script, input);
+    let session = Uuid::new_v4();
+    command.args([
+        "--input-format",
+        "stream-json",
+        "--session-id",
+        &session.to_string(),
+    ]);
+    for (reply, success) in [
+        (r#","subtype":"success","response":{"extra":1}"#, true),
+        ("", false),
+        (r#","subtype":"future""#, false),
+        (r#","subtype":"success","error":"conflict""#, false),
+        (r#","subtype":{"success":null}"#, false),
+        (r#","subtype":"error","error":"refused""#, false),
+    ] {
+        let file = File::open(rig.path("input")).unwrap();
+        let output = output_of_a_copy(command.env("REPLY", reply).stdin(file));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let rest = stdout
+            .strip_prefix(app)
+            .unwrap_or_else(|| panic!("{output:?}"));
+        assert_eq!(output.status.success(), success, "{reply}: {output:?}");
+        if success {
+            assert_eq!(rest, "");
+        } else {
+            let error: Value = serde_json::from_str(rest).unwrap();
+            assert_eq!(error["session_id"], json!(session));
+            assert_eq!(error["is_error"], true);
+        }
+    }
+}
+
+#[test]
+fn codex_requires_an_unsubscribe_status_for_the_matching_request() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let script = r#"#!/bin/sh
+cat >/dev/null
+printf '  {"id":-5,"method":"future/request"}\r\n'
+printf '  {"id":0,"error":{"code":-1,"message":"refused"}}\r\n'
+printf '  {"id":"-5","result":{"status":"notSubscribed","extra":1}}\r\n'
+printf '{"id":-5,"result":{"status":"future"}}\n'
+"#;
+    let input = [json!(-5), json!("-5"), json!(0)]
+        .map(|id| {
+            format!(
+                "{}\n",
+                json!({"id":id,"method":"thread/unsubscribe","params":{"threadId":Uuid::new_v4()}})
+            )
+        })
+        .concat();
+    let output = output_of_a_copy(relay_fixture(&rig, "codex", script, &input).arg("app-server"));
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let rest = stdout
+        .strip_prefix(concat!(
+            "  {\"id\":-5,\"method\":\"future/request\"}\r\n",
+            "  {\"id\":0,\"error\":{\"code\":-1,\"message\":\"refused\"}}\r\n",
+            "  {\"id\":\"-5\",\"result\":{\"status\":\"notSubscribed\",\"extra\":1}}\r\n"
+        ))
+        .unwrap();
+    let error: Value = serde_json::from_str(rest).unwrap();
+    assert_eq!(error["id"], -5);
+    assert_eq!(error["error"]["code"], -32602);
 }

@@ -1,6 +1,9 @@
 # TJentic
 
-TJentic (`tj`) is a runtime that enforces engineering rules for Claude Code and Codex so your workflow doesn't depend on what an AI agent remembers.
+TJentic (`tj`) is an engineering governance runtime that delivers your project's standards to AI coding agents, tracks who owns each task and enforces rules that software can check.
+
+<details>
+<summary>How TJentic works today with Claude Code and Codex</summary>
 
 ```mermaid
 ---
@@ -85,19 +88,37 @@ moves = [
 
 </details>
 
+</details>
+
+**Anything that doesn't require AI judgement shouldn't be entrusted to AI judgement.**
+
+Ask an agent to fix a bug. Finding the cause and deciding whether a patch fixes it take judgement. Loading the right version of your project's standards, keeping track of who owns the issue and checking that the latest commit passed review are jobs for software.
+
+TJentic brings deterministic software and non-deterministic AI together. The goal is to take work from an issue to a verified change in any codebase, with your repository's rules in force even when you switch models, close a session or pick up the work in another tool.
+
 ## Get started
 
-[Install TJentic](docs/sessions/README.md) and your preferred client. In a terminal, run `tj claude` or `tj codex` from your project. The usual client opens with TJ's workflow tools.
-
-[Support for conversations started by apps and editors](designs/anywhere/requirements.md) is planned. The app, such as T3 Code, would still handle the conversation while TJ managed the workflow.
+**TJentic is early in development.** Today it works with Claude Code and Codex. [Install TJentic](docs/sessions/README.md) and your preferred client, then run `tj claude` or `tj codex` from your project. The usual client opens with TJ's workflow tools.
 
 ## What needs judgement?
 
-**Does this patch fix the bug?** An AI agent can trace the failure, explore alternatives and weigh the evidence. That judgement is non-deterministic. Two reviews of the same patch can reach different conclusions.
+Suppose your project has a review skill that asks the reviewer to look for missing test cases.
 
-**Is this the commit we reviewed?** Comparing commit IDs is deterministic. [`tj review`](docs/workflows/README.md#review-a-pull-request) posts a `review` status on the exact commit it reviewed. A repository can require that status to pass on GitHub before a pull request can merge.
+- **Deliver the skill.** Your repository chooses the plugin. For a plugin TJ manages, TJ checks its files against the pinned version. If TJ can't get that version, it stops the launch.
+- **Review the fix.** The skill guides the agent as it looks for a case the patch missed. Two reviewers can reach different conclusions. Loading the skill can't guarantee that an agent follows it.
+- **Require review of the latest commit.** [`tj review`](docs/workflows/README.md#review-a-pull-request) records a status on the exact commit it reviewed. If someone pushes another commit, the old review doesn't cover it. Your repository can require the new commit to pass review on GitHub before merging.
 
-Skills guide the agent's judgement. TJ can load a skill, but it can't guarantee the agent will follow it. When code could prevent a recurring mistake, that's a gap in the software.
+When an agent keeps making a mistake that code could prevent, that's a gap in TJentic.
+
+## What we're building towards
+
+Imagine reopening a task a week later. You can see who owns it, which work went to another agent, what changed and which checks still need to run. You can pick up where you left off without reconstructing the task from a chat transcript.
+
+TJ should use the results of those checks to verify completion and merge automatically only when the repository allows it. We also want to measure how often agents finish tasks, which mistakes TJ prevents and where people still have to step in.
+
+[Support for conversations started by apps and editors](designs/anywhere/requirements.md) is planned. An interface such as T3 Code would handle the conversation while TJ managed the engineering workflow.
+
+See the [current limits](docs/architecture/README.md#current-limits) and [migration plan](plans/migration/PLAN.md).
 
 ## Who chooses the standards?
 
@@ -105,7 +126,7 @@ TJentic works in any codebase. Publishers write the skills. Your repository [sel
 
 The [standards for developing TJentic](https://github.com/tjentic/standards) work in the native clients on their own, and TJ runs without them.
 
-The goal is for any publisher to supply your standards. Today TJ manages pinned versions from [one marketplace](docs/project-standards/README.md#project-selection). Run `tj selection` to see which plugins and commits your project uses.
+The goal is for you to choose standards from any publisher. Today TJ manages pinned versions from [one marketplace](docs/project-standards/README.md#project-selection). Run `tj selection` to see which plugins and commits your project uses.
 
 ## Follow work across sessions
 
@@ -113,8 +134,6 @@ The goal is for any publisher to supply your standards. Today TJ manages pinned 
 - [Hand off a task](docs/workflows/README.md). Choose the capability the work needs, called a lane, and explain why. TJ selects the model and effort.
 - [Wait for a linked pull request](docs/workflows/README.md#wait-for-a-linked-pull-request) even after you close the tab. TJ tracks the commit you registered for the wait. If it changes, TJ leaves the item open and notifies the owner. Run `tj item status ITEM` in the item's worktree to see its owner, handoffs and pull request waits.
 - [Find and resume a past conversation](docs/sessions/README.md#find-a-past-conversation) in its original directory.
-
-**Longer-term goals** include verifying that work is complete, merging automatically where a repository permits it and measuring how effectively agents finish tasks. See the [current limits](docs/architecture/README.md#current-limits) and [migration plan](plans/migration/PLAN.md).
 
 ## Contribute
 

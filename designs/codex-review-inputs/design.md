@@ -40,7 +40,7 @@ The shared adapter owns the brief, schema and verdict. The [Codex adapter](../..
 // src/review/codex/input.rs bounds the complete encoded prompt in bytes.
 // src/review/codex/server/history.rs splits standards text on Unicode boundaries.
 fn split(prompt: &str) -> (Vec<&str>, &str);
-// src/review/codex/server.rs uses the original call path for both final turns.
+// src/review/codex/server.rs starts a single model turn per pass.
 let (earlier, last) = history::split(prompt);
 if !earlier.is_empty() {
     self.history(&thread, &earlier)?;
@@ -49,7 +49,7 @@ if !earlier.is_empty() {
 
 Codex 0.172.0 counts 1,048,576 Unicode characters across all text fields in a standards turn. TJ separately budgets 4 MiB per assembled prompt, enough for a full turn of four-byte characters. This bounds the prompt copied into JSON. The selected model can have a smaller context.
 
-Only the standards pass sends earlier messages through `thread/inject_items`. Require the private thread, the pinned history event shape, exact message order and contents, and acknowledgment before starting the final turn. A synthetic history ID alone proves nothing. Refuse actual compaction and unknown tools. The ordinary response reader continues to reject unsolicited events. Verify the last input against the real turn ID and require the answer on that turn. A retry uses a fresh thread.
+Only the standards pass sends earlier messages through `thread/inject_items`. Require the private thread, the pinned history event shape, exact message order and contents, and acknowledgment before starting the final turn. Confirmation shares the existing 60-second setup limit and cannot extend the remaining pass deadline. A synthetic history ID alone proves nothing. Refuse actual compaction and unknown tools. The ordinary response reader continues to reject unsolicited events. Only a start request can buffer a single turn announcement before its reply. Check the thread and the standards turn ID in either order. Native review announces its own subtask, so the review reply supplies the root ID. Verify the last input against the real turn ID and require the answer on that turn. A retry uses a fresh thread.
 
 ## Verification and rollout
 

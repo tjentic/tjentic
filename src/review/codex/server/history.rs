@@ -33,19 +33,24 @@ impl Server<'_> {
                 })
             })
             .collect();
-        self.request(
-            "thread/inject_items",
-            &json!({"threadId":thread,"items":items}),
-        )?;
         let failed = || {
             unreadable("standards input")(
                 "Codex did not confirm the entire change in order. Retry with a smaller change",
             )
         };
+        let confirmation = |error| match error {
+            PassError::Timeout { .. } => failed(),
+            other => other,
+        };
+        self.request(
+            "thread/inject_items",
+            &json!({"threadId":thread,"items":items}),
+        )
+        .map_err(confirmation)?;
         let mut confirmed = false;
         let mut remaining = parts;
         while !confirmed || !remaining.is_empty() {
-            let message = self.read()?;
+            let message = self.read().map_err(confirmation)?;
             if let Some(id) = message.id {
                 if confirmed || id != self.next || message.result != Some(json!({})) {
                     return Err(failed());

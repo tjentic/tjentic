@@ -25,7 +25,8 @@ use crate::{
     review::{JsonObject, POLL, Pass, adapter::Unavailable, unreadable},
 };
 
-const INVALID: &str = "Codex sent an unexpected or incomplete response";
+const INVALID: &str =
+    "Codex sent an unexpected or incomplete response. Retry with the pinned client";
 const PROGRAM: &str = "codex app-server";
 
 pub(super) struct Server<'a> {
@@ -66,12 +67,16 @@ impl Message {
             .as_ref()
             .and_then(|error| error.pointer("/data/input_error_code"))
             .and_then(Value::as_str);
-        if input_error == Some("input_too_large")
-            || field("/error/codexErrorInfo") == Some("contextWindowExceeded")
+        if input_error == Some("input_too_large") {
+            return Err(unreadable("review input")(
+                "the input exceeds the Codex client limit. Split the change and retry",
+            ));
+        }
+        if field("/error/codexErrorInfo") == Some("contextWindowExceeded")
             || field("/turn/error/codexErrorInfo") == Some("contextWindowExceeded")
         {
             return Err(unreadable("review input")(
-                "the complete change does not fit the Codex review context. Split the change and retry",
+                "the complete change does not fit the model context. Split the change and retry",
             ));
         }
         Ok(())
@@ -87,7 +92,7 @@ struct Started {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Completed {
+struct TurnEvent {
     thread_id: String,
     turn: Turn,
 }
@@ -410,17 +415,27 @@ impl<'a> Server<'a> {
         params: &Value,
     ) -> Result<T, PassError> {
         self.request(method, params)?;
+        self.response(|_| Err(unreadable("response")(INVALID)))
+    }
+
+    fn response<T: DeserializeOwned>(
+        &mut self,
+        mut on_start: impl FnMut(Message) -> Result<(), PassError>,
+    ) -> Result<T, PassError> {
         loop {
             let message = self.read()?;
             if message.id == Some(self.next) {
                 return decode_value(message.result);
             }
+            if message.method.as_deref() == Some("turn/started") {
+                on_start(message)?;
+                continue;
+            }
             if message.id.is_some()
                 || matches!(
                     message.method.as_deref(),
                     Some(
-                        "turn/started"
-                            | "turn/completed"
+                        "turn/completed"
                             | "item/started"
                             | "item/completed"
                             | "rawResponseItem/completed"
@@ -439,7 +454,7 @@ impl<'a> Server<'a> {
         recheck: impl FnOnce(&mut Self) -> Result<(), Unavailable>,
     ) -> Result<String, PassError> {
         let thread = self.thread_id()?.to_owned();
-        self.limit = self.pass.deadline;
+        // Confirm injected input within the existing local setup budget.
         let prompt = if schema.is_some() {
             let (earlier, last) = history::split(prompt);
             if !earlier.is_empty() {
@@ -449,23 +464,33 @@ impl<'a> Server<'a> {
         } else {
             prompt
         };
-        let started: Started = match schema {
-            None => self.call(
+        self.limit = self.pass.deadline;
+        match schema {
+            None => self.request(
                 "review/start",
                 &json!({
                     "threadId":thread, "delivery":"inline",
                     "target":{"type":"custom","instructions":prompt}
                 }),
             )?,
-            Some(schema) => self.call(
+            Some(schema) => self.request(
                 "turn/start",
                 &json!({
                     "threadId":thread, "environments":[],
                     "input":[{"type":"text","text":prompt}], "outputSchema":decode::<Value>(schema)?
                 }),
             )?,
-        };
+        }
         let failed = || unreadable("review")(INVALID);
+        // The listener may announce the turn before the start RPC replies.
+        // Replay that single notification once we know the authoritative ID.
+        let mut early = None;
+        let started: Started = self.response(|event| {
+            if early.replace(event).is_some() {
+                return Err(failed());
+            }
+            Ok(())
+        })?;
         if started.turn.id.is_empty()
             || started.turn.status != "inProgress"
             || started.turn.error.is_some()
@@ -474,7 +499,7 @@ impl<'a> Server<'a> {
             return Err(failed());
         }
         let answer = collect(&thread, &started.turn.id, prompt, schema.is_none(), || {
-            self.read()
+            early.take().map_or_else(|| self.read(), Ok)
         })?;
         // Wait for turn completion before issuing another request, so no
         // intervening stream event can be lost to an account lookup.
@@ -505,6 +530,7 @@ fn collect(
     mut next: impl FnMut() -> Result<Message, PassError>,
 ) -> Result<String, PassError> {
     let failed = || unreadable("review")(INVALID);
+    let mut announced = false;
     let mut entered = false;
     let mut exited = None;
     let mut original = None;
@@ -513,6 +539,19 @@ fn collect(
     let answer = loop {
         let event = next()?;
         match event.method.as_deref() {
+            Some("turn/started") => {
+                let start: TurnEvent = decode_value(event.params)?;
+                if announced
+                    || start.thread_id != thread
+                    || start.turn.id.is_empty()
+                    || (!native && start.turn.id != turn)
+                    || start.turn.status != "inProgress"
+                    || start.turn.error.is_some()
+                {
+                    return Err(failed());
+                }
+                announced = true;
+            }
             Some(method @ ("item/started" | "item/completed")) => {
                 let progress: Progress = decode_value(event.params)?;
                 if progress.thread_id != thread || progress.turn_id != turn {
@@ -593,7 +632,7 @@ fn collect(
                 }
             }
             Some("turn/completed") => {
-                let done: Completed = decode_value(event.params)?;
+                let done: TurnEvent = decode_value(event.params)?;
                 if done.thread_id != thread
                     || done.turn.id != turn
                     || done.turn.status != "completed"
@@ -841,13 +880,35 @@ mod tests {
             json!({"method":"error","params":{"error":{"codexErrorInfo":"contextWindowExceeded","message":"private"}}}),
             json!({"method":"turn/completed","params":{"turn":{"error":{"codexErrorInfo":"contextWindowExceeded"}}}}),
         ] {
+            let reason = match event["method"].as_str() {
+                None => "client limit",
+                Some("error" | "turn/completed") => "model context",
+                _ => "compacted",
+            };
             let message: Message = decode_value(Some(event)).unwrap();
             let Err(PassError::Unreadable { source, .. }) = message.check_context() else {
                 panic!("context loss must stop the review")
             };
+            assert!(source.to_string().contains(reason));
             assert!(source.to_string().contains("Split the change"));
             assert!(!source.to_string().contains("private"));
         }
+    }
+
+    #[test]
+    fn missing_history_on_an_open_connection_stops_with_setup() {
+        let root = tempfile::tempdir().unwrap();
+        scripted(&pass(&root), vec![], |mut server, _| {
+            let (lines, output) = mpsc::channel();
+            server.output = output;
+            lines.send(json!({"id":1,"result":{}}).to_string()).unwrap();
+            server.limit = Duration::from_millis(50);
+            let Err(PassError::Unreadable { source, .. }) = server.history("thread", &["first"])
+            else {
+                panic!("missing evidence should explain the refusal")
+            };
+            assert!(source.to_string().contains("Retry with a smaller change"));
+        });
     }
 
     #[test]
@@ -946,6 +1007,15 @@ mod tests {
         workspace: &str,
         change: impl FnOnce(&mut Value),
     ) -> Result<String, Stage> {
+        with_frames(stage, workspace, change, |_| {})
+    }
+
+    fn with_frames(
+        stage: Stage,
+        workspace: &str,
+        change: impl FnOnce(&mut Value),
+        edit: impl FnOnce(&mut Vec<Value>),
+    ) -> Result<String, Stage> {
         let root = tempfile::tempdir().unwrap();
         let model = Model::new("gpt-6.2-sol".into(), Effort::new("high".into()).unwrap()).unwrap();
         let sandbox = json!({"type":"readOnly","networkAccess":false});
@@ -986,6 +1056,7 @@ mod tests {
         }
         frames.extend(turn);
         frames.extend(identity(6, workspace));
+        edit(&mut frames);
         scripted(&pass(&root), frames, |mut server, profile| {
             let environment = Environment::scripted(profile.clone(), root);
             environment
@@ -1004,6 +1075,38 @@ mod tests {
                     }
                 })
         })
+    }
+
+    #[test]
+    fn the_start_notification_can_race_the_reply_but_cannot_change_the_turn() {
+        let start = json!({"method":"turn/started","params":{
+            "threadId":"thread","turn":{"id":"turn","status":"inProgress","items":[]}
+        }});
+        for position in [4, 5] {
+            let check = |event| {
+                with_frames(
+                    Stage::Judgment,
+                    "A",
+                    |_| {},
+                    |frames| frames.insert(position, event),
+                )
+            };
+            assert_eq!(check(start.clone()).unwrap(), CLEAN);
+            let mut foreign = start.clone();
+            foreign["params"]["threadId"] = json!("foreign");
+            assert!(check(foreign).is_err());
+            let mut other = start.clone();
+            other["params"]["turn"]["id"] = json!("other");
+            assert!(check(other).is_err());
+        }
+        let root = tempfile::tempdir().unwrap();
+        scripted(
+            &pass(&root),
+            vec![start, json!({"id":1,"result":{}})],
+            |mut server, _| {
+                assert!(server.call::<Value>("account/read", &json!({})).is_err());
+            },
+        );
     }
 
     #[test]

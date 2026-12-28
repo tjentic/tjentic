@@ -816,21 +816,24 @@ required = true
         // Exercise both passes above the standards turn limit. Check the actual
         // provider request as well as the events the adapter used to accept it.
         let large = format!("HEADER{}😀{prompt}", "x".repeat(1_937_519));
+        let medium = format!("HEADER{}é{prompt}", "y".repeat(1_148_632));
+        let cases = [
+            (None, CLEAN, true, &large, 1),
+            (Some(SCHEMA), JUDGED, true, &large, 2),
+            (None, CLEAN, true, &medium, 1),
+            (Some(SCHEMA), JUDGED, true, &medium, 2),
+            (Some(SCHEMA), JUDGED, true, &prompt, 1),
+            (None, "incomplete", false, &prompt, 1),
+            (None, FINDING, true, &prompt, 1),
+            (Some(SCHEMA), "force_tool", false, &prompt, 1),
+        ];
+        let replies = cases.map(|(_, reply, ..)| reply);
         let path = marker.clone();
-        let service = thread::spawn(move || {
-            [CLEAN, JUDGED, "incomplete", FINDING, "force_tool"]
-                .map(|reply| respond(&listener, reply, &path))
-        });
-        for (schema, expected, input) in [
-            (None, Some(CLEAN), &large),
-            (Some(SCHEMA), Some(JUDGED), &large),
-            (None, None, &prompt),
-            (None, Some(FINDING), &prompt),
-            (Some(SCHEMA), None, &prompt),
-        ] {
+        let service = thread::spawn(move || replies.map(|reply| respond(&listener, reply, &path)));
+        for (schema, reply, valid, input, _) in cases {
             let mut server = environment.open(&pass, false).unwrap();
             environment.thread(&mut server, &model).unwrap();
-            if matches!(expected, Some(FINDING | JUDGED)) {
+            if matches!(reply, FINDING | JUDGED) {
                 // Request a real settings notification that leaves the model,
                 // effort and isolation intact before submitting either pass.
                 let _: Value = server
@@ -843,14 +846,20 @@ required = true
                     .unwrap();
             }
             let output = server.run(input, schema, |_| Err(Unavailable::SignedOut));
-            if let Some(expected) = expected {
-                assert_eq!(output.unwrap(), expected);
+            if valid {
+                assert_eq!(output.unwrap(), reply);
             } else {
                 assert!(output.is_err());
             }
         }
         let requests = service.join().unwrap();
-        for (index, request) in requests.iter().enumerate() {
+        for ((schema, _, _, expected, count), request) in cases.into_iter().zip(requests) {
+            if let Some(schema) = schema {
+                assert_eq!(
+                    request["text"]["format"]["schema"],
+                    serde_json::from_str::<Value>(schema).unwrap()
+                );
+            }
             assert_eq!(request["model"], model.name());
             assert_eq!(request["reasoning"]["effort"], "xhigh");
             assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
@@ -861,8 +870,7 @@ required = true
                 .flat_map(|item| item["content"].as_array().unwrap())
                 .map(|part| part["text"].as_str().unwrap())
                 .collect();
-            let expected = if index < 2 { &large } else { &prompt };
-            assert_eq!(messages.len(), if index == 1 { 2 } else { 1 });
+            assert_eq!(messages.len(), count);
             assert!(
                 messages.concat() == *expected,
                 "the model received a different prompt"
@@ -887,10 +895,6 @@ required = true
                 assert!(!text.contains(forbidden));
             }
         }
-        assert_eq!(
-            requests[1]["text"]["format"]["schema"],
-            serde_json::from_str::<Value>(SCHEMA).unwrap()
-        );
         assert!(!marker.exists());
         assert!(!contains(&home, "TJ_CHANGE_TAIL_MARKER"));
         fs::write(

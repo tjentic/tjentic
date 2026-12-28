@@ -1,6 +1,5 @@
-//! The settings TJ gives Codex on its command line, each as `-c key=value` with the value in
-//! TOML. Codex splits a key on every dot, so a name that holds one, such as a folder or a
-//! plugin's marketplace, goes inside an inline table, which Codex merges with the user's own.
+//! Builds Codex settings for command-line overrides and app requests, including project
+//! plugins and TJ's tools.
 
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
@@ -72,6 +71,7 @@ impl Loading {
     pub fn settings(&self) -> Result<Vec<(String, Value)>, NotUnicodeError> {
         let mut level = Table::new();
         level.insert("trust_level".to_owned(), "trusted".into());
+        // Codex splits dotted command-line keys, so keep paths and plugin names inside inline tables.
         let mut projects = Table::new();
         projects.insert(self.folder.text()?.to_owned(), Value::Table(level));
         let mut settings = vec![

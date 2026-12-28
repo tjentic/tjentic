@@ -1,6 +1,6 @@
 //! Read only the metadata that ties a running command to its model. Thread settings can
 //! already name the next turn's model while this one is still working.
-use std::io::BufRead;
+use std::{collections::HashSet, io::BufRead};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -74,7 +74,7 @@ struct Metadata {
 
 struct Turn {
     id: Uuid,
-    model: Option<String>,
+    context: Option<Context>,
     rerouted: bool,
     matched: bool,
 }
@@ -91,6 +91,7 @@ pub(crate) fn model(
         return Err(EvidenceError::Identity);
     }
     let mut verified = false;
+    let mut started = HashSet::new();
     let mut current: Option<Turn> = None;
     let mut buffer = Vec::new();
     loop {
@@ -130,12 +131,17 @@ pub(crate) fn model(
                 let event: Event = record.read()?;
                 match event.kind.as_str() {
                     "task_started" => {
+                        let id = event.turn_id.ok_or(EvidenceError::Incomplete)?;
+                        // A second start must never reset this turn's model or reroute.
+                        if !started.insert(id) {
+                            return Err(EvidenceError::Conflict);
+                        }
                         if current.as_ref().is_some_and(|turn| turn.matched) {
                             return Err(EvidenceError::Stale);
                         }
                         current = Some(Turn {
-                            id: event.turn_id.ok_or(EvidenceError::Incomplete)?,
-                            model: None,
+                            id,
+                            context: None,
                             rerouted: false,
                             matched: false,
                         });
@@ -154,17 +160,20 @@ pub(crate) fn model(
                 }
             }
             "turn_context" => {
-                let Context { turn_id, model } = record.read()?;
+                let context: Context = record.read()?;
                 let turn = current.as_mut().ok_or(EvidenceError::Stale)?;
-                if turn.id != turn_id
-                    || model.as_ref().is_some_and(|name| {
+                if turn.id != context.turn_id
+                    || context.model.as_ref().is_some_and(|name| {
                         name.trim().is_empty() || name.chars().any(char::is_control)
                     })
-                    || (turn.model.is_some() && turn.model != model)
+                    || turn
+                        .context
+                        .as_ref()
+                        .is_some_and(|prior| prior.model != context.model)
                 {
                     return Err(EvidenceError::Conflict);
                 }
-                turn.model = model;
+                turn.context = Some(context);
             }
             "response_item" => {
                 let item: Item = record.read()?;
@@ -178,6 +187,9 @@ pub(crate) fn model(
                 {
                     return Err(EvidenceError::Stale);
                 }
+                if turn.context.is_none() {
+                    return Err(EvidenceError::Incomplete);
+                }
                 turn.matched = true;
             }
             _ => {}
@@ -189,7 +201,7 @@ pub(crate) fn model(
     if turn.rerouted {
         return Err(EvidenceError::Conflict);
     }
-    Ok(turn.model)
+    Ok(turn.context.ok_or(EvidenceError::Incomplete)?.model)
 }
 
 #[cfg(test)]
@@ -263,6 +275,48 @@ mod tests {
             ),
         ];
         assert_eq!(read(&events, "").unwrap().as_deref(), Some("chosen-7.4"));
+    }
+
+    #[test]
+    fn a_repeated_start_cannot_replace_the_turns_model_or_hide_a_reroute() {
+        for intervening in [
+            vec![],
+            vec![event("model_rerouted", FIRST)],
+            vec![event("task_complete", FIRST)],
+            vec![event("task_started", NEXT), event("task_complete", NEXT)],
+        ] {
+            let mut entries = vec![
+                header(),
+                event("task_started", FIRST),
+                context(FIRST, "old"),
+            ];
+            entries.extend(intervening);
+            entries.push(event("task_started", FIRST));
+            for repeated in [
+                context(FIRST, "new"),
+                entry("turn_context", json!({"turn_id":FIRST})),
+                context(FIRST, "old"),
+            ] {
+                entries.extend([repeated, call(FIRST)]);
+                assert!(matches!(read(&entries, ""), Err(EvidenceError::Conflict)));
+                entries.truncate(entries.len() - 2);
+            }
+        }
+    }
+
+    #[test]
+    fn the_call_needs_its_own_turn_context_even_when_the_model_is_optional() {
+        let mut entries = vec![
+            header(),
+            event("task_started", FIRST),
+            context(FIRST, "old"),
+            event("task_complete", FIRST),
+            event("task_started", NEXT),
+            call(NEXT),
+        ];
+        assert!(matches!(read(&entries, ""), Err(EvidenceError::Incomplete)));
+        entries.push(context(NEXT, "late"));
+        assert!(read(&entries, "").is_err());
     }
 
     #[test]

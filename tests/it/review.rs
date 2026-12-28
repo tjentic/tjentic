@@ -2,6 +2,7 @@
 //! clone of it with a second worktree, and `gh`, `claude` and `codex` stand-ins on PATH.
 
 mod adapter;
+mod codex;
 
 use std::{
     cell::{Cell, RefCell},
@@ -87,6 +88,18 @@ fn compile(source: &str, output: &Path) {
             .unwrap()
             .success()
     );
+}
+
+/// Leave Git and its helpers on PATH, but expose only the clients in this fixture.
+fn fixture_path(bin: PathBuf) -> std::ffi::OsString {
+    let path = env::var_os("PATH").unwrap();
+    let dirs = env::split_paths(&path).filter(|dir| {
+        dir.is_absolute()
+            && ["claude", "codex"]
+                .iter()
+                .all(|name| !dir.join(executable(name)).exists())
+    });
+    env::join_paths([bin].into_iter().chain(dirs)).unwrap()
 }
 
 /// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
@@ -343,6 +356,10 @@ impl Forge {
             .args(args)
             .current_dir(self.path().join("other"))
             .env("PATH", env::join_paths(path).unwrap())
+            .env_remove("CODEX_SESSION_ID")
+            .env_remove("CODEX_TOOL_CALL_ID")
+            .env_remove("CLAUDE_PID")
+            .env_remove("TJ_HOST")
             .env("FAKE_GH", self.path().join("gh"))
             .env("FAKE_REVIEWER", self.path().join("reviewer"))
             // The pull request's repository address reads from the local bare repository.
@@ -3215,22 +3232,26 @@ fn the_review_needs_a_client() {
 }
 
 #[test]
-fn claude_reviews_from_either_clients_session_without_naming_a_client() {
+fn a_claude_session_can_review_without_codex_or_a_host_override() {
     for marker in [
         ("CLAUDE_CODE_SESSION_ID", super::THREAD),
         ("CLAUDECODE", "1"),
-        ("CODEX_THREAD_ID", super::THREAD),
     ] {
         let forge = Forge::new();
+        let bin = forge.path().join("bin");
+        fs::remove_file(bin.join(executable("codex"))).unwrap();
 
         let output = forge
             .command(&["7"])
+            .env("PATH", fixture_path(bin))
             .env(marker.0, marker.1)
             .output()
             .unwrap();
 
         assert_eq!(code(&output), 0, "{marker:?}: {}", stderr(&output));
-        assert_eq!(forge.calls()[1]["client"], "claude", "{marker:?}");
+        let calls = forge.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|call| call["client"] == "claude"));
     }
 }
 

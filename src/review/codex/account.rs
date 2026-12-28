@@ -1,7 +1,12 @@
 //! Only Codex reads its login. A profile identifies neither its active user nor the
 //! workspace charged for a turn. Keep all three private to one review attempt.
 
-use std::{collections::HashSet, fs::File, io::BufReader, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::File,
+    io::BufReader,
+    path::PathBuf,
+};
 
 use serde::Deserialize;
 use serde_json::json;
@@ -291,46 +296,59 @@ impl Binding {
             cursor = Some(next);
         }
         let selected = Offered::resolve(&offers, requested)?;
+        self.allowance(server, &selected)?;
+        Ok(selected)
+    }
+
+    /// Check the selected workspace at discovery and before sending either pass.
+    pub(super) fn allowance(
+        &self,
+        server: &mut Server<'_>,
+        selected: &Model,
+    ) -> Result<(), Unavailable> {
         let usage: Usage = server
             .call("account/rateLimits/read", &json!({}))
             .map_err(|_| Unavailable::Unknown)?;
-        // A limit can change selection as surely as availability can. Require
-        // the same managed login and workspace before interpreting either.
         self.check(server)?;
         if usage.account_id.is_some_and(|id| id != self.workspace) {
             return Err(Unavailable::Unapproved);
         }
-        if at_limit(usage.rates, &selected) {
-            return Err(Unavailable::AtLimit);
-        }
-        Ok(selected)
+        included(usage.rates, selected)
     }
 }
 
-fn at_limit(mut rates: wire::RateLimits, selected: &Model) -> bool {
-    // Preserve spend and credit data on *all* snapshots. Count only the account
-    // and this exact release, including a model outside TJ's named families.
-    // The driver falls back to the single snapshot if the map is absent or empty.
-    let snapshots = rates
+fn included(rates: wire::RateLimits, selected: &Model) -> Result<(), Unavailable> {
+    // The pinned protocol forbids inferring included use from a percentage or
+    // reset time when the backend cannot confirm it.
+    match rates.ordinary_usage_allowed {
+        Some(true) => {}
+        Some(false) => return Err(Unavailable::AtLimit),
+        None => return Err(Unavailable::Unknown),
+    }
+    // A full window in either view can still rule out this exact release.
+    // Evaluate each with the driver's existing rules, discarding credit offers
+    // only in this review's local copy. General usage reporting keeps them.
+    let buckets = rates
         .rate_limits_by_limit_id
-        .iter_mut()
-        .flat_map(|each| each.values_mut());
-    for snapshot in snapshots.chain([&mut rates.rate_limits]) {
-        if rates.ordinary_usage_allowed == Some(false) {
-            // A plan refusal covers the account even when every bucket names
-            // another model. Let the driver check credits and spend controls
-            // without treating those models' windows as account limits.
-            snapshot.limit_id = None;
-            snapshot.primary = None;
-            snapshot.secondary = None;
-            snapshot.rate_limit_reached_type = None;
-        } else if snapshot.normal_model_slug.as_deref() == Some(selected.name()) {
+        .into_iter()
+        .flat_map(BTreeMap::into_values);
+    for mut snapshot in std::iter::once(rates.rate_limits).chain(buckets) {
+        snapshot.credits = None;
+        if snapshot.normal_model_slug.as_deref() == Some(selected.name()) {
             snapshot.limit_id = None;
         } else {
             snapshot.normal_model_slug = None;
         }
+        let limits = Limits::from(wire::RateLimits {
+            ordinary_usage_allowed: Some(true),
+            rate_limits: snapshot,
+            rate_limits_by_limit_id: None,
+        });
+        if limits != Limits::default() {
+            return Err(Unavailable::AtLimit);
+        }
     }
-    Limits::from(rates) != Limits::default()
+    Ok(())
 }
 
 #[cfg(test)]
@@ -380,90 +398,63 @@ mod tests {
         ];
         for map in [None, Some(json!(null)), Some(json!({}))] {
             let actual = cases.map(|(slug, selected, _)| {
-                let mut read = json!({"rateLimits":{
+                let mut read = json!({"ordinaryUsageAllowed":true,"rateLimits":{
                     "limitId":"alias","normalModelSlug":slug,"primary":{"usedPercent":100}
                 }});
                 if let Some(each) = &map {
                     read["rateLimitsByLimitId"] = each.clone();
                 }
-                at_limit(
+                included(
                     serde_json::from_value(read).unwrap(),
                     &model(selected, "high"),
                 )
+                .is_err()
             });
             assert_eq!(actual, cases.map(|(_, _, limited)| limited), "{map:?}");
         }
     }
 
     #[test]
-    fn a_plan_refusal_still_applies_when_only_another_model_reports_a_window() {
+    fn missing_or_refused_included_usage_stops_review_even_with_unlimited_credits() {
         let sol = model("gpt-6.2-sol", "high");
-        let none = json!(null);
-        let paid = json!({"hasCredits":true,"unlimited":false});
-        let unlimited = json!({"hasCredits":false,"unlimited":true});
-        for used in [100, 10] {
-            let limited = |allowed: Option<bool>, credits: &Value, spent| {
-                let astra = json!({
-                    "limitId":"astra","normalModelSlug":"gpt-6.1-astra",
-                    "primary":{"usedPercent":used},"credits":credits,"spendControlReached":spent
-                });
-                [
-                    None,
-                    Some(json!(null)),
-                    Some(json!({})),
-                    Some(json!({"astra":astra})),
-                ]
-                .map(|map| {
-                    let mut read = json!({"ordinaryUsageAllowed":allowed,"rateLimits":astra});
-                    if let Some(each) = map {
-                        read["rateLimitsByLimitId"] = each;
-                    }
-                    at_limit(serde_json::from_value(read).unwrap(), &sol)
-                })
-            };
-            assert_eq!(limited(Some(false), &none, false), [true; 4]);
-            assert_eq!(limited(Some(false), &paid, false), [false; 4]);
-            assert_eq!(limited(Some(false), &unlimited, false), [false; 4]);
-            assert_eq!(limited(Some(false), &paid, true), [true; 4]);
-            assert_eq!(limited(Some(true), &paid, true), [false; 4]);
-            assert_eq!(limited(None, &none, false), [false; 4]);
+        for credits in [
+            json!(null),
+            json!({"hasCredits":true,"unlimited":false}),
+            json!({"hasCredits":false,"unlimited":true}),
+        ] {
+            let mut read = json!({"rateLimits":{"primary":{"usedPercent":1}},
+                "rateLimitsByLimitId":{"astra":{"limitId":"astra","normalModelSlug":"gpt-6.1-astra",
+                    "credits":credits,"primary":{"usedPercent":100}}}});
+            let check =
+                |read: &Value| included(serde_json::from_value(read.clone()).unwrap(), &sol);
+            assert_eq!(check(&read), Err(Unavailable::Unknown));
+            read["ordinaryUsageAllowed"] = Value::Null;
+            assert_eq!(check(&read), Err(Unavailable::Unknown));
+            read["ordinaryUsageAllowed"] = json!(false);
+            assert_eq!(check(&read), Err(Unavailable::AtLimit));
+            read["ordinaryUsageAllowed"] = json!(true);
+            assert_eq!(check(&read), Ok(()));
         }
     }
 
     #[test]
-    fn a_refused_plan_can_report_credits_and_spend_controls_on_separate_models() {
-        let sol = model("gpt-6.2-sol", "high");
-        for spent in [false, true] {
-            let rates = serde_json::from_value(json!({
-                "ordinaryUsageAllowed":false,"rateLimits":{},"rateLimitsByLimitId":{
-                    "astra":{"limitId":"astra","normalModelSlug":"gpt-6.1-astra",
-                        "credits":{"hasCredits":true,"unlimited":false}},
-                    "other":{"limitId":"other","normalModelSlug":"other-model","spendControlReached":spent}
-                }
-            })).unwrap();
-            assert_eq!(at_limit(rates, &sol), spent);
-        }
-    }
-
-    #[test]
-    fn account_credits_and_spend_limits_can_arrive_on_a_different_model() {
-        let rates = |credits, spent| {
-            serde_json::from_value(json!({
-            "rateLimits":{},"rateLimitsByLimitId":{
-                "codex":{"limitId":"codex","primary":{"usedPercent":10}},
-                "limited":{"limitId":"limited","normalModelSlug":"other-model","primary":{"usedPercent":100}},
-                "elsewhere":{"limitId":"elsewhere","normalModelSlug":"gpt-6.2-sol","credits":{"hasCredits":credits,"unlimited":false},"spendControlReached":spent}
+    fn credits_never_override_a_full_account_or_selected_model_window() {
+        let selected = model("other-model", "high");
+        for full in [
+            json!({"limitId":"codex","primary":{"usedPercent":100}}),
+            json!({"limitId":"alias","normalModelSlug":"other-model","secondary":{"usedPercent":100}}),
+            json!({"limitId":"codex","rateLimitReachedType":"rate_limit_reached"}),
+        ] {
+            let paid = json!({"credits":{"hasCredits":true,"unlimited":false}});
+            for (single, bucket) in [(&full, &paid), (&paid, &full)] {
+                let read = json!({"ordinaryUsageAllowed":true,"rateLimits":single,
+                    "rateLimitsByLimitId":{"meter":bucket}});
+                assert_eq!(
+                    included(serde_json::from_value(read).unwrap(), &selected),
+                    Err(Unavailable::AtLimit)
+                );
             }
-        })).unwrap()
-        };
-        let other = model("other-model", "high");
-        assert!(!at_limit(
-            rates(false, false),
-            &model("gpt-6.2-sol", "high")
-        ));
-        assert!(at_limit(rates(false, false), &other));
-        assert!(!at_limit(rates(true, false), &other));
-        assert!(at_limit(rates(true, true), &other));
+        }
     }
 
     fn profile(dir: &Path) -> Profile {

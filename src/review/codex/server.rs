@@ -1250,7 +1250,7 @@ mod tests {
             ] {
                 let mut frames = identity(1, "A").to_vec();
                 frames.push(json!({"id":3,"result":{"data":[{"model":model.name(),"supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}}));
-                frames.push(json!({"id":4,"result":{"accountId":workspace,"rateLimits":{"limitId":"codex","primary":{"usedPercent":used}}}}));
+                frames.push(json!({"id":4,"result":{"accountId":workspace,"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex","primary":{"usedPercent":used}}}}));
                 frames.extend(identity(5, active));
                 scripted(&pass(&root), frames, |mut server, profile| {
                     let binding = Binding::read(profile, &mut server).unwrap();

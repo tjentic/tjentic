@@ -1,5 +1,5 @@
-//! Encodes the project's plugins and TJ's tool settings as Codex command-line overrides while
-//! preserving literal keys.
+//! Builds Codex settings for command-line overrides and app requests, including project
+//! plugins and TJ's tools.
 
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 

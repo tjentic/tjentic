@@ -341,14 +341,14 @@ pub enum State {
 pub enum LaunchState {
     /// The launch held the session when its wrapper last reported.
     Open,
-    /// A later launch took over the session while this wrapper was still running.
+    /// The launch no longer holds the session.
     Detached,
     /// Asked to close while it held the session.
     Closing {
         /// When closing was requested.
         requested_at: DateTime<Utc>,
     },
-    /// Asked to close after another launch took over the session.
+    /// The launch no longer holds the session and has a pending close request.
     ClosingDetached {
         /// When closing was requested.
         requested_at: DateTime<Utc>,
@@ -440,14 +440,14 @@ pub struct LaunchEnded(pub TypedUuid<Launch>);
 /// A launch cannot record this native session.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum BindError {
-    /// The session belongs to another host than the one the launch started.
+    /// The session belongs to a different client from the one the launch started.
     #[error("launch {launch} runs {expected}, not {actual}", actual = .actual.as_str(), expected = .expected.as_str())]
     Client {
         /// The launch.
         launch: TypedUuid<Launch>,
-        /// The launch's host.
+        /// The launch's client.
         expected: Client,
-        /// The session's host.
+        /// The session's client.
         actual: Client,
     },
     /// The launch already started another session.
@@ -551,7 +551,7 @@ impl Launch {
         };
     }
 
-    /// Whether `request` repeats this launch: the same wrapper and host, binding `session`.
+    /// Whether the request repeats the same wrapper, client and session binding.
     pub fn is_repeated_by(&self, request: &Launch, session: Option<Handle>) -> bool {
         self.wrapper == request.wrapper
             && self.placement.client == request.placement.client
@@ -608,14 +608,14 @@ pub struct AlreadyEnded(pub Handle);
 /// A new launch cannot take over the session.
 #[derive(Debug, Error)]
 pub enum TakeOverError {
-    /// The launch runs another host.
+    /// The launch runs a different client from the session's.
     #[error("launch {launch} runs {actual}, not {expected}", actual = .actual.as_str(), expected = .expected.as_str())]
     Client {
         /// The launch.
         launch: TypedUuid<Launch>,
-        /// The session's host.
+        /// The session's client.
         expected: Client,
-        /// The launch's host.
+        /// The launch's client.
         actual: Client,
     },
     /// A closing session must finish closing first.
@@ -708,7 +708,7 @@ impl Session {
         session
     }
 
-    /// Record a conversation its host saved outside TJ, so it can be linked before any launch.
+    /// Record a conversation its client saved outside TJ, so it can be linked before any launch.
     pub fn discover(handle: Handle, cwd: PathBuf, now: DateTime<Utc>) -> Self {
         Self {
             handle,
@@ -1328,7 +1328,7 @@ mod tests {
     }
 
     #[test]
-    fn handle_requires_a_supported_host_and_a_uuid() {
+    fn handle_requires_a_supported_client_and_a_uuid() {
         let parsed = handle();
         assert_eq!(parsed.client(), Client::Claude);
         assert_eq!(
@@ -1425,7 +1425,7 @@ mod tests {
     }
 
     #[test]
-    fn a_closing_session_or_another_host_cannot_be_taken_over() {
+    fn takeover_requires_a_session_that_is_not_closing_and_a_matching_client() {
         let mut session = Session::begin(handle(), &launch("a", 7, None), at(0));
         session.state = State::Closing {
             requested_at: at(1),
@@ -1493,7 +1493,7 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_binds_one_session_of_its_own_host() {
+    fn a_launch_binds_one_session_of_its_own_client() {
         let mut started = launch("a", 7, None);
         started.bind(handle()).unwrap();
         started.bind(handle()).unwrap();

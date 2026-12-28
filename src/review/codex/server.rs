@@ -105,6 +105,12 @@ struct Turn {
     items: Vec<Item>,
 }
 
+impl Turn {
+    fn is_in_progress(&self) -> bool {
+        !self.id.is_empty() && self.status == "inProgress" && self.error.is_none()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Progress {
@@ -491,9 +497,12 @@ impl<'a> Server<'a> {
             }
             Ok(())
         })?;
-        if started.turn.id.is_empty()
-            || started.turn.status != "inProgress"
-            || started.turn.error.is_some()
+        // Native review/start can include a user display item. Only the raw
+        // stream proves what Codex actually received.
+        let display =
+            schema.is_none() && matches!(started.turn.items.as_slice(), [Item::UserMessage {}]);
+        if !started.turn.is_in_progress()
+            || (!started.turn.items.is_empty() && !display)
             || started.review_thread_id.as_deref() != schema.is_none().then_some(thread.as_str())
         {
             return Err(failed());
@@ -543,10 +552,9 @@ fn collect(
                 let start: TurnEvent = decode_value(event.params)?;
                 if announced
                     || start.thread_id != thread
-                    || start.turn.id.is_empty()
+                    || !start.turn.is_in_progress()
+                    || !start.turn.items.is_empty()
                     || (!native && start.turn.id != turn)
-                    || start.turn.status != "inProgress"
-                    || start.turn.error.is_some()
                 {
                     return Err(failed());
                 }
@@ -1092,12 +1100,37 @@ mod tests {
                 )
             };
             assert_eq!(check(start.clone()).unwrap(), CLEAN);
+            for item in [
+                json!({"type":"agentMessage","text":"early answer"}),
+                json!({"type":"userMessage"}),
+            ] {
+                let mut premature = start.clone();
+                premature["params"]["turn"]["items"] = json!([item]);
+                assert!(check(premature).is_err());
+            }
             let mut foreign = start.clone();
             foreign["params"]["threadId"] = json!("foreign");
             assert!(check(foreign).is_err());
             let mut other = start.clone();
             other["params"]["turn"]["id"] = json!("other");
             assert!(check(other).is_err());
+        }
+        for stage in [Stage::Review, Stage::Judgment] {
+            let reply = |item: Value| {
+                with_frames(
+                    stage,
+                    "A",
+                    |_| {},
+                    |frames| {
+                        frames[4]["result"]["turn"]["items"] = json!([item]);
+                    },
+                )
+            };
+            assert_eq!(
+                reply(json!({"type":"userMessage"})).is_ok(),
+                stage == Stage::Review
+            );
+            assert!(reply(json!({"type":"agentMessage","text":"early answer"})).is_err());
         }
         let root = tempfile::tempdir().unwrap();
         scripted(

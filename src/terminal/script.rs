@@ -1,3 +1,5 @@
+//! Writes the launch script that starts a handoff recipient in a new terminal.
+
 use std::{
     ffi::OsString,
     fmt::Write as _,

@@ -1,11 +1,10 @@
-//! Application hosts open threads and report their activity. Terminals use `crate::terminal`.
-//! Each agent's protocol module handles the messages exchanged with a client.
+//! Identifies the app hosting a session and routes presence checks and handoffs to that app.
 
 pub(crate) mod socket;
 mod t3code;
 
 use crate::{
-    domain::session::{Launch, Terminal},
+    domain::session::{Host, Launch},
     session::presence::Presence,
     sqlite::handoffs::Handoff,
 };
@@ -16,12 +15,12 @@ use std::path::Path;
 use uuid::Uuid;
 
 /// The app thread hosting this invocation, if any.
-pub(crate) fn current() -> Option<Terminal> {
+pub(crate) fn current() -> Option<Host> {
     t3code::current()
 }
 
 /// A terminal has no app status. An unreachable app has an unknown status.
-pub(crate) fn presence(host: &Terminal) -> Option<Presence> {
+pub(crate) fn presence(host: &Host) -> Option<Presence> {
     t3code::presence(host)
 }
 
@@ -33,7 +32,7 @@ type Result<T> = std::result::Result<T, Failure>;
 
 pub(crate) struct Access(t3code::Access);
 
-pub(crate) fn host(id: &str) -> Option<Terminal> {
+pub(crate) fn host(id: &str) -> Option<Host> {
     t3code::host(id)
 }
 
@@ -96,7 +95,7 @@ pub fn open(
     launch: TypedUuid<Launch>,
     handoff: &Handoff,
     title: &str,
-    recipient: Option<&Terminal>,
+    recipient: Option<&Host>,
 ) -> std::result::Result<String, OpenError> {
     let decision = handoff.decision.as_ref().ok_or(OpenError::Incomplete)?;
     let id = handoff.transfer.id().into_untyped_uuid();

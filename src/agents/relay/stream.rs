@@ -1,4 +1,6 @@
-//! Both protocols exchange one JSON message per line. Only edits replace the original bytes.
+//! Runs the shared relay loop between an app and its agent, passing messages in both directions
+//! through the client's protocol handler.
+
 use super::Result;
 use crate::{
     development::CommandExt as _,

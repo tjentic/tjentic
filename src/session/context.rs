@@ -1,19 +1,19 @@
-//! The host selected once for this launch, independently of the agent driver.
+//! Identifies the launch host and determines whether TJ may rename a terminal tab.
 
 use crate::{
     app,
-    domain::session::Terminal,
+    domain::session::Host,
     processes::Ancestor,
     terminal::{self, Renames},
 };
 
 /// The host of the current invocation.
 #[derive(Clone)]
-pub struct Context(Option<Terminal>);
+pub struct Context(Option<Host>);
 
 impl Context {
-    /// The app that owns the tool's calling conversation.
-    pub fn recorded(host: Option<Terminal>) -> Self {
+    /// The recorded host of the tool's calling conversation.
+    pub fn recorded(host: Option<Host>) -> Self {
         Self(host)
     }
 
@@ -22,8 +22,8 @@ impl Context {
         Self(app::current())
     }
 
-    /// The app thread to associate with this conversation, if known.
-    pub fn host(&self) -> Option<&Terminal> {
+    /// The host to associate with this conversation, if known.
+    pub fn host(&self) -> Option<&Host> {
         self.0.as_ref()
     }
     pub(super) fn names_tabs(&self) -> bool {

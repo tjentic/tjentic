@@ -1,4 +1,6 @@
-//! Operations performed by a fresh copy of the installed command, never by the relay.
+//! Handles the relay's requests for trust checks, session updates and handoffs in the installed
+//! TJ process.
+
 use chrono::Utc;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde_json::Value;
@@ -119,7 +121,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 client,
                 cwd,
                 worktree,
-                terminal: host
+                host: host
                     .as_deref()
                     .and_then(crate::app::host)
                     .or_else(|| Context::current().host().cloned()),

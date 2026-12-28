@@ -1,6 +1,5 @@
-//! Opening a client's own screen, the session service every launcher runs: `tj claude`,
-//! `tj codex`, `tj recover <id>` and a handoff's recipient through the same [`Driver`] port,
-//! and the claim that recipient holds on its transfer.
+//! Starts or resumes a client through the session driver and manages its launch, handoff claim
+//! and terminal title.
 
 #[cfg(unix)]
 use std::io::IsTerminal as _;
@@ -1229,7 +1228,7 @@ impl Opened {
             client: D::CLIENT,
             cwd: start.folder.clone(),
             worktree,
-            terminal: self.context.host().cloned(),
+            host: self.context.host().cloned(),
             title: self.naming.words.clone(),
             item: None,
             parent: None,

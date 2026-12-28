@@ -1,4 +1,6 @@
-//! A plain app speaking the pinned clients' protocols. Only the model and GitHub are local fakes.
+//! Checks project trust and standards delivery through the pinned clients' app protocols using
+//! a local model.
+
 mod t3;
 
 use super::{

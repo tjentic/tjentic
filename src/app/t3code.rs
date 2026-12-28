@@ -1,4 +1,5 @@
-//! Identify T3 Code threads and open handoffs through the sender's tool server.
+//! Connects TJ sessions to T3 Code threads for presence checks and handoffs through the
+//! sender's tool server.
 
 mod model;
 mod presence;
@@ -8,31 +9,31 @@ mod tools;
 use serde_json::{Value, json};
 
 use super::{Open, Result};
-use crate::{domain::session::Terminal, session::presence::Presence};
+use crate::{domain::session::Host, session::presence::Presence};
 
 pub(super) const SESSION_VARIABLES: [&str; 2] = ["T3CODE_THREAD_ID", "T3CODE_CLI_PATH"];
 
 const HOST: &str = "t3";
 
-pub(super) fn current() -> Option<Terminal> {
+pub(super) fn current() -> Option<Host> {
     host(&std::env::var("T3CODE_THREAD_ID").ok()?)
 }
 
-pub(super) fn host(id: &str) -> Option<Terminal> {
+pub(super) fn host(id: &str) -> Option<Host> {
     if id.is_empty() {
         return None;
     }
-    Terminal::new(HOST, Some(id)).ok()
+    Host::new(HOST, Some(id)).ok()
 }
 
-pub(super) fn thread(host: &Terminal) -> Option<&str> {
+pub(super) fn thread(host: &Host) -> Option<&str> {
     (host.kind() == HOST)
         .then(|| host.id())
         .flatten()
         .filter(|id| !id.is_empty())
 }
 
-pub(super) fn presence(host: &Terminal) -> Option<Presence> {
+pub(super) fn presence(host: &Host) -> Option<Presence> {
     (host.kind() == HOST).then(|| {
         host.id()
             .and_then(presence::lookup)

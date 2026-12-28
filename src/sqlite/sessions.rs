@@ -1,3 +1,6 @@
+//! Stores and retrieves sessions and coordinates changes to their launches, ownership and state
+//! in SQLite.
+
 /// Rows of the session tables and their conversion to the session model.
 pub(super) mod rows;
 
@@ -975,7 +978,7 @@ impl Store {
         &mut self,
         handle: Handle,
         cwd: &Path,
-        host: Option<&session::Terminal>,
+        host: Option<&session::Host>,
         now: DateTime<Utc>,
     ) -> Result<(), RegisterError> {
         self.connection.write(
@@ -1177,7 +1180,7 @@ impl Store {
         cwd: &Path,
         worktree: Option<&Path>,
         resume: Option<uuid::Uuid>,
-        host: Option<&session::Terminal>,
+        host: Option<&session::Host>,
     ) -> Result<(), StorageError> {
         use crate::folders::PathExt as _;
         let cwd = cwd.text().map_err(|e| StorageError::Constraint(e.into()))?;

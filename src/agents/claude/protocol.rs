@@ -1,4 +1,5 @@
-//! Claude Code's single-conversation stream-json transport.
+//! Checks the launch folder and settings before connecting a Claude Code stream to an app.
+
 mod conversation;
 
 use self::conversation::Conversation;

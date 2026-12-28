@@ -1,3 +1,5 @@
+//! Opens a handoff in Ghostty using AppleScript on macOS or the Ghostty command on Linux.
+
 use std::ffi::OsString;
 
 use super::{Tab, Terminal, script::SliceExt as _};

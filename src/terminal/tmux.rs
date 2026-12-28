@@ -1,3 +1,5 @@
+//! Opens handoffs in tmux windows and manages their titles through the session's tmux server.
+
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},

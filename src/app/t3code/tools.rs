@@ -1,4 +1,5 @@
-//! Tool restrictions keep delegation and model choice with TJ.
+//! Configures T3 Code's tool servers so the relay controls the lane and model for delegated
+//! work.
 
 use serde_json::{Value, json};
 
@@ -6,6 +7,8 @@ use super::Access;
 use crate::app::Result;
 
 pub(super) const SERVERS: [&str; 2] = ["t3-code", "t3-code-direct"];
+
+// Calling these tools directly would let an agent bypass TJ's lane and model selection.
 pub(super) const BLOCKED: [&str; 4] = [
     "delegate_task",
     "create_threads",

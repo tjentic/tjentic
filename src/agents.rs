@@ -1,10 +1,10 @@
-/// Claude Code's own screen, as TJ starts it.
+//! Connects each supported client to TJ's session driver and selects its protocol when an app
+//! starts it.
+
 pub mod claude;
-/// Codex, as TJ starts it.
 pub mod codex;
 /// Giving a session its review notices and messages, through whichever client runs it.
 pub mod notices;
-/// The executable names an app starts, and the operations it asks of TJ.
 pub mod relay;
 /// Whether you trust the folder an agent starts in.
 pub mod trust;

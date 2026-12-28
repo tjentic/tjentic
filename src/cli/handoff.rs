@@ -1,5 +1,4 @@
-//! A task or an unowned item opens in its own terminal tab or app chat on the
-//! chosen lane. `tj item status` shows what became of it.
+//! Opens a task or unowned item in a terminal tab or app thread using the selected lane.
 
 use std::{
     ffi::OsString, fmt::Write as _, ops::ControlFlow, path::Path, process::ExitCode,
@@ -253,7 +252,7 @@ impl Handoff {
             (Some(host), Some(handle)) => store
                 .session(handle)?
                 .filter(|s| {
-                    s.terminal() == Some(host)
+                    s.host() == Some(host)
                         && matches!(s.state(), tj::domain::session::State::Active)
                 })
                 .and_then(|s| s.launch()),
@@ -342,7 +341,7 @@ impl Handoff {
                     session.id()
                 );
             }
-            let host = recipient.as_ref().and_then(|r| r.terminal());
+            let host = recipient.as_ref().and_then(|r| r.host());
             if handoff.transfer.requested().is_some() && host.is_none() {
                 bail!("the recipient has no recorded app thread");
             }

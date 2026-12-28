@@ -256,6 +256,18 @@ impl<'a> Threads<'a> {
     pub(in crate::agents) fn close(&mut self, id: Uuid) {
         self.live.remove(&id);
     }
+
+    /// Release live launches first, then discard unanswered requests before joining workers.
+    pub(in crate::agents) fn shutdown(&mut self, discard: impl FnOnce()) {
+        let listeners: Vec<_> = self
+            .live
+            .values_mut()
+            .filter_map(|running| running.chat.stop_listening())
+            .collect();
+        self.live.clear();
+        discard();
+        drop(listeners);
+    }
 }
 
 impl Running<'_> {
@@ -275,13 +287,6 @@ impl Running<'_> {
 
 impl Drop for Threads<'_> {
     fn drop(&mut self) {
-        // Release all launches for resume before waiting for any handoff worker.
-        let listeners: Vec<_> = self
-            .live
-            .values_mut()
-            .filter_map(|running| running.chat.stop_listening())
-            .collect();
-        self.live.clear();
-        drop(listeners);
+        self.shutdown(|| {});
     }
 }

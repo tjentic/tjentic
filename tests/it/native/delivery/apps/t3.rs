@@ -456,6 +456,62 @@ done | '{0}' "$@"
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn shutdown_releases_live_chats_before_discarding_unanswered_opens() {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    delay_requests(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(
+        &profile,
+        &github,
+        "codex",
+        &folder,
+        &["app-server", "--listen", "stdio://"],
+    );
+    app.initialize();
+    // Preparation runs in order. Only the second open gets a reply.
+    app.send(&json!({"id":"defer","method":"thread/start","params":{"cwd":folder}}));
+    app.call("thread/start", &json!({"cwd":folder}));
+    let state = crate::state(&profile.folder(""));
+    let live = Store::open(&state)
+        .unwrap()
+        .open_launches()
+        .unwrap()
+        .into_iter()
+        .find(|launch| launch.session().is_some())
+        .unwrap()
+        .id();
+
+    // Observe the order directly so the test doesn't depend on a resume timeout.
+    let helper = profile.folder("program/tj");
+    fs::rename(&helper, helper.with_extension("real")).unwrap();
+    fs::write(
+        &helper,
+        r#"#!/bin/sh
+request=$(cat)
+printf '%s\n' "$request" >> "$0.calls"
+printf '%s' "$request" | "$0.real" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    drop(app);
+    let calls = fs::read_to_string(helper.with_extension("calls")).unwrap();
+    let closed = calls
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|request| request["action"] == "Close")
+        .collect::<Vec<_>>();
+    assert_eq!(closed.len(), 2, "{calls}");
+    assert_eq!(closed[0]["launch"], json!(live.to_string()), "{calls}");
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
 fn a_resume_waits_for_the_turn_delivering_changed_standards() {
     let model = Model::start();
     let profile = Profile::new(&model);

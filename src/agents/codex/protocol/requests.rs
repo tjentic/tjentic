@@ -255,6 +255,15 @@ pub(super) struct Requests<'a> {
     threads: Threads<'a>,
 }
 
+impl Drop for Requests<'_> {
+    fn drop(&mut self) {
+        self.threads.shutdown(|| {
+            self.pending.clear();
+            self.ready.try_iter().for_each(drop);
+        });
+    }
+}
+
 impl<'a> Requests<'a> {
     pub(super) fn run(
         command: std::process::Command,

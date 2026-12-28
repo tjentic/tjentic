@@ -1558,8 +1558,11 @@ fn relay_fixture(rig: &Rig, client: &str, script: &str, input: &str) -> Command 
     let path = rig.path_with(&[client], script);
     let plain = rig.path("plain");
     fs::create_dir(&plain).unwrap();
-    copy_of_tj(&rig.path("bin/tj"));
-    let program = rig.path(&format!("bin/tj-{client}"));
+    // Outside bin, the copy uses the same development store and trust as the rig.
+    let directory = rig.path("program");
+    fs::create_dir(&directory).unwrap();
+    copy_of_tj(&directory.join("tj"));
+    let program = directory.join(format!("tj-{client}"));
     fs::copy(env!("CARGO_BIN_EXE_tj-agent"), &program).unwrap();
     let file = rig.path("input");
     fs::write(&file, input).unwrap();
@@ -1618,6 +1621,67 @@ printf '{"type":"control_response","response":{"request_id":"%s"%s}}\n' "$id" "$
             let error: Value = serde_json::from_str(rest).unwrap();
             assert_eq!(error["session_id"], json!(session));
             assert_eq!(error["is_error"], true);
+        }
+    }
+}
+
+#[test]
+fn an_aborted_claude_turn_leaves_the_handoff_available_for_retry() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let item = "Check parser errors";
+    let offered = rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[
+            item,
+            "--title=Parser",
+            "--lane=L4",
+            "--reason=Ordinary work",
+        ],
+    );
+    assert!(offered.status.success(), "{}", stderr(&offered));
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap();
+    let init =
+        json!({"type":"control_request","request_id":"app","request":{"subtype":"initialize"}});
+    let user = json!({"type":"user","message":{"content":format!("TJ handoff {transfer}")}});
+    let script = "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$REPLIES\"\n";
+    let mut command = relay_fixture(&rig, "claude", script, &format!("{init}\n{user}\n"));
+    let session = Uuid::new_v4();
+    command
+        .current_dir(&rig.project)
+        .env("TJ_TEST_GITHUB_API", rig.github.api().as_str())
+        .args([
+            "--input-format",
+            "stream-json",
+            "--session-id",
+            &session.to_string(),
+        ]);
+
+    for reason in ["aborted_tools", "aborted_streaming", "completed"] {
+        let prefix = if reason == "completed" {
+            String::new()
+        } else {
+            let aborted = json!({"type":"assistant","session_id":session,"aborted":true,
+                "parent_tool_use_id":null,"message":{"role":"assistant","content":[]}});
+            format!("  {aborted}\r\n")
+        };
+        let result = json!({"type":"result","session_id":session,"subtype":"success",
+            "is_error":false,"result":"","terminal_reason":reason,"extra":42});
+        let replies = format!("{prefix}  {result}\r\n");
+        let output = output_of_a_copy(
+            command
+                .env("REPLIES", &replies)
+                .stdin(File::open(rig.path("input")).unwrap()),
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, replies.as_bytes());
+        let status = rig.status(item);
+        if reason == "completed" {
+            assert_eq!(status["owner"], json!(session));
+            assert_eq!(status["transfers"][0]["state"], "accepted");
+        } else {
+            assert_eq!(status["transfers"][0]["state"], "offered", "{reason}");
         }
     }
 }

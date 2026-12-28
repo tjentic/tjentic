@@ -64,6 +64,9 @@ enum Output<'a> {
         #[serde(default, borrow)]
         #[serde_as(as = "DefaultOnError")]
         result: Option<&'a str>,
+        #[serde(default = "TerminalReason::omitted")]
+        #[serde_as(as = "DefaultOnError")]
+        terminal_reason: TerminalReason,
     },
     #[serde(other)]
     Other,
@@ -87,6 +90,24 @@ enum Outcome {
     Error,
     #[default]
     Unknown,
+}
+
+// Claude can report success even when the query loop aborted. A local command
+// bypasses the loop and omits the reason entirely.
+#[derive(Default, EnumString, DeserializeFromStr)]
+#[strum(serialize_all = "snake_case")]
+enum TerminalReason {
+    Completed,
+    #[strum(disabled)]
+    Omitted,
+    #[default]
+    Other,
+}
+
+impl TerminalReason {
+    fn omitted() -> Self {
+        Self::Omitted
+    }
 }
 
 #[serde_as]
@@ -145,8 +166,15 @@ impl<'a> Output<'a> {
                 subtype,
                 is_error,
                 result,
+                terminal_reason,
             } if *session_id == id => Some(
-                matches!(subtype, Outcome::Success) && *is_error == Some(false) && result.is_some(),
+                matches!(subtype, Outcome::Success)
+                    && *is_error == Some(false)
+                    && result.is_some()
+                    && matches!(
+                        terminal_reason,
+                        TerminalReason::Completed | TerminalReason::Omitted
+                    ),
             ),
             _ => None,
         }
@@ -321,6 +349,35 @@ mod tests {
         for result in ["", "answer"] {
             msg["result"] = json!(result);
             assert_eq!(Output::read(&msg).unwrap().acknowledged(id), Some(true));
+        }
+    }
+
+    #[test]
+    fn a_success_with_a_terminal_reason_needs_a_completed_query() {
+        let id = Uuid::new_v4();
+        let mut msg = json!({"type":"result","session_id":id,"subtype":"success",
+            "is_error":false,"result":"","extra":true});
+        assert_eq!(Output::read(&msg).unwrap().acknowledged(id), Some(true));
+        msg["terminal_reason"] = json!("completed");
+        assert_eq!(Output::read(&msg).unwrap().acknowledged(id), Some(true));
+        for reason in [
+            json!("aborted_streaming"),
+            json!("aborted_tools"),
+            json!("turn_setup_failed"),
+            json!("api_error"),
+            json!("budget_exhausted"),
+            json!("omitted"),
+            json!("future"),
+            json!(0),
+            json!({"completed":null}),
+            Value::Null,
+        ] {
+            msg["terminal_reason"] = reason;
+            assert_eq!(
+                Output::read(&msg).unwrap().acknowledged(id),
+                Some(false),
+                "{msg}"
+            );
         }
     }
 

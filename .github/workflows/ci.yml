@@ -148,7 +148,7 @@ jobs:
           version: "0.14.0"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
-        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@bdfa9eb040b94872238d71b6d4d120f5a7a1878c#subdirectory=packages/check-docs" check-docs --root .
+        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@ef281fe52e86012e4667b8a18fc97b4d5d3c5aaf#subdirectory=packages/check-docs" check-docs --root .
 
   workflows:
     name: Workflows

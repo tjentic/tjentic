@@ -329,7 +329,7 @@ impl<'a> Server<'a> {
             "clientInfo":{"name":"tjentic", "title":"TJentic", "version":env!("CARGO_PKG_VERSION")},
             "capabilities":{"experimentalApi":true}
         }))?;
-        server.send(&json!({"method":"initialized"}))?;
+        server.send(Self::encode(&json!({"method":"initialized"}))?)?;
         Ok(server)
     }
 
@@ -345,10 +345,14 @@ impl<'a> Server<'a> {
             })
     }
 
-    fn send(&self, message: &Value) -> Result<(), PassError> {
-        self.remaining()?;
+    fn encode(message: &Value) -> Result<Vec<u8>, PassError> {
         let mut line = serde_json::to_vec(message).map_err(unreadable("request"))?;
         line.push(b'\n');
+        Ok(line)
+    }
+
+    fn send(&self, line: Vec<u8>) -> Result<(), PassError> {
+        self.remaining()?;
         self.input
             .as_ref()
             .ok_or_else(|| unreadable("request")(INVALID))?
@@ -453,9 +457,19 @@ impl<'a> Server<'a> {
         Ok(Some(message))
     }
 
-    fn request(&mut self, method: &str, params: &Value) -> Result<(), PassError> {
+    fn prepare_request(&self, method: &str, params: &Value) -> Result<Vec<u8>, PassError> {
+        self.remaining()?;
+        Self::encode(&json!({"id":self.next + 1,"method":method,"params":params}))
+    }
+
+    fn submit_request(&mut self, line: Vec<u8>) -> Result<(), PassError> {
+        self.send(line)?;
         self.next += 1;
-        self.send(&json!({"id":self.next,"method":method,"params":params}))
+        Ok(())
+    }
+
+    fn request(&mut self, method: &str, params: &Value) -> Result<(), PassError> {
+        self.submit_request(self.prepare_request(method, params)?)
     }
 
     pub(super) fn call<T: DeserializeOwned>(
@@ -501,32 +515,39 @@ impl<'a> Server<'a> {
             let (earlier, last) = history::split(prompt);
             if !earlier.is_empty() {
                 self.history(&thread, &earlier)?;
-                // The allowance may have changed while confirming the input.
-                if self.allowance_changed()? {
-                    authorize(&mut self)?;
-                }
             }
             last
         } else {
             prompt
         };
-        self.limit = self.pass.deadline;
-        match schema {
-            None => self.request(
+        let (method, params) = match schema {
+            None => (
                 "review/start",
-                &json!({
+                json!({
                     "threadId":thread, "delivery":"inline",
                     "target":{"type":"custom","instructions":prompt}
                 }),
-            )?,
-            Some(schema) => self.request(
+            ),
+            Some(schema) => (
                 "turn/start",
-                &json!({
+                json!({
                     "threadId":thread, "environments":[],
                     "input":[{"type":"text","text":prompt}], "outputSchema":decode::<Value>(schema)?
                 }),
-            )?,
+            ),
+        };
+        // History confirmation and serialization can both take time. Drain
+        // updates immediately before submission. A refresh consumes request
+        // IDs, so discard the prepared line and check again with its new ID.
+        loop {
+            let line = self.prepare_request(method, &params)?;
+            if !self.allowance_changed()? {
+                self.submit_request(line)?;
+                break;
+            }
+            authorize(&mut self)?;
         }
+        self.limit = self.pass.deadline;
         let failed = || unreadable("review")(INVALID);
         // The listener may announce the turn before the start RPC replies.
         // Replay that single notification once we know the authoritative ID.
@@ -920,6 +941,34 @@ mod tests {
         )
     }
 
+    // Keep replies off the notification queue until TJ actually submits the
+    // corresponding request. Notifications may arrive independently.
+    fn peer(
+        server: &mut Server<'_>,
+        mut reply: impl FnMut(&Value) -> Vec<Value> + Send + 'static,
+    ) -> (Sender<String>, thread::JoinHandle<Vec<Value>>) {
+        let (input, written) = mpsc::channel::<Vec<u8>>();
+        let (lines, output) = mpsc::channel();
+        server.input = Some(input);
+        server.output = output;
+        let updates = lines.clone();
+        let handle = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for line in written {
+                let request = serde_json::from_slice(&line).unwrap();
+                let frames = reply(&request);
+                requests.push(request);
+                for frame in frames {
+                    if lines.send(frame.to_string()).is_err() {
+                        return requests;
+                    }
+                }
+            }
+            requests
+        });
+        (updates, handle)
+    }
+
     #[test]
     fn context_failures_offer_a_next_step_without_repeating_the_wire() {
         for event in [
@@ -1104,15 +1153,18 @@ mod tests {
             Stage::Judgment => turn.insert(1, event),
         }
         frames.extend(turn);
-        frames.extend(identity(6, workspace));
         edit(&mut frames);
+        let ready = frames.iter().position(|frame| frame["id"] == 4).unwrap() + 1;
+        let [account, sessions] = identity(6, workspace);
+        let mut replies = [frames.split_off(ready), vec![account], vec![sessions]].into_iter();
         scripted(&pass(&root), frames, |mut server, profile| {
             let environment = Environment::scripted(profile.clone(), root);
             environment
                 .thread(&mut server, &model)
                 .map_err(|_| Stage::Inventory)?;
             let binding = Binding::read(profile, &mut server).map_err(|_| Stage::Account)?;
-            server
+            let (_, client) = peer(&mut server, move |_| replies.next().unwrap());
+            let result = server
                 .run(
                     "change",
                     (!native).then_some("{}"),
@@ -1125,7 +1177,9 @@ mod tests {
                     } else {
                         Stage::Judgment
                     }
-                })
+                });
+            client.join().unwrap();
+            result
         })
     }
 
@@ -1281,13 +1335,144 @@ mod tests {
         }
     }
 
+    fn bind_thread(server: &mut Server<'_>, root: &tempfile::TempDir) {
+        server.bind_thread(serde_json::from_value(json!({
+            "id":"thread","cliVersion":"fixture","ephemeral":true,"environments":[],
+            "cwd":root.path(),"model":"other-model","modelProvider":"openai","reasoningEffort":"high"
+        })).unwrap());
+    }
+
+    fn limits_update(used: u32) -> Value {
+        json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+            "limitId":"codex","primary":{"usedPercent":used}
+        }}})
+    }
+
+    fn pass_replies(initial_reads: usize, used: u32) -> impl FnMut(&Value) -> Vec<Value> {
+        let mut reads = 0;
+        move |request| {
+            let id = request["id"].as_u64().unwrap();
+            let method = request["method"].as_str().unwrap();
+            match method {
+                "account/rateLimits/read" => {
+                    reads += 1;
+                    let percent = if reads > initial_reads { used } else { 35 };
+                    vec![json!({"id":id,"result":{"ordinaryUsageAllowed":true,
+                        "rateLimits":{"limitId":"codex","primary":{"usedPercent":percent}}}})]
+                }
+                "account/read" => vec![identity(id, "A")[0].clone()],
+                "accountSession/list" => vec![identity(id - 1, "A")[1].clone()],
+                "thread/inject_items" => vec![
+                    limits_update(35),
+                    json!({"id":id,"result":{}}),
+                    json!({"method":"rawResponseItem/completed","params":{
+                        "turnId":"auto-compact-0","threadId":"thread",
+                        "item":request["params"]["items"][0]
+                    }}),
+                ],
+                "review/start" | "turn/start" => {
+                    let native = method == "review/start";
+                    let mut started =
+                        json!({"turn":{"id":"turn","status":"inProgress","items":[]}});
+                    let text = if native {
+                        started["reviewThreadId"] = json!("thread");
+                        &request["params"]["target"]["instructions"]
+                    } else {
+                        &request["params"]["input"][0]["text"]
+                    };
+                    let mut events = pass_evidence(CLEAN, native);
+                    events[usize::from(native)]["params"]["item"]["content"][0]["text"] =
+                        text.clone();
+                    events.insert(0, json!({"id":id,"result":started}));
+                    events
+                }
+                other => panic!("unexpected request {other}"),
+            }
+        }
+    }
+
+    fn submission(schema: Option<&str>, size: usize, used: u32) {
+        let root = tempfile::tempdir().unwrap();
+        let model = Model::new("other-model".into(), Effort::new("high".into()).unwrap()).unwrap();
+        let injected = schema.is_some() && size > 1_048_576;
+        // An update during history confirmation causes one extra check.
+        let initial_reads = if injected { 2 } else { 1 };
+        let login = identity(1, "A").to_vec();
+        scripted(&pass(&root), login, |mut server, profile| {
+            let binding = Binding::read(profile, &mut server).unwrap();
+            bind_thread(&mut server, &root);
+            let (updates, client) = peer(&mut server, pass_replies(initial_reads, used));
+            let mut checks = 0;
+            let result = server.run(
+                &"x".repeat(size),
+                schema,
+                |server| {
+                    binding
+                        .allowance(server, &model)
+                        .map_err(|why| PassError::Start {
+                            program: PROGRAM.into(),
+                            source: why.into(),
+                        })?;
+                    // Queue the change synchronously after a successful check,
+                    // while the start request is still in TJ's hands.
+                    checks += 1;
+                    if checks == initial_reads {
+                        updates.send(limits_update(used).to_string()).unwrap();
+                    }
+                    Ok(())
+                },
+                |server| binding.check(server),
+            );
+            let requests = client.join().unwrap();
+            for (id, request) in (3_u64..).zip(&requests) {
+                assert_eq!(request["id"], id);
+            }
+            let methods: Vec<_> = requests
+                .iter()
+                .map(|rpc| rpc["method"].as_str().unwrap())
+                .collect();
+            let check = [
+                "account/rateLimits/read",
+                "account/read",
+                "accountSession/list",
+            ];
+            let mut expected = check.to_vec();
+            if injected {
+                expected.push("thread/inject_items");
+                expected.extend(check);
+            }
+            expected.extend(check);
+            if used < 100 {
+                expected.push(if schema.is_none() {
+                    "review/start"
+                } else {
+                    "turn/start"
+                });
+            }
+            assert_eq!(methods, expected, "{size} characters, {used}% used");
+            if used < 100 {
+                assert_eq!(result.unwrap(), CLEAN);
+            } else {
+                assert!(matches!(result, Err(PassError::Start {source, ..})
+                    if source.downcast_ref() == Some(&Unavailable::AtLimit)));
+            }
+        });
+    }
+
+    #[test]
+    fn a_queued_limit_change_precedes_submission_of_either_pass() {
+        for used in [100, 40] {
+            submission(None, 3_900_000, used);
+            submission(Some("{}"), 1_048_576, used);
+            submission(Some("{}"), 1_048_577, used);
+        }
+    }
+
     #[test]
     fn a_quota_update_during_history_must_be_checked_before_starting_the_turn() {
         let root = tempfile::tempdir().unwrap();
         let frames = vec![
-            json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
-                "limitId":"codex","primary":{"usedPercent":100}
-            }}}),
+            limits_update(100),
             json!({"id":1,"result":{}}),
             json!({"method":"rawResponseItem/completed","params":{
                 "turnId":"auto-compact-0","threadId":"thread",
@@ -1295,10 +1480,7 @@ mod tests {
             }}),
         ];
         scripted(&pass(&root), frames, |mut server, _| {
-            server.bind_thread(serde_json::from_value(json!({
-                "id":"thread","cliVersion":"fixture","ephemeral":true,"environments":[],
-                "cwd":root.path(),"model":"other-model","modelProvider":"openai","reasoningEffort":"high"
-            })).unwrap());
+            bind_thread(&mut server, &root);
             let (input, written) = mpsc::channel();
             server.input = Some(input);
             let prompt = "x".repeat(1_048_577);

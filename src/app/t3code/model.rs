@@ -1,4 +1,5 @@
-//! Match the lane to a provider, model release and effort in T3 Code's catalog.
+//! Matches a delegation lane to an available provider, model release and effort in T3 Code's
+//! catalog.
 
 use serde::Serialize;
 use serde_json::Value;

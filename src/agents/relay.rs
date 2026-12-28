@@ -1,4 +1,5 @@
-//! The program an app starts. Only the installed command opens the store.
+//! Installs and runs the client entry points that connect an app to TJ's session service.
+
 pub(super) mod chat;
 mod service;
 pub(super) mod stream;

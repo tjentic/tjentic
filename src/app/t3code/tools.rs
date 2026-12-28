@@ -1,4 +1,6 @@
-//! T3 Code's tool names and the operations available to a handoff.
+//! Defines the T3 Code tools reserved for TJ and builds the typed requests that carry out a
+//! handoff.
+
 use std::path::Path;
 
 use serde::Serialize;

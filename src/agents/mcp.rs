@@ -1,4 +1,5 @@
-//! Arguments for the tool server that a client starts with its session.
+//! Builds the arguments that let a terminal or app client start TJ's tool server for its
+//! session.
 
 use crate::domain::client::Client;
 

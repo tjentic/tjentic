@@ -1,3 +1,5 @@
+//! Routes TJ commands to the services that manage projects, sessions and delegated work.
+
 mod arguments;
 mod codex;
 mod handoff;
@@ -651,7 +653,7 @@ impl Service {
         owner: &Owner,
         name: &ItemName,
         tree: &Worktree,
-        host: Option<&tj::domain::session::Terminal>,
+        host: Option<&tj::domain::session::Host>,
     ) -> Result<()> {
         let recipient = Handle::new(owner.client(), owner.thread());
         let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
@@ -698,7 +700,7 @@ impl Service {
         owner: &Owner,
         change: Change,
         directory: &Path,
-        host: Option<&tj::domain::session::Terminal>,
+        host: Option<&tj::domain::session::Host>,
     ) -> Result<()> {
         let session = Handle::new(owner.client(), owner.thread());
         let now = chrono::Utc::now();

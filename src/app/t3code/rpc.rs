@@ -1,4 +1,5 @@
-//! MCP over the local HTTP endpoint supplied by this chat.
+//! Connects the relay to a T3 Code thread's local MCP endpoint and matches tool replies to
+//! requests.
 
 use std::time::Duration;
 

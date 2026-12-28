@@ -1,5 +1,5 @@
-//! Start Claude with the app's settings and TJ's standards or answer the SDK locally
-//! when conversation preparation fails.
+//! Checks the launch folder and settings before connecting a Claude Code stream to an app.
+
 mod conversation;
 
 use self::conversation::Conversation;

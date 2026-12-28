@@ -1,5 +1,6 @@
-//! Add standards to the first stream-json request and hold a handoff until Claude
-//! acknowledges this conversation's first user message.
+//! Tracks one Claude conversation from initialization through the reply that confirms a
+//! handoff.
+
 use super::{Control, Input};
 use crate::{
     agents::relay::{

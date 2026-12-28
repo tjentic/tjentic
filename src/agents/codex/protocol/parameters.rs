@@ -1,5 +1,5 @@
-//! Identify app-server requests that change a conversation, check their paths and
-//! apply TJ's settings without discarding the app's own fields.
+//! Checks the folders and settings in a Codex request before applying the project's standards.
+
 use crate::{
     agents::{
         relay::{self, Result, Settings},

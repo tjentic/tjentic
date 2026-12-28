@@ -1,4 +1,4 @@
-//! The saved conversations `tj recover` lists and opens again, in any terminal.
+//! Finds saved conversations for `tj recover` and resumes the selected one in a terminal.
 
 use std::{
     collections::HashMap,

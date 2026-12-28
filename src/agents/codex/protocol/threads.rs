@@ -1,5 +1,6 @@
-//! Keep each app-server conversation independent by committing a pending change only
-//! when Codex answers its request ID with the result that operation requires.
+//! Matches Codex replies to pending requests so each thread can open, move and accept work
+//! independently.
+
 use super::{
     Refusal, parameters,
     parameters::{Input, Request, Target},

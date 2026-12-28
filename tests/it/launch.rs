@@ -1,5 +1,5 @@
-//! Exercise terminal launches, app relays and handoffs through installed commands with
-//! scratch profiles, stand-in clients and a local GitHub fixture.
+//! Exercises how TJ starts and stops clients with the repository's settings and the caller's
+//! environment.
 
 use std::{
     fs::{self, File},

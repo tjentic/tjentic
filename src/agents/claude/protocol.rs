@@ -269,7 +269,10 @@ impl Input {
             return Ok(Self::Other);
         }
         let input = Self::deserialize(msg)?;
-        if matches!(input, Self::ControlRequest { .. }) && !msg["request"]["subtype"].is_string() {
+        if let Self::ControlRequest { request, .. } = &input
+            && (!msg["request"]["subtype"].is_string()
+                || matches!(request, Control::McpSetServers { servers } if !servers.is_object()))
+        {
             return Ok(Self::Other);
         }
         Ok(input)
@@ -308,6 +311,21 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_replacement_needs_a_map_of_servers() {
+        let mut msg = json!({"type":"control_request","request_id":"app",
+            "request":{"subtype":"mcp_set_servers","servers":[]}});
+        assert!(matches!(Input::read(&msg), Ok(Input::Other)));
+        msg["request"]["servers"] = json!({});
+        assert!(matches!(
+            Input::read(&msg),
+            Ok(Input::ControlRequest {
+                request: Control::McpSetServers { .. },
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn app_settings_cannot_add_an_unselected_standard() {

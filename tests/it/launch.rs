@@ -1595,6 +1595,10 @@ printf '{"type":"control_response","response":{"request_id":"%s"%s}}\n' "$id" "$
     ]);
     for (reply, success) in [
         (r#","subtype":"success","response":{"extra":1}"#, true),
+        (r#","subtype":"success""#, true),
+        (r#","subtype":"success","response":false"#, false),
+        (r#","subtype":"success","response":null"#, false),
+        (r#","subtype":"success","response":[]"#, false),
         ("", false),
         (r#","subtype":"future""#, false),
         (r#","subtype":"success","error":"conflict""#, false),

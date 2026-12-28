@@ -21,7 +21,7 @@ use crate::{
     },
     app,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::DeserializeFromStr;
 use std::{
@@ -113,13 +113,17 @@ fn result_object<'de, T: Deserialize<'de>>(value: &'de Value) -> Result<T> {
 struct Thread {
     id: Uuid,
     cwd: PathBuf,
+    #[serde(rename = "turns")]
+    _turns: Vec<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
 struct Turn {
     id: String,
     status: TurnStatus,
-    error: Option<serde::de::IgnoredAny>,
+    error: Option<IgnoredAny>,
+    #[serde(rename = "items")]
+    _items: Vec<IgnoredAny>,
 }
 
 #[derive(EnumString, DeserializeFromStr)]
@@ -317,10 +321,7 @@ impl<'a> Threads<'a> {
         {
             return Ok(Delivery::Pass);
         }
-        if !msg["method"].is_string() {
-            return Err("missing Codex method".into());
-        }
-        let request = Request::deserialize(&msg)?;
+        let request = Request::read(&msg)?;
         let id = RequestId::deserialize(&msg["id"]).ok();
         if id
             .as_ref()
@@ -330,9 +331,6 @@ impl<'a> Threads<'a> {
         }
         let params = &msg["params"];
         let id = id.ok_or(Refusal::RequestId);
-        if !matches!(request, Request::Inspect | Request::Other) && !params.is_object() {
-            return Err(Refusal::Parameters.into());
-        }
         match request {
             Request::Inspect => Ok(Delivery::Pass),
             Request::Other => {
@@ -508,7 +506,7 @@ impl<'a> Threads<'a> {
                 // stale. Restore it only after the new placement is recorded.
                 let previous = resume.and_then(|id| self.chats.remove(&id));
                 let mut chat = *chat;
-                let Thread { id, cwd } = result_object(&result["thread"])?;
+                let Thread { id, cwd, .. } = result_object(&result["thread"])?;
                 if resume.is_some_and(|expected| expected != id) {
                     return Err(Refusal::OtherThread.into());
                 }
@@ -599,6 +597,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_thread_reply_must_carry_an_array_of_turns() {
+        let mut thread = json!({"id":Uuid::new_v4(),"cwd":"/project","turns":false});
+        assert!(result_object::<Thread>(&thread).is_err());
+        thread["turns"] = json!([{"extra":true}]);
+        assert!(result_object::<Thread>(&thread).is_ok());
+    }
+
+    #[test]
     fn only_a_started_turn_can_deliver_standards_or_confirm_a_move() {
         let turn = Change::Turn {
             standards: true,
@@ -607,16 +613,19 @@ mod tests {
         for result in [
             Value::Null,
             json!({}),
-            json!({"turn":["id","inProgress",null]}),
-            json!({"turn":{"id":"","status":"inProgress"}}),
-            json!({"turn":{"id":"id","status":{"inProgress":null}}}),
-            json!({"turn":{"id":"id","status":"failed"}}),
-            json!({"turn":{"id":"id","status":"inProgress","error":{"message":"failed"}}}),
+            json!({"turn":{"id":"real","status":"inProgress","items":false}}),
+            json!({"turn":{"id":"id","status":"inProgress"}}),
+            json!({"turn":{"id":"id","status":"inProgress","items":{}}}),
+            json!({"turn":["id","inProgress",null,[]]}),
+            json!({"turn":{"id":"","status":"inProgress","items":[]}}),
+            json!({"turn":{"id":"id","status":{"inProgress":null},"items":[]}}),
+            json!({"turn":{"id":"id","status":"failed","items":[]}}),
+            json!({"turn":{"id":"id","status":"inProgress","items":[],"error":{"message":"failed"}}}),
         ] {
             assert!(turn.confirm(&result).is_err(), "{result}");
         }
         turn.confirm(
-            &json!({"turn":{"id":"opaque","status":"inProgress","error":null,"extra":42}}),
+            &json!({"turn":{"id":"opaque","status":"inProgress","items":[{"type":"future"}],"error":null,"extra":42}}),
         )
         .unwrap();
         Change::Settings.confirm(&json!({})).unwrap();

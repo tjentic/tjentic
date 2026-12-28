@@ -99,10 +99,20 @@ enum Role {
 
 impl Output {
     fn read(msg: &Value) -> serde_json::Result<Self> {
+        // Serde accepts positional arrays for both tagged messages and nested structs.
+        if !msg.is_object() {
+            return Ok(Self::Other);
+        }
         let output = Self::deserialize(msg)?;
-        // A positional array can deserialize as a struct but carries no named fields.
         match output {
-            Self::Assistant { .. } if !msg["message"].is_object() => Ok(Self::Other),
+            Self::Assistant { .. }
+                if !msg["message"].is_object()
+                    || msg["message"]
+                        .get("content")
+                        .is_some_and(|content| !content.is_array()) =>
+            {
+                Ok(Self::Other)
+            }
             Self::ControlResponse { .. } if !msg["response"].is_object() => Ok(Self::Other),
             _ => Ok(output),
         }
@@ -146,7 +156,11 @@ impl<'a> Block<'a> {
         if let Some(text) = content.as_str() {
             return Some(text);
         }
-        match Self::deserialize(content.get(0)?).ok()? {
+        let first = content
+            .as_array()?
+            .first()
+            .filter(|block| block.is_object())?;
+        match Self::deserialize(first).ok()? {
             Self::Text { text } => Some(text),
             Self::Other => None,
         }
@@ -165,7 +179,11 @@ impl Handler for Conversation<'_> {
             && self.own.as_ref() == Some(&response.request_id)
         {
             self.own = None;
-            if matches!(response.subtype, Outcome::Success) && response.error.is_none() {
+            // Check the optional payload after correlation so an invalid reply stays private.
+            if matches!(response.subtype, Outcome::Success)
+                && response.error.is_none()
+                && msg["response"].get("response").is_none_or(Value::is_object)
+            {
                 return Ok(Delivery::Consumed);
             }
             return refusal(self.id, "Claude refused TJ's initialization").map(Delivery::Stop);
@@ -248,6 +266,8 @@ mod tests {
     fn only_a_leading_text_block_can_offer_a_handoff() {
         let text = json!({"type":"text","text":"first","extra":42});
         let image = json!({"type":"image","text":"metadata"});
+        let offer = format!("TJ handoff {}", Uuid::new_v4());
+        assert_eq!(Block::first_text(&json!([["text", offer]])), None);
         assert_eq!(Block::first_text(&json!([text, image])), Some("first"));
         assert_eq!(Block::first_text(&json!([image, text])), None);
         assert_eq!(
@@ -260,6 +280,10 @@ mod tests {
     fn only_a_reply_to_this_turn_can_accept_the_assignment() {
         let id = Uuid::new_v4();
         for msg in [
+            json!(["result", id, null, "success", false]),
+            json!(["assistant", id, null, {"role":"assistant"}, null]),
+            json!({"type":"assistant","message":["assistant"],"session_id":id}),
+            json!({"type":"assistant","message":{"role":"assistant","content":false},"session_id":id}),
             json!({"type":"system","subtype":"init","session_id":id}),
             json!({"type":"assistant","message":{"role":"user"},"session_id":id}),
             json!({"type":"assistant","message":{"role":"assistant"},"session_id":Uuid::new_v4()}),
@@ -296,7 +320,7 @@ mod tests {
                 false,
             ),
             (
-                json!({"type":"assistant","message":{"role":"assistant"},"session_id":id}),
+                json!({"type":"assistant","message":{"role":"assistant","content":[]},"session_id":id}),
                 true,
             ),
             (

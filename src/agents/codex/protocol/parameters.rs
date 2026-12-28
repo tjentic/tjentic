@@ -1,5 +1,6 @@
 //! Checks the folders and settings in a Codex request before applying the project's standards.
 
+use super::Refusal;
 use crate::{
     agents::{
         relay::{self, Result, Settings},
@@ -41,6 +42,28 @@ pub(super) enum Request {
     Inspect,
     #[serde(other)]
     Other,
+}
+
+impl Request {
+    pub(super) fn read(msg: &Value) -> Result<Self> {
+        if !msg["method"].is_string() {
+            return Err("missing Codex method".into());
+        }
+        let request = Self::deserialize(msg)?;
+        let params = &msg["params"];
+        // Named parameters and input blocks must not decode from positional arrays.
+        if !matches!(request, Self::Inspect | Self::Other) && !params.is_object() {
+            return Err(Refusal::Parameters.into());
+        }
+        if matches!(request, Self::Turn { .. })
+            && !params["input"]
+                .as_array()
+                .is_some_and(|blocks| blocks.iter().all(Value::is_object))
+        {
+            return Err("Codex turn input must be an array of objects".into());
+        }
+        Ok(request)
+    }
 }
 
 #[derive(Deserialize)]
@@ -310,6 +333,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn positional_input_cannot_offer_a_handoff() {
+        let offer = format!("TJ handoff {}", Uuid::new_v4());
+        let msg = json!({"method":"turn/start","params":{
+            "threadId":Uuid::new_v4(),"input":[["text",offer]]
+        }});
+        assert!(Request::read(&msg).is_err());
+    }
+
+    #[test]
     fn only_text_input_can_name_a_handoff() {
         let id = Uuid::new_v4();
         let msg = json!({"method":"turn/start","params":{"threadId":id,"input":[
@@ -317,7 +349,7 @@ mod tests {
             {"type":0,"text":"invalid"},
             {"type":"text","text":"first user text","text_elements":[]}
         ]}});
-        let Request::Turn { params } = Request::deserialize(&msg).unwrap() else {
+        let Request::Turn { params } = Request::read(&msg).unwrap() else {
             panic!("expected a turn");
         };
         assert_eq!(params.target.thread_id, id);

@@ -443,6 +443,7 @@ while IFS= read -r line; do
     case "$line" in
         *'"id":"defer"'*) held=$line; continue ;;
         *'"method":"test/release"'*) line=$held ;;
+        *'"method":"turn/start"'*) printf '%s\n' "$line" > "$0.turn" ;;
     esac
     printf '%s\n' "$line"
 done | '{0}' "$@"
@@ -518,11 +519,81 @@ fn a_resume_waits_for_the_turn_delivering_changed_standards() {
     let github = launch::skills_github();
     install(&profile);
     delay_requests(&profile);
-    let folder = project(&profile, "notes");
-    let other = project(&profile, "unpicked");
+    let (mut app, resume, independent) = hold_standards_turn(&profile, &github);
+    let id = &resume["threadId"];
+    app.send(&json!({"id":"blocked","method":"thread/resume","params":resume}));
+    let refused = app.until(|m| m["id"] == "blocked");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("pending request")),
+        "{refused}"
+    );
+    app.call(
+        "thread/settings/update",
+        &json!({"threadId":id,"effort":"high"}),
+    );
+    app.turn(&independent, "Continue in another thread");
+    app.send(&json!({"method":"test/release"}));
+    let reply = app.until(|m| m["id"] == "defer");
+    assert!(reply["result"].is_object(), "{reply}");
+    let done = app.until(|m| m["method"] == "turn/completed");
+    assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
+    let request = model.request_with("Deliver the revised selection").unwrap();
+    assert_eq!(
+        super::occurrences(&request, &format!("unpicked: {}", super::ALWAYS)),
+        1
+    );
+    app.call("thread/resume", &resume);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_close_can_release_the_chat_before_the_standards_reply() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    delay_requests(&profile);
+    let (mut app, resume, _) = hold_standards_turn(&profile, &github);
+    let id = &resume["threadId"];
+    app.call("thread/unsubscribe", &json!({"threadId":id}));
+    let state = crate::state(&profile.folder(""));
+    let handle = Handle::new(Client::Codex, id.as_str().unwrap().parse().unwrap());
+    assert!(matches!(
+        Store::open(&state)
+            .unwrap()
+            .session(handle)
+            .unwrap()
+            .unwrap()
+            .state(),
+        State::Ended { .. }
+    ));
+    app.call("thread/resume", &resume);
+    app.send(&json!({"method":"test/release"}));
+    let reply = app.until(|m| m["id"] == "defer");
+    assert!(reply["result"].is_object(), "{reply}");
+    let done = app.until(|m| m["method"] == "turn/completed");
+    assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
+
+    // The old reply cannot mark the new launch's standards delivered.
+    app.turn(id, "First turn after reopening");
+    let turn: Value =
+        serde_json::from_slice(&std::fs::read(profile.bin().join("codex.turn")).unwrap()).unwrap();
+    assert!(
+        turn["params"]["additionalContext"]
+            .to_string()
+            .contains(&format!("unpicked: {}", super::ALWAYS)),
+        "{turn}"
+    );
+}
+
+fn hold_standards_turn(profile: &Profile, github: &super::GitHub) -> (App, Value, Value) {
+    let folder = project(profile, "notes");
+    let other = project(profile, "unpicked");
     let mut app = App::start(
-        &profile,
-        &github,
+        profile,
+        github,
         "codex",
         &folder,
         &["app-server", "--listen", "stdio://"],
@@ -542,30 +613,7 @@ fn a_resume_waits_for_the_turn_delivering_changed_standards() {
     app.send(&json!({"id":"defer","method":"turn/start","params":{
         "threadId":id,"input":[{"type":"text","text":prompt}]
     }}));
-    app.send(&json!({"id":"blocked","method":"thread/resume","params":resume}));
-    let refused = app.until(|m| m["id"] == "blocked");
-    assert!(
-        refused["error"]["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("pending request")),
-        "{refused}"
-    );
-    app.call(
-        "thread/settings/update",
-        &json!({"threadId":id,"effort":"high"}),
-    );
-    app.turn(&independent, "Continue in another thread");
-    app.send(&json!({"method":"test/release"}));
-    let reply = app.until(|m| m["id"] == "defer");
-    assert!(reply["result"].is_object(), "{reply}");
-    let done = app.until(|m| m["method"] == "turn/completed");
-    assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
-    let request = model.request_with(prompt).unwrap();
-    assert_eq!(
-        super::occurrences(&request, &format!("unpicked: {}", super::ALWAYS)),
-        1
-    );
-    app.call("thread/resume", &resume);
+    (app, resume, independent)
 }
 
 #[test]

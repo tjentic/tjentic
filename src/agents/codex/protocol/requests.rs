@@ -164,6 +164,7 @@ enum Pending<'a> {
         change: Change,
     },
     Close(Uuid),
+    RetiredTurn,
 }
 
 enum Change {
@@ -193,6 +194,7 @@ impl Change {
 enum Operation {
     Transition,
     SettingsOnly,
+    Unsubscribe,
 }
 
 impl Pending<'_> {
@@ -203,9 +205,15 @@ impl Pending<'_> {
             Self::Open { opening, .. } => opening.resumes(id),
             Self::Update { update, .. } => {
                 update.thread() == id
-                    && !(matches!(operation, Operation::SettingsOnly) && update.only_standards())
+                    && match operation {
+                        Operation::Transition => true,
+                        Operation::SettingsOnly | Operation::Unsubscribe => {
+                            !update.only_standards()
+                        }
+                    }
             }
             Self::Close(thread) => *thread == id,
+            Self::RetiredTurn => false,
         }
     }
 }
@@ -321,7 +329,7 @@ impl<'a> Requests<'a> {
                 params: subscription,
             } => {
                 let id = id?;
-                self.available(subscription.thread_id, Operation::Transition)?;
+                self.available(subscription.thread_id, Operation::Unsubscribe)?;
                 parameters::check_paths(params, &self.relay.trust)?;
                 self.pending
                     .insert(id, Pending::Close(subscription.thread_id));
@@ -462,10 +470,21 @@ impl<'a> Requests<'a> {
             Pending::Update { update, change } => {
                 self.threads.confirm(update, change.confirm(result))?;
             }
+            Pending::RetiredTurn => Change::Turn.confirm(result)?,
             Pending::Close(id) => match SubscriptionStatus::deserialize(&result["status"])? {
                 SubscriptionStatus::Unsubscribed
                 | SubscriptionStatus::NotSubscribed
                 | SubscriptionStatus::NotLoaded => {
+                    // Keep the request ID reserved until its reply arrives, but never
+                    // credit a reopened chat with the closed chat's standards.
+                    for pending in self.pending.values_mut() {
+                        if let Pending::Update { update, .. } = pending
+                            && update.thread() == id
+                            && update.only_standards()
+                        {
+                            *pending = Pending::RetiredTurn;
+                        }
+                    }
                     self.threads.close(id);
                 }
             },

@@ -1,5 +1,5 @@
-//! Who owns a filed item: TJ asks before it files one, tells the session that owns it, and
-//! lists the open items no session owns.
+//! Checks how TJ assigns work to sessions, tracks the owner across restarts and lists unclaimed
+//! items.
 
 use std::{
     fs,
@@ -93,7 +93,7 @@ fn launched(
         client,
         cwd: folder.to_path_buf(),
         worktree: Some(folder.to_path_buf()),
-        terminal: None,
+        host: None,
         title: Some(Title::parse(title).unwrap()),
         item: None,
         parent: None,
@@ -706,7 +706,7 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
         let session = store.session(owner).unwrap().unwrap();
         assert_eq!(*session.state(), State::Active);
         assert!(session.wrapper().is_none() && session.launch().is_none());
-        assert_eq!(session.terminal().unwrap().id(), Some(thread));
+        assert_eq!(session.host().unwrap().id(), Some(thread));
         assert_eq!(session.started_at(), original.started_at());
         assert_eq!(
             session.cwd().canonicalize().unwrap(),
@@ -733,7 +733,7 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
 #[test]
 fn a_codex_screen_that_might_show_any_session_does_not_override_a_settled_thread() {
     use std::os::unix::fs::PermissionsExt as _;
-    use tj::domain::session::Terminal;
+    use tj::domain::session::Host;
     let (project, _) = project();
     let root = project.root.path();
     let bench = Bench::new();
@@ -750,7 +750,7 @@ fn a_codex_screen_that_might_show_any_session_does_not_override_a_settled_thread
         .register_in_host(
             Handle::new(Client::Codex, id),
             &root.join("checkout"),
-            Some(&Terminal::new("t3", Some("done")).unwrap()),
+            Some(&Host::new("t3", Some("done")).unwrap()),
             Utc::now() + TimeDelta::seconds(5),
         )
         .unwrap();
@@ -876,7 +876,7 @@ printf '%s' "$THREAD_RESPONSE"
     // while the owner it gave the item back to still has its original thread.
     for (handle, thread) in [(fork, "fork"), (original, "original")] {
         let session = store.session(handle).unwrap().unwrap();
-        assert_eq!(session.terminal().unwrap().id(), Some(thread));
+        assert_eq!(session.host().unwrap().id(), Some(thread));
     }
     let settled =
         r#"{"thread":{"threadId":"original","settled":true,"archived":false,"activeRunId":null}}"#;

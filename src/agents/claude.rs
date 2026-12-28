@@ -1,4 +1,5 @@
-//! Claude Code's own screen, as TJ starts it: the Claude adapter of the session's driver port.
+//! Prepares Claude Code sessions with the project's plugins and connects app conversations to
+//! the shared relay.
 
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;

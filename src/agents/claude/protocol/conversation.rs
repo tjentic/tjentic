@@ -1,4 +1,6 @@
-//! One stream-json conversation, including initialization and the first user message.
+//! Tracks one Claude conversation from initialization through the reply that confirms a
+//! handoff.
+
 use crate::{
     agents::relay::{
         self, Result,

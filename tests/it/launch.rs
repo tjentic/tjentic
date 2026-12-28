@@ -1,6 +1,5 @@
-//! What a launch keeps from the environment and the repository it was started from, and what it
-//! does when it is asked to end or can't start, through `tj claude`, `tj codex` and the commands
-//! beside them, on the scratch user and local GitHub of the Claude rig.
+//! Exercises how TJ starts and stops clients with the repository's settings and the caller's
+//! environment.
 
 use std::{
     fs::{self, File},

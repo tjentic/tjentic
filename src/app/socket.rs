@@ -1,4 +1,6 @@
-//! Local handoff requests between the installed command and the relay holding app access.
+//! Carries local handoff requests from TJ to the relay that holds the sending thread's app
+//! access.
+
 use super::{Access, Open, OpenError, Result};
 use crate::{
     folders::Folders,

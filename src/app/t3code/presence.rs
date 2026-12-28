@@ -1,4 +1,4 @@
-//! A quiet T3 Code thread remains open until settled or archived.
+//! Checks whether T3 Code still holds a conversation after the agent process stops.
 
 use std::{
     path::PathBuf,

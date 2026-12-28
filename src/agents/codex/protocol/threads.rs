@@ -1,4 +1,6 @@
-//! Route app-server replies by request ID and keep each conversation independent.
+//! Matches Codex replies to pending requests so each thread can open, move and accept work
+//! independently.
+
 use super::{Refusal, parameters};
 use crate::{
     agents::{

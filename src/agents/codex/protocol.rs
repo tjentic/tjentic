@@ -1,4 +1,5 @@
-//! The app-server protocol. Messages are correlated by request ID, never by arrival order.
+//! Prepares the Codex app server and routes its traffic through TJ's shared relay.
+
 mod parameters;
 mod threads;
 

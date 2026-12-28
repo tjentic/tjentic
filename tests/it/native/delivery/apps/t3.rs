@@ -1,4 +1,6 @@
-//! A stand-in for T3 Code, with two tool servers. Codex, TJ and the store are real.
+//! Simulates T3 Code's tool servers to exercise handoffs and concurrent thread changes through
+//! the pinned Codex client.
+
 use super::{App, Model, Profile, install, launch, project};
 use serde_json::{Value, json};
 use std::{

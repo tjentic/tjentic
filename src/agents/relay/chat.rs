@@ -1,4 +1,6 @@
-//! One conversation, its plugin leases, and the handoff claim held until its first turn starts.
+//! Keeps a conversation's plugin leases and handoff claim tied to its session as the app opens
+//! or moves it.
+
 use super::{Action, Prepared, Relay, Result, Settings, digest};
 use crate::{app, plugins::revisions::copies, session::startup::RecipientClaim};
 use newtype_uuid::{GenericUuid as _, TypedUuid};

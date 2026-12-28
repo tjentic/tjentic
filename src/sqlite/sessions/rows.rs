@@ -1,3 +1,6 @@
+//! Converts SQLite rows to session and launch values and maps those values back to the stored
+//! columns.
+
 use std::{
     path::{Path, PathBuf},
     str::FromStr,
@@ -17,8 +20,8 @@ use crate::{
     domain::{
         client::Client,
         session::{
-            self, ClaimOwner, ClaimPath, EndReason, Handle, LaunchState, Placement, Role, Saved,
-            State, Terminal, Title, Wrapper,
+            self, ClaimOwner, ClaimPath, EndReason, Handle, Host, LaunchState, Placement, Role,
+            Saved, State, Title, Wrapper,
         },
         tracker::Reference,
     },
@@ -196,10 +199,11 @@ impl From<&LaunchState> for LaunchStateColumns {
     }
 }
 
-/// Where a session or launch runs: its directory, worktree, terminal tab and title.
+/// Where a session or launch runs: its directory, worktree, host and title.
 struct PlaceColumns {
     cwd: String,
     worktree: Option<String>,
+    // The existing terminal columns also identify app threads.
     terminal_kind: Option<String>,
     terminal_id: Option<String>,
     title: Option<String>,
@@ -211,10 +215,10 @@ impl PlaceColumns {
         self.worktree.as_deref().map(PathBuf::from)
     }
 
-    fn terminal(&self) -> Result<Option<Terminal>, ReadError> {
+    fn host(&self) -> Result<Option<Host>, ReadError> {
         self.terminal_kind
             .as_deref()
-            .map(|kind| Terminal::new(kind, self.terminal_id.as_deref()))
+            .map(|kind| Host::new(kind, self.terminal_id.as_deref()))
             .transpose()
             .map_err(|e| ReadError::invalid("terminal_kind", e))
     }
@@ -324,7 +328,7 @@ impl TryFrom<(Session, Vec<Link>)> for session::Session {
         let saved = Saved {
             handle: HandleColumns::parse(&row.host, &row.native_id)?,
             worktree: place.worktree(),
-            terminal: place.terminal()?,
+            host: place.host()?,
             title: place.title()?,
             parent: place.parent()?,
             cwd: PathBuf::from(place.cwd),
@@ -435,7 +439,7 @@ impl TryFrom<Launch> for session::Launch {
         let placement = Placement {
             client: Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
             worktree: place.worktree(),
-            terminal: place.terminal()?,
+            host: place.host()?,
             title: place.title()?,
             parent: place.parent()?,
             cwd: PathBuf::from(place.cwd),
@@ -519,8 +523,8 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
             native_id: handle.native_id().to_string(),
             cwd: session.cwd().text()?,
             worktree: session.worktree().map(Path::text).transpose()?,
-            terminal_kind: session.terminal().map(Terminal::kind),
-            terminal_id: session.terminal().and_then(Terminal::id),
+            terminal_kind: session.host().map(Host::kind),
+            terminal_id: session.host().and_then(Host::id),
             wrapper_pid: session.wrapper().map(|w| i64::from(w.pid())),
             wrapper_started_at: session.wrapper().map(|w| w.started_at().stamp()),
             title: session.title().map(Title::as_str),
@@ -571,8 +575,8 @@ impl<'a> NewLaunch<'a> {
             title: placement.title.as_ref().map(Title::as_str),
             cwd: placement.cwd.text()?,
             worktree: placement.worktree.as_deref().map(Path::text).transpose()?,
-            terminal_kind: placement.terminal.as_ref().map(Terminal::kind),
-            terminal_id: placement.terminal.as_ref().and_then(Terminal::id),
+            terminal_kind: placement.host.as_ref().map(Host::kind),
+            terminal_id: placement.host.as_ref().and_then(Host::id),
             wrapper_pid: i64::from(launch.wrapper().pid()),
             wrapper_started_at: launch.wrapper().started_at().stamp(),
             reference,

@@ -1,7 +1,5 @@
-//! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
-//! client session that starts it. Each tool runs the use case of the command it stands for, `tj
-//! register` or `tj item create`, or saves a memory note, for the calling session, from the
-//! folder the client started it in.
+//! Serves TJ tools over standard input and output in the calling session's project and host
+//! context.
 
 use std::{
     collections::BTreeMap,
@@ -478,8 +476,7 @@ impl Tools {
                 bail!("reopen the conversation through TJ");
             }
             invocation.directory = Ok(session.cwd().to_owned());
-            invocation.context =
-                tj::session::context::Context::recorded(session.terminal().cloned());
+            invocation.context = tj::session::context::Context::recorded(session.host().cloned());
         }
         match tool {
             Name::Handoff => {

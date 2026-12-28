@@ -1,4 +1,5 @@
-//! Check folders named in app-server parameters and apply TJ's settings to a request.
+//! Checks the folders and settings in a Codex request before applying the project's standards.
+
 use crate::{
     agents::{
         relay::{self, Result, Settings},

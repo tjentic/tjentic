@@ -1,4 +1,5 @@
-//! Which recorded sessions are still open, checked when a command needs them.
+//! Combines process, client and app evidence to determine whether a recorded session is still
+//! open.
 
 use crate::{
     app,
@@ -165,7 +166,7 @@ impl Snapshot {
         // An idle app can stop its agent without settling the thread.
         if (active || session.detached_from_relay())
             && open != Some(Presence::Outside)
-            && let Some(status) = session.terminal().and_then(app::presence)
+            && let Some(status) = session.host().and_then(app::presence)
             && (status != Presence::Closed || (open.is_none() && !matches!(ran, Some(Err(_)))))
         {
             return status;
@@ -247,7 +248,7 @@ mod tests {
             client: Client::Claude,
             cwd: folder.to_path_buf(),
             worktree: None,
-            terminal: None,
+            host: None,
             title: None,
             item: None,
             parent: None,
@@ -262,10 +263,10 @@ mod tests {
 
     #[test]
     fn a_thread_cannot_close_a_live_launch_or_keep_an_ended_one_open() {
-        use crate::domain::session::{EndReason, Terminal};
+        use crate::domain::session::{EndReason, Host};
         let folder = tempfile::tempdir().unwrap();
         // An app with no readable status would otherwise count as unknown.
-        let mut session = opened(folder.path()).in_host(Some(Terminal::new("t3", None).unwrap()));
+        let mut session = opened(folder.path()).in_host(Some(Host::new("t3", None).unwrap()));
         let snapshot = nothing_open();
         assert_eq!(snapshot.with(&session, &Table), Presence::Running);
         assert_eq!(snapshot.with(&session, &Empty), Presence::Unknown);
@@ -277,9 +278,9 @@ mod tests {
 
     #[test]
     fn stopping_the_relay_does_not_settle_the_app_thread() {
-        use crate::domain::session::{EndReason, Terminal};
+        use crate::domain::session::{EndReason, Host};
         let folder = tempfile::tempdir().unwrap();
-        let mut session = opened(folder.path()).in_host(Some(Terminal::new("t3", None).unwrap()));
+        let mut session = opened(folder.path()).in_host(Some(Host::new("t3", None).unwrap()));
         session
             .end(EndReason::parse("relay-stopped").unwrap(), Utc::now())
             .unwrap();
@@ -288,12 +289,10 @@ mod tests {
 
     #[test]
     fn listing_skips_closed_folders_and_keeps_native_evidence_after_the_budget_runs_out() {
-        use crate::domain::session::{EndReason, Terminal};
+        use crate::domain::session::{EndReason, Host};
         let folder = tempfile::tempdir().unwrap();
         let mut closed = opened(folder.path());
-        let mut detached = closed
-            .clone()
-            .in_host(Some(Terminal::new("t3", None).unwrap()));
+        let mut detached = closed.clone().in_host(Some(Host::new("t3", None).unwrap()));
         closed
             .end(EndReason::parse("closed").unwrap(), Utc::now())
             .unwrap();

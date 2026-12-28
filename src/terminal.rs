@@ -1,7 +1,5 @@
-//! The terminal a handoff opens its recipient's tab in. Any terminal works: TJ writes a script
-//! that runs the recipient, and the system opens it in the user's default terminal. A terminal
-//! that takes a command to open a tab gets that instead, so the tab is beside the sender's, and
-//! the user's `config.toml` can give a command of its own.
+//! Selects a terminal for a handoff, opens the recipient's tab and manages tab titles where
+//! supported.
 
 /// Ghostty, through `AppleScript` on macOS and its own command on Linux.
 pub mod ghostty;

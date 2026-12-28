@@ -189,13 +189,22 @@ impl Change {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Operation {
+    Transition,
+    SettingsOnly,
+}
+
 impl Pending<'_> {
     // A resume must wait even for a turn that only delivers standards.
     // Otherwise its reply could credit a different selection.
-    fn changes(&self, id: Uuid) -> bool {
+    fn blocks(&self, id: Uuid, operation: Operation) -> bool {
         match self {
             Self::Open { opening, .. } => opening.resumes(id),
-            Self::Update { update, .. } => update.thread() == id,
+            Self::Update { update, .. } => {
+                update.thread() == id
+                    && !(matches!(operation, Operation::SettingsOnly) && update.only_standards())
+            }
             Self::Close(thread) => *thread == id,
         }
     }
@@ -303,7 +312,7 @@ impl<'a> Requests<'a> {
                 params: subscription,
             } => {
                 let id = id?;
-                self.available(subscription.thread_id)?;
+                self.available(subscription.thread_id, Operation::Transition)?;
                 parameters::check_paths(params, &self.relay.trust)?;
                 self.pending
                     .insert(id, Pending::Close(subscription.thread_id));
@@ -321,8 +330,11 @@ impl<'a> Requests<'a> {
         }
     }
 
-    fn available(&self, thread: Uuid) -> Result<()> {
-        if self.pending.values().any(|pending| pending.changes(thread))
+    fn available(&self, thread: Uuid, operation: Operation) -> Result<()> {
+        if self
+            .pending
+            .values()
+            .any(|pending| pending.blocks(thread, operation))
             || self.preparing.values().any(|v| *v == Some(thread))
         {
             return Err("wait for Codex to answer the pending request for this thread".into());
@@ -349,7 +361,7 @@ impl<'a> Requests<'a> {
     ) -> Result<Delivery> {
         let original = origin.original();
         if let Some(thread) = original {
-            self.available(thread)?;
+            self.available(thread, Operation::Transition)?;
         }
         self.check_folders(&message["params"])?;
         parameters::check_overrides(&message["params"]["config"], &self.relay.trust)?;
@@ -395,16 +407,23 @@ impl<'a> Requests<'a> {
         input: Option<&[Input]>,
     ) -> Result<Delivery> {
         let id = target.thread_id;
-        self.available(id)?;
         self.check_folders(&message["params"])?;
         let cwd = target.cwd.as_deref();
-        let (update, change) = match input {
-            Some(input) => (
-                self.threads
-                    .turn(id, cwd, input.iter().filter_map(Input::text))?,
-                Change::Turn,
-            ),
-            None => (self.threads.relocate(id, cwd)?, Change::Settings),
+        let (update, change) = if let Some(input) = input {
+            self.available(id, Operation::Transition)?;
+            let turn = self
+                .threads
+                .turn(id, cwd, input.iter().filter_map(Input::text))?;
+            (turn, Change::Turn)
+        } else {
+            let relocation = self.threads.relocate(id, cwd)?;
+            let operation = if relocation.is_some() {
+                Operation::Transition
+            } else {
+                Operation::SettingsOnly
+            };
+            self.available(id, operation)?;
+            (relocation, Change::Settings)
         };
         let Some(update) = update else {
             return Ok(Delivery::Pass);

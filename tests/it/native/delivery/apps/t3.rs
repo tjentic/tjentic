@@ -494,6 +494,10 @@ fn a_resume_waits_for_the_turn_delivering_changed_standards() {
             .is_some_and(|s| s.contains("pending request")),
         "{refused}"
     );
+    app.call(
+        "thread/settings/update",
+        &json!({"threadId":id,"effort":"high"}),
+    );
     app.turn(&independent, "Continue in another thread");
     app.send(&json!({"method":"test/release"}));
     let reply = app.until(|m| m["id"] == "defer");

@@ -107,6 +107,10 @@ impl Update {
         self.thread
     }
 
+    pub(in crate::agents) fn only_standards(&self) -> bool {
+        self.standards.is_some() && self.first.is_none() && self.folder.is_none()
+    }
+
     pub(in crate::agents) fn has_handoff(&self) -> bool {
         self.first.as_ref().is_some_and(FirstTurn::has_handoff)
     }

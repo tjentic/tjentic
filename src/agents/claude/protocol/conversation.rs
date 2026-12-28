@@ -40,13 +40,15 @@ impl<'a> Conversation<'a> {
 #[serde_as]
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum Output {
+enum Output<'a> {
     ControlResponse {
         response: Reply,
     },
     Assistant {
         session_id: Uuid,
         parent_tool_use_id: Option<IgnoredAny>,
+        agent_id: Option<IgnoredAny>,
+        aborted: Option<IgnoredAny>,
         message: Message,
         error: Option<IgnoredAny>,
     },
@@ -59,6 +61,9 @@ enum Output {
         #[serde(default)]
         #[serde_as(as = "DefaultOnError")]
         is_error: Option<bool>,
+        #[serde(default, borrow)]
+        #[serde_as(as = "DefaultOnError")]
+        result: Option<&'a str>,
     },
     #[serde(other)]
     Other,
@@ -84,9 +89,14 @@ enum Outcome {
     Unknown,
 }
 
+#[serde_as]
 #[derive(Deserialize)]
 struct Message {
     role: Role,
+    // A synthetic error still releases the reservation without usable content.
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnError")]
+    content: Option<Vec<IgnoredAny>>,
 }
 
 // A nested Serde tag can also be a numeric variant index.
@@ -97,22 +107,15 @@ enum Role {
     User,
 }
 
-impl Output {
-    fn read(msg: &Value) -> serde_json::Result<Self> {
+impl<'a> Output<'a> {
+    fn read(msg: &'a Value) -> serde_json::Result<Self> {
         // Serde accepts positional arrays for both tagged messages and nested structs.
         if !msg.is_object() {
             return Ok(Self::Other);
         }
         let output = Self::deserialize(msg)?;
         match output {
-            Self::Assistant { .. }
-                if !msg["message"].is_object()
-                    || msg["message"]
-                        .get("content")
-                        .is_some_and(|content| !content.is_array()) =>
-            {
-                Ok(Self::Other)
-            }
+            Self::Assistant { .. } if !msg["message"].is_object() => Ok(Self::Other),
             Self::ControlResponse { .. } if !msg["response"].is_object() => Ok(Self::Other),
             _ => Ok(output),
         }
@@ -123,19 +126,28 @@ impl Output {
             Self::Assistant {
                 session_id,
                 parent_tool_use_id: None,
-                message: Message {
-                    role: Role::Assistant,
-                },
+                agent_id: None,
+                aborted: None,
+                message:
+                    Message {
+                        role: Role::Assistant,
+                        content,
+                    },
                 error,
-            } if *session_id == id => Some(error.is_none()),
+            } if *session_id == id => match (error, content) {
+                (Some(_), _) => Some(false),
+                (None, Some(_)) => Some(true),
+                (None, None) => None,
+            },
             Self::Result {
                 session_id,
                 parent_tool_use_id: None,
                 subtype,
                 is_error,
-            } if *session_id == id => {
-                Some(matches!(subtype, Outcome::Success) && *is_error == Some(false))
-            }
+                result,
+            } if *session_id == id => Some(
+                matches!(subtype, Outcome::Success) && *is_error == Some(false) && result.is_some(),
+            ),
             _ => None,
         }
     }
@@ -277,58 +289,78 @@ mod tests {
     }
 
     #[test]
+    fn assistant_content_can_be_empty_or_thinking_only_but_must_be_an_array() {
+        let id = Uuid::new_v4();
+        let mut msg = json!({"type":"assistant","session_id":id,"parent_tool_use_id":null,
+            "message":{"role":"assistant","extra":42}});
+        assert_eq!(Output::read(&msg).unwrap().acknowledged(id), None);
+        for content in [Value::Null, json!(false), json!(""), json!({})] {
+            msg["message"]["content"] = content;
+            assert_eq!(Output::read(&msg).unwrap().acknowledged(id), None);
+        }
+        for content in [
+            json!([]),
+            json!([{"type":"thinking","thinking":"considering","signature":"signed"}]),
+            json!([{"type":"future","extra":true}]),
+        ] {
+            msg["message"]["content"] = content;
+            assert_eq!(Output::read(&msg).unwrap().acknowledged(id), Some(true));
+        }
+    }
+
+    #[test]
+    fn even_an_empty_successful_result_must_be_text() {
+        let id = Uuid::new_v4();
+        let mut msg = json!({"type":"result","subtype":"success","session_id":id,
+            "is_error":false,"structured_output":{"extra":true}});
+        assert_eq!(Output::read(&msg).unwrap().acknowledged(id), Some(false));
+        for result in [json!(false), Value::Null, json!(0), json!([]), json!({})] {
+            msg["result"] = result;
+            assert_eq!(Output::read(&msg).unwrap().acknowledged(id), Some(false));
+        }
+        for result in ["", "answer"] {
+            msg["result"] = json!(result);
+            assert_eq!(Output::read(&msg).unwrap().acknowledged(id), Some(true));
+        }
+    }
+
+    #[test]
     fn only_a_reply_to_this_turn_can_accept_the_assignment() {
         let id = Uuid::new_v4();
         for msg in [
-            json!(["result", id, null, "success", false]),
-            json!(["assistant", id, null, {"role":"assistant"}, null]),
-            json!({"type":"assistant","message":["assistant"],"session_id":id}),
-            json!({"type":"assistant","message":{"role":"assistant","content":false},"session_id":id}),
+            json!(["result", id, null, "success", false, "ok"]),
+            json!(["assistant", id, null, null, null, {"role":"assistant","content":[]}, null]),
+            json!({"type":1,"message":{"role":"assistant","content":[]},"session_id":id}),
+            json!({"type":2,"result":"ok","subtype":"success","is_error":false,"session_id":id}),
+            json!({"type":"result","result":"ok","subtype":"success","is_error":false,"session_id":Uuid::new_v4()}),
+            json!({"type":"result","result":"ok","subtype":"success","is_error":false,"session_id":id,"parent_tool_use_id":"tool"}),
+            json!({"type":"assistant","message":{"role":"assistant","content":[]},"session_id":id,"agent_id":"child"}),
+            json!({"type":"assistant","message":{"role":"assistant","content":[]},"session_id":id,"aborted":true}),
+            json!({"type":"assistant","message":["assistant",[]],"session_id":id}),
+            json!({"type":"assistant","message":{"role":0,"content":[]},"session_id":id}),
             json!({"type":"system","subtype":"init","session_id":id}),
-            json!({"type":"assistant","message":{"role":"user"},"session_id":id}),
-            json!({"type":"assistant","message":{"role":"assistant"},"session_id":Uuid::new_v4()}),
-            json!({"type":"assistant","message":{"role":"assistant"},"session_id":id,"parent_tool_use_id":"tool"}),
+            json!({"type":"assistant","message":{"role":"user","content":[]},"session_id":id}),
+            json!({"type":"assistant","message":{"role":"assistant","content":[]},"session_id":Uuid::new_v4()}),
+            json!({"type":"assistant","message":{"role":"assistant","content":[]},"session_id":id,"parent_tool_use_id":"tool"}),
         ] {
-            assert_eq!(Output::read(&msg).unwrap().acknowledged(id), None);
+            assert_eq!(
+                Output::read(&msg).ok().and_then(|msg| msg.acknowledged(id)),
+                None,
+                "{msg}"
+            );
         }
-        let malformed = json!({"type":"assistant","message":{"role":0},"session_id":id});
-        assert_ne!(
-            Output::read(&malformed)
-                .ok()
-                .and_then(|msg| msg.acknowledged(id)),
-            Some(true)
-        );
-        for (msg, accepted) in [
-            (
-                json!({"type":"result","subtype":"future","is_error":false,"session_id":id}),
-                false,
-            ),
-            (
-                json!({"type":"result","subtype":"success","session_id":id}),
-                false,
-            ),
-            (
-                json!({"type":"result","subtype":"success","is_error":true,"session_id":id}),
-                false,
-            ),
-            (
-                json!({"type":"result","subtype":"error_during_execution","is_error":true,"session_id":id}),
-                false,
-            ),
-            (
-                json!({"type":"assistant","message":{"role":"assistant"},"error":"authentication_failed","session_id":id}),
-                false,
-            ),
-            (
-                json!({"type":"assistant","message":{"role":"assistant","content":[]},"session_id":id}),
-                true,
-            ),
-            (
-                json!({"type":"result","subtype":"success","is_error":false,"session_id":id}),
-                true,
-            ),
+        for msg in [
+            json!({"type":"result","result":"ok","subtype":"future","is_error":false,"session_id":id}),
+            json!({"type":"result","result":"ok","subtype":"success","session_id":id}),
+            json!({"type":"result","result":"ok","subtype":"success","is_error":true,"session_id":id}),
+            json!({"type":"result","subtype":"error_during_execution","is_error":true,"session_id":id}),
+            json!({"type":"assistant","message":{"role":"assistant"},"error":"authentication_failed","session_id":id}),
         ] {
-            assert_eq!(Output::read(&msg).unwrap().acknowledged(id), Some(accepted));
+            assert_eq!(
+                Output::read(&msg).unwrap().acknowledged(id),
+                Some(false),
+                "{msg}"
+            );
         }
     }
 }

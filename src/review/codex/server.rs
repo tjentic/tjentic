@@ -1,0 +1,1166 @@
+//! One private stdio connection. Unlike a session's short request/response calls, a
+//! pass must keep reading notifications and remain interruptible even while writing.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+    sync::{
+        atomic::Ordering,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use serde_with::{DeserializeAs, serde_as};
+
+use super::profile::Thread;
+use crate::{
+    domain::review::ports::PassError,
+    processes::child::{Child, Seat},
+    review::{JsonObject, POLL, Pass, adapter::Unavailable, unreadable},
+};
+
+const INVALID: &str = "Codex sent an unexpected or incomplete response";
+const PROGRAM: &str = "codex app-server";
+
+pub(super) struct Server<'a> {
+    pass: &'a Pass,
+    started: Instant,
+    limit: Duration,
+    child: Child,
+    input: Option<Sender<Vec<u8>>>,
+    output: Receiver<String>,
+    next: u64,
+    routing_update: bool,
+    thread: Option<Thread>,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    id: Option<u64>,
+    method: Option<String>,
+    result: Option<Value>,
+    params: Option<Value>,
+    error: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Started {
+    turn: Turn,
+    review_thread_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Completed {
+    thread_id: String,
+    turn: Turn,
+}
+
+#[derive(Deserialize)]
+struct Turn {
+    id: String,
+    status: String,
+    error: Option<Value>,
+    items: Vec<Item>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Progress {
+    thread_id: String,
+    turn_id: String,
+    item: Item,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum Item {
+    AgentMessage { text: String, phase: Option<Phase> },
+    EnteredReviewMode {},
+    ExitedReviewMode { review: String },
+    UserMessage {},
+    Reasoning {},
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Raw {
+    thread_id: String,
+    turn_id: String,
+    item: Response,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Response {
+    AdditionalTools {
+        tools: Vec<Namespace>,
+    },
+    Message {
+        role: String,
+        content: Vec<Text>,
+        status: Option<String>,
+        phase: Option<Phase>,
+    },
+    Reasoning {},
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    Commentary,
+    PartialAnswer,
+    FinalAnswer,
+}
+
+#[derive(Deserialize)]
+struct Namespace {
+    name: String,
+    tools: Vec<Tool>,
+}
+
+#[derive(Deserialize)]
+struct Tool {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+
+/// The built-in review returns this document before Codex formats it for display.
+/// Codex also accepts arbitrary prose as an exited review, so require the document.
+#[serde_as]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Native {
+    #[serde_as(as = "Vec<JsonObject>")]
+    findings: Vec<Finding>,
+    overall_correctness: String,
+    overall_explanation: String,
+    overall_confidence_score: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Finding {
+    title: String,
+    body: String,
+    confidence_score: f64,
+    priority: Option<u8>,
+    #[serde(deserialize_with = "JsonObject::deserialize_as")]
+    code_location: Location,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Location {
+    absolute_file_path: String,
+    #[serde(deserialize_with = "JsonObject::deserialize_as")]
+    line_range: Lines,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lines {
+    start: u32,
+    end: u32,
+}
+
+impl Native {
+    fn check(&self) -> bool {
+        matches!(
+            self.overall_correctness.as_str(),
+            "patch is correct" | "patch is incorrect"
+        ) && !self.overall_explanation.trim().is_empty()
+            && (0.0..=1.0).contains(&self.overall_confidence_score)
+            && self.findings.iter().all(|finding| {
+                !finding.title.trim().is_empty()
+                    && !finding.body.trim().is_empty()
+                    && (0.0..=1.0).contains(&finding.confidence_score)
+                    && finding.priority.is_none_or(|priority| priority <= 3)
+                    && !finding.code_location.absolute_file_path.trim().is_empty()
+                    && finding.code_location.line_range.start > 0
+                    && finding.code_location.line_range.end
+                        >= finding.code_location.line_range.start
+            })
+    }
+}
+
+impl<'a> Server<'a> {
+    pub(super) fn start(pass: &'a Pass, mut command: Command) -> Result<Self, PassError> {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = Child::start(command, Seat::Apart).map_err(|source| PassError::Start {
+            program: PROGRAM.into(),
+            source: source.into(),
+        })?;
+        let (mut stdin, stdout) = child
+            .take_pipes()
+            .ok_or_else(|| unreadable("pipes")(INVALID))?;
+        let (input, writes) = mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            for line in writes {
+                if stdin.write_all(&line).is_err() {
+                    break;
+                }
+            }
+        });
+        let (lines, output) = mpsc::sync_channel(16);
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if lines.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut server = Self {
+            child,
+            pass,
+            input: Some(input),
+            output,
+            started: Instant::now(),
+            limit: pass.deadline.min(Duration::from_secs(60)),
+            next: 0,
+            routing_update: false,
+            thread: None,
+        };
+        let _: Value = server.call("initialize", &json!({
+            "clientInfo":{"name":"tjentic", "title":"TJentic", "version":env!("CARGO_PKG_VERSION")},
+            "capabilities":{"experimentalApi":true}
+        }))?;
+        server.send("initialized", &json!({}), None)?;
+        Ok(server)
+    }
+
+    fn remaining(&self) -> Result<Duration, PassError> {
+        if self.pass.interrupted.load(Ordering::SeqCst) {
+            return Err(PassError::Interrupted);
+        }
+        self.limit
+            .checked_sub(self.started.elapsed())
+            .ok_or_else(|| PassError::Timeout {
+                program: PROGRAM.into(),
+                limit: self.limit,
+            })
+    }
+
+    fn send(&mut self, method: &str, params: &Value, id: Option<u64>) -> Result<(), PassError> {
+        self.remaining()?;
+        let message = match id {
+            Some(id) => json!({"method":method,"id":id,"params":params}),
+            None => json!({"method":method}),
+        };
+        let mut line = serde_json::to_vec(&message).map_err(unreadable("request"))?;
+        line.push(b'\n');
+        // Validate pending notifications after encoding large prompts, immediately
+        // before handing the request to the writer.
+        if matches!(method, "review/start" | "turn/start")
+            && (self.receive(false)?.is_some() || self.routing_update)
+        {
+            return Err(unreadable("response")(INVALID));
+        }
+        self.input
+            .as_ref()
+            .ok_or_else(|| unreadable("request")(INVALID))?
+            .send(line)
+            .map_err(|_| unreadable("request")(INVALID))
+    }
+
+    pub(super) fn take_routing_update(&mut self) -> bool {
+        std::mem::take(&mut self.routing_update)
+    }
+
+    pub(super) fn bind_thread(&mut self, thread: Thread) {
+        self.thread = Some(thread);
+    }
+
+    pub(super) fn thread_id(&self) -> Result<&str, PassError> {
+        self.thread
+            .as_ref()
+            .map(|thread| thread.id.as_str())
+            .ok_or_else(|| unreadable("review")(INVALID))
+    }
+
+    fn read(&mut self) -> Result<Message, PassError> {
+        self.receive(true)?
+            .ok_or_else(|| unreadable("response")(INVALID))
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Option<Message>, PassError> {
+        loop {
+            let remaining = self.remaining()?;
+            let timeout = if wait {
+                remaining.min(POLL)
+            } else {
+                Duration::ZERO
+            };
+            let line = match self.output.recv_timeout(timeout) {
+                Err(mpsc::RecvTimeoutError::Timeout) if !wait => return Ok(None),
+                Ok(line) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(unreadable("response")(INVALID));
+                }
+            };
+            // Never quote the wire or Codex's own errors. They may carry account details.
+            let message: Message = decode(&line)?;
+            if message.error.is_some()
+                || message.id.is_some() == message.method.is_some()
+                || matches!(
+                    message.method.as_deref(),
+                    Some(
+                        "error"
+                            | "model/rerouted"
+                            | "configWarning"
+                            | "thread/compacted"
+                            | "thread/environment/connected"
+                    )
+                )
+            {
+                return Err(unreadable("response")(INVALID));
+            }
+            // This private connection has just one ephemeral thread. Check
+            // updates here, including while awaiting inventory or account
+            // replies before sending any of the change.
+            if message.method.as_deref() == Some("thread/settings/updated") {
+                if !self
+                    .thread
+                    .as_ref()
+                    .zip(message.params.as_ref())
+                    .is_some_and(|(thread, update)| thread.confirms(update))
+                {
+                    return Err(unreadable("response")(INVALID));
+                }
+                continue;
+            }
+            if message.method.as_deref() == Some("account/updated") {
+                // Initial routing discovery can finish after sign-in. No other
+                // account event guarantees that the authenticated owner is unchanged.
+                let update = message
+                    .params
+                    .ok_or_else(|| unreadable("response")(INVALID))?;
+                if update.get("reason").and_then(Value::as_str) != Some("workspaceRoutingReady")
+                    || update
+                        .get("authMode")
+                        .is_some_and(|mode| !mode.is_null() && mode != "chatgpt")
+                {
+                    return Err(unreadable("response")(INVALID));
+                }
+                self.routing_update = true;
+                continue;
+            }
+            if wait
+                || !matches!(
+                    message.method.as_deref(),
+                    Some("thread/started" | "account/rateLimits/updated")
+                )
+            {
+                return Ok(Some(message));
+            }
+        }
+    }
+
+    pub(super) fn call<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: &Value,
+    ) -> Result<T, PassError> {
+        self.next += 1;
+        self.send(method, params, Some(self.next))?;
+        loop {
+            let message = self.read()?;
+            if message.id == Some(self.next) {
+                return decode_value(message.result);
+            }
+            if message.id.is_some()
+                || matches!(
+                    message.method.as_deref(),
+                    Some(
+                        "turn/completed"
+                            | "item/started"
+                            | "item/completed"
+                            | "rawResponseItem/completed"
+                    )
+                )
+            {
+                return Err(unreadable("response")(INVALID));
+            }
+        }
+    }
+
+    pub(super) fn run(
+        mut self,
+        prompt: &str,
+        schema: Option<&str>,
+        recheck: impl FnOnce(&mut Self) -> Result<(), Unavailable>,
+    ) -> Result<String, PassError> {
+        let thread = self.thread_id()?.to_owned();
+        self.limit = self.pass.deadline;
+        let started: Started = match schema {
+            None => self.call(
+                "review/start",
+                &json!({
+                    "threadId":thread, "delivery":"inline",
+                    "target":{"type":"custom","instructions":prompt}
+                }),
+            )?,
+            Some(schema) => self.call(
+                "turn/start",
+                &json!({
+                    "threadId":thread, "environments":[],
+                    "input":[{"type":"text","text":prompt}], "outputSchema":decode::<Value>(schema)?
+                }),
+            )?,
+        };
+        let failed = || unreadable("review")(INVALID);
+        if started.turn.id.is_empty()
+            || started.turn.status != "inProgress"
+            || started.turn.error.is_some()
+            || started.review_thread_id.as_deref() != schema.is_none().then_some(thread.as_str())
+        {
+            return Err(failed());
+        }
+        let answer = collect(&thread, &started.turn.id, prompt, schema.is_none(), || {
+            self.read()
+        })?;
+        // Wait for turn completion before issuing another request, so no
+        // intervening stream event can be lost to an account lookup.
+        if self.take_routing_update() {
+            recheck(&mut self).map_err(|_| failed())?;
+        }
+        drop(self.input.take());
+        loop {
+            let left = self.remaining()?;
+            match self.child.try_wait().map_err(|_| failed())? {
+                Some(status) if status.success() => break,
+                Some(_) => return Err(failed()),
+                None => thread::sleep(POLL.min(left)),
+            }
+        }
+        Ok(answer)
+    }
+}
+
+// Codex can emit a display summary for malformed output. Match the original message,
+// the native mode events and successful completion to the very same request. The
+// native subtask has a separate turn/started ID, so use the root ID from review/start.
+fn collect(
+    thread: &str,
+    turn: &str,
+    prompt: &str,
+    native: bool,
+    mut next: impl FnMut() -> Result<Message, PassError>,
+) -> Result<String, PassError> {
+    let failed = || unreadable("review")(INVALID);
+    let mut entered = false;
+    let mut exited = None;
+    let mut original = None;
+    let mut saw_prompt = false;
+    let mut summary = None;
+    let answer = loop {
+        let event = next()?;
+        match event.method.as_deref() {
+            Some(method @ ("item/started" | "item/completed")) => {
+                let progress: Progress = decode_value(event.params)?;
+                if progress.thread_id != thread || progress.turn_id != turn {
+                    return Err(failed());
+                }
+                match progress.item {
+                    Item::EnteredReviewMode {} if method == "item/completed" => {
+                        if entered || !native {
+                            return Err(failed());
+                        }
+                        entered = true;
+                    }
+                    Item::ExitedReviewMode { review } if method == "item/completed" => {
+                        if !entered || exited.is_some() || review.trim().is_empty() {
+                            return Err(failed());
+                        }
+                        exited = Some(review);
+                    }
+                    _ => {}
+                }
+            }
+            Some("rawResponseItem/completed") => {
+                let raw: Raw = decode_value(event.params)?;
+                if raw.thread_id != thread || raw.turn_id != turn {
+                    return Err(failed());
+                }
+                match raw.item {
+                    // This built-in prompt is unavailable in Default and native
+                    // review modes. Neither TJ nor a human will answer a request.
+                    Response::AdditionalTools { tools } => {
+                        if !tools.iter().all(|scope| {
+                            scope.name == "functions"
+                                && scope
+                                    .tools
+                                    .iter()
+                                    .all(|tool| tool.name == "request_user_input")
+                        }) {
+                            return Err(failed());
+                        }
+                    }
+                    Response::Message {
+                        role,
+                        content,
+                        status,
+                        phase,
+                    } => {
+                        if role == "user" {
+                            let [item] = content.as_slice() else {
+                                return Err(failed());
+                            };
+                            if !saw_prompt && item.text == prompt {
+                                saw_prompt = true;
+                            } else if native && original.is_some() && summary.is_none() {
+                                // Codex echoes the rendered native review as a user action.
+                                // Verify its exact contents against the final answer below.
+                                summary = Some(item.text.clone());
+                            } else {
+                                return Err(failed());
+                            }
+                        }
+                        if role == "assistant" && status.is_some() {
+                            if !saw_prompt
+                                || original.is_some()
+                                || status.as_deref() != Some("completed")
+                            {
+                                return Err(failed());
+                            }
+                            // Legacy models omit the phase. Preserve their single
+                            // completed answer, but never use progress as evidence.
+                            if matches!(phase, Some(Phase::Commentary | Phase::PartialAnswer)) {
+                                continue;
+                            }
+                            let [answer] = content.as_slice() else {
+                                return Err(failed());
+                            };
+                            original = Some(answer.text.clone());
+                        }
+                    }
+                    Response::Reasoning {} => {}
+                }
+            }
+            Some("turn/completed") => {
+                let done: Completed = decode_value(event.params)?;
+                if done.thread_id != thread
+                    || done.turn.id != turn
+                    || done.turn.status != "completed"
+                    || done.turn.error.is_some()
+                {
+                    return Err(failed());
+                }
+                let Some(Item::AgentMessage { text, phase }) = done.turn.items.last() else {
+                    return Err(failed());
+                };
+                if text.trim().is_empty() || !matches!(phase, None | Some(Phase::FinalAnswer)) {
+                    return Err(failed());
+                }
+                break text.clone();
+            }
+            None => return Err(failed()),
+            _ => {}
+        }
+    };
+    let text = original.filter(|_| saw_prompt).ok_or_else(failed)?;
+    if !native {
+        return if text == answer {
+            Ok(answer)
+        } else {
+            Err(failed())
+        };
+    }
+    if let Some(summary) = summary {
+        let expected = format!(
+            "<user_action>\n  <context>User initiated a review task. Here's the full review output from reviewer model. User may select one or more comments to resolve.</context>\n  <action>review</action>\n  <results>\n  {answer}\n  </results>\n  </user_action>\n"
+        );
+        if summary != expected {
+            return Err(failed());
+        }
+    }
+    if exited.as_deref() != Some(&answer)
+        || !JsonObject::parse::<Native>(&text).is_ok_and(|native| native.check())
+    {
+        return Err(failed());
+    }
+    Ok(text)
+}
+
+fn decode_value<T: DeserializeOwned>(input: Option<Value>) -> Result<T, PassError> {
+    serde_json::from_value(input.ok_or_else(|| unreadable("response")(INVALID))?)
+        .map_err(|_| unreadable("response")(INVALID))
+}
+
+fn decode<T: DeserializeOwned>(input: &str) -> Result<T, PassError> {
+    serde_json::from_str(input).map_err(|_| unreadable("response")(INVALID))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        agents::codex::Program,
+        domain::{
+            client::Effort,
+            review::{Change, Model},
+        },
+        review::{
+            adapter::Unavailable,
+            codex::{
+                account::Binding,
+                profile::{Environment, Profile},
+            },
+        },
+    };
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    const CLEAN: &str = r#"{"findings":[],"overall_correctness":"patch is correct","overall_explanation":"Sound.","overall_confidence_score":0.95}"#;
+
+    fn evidence(answer: &str) -> Vec<Value> {
+        let event = |method, item| json!({"method":method,"params":{"turnId":"turn","threadId":"thread","item":item}});
+        vec![
+            event("item/completed", json!({"type":"enteredReviewMode"})),
+            event(
+                "rawResponseItem/completed",
+                json!({"type":"message","role":"user","content":[{"text":"change"}]}),
+            ),
+            event(
+                "rawResponseItem/completed",
+                json!({"type":"message","role":"assistant","status":"completed","content":[{"text":answer}]}),
+            ),
+            event(
+                "item/completed",
+                json!({"type":"exitedReviewMode","review":"Sound."}),
+            ),
+            json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed","items":[{"type":"agentMessage","text":"Sound."}]}}}),
+        ]
+    }
+
+    fn result(events: Vec<Value>) -> Result<String, PassError> {
+        collect_events(events, true)
+    }
+
+    fn pass_evidence(reply: &str, native: bool) -> Vec<Value> {
+        let mut events = evidence(reply);
+        if !native {
+            events[4]["params"]["turn"]["items"][0]["text"] = json!(reply);
+            events.remove(3);
+            events.remove(0);
+        }
+        events
+    }
+
+    fn collect_events(events: Vec<Value>, native: bool) -> Result<String, PassError> {
+        let mut events = events.into_iter();
+        collect("thread", "turn", "change", native, || {
+            decode_value(events.next())
+        })
+    }
+
+    #[test]
+    fn every_native_object_requires_named_fields_even_after_a_normal_mode_exit() {
+        let location = json!({"absolute_file_path":"a","line_range":{"start":1,"end":2}});
+        let mut valid = decode::<Value>(CLEAN).unwrap();
+        valid["findings"] = json!([{"title":"Title","body":"Details","confidence_score":0.95,"priority":1,"code_location":location}]);
+        assert!(result(evidence(&valid.to_string())).is_ok());
+        for (pointer, replacement) in [
+            ("", json!([[], "patch is correct", "Sound.", 0.95])),
+            (
+                "/findings/0",
+                json!(["Title", "Details", 0.95, 1, location]),
+            ),
+            (
+                "/findings/0/code_location",
+                json!(["a",{"start":1,"end":2}]),
+            ),
+            ("/findings/0/code_location/line_range", json!([1, 2])),
+        ] {
+            let mut answer = valid.clone();
+            *answer.pointer_mut(pointer).unwrap() = replacement;
+            assert!(result(evidence(&answer.to_string())).is_err(), "{pointer}");
+        }
+        assert!(
+            result(evidence(
+                &CLEAN.replace("\"findings\":[]", "\"findings\":[],\"findings\":[]")
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn either_pass_can_report_progress_before_its_one_terminal_answer() {
+        for native in [true, false] {
+            let reply = if native { CLEAN } else { r#"{"ok":true}"# };
+            let mut events = pass_evidence(reply, native);
+            let index = events.len() - if native { 3 } else { 2 };
+            let mut progress = events[index].clone();
+            progress["params"]["item"]["content"][0]["text"] = json!("Looking at the change.");
+            for phase in ["commentary", "partial_answer"] {
+                progress["params"]["item"]["phase"] = json!(phase);
+                events.insert(index, progress.clone());
+            }
+            assert_eq!(collect_events(events.clone(), native).unwrap(), reply);
+            events[index + 2]["params"]["item"]["phase"] = json!("final_answer");
+            assert_eq!(collect_events(events.clone(), native).unwrap(), reply);
+            let mut duplicate = events.clone();
+            duplicate.insert(index + 2, duplicate[index + 2].clone());
+            assert!(collect_events(duplicate, native).is_err());
+            for phase in ["commentary", "partial_answer", "unknown"] {
+                events[index + 2]["params"]["item"]["phase"] = json!(phase);
+                assert!(collect_events(events.clone(), native).is_err());
+            }
+        }
+    }
+
+    // Feed the real connection code scripted app-server frames. The process
+    // handle only supplies an exit status. No installed agent is launched.
+    fn scripted<T>(
+        pass: &Pass,
+        frames: Vec<Value>,
+        check: impl FnOnce(Server<'_>, Profile) -> T,
+    ) -> T {
+        let mut command = Command::new("git");
+        command
+            .arg("--version")
+            .env_clear()
+            .current_dir(&pass.scratch)
+            .stdout(Stdio::null());
+        let child = Child::start(command, Seat::Apart).unwrap();
+        let (input, written) = mpsc::channel::<Vec<u8>>();
+        let (lines, output) = mpsc::channel();
+        // The script's turn reply cannot exist before the prompt is sent.
+        let mut frames = frames.into_iter().peekable();
+        while frames
+            .peek()
+            .is_some_and(|frame| frame["result"]["turn"].is_null())
+        {
+            lines.send(frames.next().unwrap().to_string()).unwrap();
+        }
+        thread::spawn(move || {
+            loop {
+                let Ok(request) = written.recv() else { return };
+                let request: Value = serde_json::from_slice(&request).unwrap();
+                if matches!(
+                    request["method"].as_str(),
+                    Some("review/start" | "turn/start")
+                ) {
+                    break;
+                }
+            }
+            for frame in frames {
+                if lines.send(frame.to_string()).is_err() {
+                    return;
+                }
+            }
+            while written.recv().is_ok() {}
+        });
+        let profile = Profile {
+            program: Program::at(pass.scratch.join("codex")),
+            home: pass.scratch.clone(),
+            index: pass.scratch.clone(),
+        };
+        check(
+            Server {
+                pass,
+                started: Instant::now(),
+                limit: pass.deadline,
+                child,
+                input: Some(input),
+                output,
+                next: 0,
+                routing_update: false,
+                thread: None,
+            },
+            profile,
+        )
+    }
+
+    fn pass(root: &tempfile::TempDir) -> Pass {
+        Pass::new(
+            root.path(),
+            root.path(),
+            Duration::from_secs(5),
+            Arc::new(AtomicBool::new(false)),
+            &Change::new(vec!["src.rs".into()]),
+        )
+    }
+
+    fn identity(id: u64, workspace: &str) -> [Value; 2] {
+        [
+            json!({"id":id,"result":{"account":{"type":"chatgpt"},"userId":"user","requiresOpenaiAuth":true,"workspaceRouting":{"chatgptAccountId":workspace}}}),
+            json!({"id":id+1,"result":{"activeSessionId":"login","sessions":[{"isActive":true,"sessionId":"login","userId":"user","selectedWorkspaceAccountId":workspace}]}}),
+        ]
+    }
+
+    fn routing_ready() -> Value {
+        json!({"method":"account/updated","params":{"reason":"workspaceRoutingReady","authMode":"chatgpt"}})
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Stage {
+        Inventory,
+        Account,
+        Review,
+        Judgment,
+    }
+
+    const STAGES: [Stage; 4] = [
+        Stage::Inventory,
+        Stage::Account,
+        Stage::Review,
+        Stage::Judgment,
+    ];
+
+    // Report where the adapter stopped, so rejection after submitting the
+    // change cannot pass a test for a conflict observed before submission.
+    fn with_update(
+        stage: Stage,
+        workspace: &str,
+        change: impl FnOnce(&mut Value),
+    ) -> Result<String, Stage> {
+        let root = tempfile::tempdir().unwrap();
+        let model = Model::new("gpt-6.2-sol".into(), Effort::new("high".into()).unwrap()).unwrap();
+        let sandbox = json!({"type":"readOnly","networkAccess":false});
+        let mut event = json!({"method":"thread/settings/updated","params":{
+            "threadId":"thread","threadSettings":{
+                "cwd":root.path(),"approvalPolicy":"never","approvalsReviewer":"user",
+                "model":model.name(),"effort":"high","modelProvider":"openai",
+                "environments":[],"sandboxPolicy":sandbox,"summary":"auto",
+                "collaborationMode":{"mode":"default","settings":{
+                    "model":model.name(),"reasoning_effort":"high","developer_instructions":null
+                }}
+            }
+        }});
+        change(&mut event);
+        let mut frames = vec![
+            json!({"id":1,"result":{
+                "thread":{"id":"thread","cliVersion":"fixture","ephemeral":true,"environments":[],
+                    "cwd":root.path(),"model":model.name(),"modelProvider":"openai","reasoningEffort":"high"},
+                "model":model.name(),"modelProvider":"openai","reasoningEffort":"high",
+                "cwd":root.path(),"runtimeWorkspaceRoots":[],"instructionSources":[],
+                "approvalPolicy":"never","approvalsReviewer":"user","sandbox":sandbox
+            }}),
+            json!({"id":2,"result":{"data":[]}}),
+        ];
+        frames.extend(identity(3, "A"));
+        let native = !matches!(stage, Stage::Judgment);
+        let mut started = json!({"turn":{"id":"turn","status":"inProgress","items":[]}});
+        let mut turn = pass_evidence(CLEAN, native);
+        if native {
+            started["reviewThreadId"] = json!("thread");
+        }
+        frames.push(json!({"id":5,"result":started}));
+        match stage {
+            Stage::Inventory => frames.insert(1, event),
+            Stage::Account => frames.insert(3, event),
+            Stage::Review => turn.insert(2, event),
+            Stage::Judgment => turn.insert(1, event),
+        }
+        frames.extend(turn);
+        frames.extend(identity(6, workspace));
+        scripted(&pass(&root), frames, |mut server, profile| {
+            let environment = Environment::scripted(profile.clone(), root);
+            environment
+                .thread(&mut server, &model)
+                .map_err(|_| Stage::Inventory)?;
+            let binding = Binding::read(profile, &mut server).map_err(|_| Stage::Account)?;
+            server
+                .run("change", (!native).then_some("{}"), |server| {
+                    binding.check(server)
+                })
+                .map_err(|_| {
+                    if native {
+                        Stage::Review
+                    } else {
+                        Stage::Judgment
+                    }
+                })
+        })
+    }
+
+    #[test]
+    fn both_passes_require_the_same_settings_during_preparation_and_execution() {
+        for stage in STAGES {
+            assert_eq!(with_update(stage, "A", |_| {}).unwrap(), CLEAN);
+        }
+        for (field, value) in [
+            ("/model", json!("other")),
+            ("/effort", json!("low")),
+            ("/modelProvider", json!("other")),
+            (
+                "/environments",
+                json!([{"environmentId":"local","cwd":"/","runtimeWorkspaceRoots":[]}]),
+            ),
+            ("/environments", json!(null)),
+            ("/sandboxPolicy/type", json!("dangerFullAccess")),
+            ("/sandboxPolicy/networkAccess", json!(true)),
+            ("/approvalPolicy", json!("on-request")),
+            ("/cwd", json!("/elsewhere")),
+            ("/collaborationMode/mode", json!("plan")),
+            ("/collaborationMode/settings/model", json!("other")),
+            ("/collaborationMode/settings/reasoning_effort", json!("low")),
+            (
+                "/collaborationMode/settings/developer_instructions",
+                json!("untrusted"),
+            ),
+        ] {
+            let results = STAGES.map(|stage| {
+                with_update(stage, "A", |event| {
+                    *event["params"]["threadSettings"]
+                        .pointer_mut(field)
+                        .unwrap() = value.clone();
+                })
+            });
+            assert_eq!(results, STAGES.map(Err), "{field}");
+        }
+        for stage in STAGES {
+            assert_eq!(
+                with_update(stage, "A", |event| {
+                    event["params"]["threadId"] = json!("stale");
+                }),
+                Err(stage)
+            );
+        }
+    }
+
+    #[test]
+    fn an_environment_connection_invalidates_preparation_and_either_pass() {
+        let results = STAGES.map(|stage| {
+            with_update(stage, "A", |event| {
+                *event = json!({"method":"thread/environment/connected","params":{
+                    "threadId":"thread","environmentId":"local"
+                }});
+            })
+        });
+        assert_eq!(results, STAGES.map(Err));
+    }
+
+    #[test]
+    fn routing_discovery_rechecks_the_same_owner_and_rejects_other_account_changes() {
+        let root = tempfile::tempdir().unwrap();
+        for (event, workspace, valid) in [
+            (routing_ready(), "A", true),
+            (routing_ready(), "B", false),
+            (json!({"method":"account/updated","params":{}}), "A", false),
+            (
+                json!({"method":"account/updated","params":{"reason":"unknown"}}),
+                "A",
+                false,
+            ),
+            (
+                json!({"method":"account/updated","params":{"reason":"workspaceRoutingReady","authMode":"apikey"}}),
+                "A",
+                false,
+            ),
+        ] {
+            let mut frames = identity(1, "A").to_vec();
+            frames.insert(1, event);
+            frames.extend(identity(3, workspace));
+            scripted(&pass(&root), frames, |mut server, profile| {
+                assert_eq!(Binding::read(profile, &mut server).is_ok(), valid);
+                if valid {
+                    assert_eq!(server.next, 4);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn thread_start_must_confirm_both_working_directories() {
+        for pointer in ["/cwd", "/thread/cwd"] {
+            let root = tempfile::tempdir().unwrap();
+            let model = Model::new("fixture".into(), Effort::new("high".into()).unwrap()).unwrap();
+            let mut start = json!({
+                "thread":{"id":"thread","cliVersion":"fixture","ephemeral":true,"environments":[],
+                    "cwd":root.path(),"model":model.name(),"modelProvider":"openai","reasoningEffort":"high"},
+                "model":model.name(),"modelProvider":"openai","reasoningEffort":"high",
+                "cwd":root.path(),"runtimeWorkspaceRoots":[],"instructionSources":[],
+                "approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false}
+            });
+            *start.pointer_mut(pointer).unwrap() = json!(root.path().join("other"));
+            scripted(
+                &pass(&root),
+                vec![json!({"id":1,"result":start})],
+                |mut server, profile| {
+                    let environment = Environment::scripted(profile, root);
+                    assert!(environment.thread(&mut server, &model).is_err());
+                    assert_eq!(server.next, 1);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn pending_lifecycle_notifications_allow_dispatch_but_never_hide_a_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        for method in ["review/start", "turn/start"] {
+            for conflict in [false, true] {
+                let mut frames = vec![
+                    json!({"method":"thread/started"}),
+                    json!({"method":"account/rateLimits/updated"}),
+                ];
+                if conflict {
+                    frames.push(json!({"method":"thread/environment/connected"}));
+                }
+                scripted(&pass(&root), frames, |mut server, _| {
+                    let (input, requests) = mpsc::channel();
+                    let _connection = server.input.replace(input);
+                    assert_eq!(server.send(method, &json!({}), Some(1)).is_ok(), !conflict);
+                    assert_eq!(requests.try_recv().is_ok(), !conflict);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn queued_changes_stop_both_prompts_before_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        for method in ["review/start", "turn/start"] {
+            for event in [
+                "account/updated",
+                "thread/environment/connected",
+                "thread/settings/updated",
+            ] {
+                scripted(
+                    &pass(&root),
+                    vec![json!({"method":event})],
+                    |mut server, _| {
+                        let (input, requests) = mpsc::channel();
+                        let _connection = server.input.replace(input);
+                        assert!(server.call::<Value>(method, &json!({})).is_err());
+                        assert!(requests.try_recv().is_err());
+                    },
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extra_user_input_invalidates_the_answer() {
+        for native in [true, false] {
+            let mut events = pass_evidence(CLEAN, native);
+            let user = events
+                .iter()
+                .find(|e| e["params"]["item"]["role"] == "user")
+                .unwrap()
+                .clone();
+            events.insert(events.len() - 1, user);
+            assert!(collect_events(events, native).is_err());
+        }
+    }
+
+    #[test]
+    fn a_routing_event_during_review_requires_the_original_login_after_the_turn() {
+        for workspace in ["A", "B"] {
+            let answer = with_update(Stage::Review, workspace, |event| *event = routing_ready());
+            assert_eq!(answer.is_ok(), workspace == "A");
+        }
+    }
+
+    #[test]
+    fn a_foreign_usage_snapshot_can_establish_neither_availability_nor_a_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let model = Model::new("gpt-6.2-sol".into(), Effort::new("high".into()).unwrap()).unwrap();
+        for used in [0, 100] {
+            for (workspace, active) in [
+                (None, "A"),
+                (Some("A"), "A"),
+                (Some("B"), "A"),
+                (Some("A"), "B"),
+            ] {
+                let mut frames = identity(1, "A").to_vec();
+                frames.push(json!({"id":3,"result":{"data":[{"model":model.name(),"supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}}));
+                frames.push(json!({"id":4,"result":{"accountId":workspace,"rateLimits":{"limitId":"codex","primary":{"usedPercent":used}}}}));
+                frames.extend(identity(5, active));
+                scripted(&pass(&root), frames, |mut server, profile| {
+                    let binding = Binding::read(profile, &mut server).unwrap();
+                    let result = binding.offered(&mut server, &model);
+                    let expected = if workspace == Some("B") || active != "A" {
+                        Err(Unavailable::Unapproved)
+                    } else if used == 100 {
+                        Err(Unavailable::AtLimit)
+                    } else {
+                        Ok(model.clone())
+                    };
+                    assert_eq!(result, expected);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_mode_exit_cannot_complete_a_partial_or_malformed_review() {
+        assert_eq!(result(evidence(CLEAN)).unwrap(), CLEAN);
+        assert!(result(evidence(&CLEAN.replace("0.95", "1.5"))).is_err());
+        assert!(
+            result(evidence(
+                &CLEAN.replace(",\"overall_confidence_score\":0.95", "")
+            ))
+            .is_err()
+        );
+        for answer in [
+            "",
+            "Sound.",
+            "{",
+            r#"{"findings":[]}"#,
+            r#"{"findings":[{}],"overall_correctness":"patch is correct","overall_explanation":"Sound."}"#,
+        ] {
+            assert!(result(evidence(answer)).is_err());
+        }
+        for index in 0..5 {
+            let mut events = evidence(CLEAN);
+            events.remove(index);
+            assert!(result(events).is_err());
+        }
+    }
+
+    #[test]
+    fn evidence_cannot_cross_turns_or_threads_or_survive_interruption() {
+        for pointer in [
+            "/0/params/threadId",
+            "/1/params/turnId",
+            "/2/params/threadId",
+            "/3/params/turnId",
+            "/4/params/threadId",
+            "/4/params/turn/id",
+            "/4/params/turn/status",
+            "/2/params/item/status",
+            "/4/params/turn/items/0/text",
+            "/1/params/item/content/0/text",
+        ] {
+            let mut log = Value::Array(evidence(CLEAN));
+            *log.pointer_mut(pointer).unwrap() = json!("stale");
+            assert!(
+                result(log.as_array().unwrap().clone()).is_err(),
+                "{pointer}"
+            );
+        }
+        assert!(matches!(
+            collect("thread", "turn", "change", true, || Err(
+                PassError::Interrupted
+            )),
+            Err(PassError::Interrupted)
+        ));
+    }
+
+    #[test]
+    fn a_tool_call_or_an_unknown_tool_invalidates_even_a_clean_answer() {
+        for item in [
+            json!({"type":"function_call","name":"read_file"}),
+            json!({"type":"additional_tools","tools":[{"name":"functions","tools":[{"name":"exec"}]}]}),
+        ] {
+            let mut events = evidence(CLEAN);
+            events.insert(2, json!({"method":"rawResponseItem/completed","params":{"turnId":"turn","threadId":"thread","item":item}}));
+            assert!(result(events).is_err());
+        }
+    }
+}

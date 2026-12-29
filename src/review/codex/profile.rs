@@ -593,7 +593,9 @@ impl Thread {
             && mode["mode"] == "default"
             && mode["settings"]["model"] == self.model
             && mode["settings"]["reasoning_effort"] == self.reasoning_effort
-            && mode["settings"]["developer_instructions"].is_null()
+            && mode["settings"]
+                .get("developer_instructions")
+                .is_some_and(Value::is_null)
     }
 }
 
@@ -641,7 +643,11 @@ mod tests {
         fs::create_dir(&checkout).unwrap();
         let checkout = dunce::canonicalize(checkout).unwrap();
         assert!(index_directory(root.path(), &checkout).is_ok());
-        assert!(index_directory(&checkout.join("../repo"), &checkout).is_err());
+        let sibling = root.path().join("outside");
+        fs::create_dir(&sibling).unwrap();
+        let alias = sibling.join("../repo");
+        assert!(!alias.starts_with(&checkout));
+        assert!(index_directory(&alias, &checkout).is_err());
         #[cfg(unix)]
         {
             let alias = root.path().join("alias");

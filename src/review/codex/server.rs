@@ -358,7 +358,14 @@ impl<'a> Server<'a> {
                 self.routing_update = true;
                 continue;
             }
-            return Ok(Some(message));
+            if wait
+                || !matches!(
+                    message.method.as_deref(),
+                    Some("thread/started" | "account/rateLimits/updated")
+                )
+            {
+                return Ok(Some(message));
+            }
         }
     }
 
@@ -993,6 +1000,28 @@ mod tests {
     }
 
     #[test]
+    fn pending_lifecycle_notifications_allow_dispatch_but_never_hide_a_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        for method in ["review/start", "turn/start"] {
+            for conflict in [false, true] {
+                let mut frames = vec![
+                    json!({"method":"thread/started"}),
+                    json!({"method":"account/rateLimits/updated"}),
+                ];
+                if conflict {
+                    frames.push(json!({"method":"thread/environment/connected"}));
+                }
+                scripted(&pass(&root), frames, |mut server, _| {
+                    let (input, requests) = mpsc::channel();
+                    let _connection = server.input.replace(input);
+                    assert_eq!(server.send(method, &json!({}), Some(1)).is_ok(), !conflict);
+                    assert_eq!(requests.try_recv().is_ok(), !conflict);
+                });
+            }
+        }
+    }
+
+    #[test]
     fn queued_changes_stop_both_prompts_before_dispatch() {
         let root = tempfile::tempdir().unwrap();
         for method in ["review/start", "turn/start"] {
@@ -1006,7 +1035,7 @@ mod tests {
                     vec![json!({"method":event})],
                     |mut server, _| {
                         let (input, requests) = mpsc::channel();
-                        server.input = Some(input);
+                        let _connection = server.input.replace(input);
                         assert!(server.call::<Value>(method, &json!({})).is_err());
                         assert!(requests.try_recv().is_err());
                     },

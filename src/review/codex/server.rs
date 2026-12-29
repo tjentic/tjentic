@@ -237,7 +237,7 @@ impl<'a> Server<'a> {
             "clientInfo":{"name":"tjentic", "title":"TJentic", "version":env!("CARGO_PKG_VERSION")},
             "capabilities":{"experimentalApi":true}
         }))?;
-        server.send(&json!({"method":"initialized"}))?;
+        server.send("initialized", &json!({}), None)?;
         Ok(server)
     }
 
@@ -253,10 +253,21 @@ impl<'a> Server<'a> {
             })
     }
 
-    fn send(&self, message: &Value) -> Result<(), PassError> {
+    fn send(&mut self, method: &str, params: &Value, id: Option<u64>) -> Result<(), PassError> {
         self.remaining()?;
-        let mut line = serde_json::to_vec(message).map_err(unreadable("request"))?;
+        let message = match id {
+            Some(id) => json!({"method":method,"id":id,"params":params}),
+            None => json!({"method":method}),
+        };
+        let mut line = serde_json::to_vec(&message).map_err(unreadable("request"))?;
         line.push(b'\n');
+        // Validate pending notifications after encoding large prompts, immediately
+        // before handing the request to the writer.
+        if matches!(method, "review/start" | "turn/start")
+            && (self.receive(false)?.is_some() || self.routing_update)
+        {
+            return Err(unreadable("response")(INVALID));
+        }
         self.input
             .as_ref()
             .ok_or_else(|| unreadable("request")(INVALID))?
@@ -280,8 +291,20 @@ impl<'a> Server<'a> {
     }
 
     fn read(&mut self) -> Result<Message, PassError> {
+        self.receive(true)?
+            .ok_or_else(|| unreadable("response")(INVALID))
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Option<Message>, PassError> {
         loop {
-            let line = match self.output.recv_timeout(self.remaining()?.min(POLL)) {
+            let remaining = self.remaining()?;
+            let timeout = if wait {
+                remaining.min(POLL)
+            } else {
+                Duration::ZERO
+            };
+            let line = match self.output.recv_timeout(timeout) {
+                Err(mpsc::RecvTimeoutError::Timeout) if !wait => return Ok(None),
                 Ok(line) => line,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -335,7 +358,7 @@ impl<'a> Server<'a> {
                 self.routing_update = true;
                 continue;
             }
-            return Ok(message);
+            return Ok(Some(message));
         }
     }
 
@@ -345,7 +368,7 @@ impl<'a> Server<'a> {
         params: &Value,
     ) -> Result<T, PassError> {
         self.next += 1;
-        self.send(&json!({"id":self.next,"method":method,"params":params}))?;
+        self.send(method, params, Some(self.next))?;
         loop {
             let message = self.read()?;
             if message.id == Some(self.next) {
@@ -435,6 +458,7 @@ fn collect(
     let mut exited = None;
     let mut original = None;
     let mut saw_prompt = false;
+    let mut summary = None;
     let answer = loop {
         let event = next()?;
         match event.method.as_deref() {
@@ -484,8 +508,19 @@ fn collect(
                         status,
                         phase,
                     } => {
-                        if role == "user" && content.len() == 1 && content[0].text == prompt {
-                            saw_prompt = true;
+                        if role == "user" {
+                            let [item] = content.as_slice() else {
+                                return Err(failed());
+                            };
+                            if !saw_prompt && item.text == prompt {
+                                saw_prompt = true;
+                            } else if native && original.is_some() && summary.is_none() {
+                                // Codex echoes the rendered native review as a user action.
+                                // Verify its exact contents against the final answer below.
+                                summary = Some(item.text.clone());
+                            } else {
+                                return Err(failed());
+                            }
                         }
                         if role == "assistant" && status.is_some() {
                             if !saw_prompt
@@ -536,6 +571,14 @@ fn collect(
         } else {
             Err(failed())
         };
+    }
+    if let Some(summary) = summary {
+        let expected = format!(
+            "<user_action>\n  <context>User initiated a review task. Here's the full review output from reviewer model. User may select one or more comments to resolve.</context>\n  <action>review</action>\n  <results>\n  {answer}\n  </results>\n  </user_action>\n"
+        );
+        if summary != expected {
+            return Err(failed());
+        }
     }
     if exited.as_deref() != Some(&answer)
         || !JsonObject::parse::<Native>(&text).is_ok_and(|native| native.check())
@@ -685,12 +728,34 @@ mod tests {
             .current_dir(&pass.scratch)
             .stdout(Stdio::null());
         let child = Child::start(command, Seat::Apart).unwrap();
-        let (input, _written) = mpsc::channel();
+        let (input, written) = mpsc::channel::<Vec<u8>>();
         let (lines, output) = mpsc::channel();
-        for frame in frames {
-            lines.send(frame.to_string()).unwrap();
+        // The script's turn reply cannot exist before the prompt is sent.
+        let mut frames = frames.into_iter().peekable();
+        while frames
+            .peek()
+            .is_some_and(|frame| frame["result"]["turn"].is_null())
+        {
+            lines.send(frames.next().unwrap().to_string()).unwrap();
         }
-        drop(lines);
+        thread::spawn(move || {
+            loop {
+                let Ok(request) = written.recv() else { return };
+                let request: Value = serde_json::from_slice(&request).unwrap();
+                if matches!(
+                    request["method"].as_str(),
+                    Some("review/start" | "turn/start")
+                ) {
+                    break;
+                }
+            }
+            for frame in frames {
+                if lines.send(frame.to_string()).is_err() {
+                    return;
+                }
+            }
+            while written.recv().is_ok() {}
+        });
         let profile = Profile {
             program: Program::at(pass.scratch.join("codex")),
             home: pass.scratch.clone(),
@@ -899,6 +964,68 @@ mod tests {
                     assert_eq!(server.next, 4);
                 }
             });
+        }
+    }
+
+    #[test]
+    fn thread_start_must_confirm_both_working_directories() {
+        for pointer in ["/cwd", "/thread/cwd"] {
+            let root = tempfile::tempdir().unwrap();
+            let model = Model::new("fixture".into(), Effort::new("high".into()).unwrap()).unwrap();
+            let mut start = json!({
+                "thread":{"id":"thread","cliVersion":"fixture","ephemeral":true,"environments":[],
+                    "cwd":root.path(),"model":model.name(),"modelProvider":"openai","reasoningEffort":"high"},
+                "model":model.name(),"modelProvider":"openai","reasoningEffort":"high",
+                "cwd":root.path(),"runtimeWorkspaceRoots":[],"instructionSources":[],
+                "approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false}
+            });
+            *start.pointer_mut(pointer).unwrap() = json!(root.path().join("other"));
+            scripted(
+                &pass(&root),
+                vec![json!({"id":1,"result":start})],
+                |mut server, profile| {
+                    let environment = Environment::scripted(profile, root);
+                    assert!(environment.thread(&mut server, &model).is_err());
+                    assert_eq!(server.next, 1);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn queued_changes_stop_both_prompts_before_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        for method in ["review/start", "turn/start"] {
+            for event in [
+                "account/updated",
+                "thread/environment/connected",
+                "thread/settings/updated",
+            ] {
+                scripted(
+                    &pass(&root),
+                    vec![json!({"method":event})],
+                    |mut server, _| {
+                        let (input, requests) = mpsc::channel();
+                        server.input = Some(input);
+                        assert!(server.call::<Value>(method, &json!({})).is_err());
+                        assert!(requests.try_recv().is_err());
+                    },
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extra_user_input_invalidates_the_answer() {
+        for native in [true, false] {
+            let mut events = pass_evidence(CLEAN, native);
+            let user = events
+                .iter()
+                .find(|e| e["params"]["item"]["role"] == "user")
+                .unwrap()
+                .clone();
+            events.insert(events.len() - 1, user);
+            assert!(collect_events(events, native).is_err());
         }
     }
 

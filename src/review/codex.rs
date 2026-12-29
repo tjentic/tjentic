@@ -143,6 +143,16 @@ struct Prepared {
 }
 
 impl Prepared {
+    fn stopped(&self, started: Instant) -> Option<PassError> {
+        if self.pass.interrupted.load(Ordering::SeqCst) {
+            return Some(PassError::Interrupted);
+        }
+        (started.elapsed() >= self.pass.deadline).then(|| PassError::Timeout {
+            program: "codex".into(),
+            limit: self.pass.deadline,
+        })
+    }
+
     fn open<'a>(&self, pass: &'a Pass) -> Result<server::Server<'a>, Cause> {
         if Profile::find(pass)? != self.binding.profile {
             return Err(Unavailable::Unapproved.into());
@@ -170,14 +180,10 @@ impl Prepared {
                 limit: self.pass.deadline,
             })?;
         let server = self.open(&pass).map_err(|source| {
-            if pass.interrupted.load(Ordering::SeqCst) {
-                PassError::Interrupted
-            } else {
-                PassError::Start {
-                    program: "codex".into(),
-                    source,
-                }
-            }
+            self.stopped(started).unwrap_or_else(|| PassError::Start {
+                program: "codex".into(),
+                source,
+            })
         })?;
         server.run(prompt, schema, |server| self.binding.check(server))
     }
@@ -194,11 +200,8 @@ impl Confined for Prepared {
             return Err(unreadable("review")("the change has already been reviewed"));
         }
         let inputs = Material::read(&self.pass, candidate).map_err(|source| {
-            if self.pass.interrupted.load(Ordering::SeqCst) {
-                PassError::Interrupted
-            } else {
-                unreadable("detached inputs")(source)
-            }
+            self.stopped(started)
+                .unwrap_or_else(|| unreadable("detached inputs")(source))
         })?;
         let prompt = inputs
             .prompt(&format!(

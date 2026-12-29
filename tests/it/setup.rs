@@ -13,6 +13,8 @@ use tempfile::TempDir;
 use crate::{Reaper, local_github::GitHub, output_of_a_copy, say_yes, scratch, state};
 
 struct Machine {
+    #[cfg(target_os = "macos")]
+    _guard: std::sync::MutexGuard<'static, ()>,
     root: TempDir,
     programs: PathBuf,
     settings: PathBuf,
@@ -20,6 +22,14 @@ struct Machine {
 
 impl Machine {
     fn new() -> Self {
+        // Concurrent first launches of copied binaries on macOS can exhaust the
+        // relay probe's deadline before the process starts.
+        #[cfg(target_os = "macos")]
+        static LAUNCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        #[cfg(target_os = "macos")]
+        let guard = LAUNCH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
         let programs = root.path().join("installed programs");
         let settings = root.path().join("T3 home/userdata/settings.json");
@@ -28,6 +38,8 @@ impl Machine {
         fs::create_dir(root.path().join("home")).unwrap();
         fs::create_dir(root.path().join("project")).unwrap();
         let machine = Self {
+            #[cfg(target_os = "macos")]
+            _guard: guard,
             root,
             programs,
             settings,

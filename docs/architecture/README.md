@@ -178,9 +178,12 @@ Start with the [review gate's boundary](../../designs/review-gate/design.md#22-t
 
 ### Large Codex review inputs
 
-The [Codex adapter](../../src/review/codex.rs) sends the native reviewer one complete prompt. For the separate standards pass, Codex 0.172.0 accepts 1,048,576 Unicode characters in a turn. TJ sends any earlier text as [ordered messages](../../src/review/codex/server/history.rs) in the same private thread. It checks each message before starting the turn and checks the final input before accepting the answer. This does not start additional reviews.
+The [Codex adapter](../../src/review/codex.rs) verifies two complete inputs.
 
-TJ limits each assembled prompt to 4 MiB of UTF-8. The model also needs room for the review. If either limit prevents complete delivery or Codex compacts the input, split the change and retry. The adapter remains unregistered pending caller and account verification.
+- The native reviewer receives one request.
+- Codex 0.172.0 accepts 1,048,576 Unicode characters in a standards turn. TJ sends any earlier text as [ordered messages](../../src/review/codex/server/history.rs) in a private thread. It checks the client’s instructions against a separate local thread, then verifies each message and the final input before accepting the answer.
+- Each prompt has a 4 MiB UTF-8 limit. A smaller model context can still force compaction. If either limit prevents complete delivery, split the change and retry.
+- The adapter remains unregistered pending caller and account verification.
 
 ---
 

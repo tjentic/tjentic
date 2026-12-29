@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 27 December 2026 |
+| Status | Accepted by Tommy on 29 December 2026 at [da6ad05](https://github.com/tjentic/tjentic/blob/da6ad054c59d7938401ca9c68063b53b06f2270a/designs/codex-review-inputs/requirements.md), after implementation began |
 | Item | [#881](https://github.com/tjentic/tjentic/issues/881) |
 | Level | Full. One change to how TJ verifies coverage can affect whether a pull request passes the [review gate](../review-gate/requirements.md) (B5). |
 

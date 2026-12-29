@@ -864,7 +864,12 @@ required = true
             let _ = client.read_to_end(&mut ignored);
         });
         assert!(matches!(
-            server.run(&prompt, None, |_| Err(Unavailable::SignedOut)),
+            server.run(
+                &prompt,
+                None,
+                || panic!("native review"),
+                |_| Err(Unavailable::SignedOut)
+            ),
             Err(crate::domain::review::ports::PassError::Interrupted)
         ));
         interrupt.join().unwrap();
@@ -903,7 +908,16 @@ required = true
                     )
                     .unwrap();
             }
-            let output = server.run(input, schema, |_| Err(Unavailable::SignedOut));
+            let output = server.run(
+                input,
+                schema,
+                || {
+                    let mut reference = environment.open(&pass, false).unwrap();
+                    environment.thread(&mut reference, &model).unwrap();
+                    Ok(reference)
+                },
+                |_| Err(Unavailable::SignedOut),
+            );
             if valid {
                 assert_eq!(output.unwrap(), reply);
             } else {
@@ -925,8 +939,11 @@ required = true
             let messages: Vec<_> = input
                 .iter()
                 .filter(|item| item["role"] == "user")
-                .flat_map(|item| item["content"].as_array().unwrap())
-                .map(|part| part["text"].as_str().unwrap())
+                .map(|item| {
+                    let parts = item["content"].as_array().unwrap();
+                    assert_eq!(parts.len(), 1);
+                    parts[0]["text"].as_str().unwrap()
+                })
                 .collect();
             assert_eq!(messages.len(), count);
             assert!(

@@ -194,7 +194,12 @@ impl Prepared {
                 .unwrap_or_else(|| startup_error(source))
         })?;
         server
-            .run(prompt, schema, |server| self.binding.check(server))
+            .run(
+                prompt,
+                schema,
+                || self.open(&pass).map_err(startup_error),
+                |server| self.binding.check(server),
+            )
             .map_err(|error| match error {
                 PassError::Unreadable { source, .. } => {
                     let what = if schema.is_some() {

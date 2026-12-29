@@ -136,7 +136,7 @@ fn main() {
             "account/rateLimits/read" => r#"{"ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":7}}}"#.to_owned(),
             "thread/start" => {
                 let cwd = text(&line, "cwd");
-                format!(r#"{{"model":"gpt-6.2-sol","modelProvider":"openai","reasoningEffort":{effort},"instructionSources":[],"runtimeWorkspaceRoots":[],"approvalPolicy":"never","sandbox":{{"type":"readOnly","networkAccess":false}},"thread":{{"id":"thread","cwd":{cwd},"cliVersion":"{version}","model":"gpt-6.2-sol","modelProvider":"openai","reasoningEffort":{effort},"ephemeral":true,"environments":[]}}}}"#)
+                format!(r#"{{"cwd":{cwd},"model":"gpt-6.2-sol","modelProvider":"openai","reasoningEffort":{effort},"instructionSources":[],"runtimeWorkspaceRoots":[],"approvalPolicy":"never","sandbox":{{"type":"readOnly","networkAccess":false}},"thread":{{"id":"thread","cwd":{cwd},"cliVersion":"{version}","model":"gpt-6.2-sol","modelProvider":"openai","reasoningEffort":{effort},"ephemeral":true,"environments":[]}}}}"#)
             }
             "mcpServerStatus/list" => r#"{"data":[]}"#.to_owned(),
             "review/start" | "turn/start" => {

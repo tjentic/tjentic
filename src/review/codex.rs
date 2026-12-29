@@ -156,7 +156,7 @@ impl Adapter for Codex {
             inputs: OnceCell::new(),
         };
         // Prove the thread has no environment before TJ can set pending.
-        prepared.open(&prepared.pass)?;
+        prepared.open(&prepared.pass, Instant::now())?;
         Ok(Box::new(prepared))
     }
 }
@@ -169,12 +169,32 @@ struct Prepared {
     inputs: OnceCell<Material>,
 }
 
+fn startup_error(source: Cause) -> PassError {
+    match source.downcast::<PassError>() {
+        Ok(error) => *error,
+        Err(source) => PassError::Start {
+            program: "codex".into(),
+            source: super::selection::explain("codex", source),
+        },
+    }
+}
+
 impl Prepared {
-    fn open<'a>(&self, pass: &'a Pass) -> Result<server::Server<'a>, Cause> {
+    fn stopped(&self, started: Instant) -> Option<PassError> {
+        if self.pass.interrupted.load(Ordering::SeqCst) {
+            return Some(PassError::Interrupted);
+        }
+        (started.elapsed() >= self.pass.deadline).then(|| PassError::Timeout {
+            program: "codex".into(),
+            limit: self.pass.deadline,
+        })
+    }
+
+    fn open<'a>(&self, pass: &'a Pass, setup: Instant) -> Result<server::Server<'a>, Cause> {
         if Profile::find(pass)? != self.binding.profile {
             return Err(Unavailable::Unapproved.into());
         }
-        let mut server = self.environment.open(pass, false)?;
+        let mut server = self.environment.open_at(pass, false, setup)?;
         self.binding.check(&mut server)?;
         self.environment.thread(&mut server, &self.model)?;
         self.binding.check(&mut server)?;
@@ -196,25 +216,25 @@ impl Prepared {
                 program: "codex".into(),
                 limit: self.pass.deadline,
             })?;
-        let start_error = |source| {
-            if pass.interrupted.load(Ordering::SeqCst) {
-                PassError::Interrupted
-            } else {
-                PassError::Start {
-                    program: "codex".into(),
-                    source: super::selection::explain("codex", source),
-                }
-            }
+        let setup = Instant::now();
+        let open = || {
+            self.open(&pass, setup).map_err(|source| {
+                self.stopped(started)
+                    .unwrap_or_else(|| startup_error(source))
+            })
         };
-        self.open(&pass)
-            .map_err(start_error)?
+        open()?
             .run(
                 prompt,
                 schema,
+                || open()?.instructions(),
                 |server| {
                     self.binding
                         .allowance(server, &self.model)
-                        .map_err(|reason| start_error(reason.into()))
+                        .map_err(|reason| {
+                            self.stopped(started)
+                                .unwrap_or_else(|| startup_error(reason.into()))
+                        })
                 },
                 |server| self.binding.check(server),
             )
@@ -243,11 +263,8 @@ impl Confined for Prepared {
             return Err(unreadable("review")("the change has already been reviewed"));
         }
         let inputs = Material::read(&self.pass, candidate).map_err(|source| {
-            if self.pass.interrupted.load(Ordering::SeqCst) {
-                PassError::Interrupted
-            } else {
-                unreadable("Codex native review inputs")(source)
-            }
+            self.stopped(started)
+                .unwrap_or_else(|| unreadable("Codex native review inputs")(source))
         })?;
         let prompt = inputs
             .prompt(&format!(
@@ -279,6 +296,18 @@ impl Confined for Prepared {
 mod tests {
     use super::*;
     use crate::domain::lane::Override;
+
+    #[test]
+    fn server_deadline_survives_a_longer_pass_budget() {
+        let limit = std::time::Duration::from_secs(60);
+        let source = PassError::Timeout {
+            program: "codex app-server".into(),
+            limit,
+        };
+        assert!(
+            matches!(startup_error(source.into()), PassError::Timeout { limit: actual, .. } if actual == limit)
+        );
+    }
 
     #[test]
     fn naming_the_default_is_an_explicit_model_but_naming_the_effort_alone_is_not() {

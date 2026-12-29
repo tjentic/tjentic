@@ -152,11 +152,14 @@ impl Material {
                 return Err(MISMATCH.into());
             }
         }
-        let mut text = String::new();
+        let mut bytes = Vec::new();
         File::open(path)?
             .take((MAX + 1) as u64)
-            .read_to_string(&mut text)?;
-        Ok(text)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX {
+            return Err(TOO_LARGE.into());
+        }
+        Ok(String::from_utf8(bytes)?)
     }
 
     fn add(&mut self, name: &str, content: impl Serialize) -> Result<(), Cause> {
@@ -451,7 +454,14 @@ mod tests {
         let pass = pass(&folder, &Change::new(vec!["path".into()]));
         fs::write(folder.join(DIFF), [255]).unwrap();
         assert!(Material(String::new()).diff(&pass, DIFF).is_err());
-        fs::write(folder.join(DIFF), "x".repeat(MAX + 1)).unwrap();
+        fs::write(folder.join(DIFF), format!("{}é", "x".repeat(MAX))).unwrap();
+        assert_eq!(
+            Material(String::new())
+                .diff(&pass, DIFF)
+                .unwrap_err()
+                .to_string(),
+            TOO_LARGE
+        );
         assert!(Material(String::new()).diff(&pass, DIFF).is_err());
         assert!(Material(String::new()).prompt(&"a".repeat(MAX)).is_err());
     }

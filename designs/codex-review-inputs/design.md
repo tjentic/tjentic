@@ -84,7 +84,7 @@ Only the standards pass sends earlier messages through `thread/inject_items`. Re
 
 ## 3. Verification and rollout
 
-1. Check both large [examples](requirements.md#what-breaks) and a small change against a loopback model. Compare all input bytes and check that native review stays one message. No sign-in is needed.
+1. Check both large [examples](requirements.md#2-what-breaks) and a small change against a loopback model. Compare all input bytes and check that native review stays one message. No sign-in is needed.
 2. Check both sides of the character limit with one-, two- and four-byte characters. Check the byte budget independently.
 3. Exercise history before the final turn and ordinary calls with unexpected history. Reject a missing, duplicated, reordered, foreign or altered message, compaction or an early answer.
 4. Keep the existing shared failure and changed-head cases. No failed pass may publish success. Confirm refusals give a next step without echoing private input.

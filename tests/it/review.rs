@@ -1,6 +1,8 @@
 //! `tj review` against a local GitHub: a bare repository with one pull request, a
 //! clone of it with a second worktree, and `gh`, `claude` and `codex` stand-ins on PATH.
 
+mod adapter;
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -2661,6 +2663,7 @@ fn a_review_that_did_not_read_the_whole_change_ends_in_error() {
 #[test]
 fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
     let extra = findings(&[&DEFECT.replace("\"native\":0", "\"native\":0,\"extra\":1")]);
+    let duplicate = findings(&[]).replace(r#""unread":[]"#, r#""unread":["lost"],"unread":[]"#);
     let cases = [
         ("native", "error"),
         ("native", "crash"),
@@ -2670,12 +2673,16 @@ fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
         ("native", "silent"),
         ("native", "blank"),
         ("native", "plain"),
+        ("native", "invalid-utf8"),
+        ("native", "array"),
+        ("findings.json", "[{},[],[],[],[]]"),
         ("findings.json", r#"{"findings":[],"gaps":[]}"#),
         (
             "findings.json",
             r#"{"findings":[],"dismissed":[],"gaps":[]}"#,
         ),
         ("findings.json", extra.as_str()),
+        ("findings.json", duplicate.as_str()),
     ];
     for (file, text) in cases {
         let forge = Forge::new();
@@ -2685,6 +2692,12 @@ fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
 
         assert_eq!(code(&output), 2, "{file} {text}: {}", stderr(&output));
         assert_eq!(forge.states(), ["pending", "error"], "{file} {text}");
+        if file == "native" {
+            // Even a successful ordinary reply ("plain") lacks proof of /code-review.
+            let calls = forge.calls();
+            assert_eq!(calls.len(), 1, "{text}: the standards pass must not run");
+            assert_eq!(calls[0]["step"], "native", "{text}");
+        }
         let [comment] = forge.comments().try_into().unwrap();
         assert!(
             comment.contains("**The review did not finish:**"),
@@ -2898,6 +2911,18 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
 }
 
 #[test]
+fn a_substitute_never_inherits_a_checkout_the_limited_reviewer_changed() {
+    for step in ["native", "judge"] {
+        let forge = Forge::new();
+        forge.answer(step, "write-limit");
+        let output = forge.review(&[]);
+        assert_eq!(code(&output), 2, "{step}: {}", stderr(&output));
+        assert_eq!(forge.states(), ["pending", "error"]);
+        assert_eq!(forge.calls().len(), if step == "native" { 1 } else { 2 });
+    }
+}
+
+#[test]
 fn a_failure_other_than_a_limit_is_reported_on_the_model_that_failed() {
     for (behaviour, reason) in [
         ("throttle", "claude failed (exit "),
@@ -3061,14 +3086,17 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
 }
 
 #[test]
-fn codex_is_refused_before_anything_is_fetched_or_set() {
+fn an_unregistered_reviewer_is_refused_before_anything_is_fetched_or_set() {
     let forge = Forge::new();
 
-    let output = forge.command(&["7", "--host", "codex"]).output().unwrap();
+    let output = forge
+        .command(&["7", "--host", "unregistered"])
+        .output()
+        .unwrap();
 
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains("can't review with Codex yet"),
+        stderr(&output).contains("no confined reviewer named \"unregistered\""),
         "{}",
         stderr(&output)
     );
@@ -3106,16 +3134,26 @@ fn the_reviewer_runs_apart_from_tj_state_the_session_and_tokens() {
     let forge = Forge::new();
 
     let output = forge
-        .command(&["7", "--host", "claude"])
+        // No --host. TJ must recognise its caller before stripping the child's markers.
+        .command(&["7"])
         .env("CLAUDE_CODE_SESSION_ID", super::THREAD)
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_PID", "123")
+        .env("CODEX_SESSION_ID", super::THREAD)
+        .env("CODEX_TOOL_CALL_ID", "call_synthetic")
+        .env("T3CODE_THREAD_ID", super::THREAD)
+        .env("T3CODE_CLI_PATH", forge.path().join("no-t3"))
+        .env("TJ_HOST", "claude")
         .env("GH_TOKEN", "a-token")
         .env("AZURE_DEVOPS_EXT_PAT", "a-pat")
         .output()
         .unwrap();
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
-    for call in forge.calls() {
-        assert!(call["session"].is_null());
+    let calls = forge.calls();
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        assert!(call["session"].is_null(), "leaked {}", call["session"]);
         assert!(call["token"].is_null());
         assert!(call["pat"].is_null());
         let state = PathBuf::from(call["state"].as_str().unwrap());

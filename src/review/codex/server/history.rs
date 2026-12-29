@@ -46,7 +46,7 @@ impl Server<'_> {
     ) -> Result<(), PassError> {
         if self.inject(thread, parts)? != expected {
             return Err(unreadable("standards input")(
-                "Codex changed the review instructions",
+                "Codex changed the review instructions. Retry in a fresh session",
             ));
         }
         Ok(())

@@ -113,6 +113,8 @@ impl Message {
             )
         };
         if let Some(error) = &self.error
+            && error.is_object()
+            && error.get("data").is_some_and(Value::is_object)
             && let Ok(failure) = RpcFailure::deserialize(error)
             && matches!(
                 failure.data.and_then(|data| data.input_error_code),
@@ -123,7 +125,7 @@ impl Message {
                 "the input exceeds the Codex client limit. Split the change and retry",
             ));
         }
-        let params = self.params.as_ref();
+        let params = self.params.as_ref().filter(|value| value.is_object());
         let outcome = match self.method.as_deref() {
             Some("thread/compacted") => return Err(compacted()),
             Some("item/started" | "item/completed") => {
@@ -135,8 +137,14 @@ impl Message {
                 }
                 None
             }
-            Some("error") => params.and_then(|value| Outcome::deserialize(value).ok()),
+            Some("error") => params
+                .filter(|p| p.get("error").is_some_and(Value::is_object))
+                .and_then(|value| Outcome::deserialize(value).ok()),
             Some("turn/completed") => params
+                .filter(|p| {
+                    p.get("turn").is_some_and(Value::is_object)
+                        && p.pointer("/turn/error").is_some_and(Value::is_object)
+                })
                 .and_then(|value| TurnOutcome::deserialize(value).ok())
                 .map(|result| result.turn),
             _ => None,
@@ -351,7 +359,11 @@ impl Native {
 }
 
 impl<'a> Server<'a> {
-    pub(super) fn start(pass: &'a Pass, mut command: Command) -> Result<Self, PassError> {
+    pub(super) fn start(
+        pass: &'a Pass,
+        mut command: Command,
+        started: Instant,
+    ) -> Result<Self, PassError> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -384,7 +396,7 @@ impl<'a> Server<'a> {
             pass,
             input: Some(input),
             output,
-            started: Instant::now(),
+            started,
             limit: pass.deadline.min(Duration::from_secs(60)),
             next: 0,
             routing_update: false,
@@ -581,11 +593,13 @@ impl<'a> Server<'a> {
     ) -> Result<String, PassError> {
         let thread = self.thread_id()?.to_owned();
         // Confirm injected input within the existing local setup budget.
+        let mut verified_history = false;
         let prompt = if schema.is_some() {
             let (earlier, last) = history::StandardsPrompt(prompt).split();
             if !earlier.is_empty() {
                 let instructions = reference()?.instructions()?;
                 self.history(&thread, &earlier, &instructions)?;
+                verified_history = true;
             }
             last
         } else {
@@ -628,9 +642,14 @@ impl<'a> Server<'a> {
         {
             return Err(failed());
         }
-        let answer = collect(&thread, &started.turn.id, prompt, schema.is_none(), || {
-            early.take().map_or_else(|| self.read(), Ok)
-        })?;
+        let answer = collect(
+            &thread,
+            &started.turn.id,
+            prompt,
+            schema.is_none(),
+            verified_history,
+            || early.take().map_or_else(|| self.read(), Ok),
+        )?;
         // Wait for turn completion before issuing another request, so no
         // intervening stream event can be lost to an account lookup.
         if self.take_routing_update() {
@@ -657,6 +676,7 @@ fn collect(
     turn: &str,
     prompt: &str,
     native: bool,
+    verified_history: bool,
     mut next: impl FnMut() -> Result<Message, PassError>,
 ) -> Result<String, PassError> {
     let failed = || unreadable("review")(INVALID);
@@ -716,7 +736,7 @@ fn collect(
                     Response::Message {
                         role: Role::Developer,
                         ..
-                    } if !saw_prompt => {}
+                    } if !saw_prompt && !verified_history => {}
                     Response::Message {
                         role: Role::User,
                         content,
@@ -874,9 +894,32 @@ mod tests {
 
     fn collect_events(events: Vec<Value>, native: bool) -> Result<String, PassError> {
         let mut events = events.into_iter();
-        collect("thread", "turn", "change", native, || {
+        collect("thread", "turn", "change", native, false, || {
             decode_value(events.next())
         })
+    }
+
+    #[test]
+    fn verified_history_allows_no_extra_instructions_on_the_final_turn() {
+        let mut events = pass_evidence(CLEAN, false);
+        let mut extra = events[0].clone();
+        extra["params"]["item"]["role"] = json!("developer");
+        events.insert(0, extra);
+        assert!(collect_events(events.clone(), false).is_ok());
+        let mut events = events.into_iter();
+        assert!(
+            collect("thread", "turn", "change", false, true, || decode_value(
+                events.next()
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn positional_errors_do_not_diagnose_a_size_limit() {
+        let message: Message =
+            decode_value(Some(json!({"id":1,"error":{"data":["input_too_large"]}}))).unwrap();
+        message.check_context().unwrap();
     }
 
     #[test]
@@ -1115,6 +1158,15 @@ mod tests {
         }
         let mut developer = echo("extra instructions");
         developer["params"]["item"]["role"] = json!("developer");
+        for (text, valid) in [("extra instructions", true), ("changed", false)] {
+            let mut altered = frames.clone();
+            altered.insert(0, developer.clone());
+            let expected = Content(vec![Text::InputText { text: text.into() }]);
+            let result = scripted_reply(&pass(&root), vec![], altered, |mut server, _| {
+                server.history("thread", &["first", "second"], &[expected])
+            });
+            assert_eq!(result.is_ok(), valid);
+        }
         for early in [developer, json!({"method":"item/agentMessage/delta"})] {
             let mut altered = frames.clone();
             altered.insert(0, early);
@@ -1597,7 +1649,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            collect("thread", "turn", "change", true, || Err(
+            collect("thread", "turn", "change", true, false, || Err(
                 PassError::Interrupted
             )),
             Err(PassError::Interrupted)

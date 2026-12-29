@@ -456,7 +456,10 @@ mod tests {
         assert!(Material(String::new()).diff(&pass, DIFF).is_err());
         fs::write(folder.join(DIFF), format!("{}é", "x".repeat(MAX))).unwrap();
         assert_eq!(
-            Material::generated(&pass, DIFF).unwrap_err().to_string(),
+            Material(String::new())
+                .diff(&pass, DIFF)
+                .unwrap_err()
+                .to_string(),
             TOO_LARGE
         );
         assert!(Material(String::new()).diff(&pass, DIFF).is_err());

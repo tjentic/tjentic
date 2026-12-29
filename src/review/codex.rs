@@ -129,7 +129,7 @@ impl Adapter for Codex {
             inputs: OnceCell::new(),
         };
         // Prove the thread has no environment before TJ can set pending.
-        prepared.open(&prepared.pass)?;
+        prepared.open(&prepared.pass, Instant::now())?;
         Ok(Box::new(prepared))
     }
 }
@@ -163,11 +163,11 @@ impl Prepared {
         })
     }
 
-    fn open<'a>(&self, pass: &'a Pass) -> Result<server::Server<'a>, Cause> {
+    fn open<'a>(&self, pass: &'a Pass, setup: Instant) -> Result<server::Server<'a>, Cause> {
         if Profile::find(pass)? != self.binding.profile {
             return Err(Unavailable::Unapproved.into());
         }
-        let mut server = self.environment.open(pass, false)?;
+        let mut server = self.environment.open_at(pass, false, setup)?;
         self.binding.check(&mut server)?;
         self.environment.thread(&mut server, &self.model)?;
         self.binding.check(&mut server)?;
@@ -189,17 +189,15 @@ impl Prepared {
                 program: "codex".into(),
                 limit: self.pass.deadline,
             })?;
-        let server = self.open(&pass).map_err(|source| {
-            self.stopped(started)
-                .unwrap_or_else(|| startup_error(source))
-        })?;
-        server
-            .run(
-                prompt,
-                schema,
-                || self.open(&pass).map_err(startup_error),
-                |server| self.binding.check(server),
-            )
+        let setup = Instant::now();
+        let open = || {
+            self.open(&pass, setup).map_err(|source| {
+                self.stopped(started)
+                    .unwrap_or_else(|| startup_error(source))
+            })
+        };
+        open()?
+            .run(prompt, schema, open, |server| self.binding.check(server))
             .map_err(|error| match error {
                 PassError::Unreadable { source, .. } => {
                     let what = if schema.is_some() {

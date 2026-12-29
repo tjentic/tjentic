@@ -20,13 +20,13 @@ sequenceDiagram
     participant C as Codex adapter
     participant N as Native review
     participant S as Standards thread
-    TJ->>C: Frozen change
+    TJ->>C: #872 at 04d46726, 1,081,902 characters before instructions
     C->>N: One review/start
     N-->>C: Native result
     C-->>TJ: Verified result
     TJ->>C: Standards, earlier findings and native result
-    opt Standards prompt has 1,048,577 characters
-        C->>S: First character as history
+    opt Standards prompt exceeds 1,048,576 characters
+        C->>S: Earlier text including at least 33,326 characters
         S-->>C: Acknowledgment and exact input events
     end
     C->>S: Final 1,048,576 characters or less and output schema
@@ -55,7 +55,7 @@ impl<'a> StandardsPrompt<'a> {
 fn history(&mut self, thread: &str, parts: &[&str], expected: &[Content]) -> Result<(), PassError>;
 ```
 
-| Decision | Proposed choice and cost |
+| Decision | Accepted choice and cost |
 | --- | --- |
 | Review scope | Keep both complete passes. Independent file reviews lose cross-file context. |
 | Prompt budget | Refuse an assembled prompt above 4 MiB before sending it. This accommodates a full turn of four-byte characters while bounding memory. Larger changes need splitting. |
@@ -93,11 +93,13 @@ Run the unit tests and the pinned Codex delivery case on Linux and Windows as de
 
 ### 3.1 Delivery and failure handling
 
-[PR #893](https://github.com/tjentic/tjentic/pull/893) targets `main` and delivers the adapter, tests and documentation together. The adapter needs a separate registration change before users can select it. Clients that cannot confirm delivery report the failed pass to the author. A retry discards the private thread. No shared records need repair and no subscriber or command changes.
+[PR #893](https://github.com/tjentic/tjentic/pull/893) is in review against `main` and delivers the adapter, tests and documentation together. The adapter needs a separate registration change before users can select it. Clients that cannot confirm delivery report the failed pass to the author. A retry discards the private thread. No shared records need repair and no subscriber or command changes.
 
 <details>
 <summary>Rust boundaries and verification</summary>
 
+- The existing adapter registration stays unchanged. The private server module wires its history reader into the standards pass. Native review skips it. Both connections share the same setup deadline and cancellation signal.
+- The server decodes `Message` envelopes and `Raw` events. A mismatched `Content` fails with `PassError::Unreadable`. Preparation errors propagate through the adapter as startup failures unless the deadline or cancellation has already stopped the pass.
 - The existing review port owns both passes. The Codex adapter owns the wire records, context errors and history comparison. The input reader checks the byte limit before decoding. The server requires the full ordered prefix and acknowledgment before the final turn.
 - Malformed messages, missing evidence and timeouts return a pass error. No new panic, domain entity, aggregate, persisted state, migration, event or public interface is needed.
 - The existing Serde dependencies decode the client protocol. No new dependency, unsafe code, toolchain, feature or CI change is needed.

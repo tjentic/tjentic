@@ -6,6 +6,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    time::Instant,
 };
 
 use serde::Deserialize;
@@ -284,6 +285,15 @@ impl Environment {
     }
 
     pub(super) fn open<'a>(&self, pass: &'a Pass, discovery: bool) -> Result<Server<'a>, Cause> {
+        self.open_at(pass, discovery, Instant::now())
+    }
+
+    pub(super) fn open_at<'a>(
+        &self,
+        pass: &'a Pass,
+        discovery: bool,
+        setup: Instant,
+    ) -> Result<Server<'a>, Cause> {
         self.check_profile()?;
         let mut command = self.profile.command(self.dir.path());
         command
@@ -292,7 +302,7 @@ impl Environment {
         if discovery {
             command.env("CODEX_SQLITE_HOME", &self.profile.index);
         }
-        let mut server = Server::start(pass, command)?;
+        let mut server = Server::start(pass, command, setup)?;
         self.validate(&mut server)?;
         Ok(server)
     }

@@ -75,6 +75,17 @@ pub(super) struct Profile {
     pub(super) index: PathBuf,
 }
 
+fn index_directory(index: &Path, checkout: &Path) -> Result<PathBuf, Unavailable> {
+    if !index.is_absolute() {
+        return Err(Unavailable::NoConfinement);
+    }
+    let path = dunce::canonicalize(index).map_err(|_| Unavailable::NoConfinement)?;
+    if !path.is_dir() || path.starts_with(checkout) {
+        return Err(Unavailable::NoConfinement);
+    }
+    Ok(path)
+}
+
 impl Profile {
     pub(super) fn find(pass: &Pass) -> Result<Self, Unavailable> {
         let program = Program::find().map_err(|_| Unavailable::MissingProgram)?;
@@ -95,10 +106,9 @@ impl Profile {
         let checkout =
             dunce::canonicalize(&pass.checkout).map_err(|_| Unavailable::NoConfinement)?;
         let scratch = dunce::canonicalize(&pass.scratch).map_err(|_| Unavailable::NoConfinement)?;
+        let index = index_directory(&index, &checkout)?;
         if scratch.starts_with(&checkout)
             || home.starts_with(&checkout)
-            || !index.is_absolute()
-            || index.starts_with(&checkout)
             || !program.path().is_absolute()
             || dunce::simplified(program.path()).starts_with(&checkout)
             || env::split_paths(&env::var_os("PATH").unwrap_or_default()).any(|entry| {
@@ -359,6 +369,8 @@ impl Environment {
         )?;
         let thread = start.thread;
         if self.catalog().is_none()
+            || start.cwd != self.dir.path()
+            || Path::new(&thread.cwd) != self.dir.path()
             || thread.cli_version != self.version
             || !thread.ephemeral
             || thread.path.is_some()
@@ -524,6 +536,7 @@ struct List {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Started {
+    cwd: PathBuf,
     thread: Thread,
     model: String,
     model_provider: String,
@@ -580,7 +593,9 @@ impl Thread {
             && mode["mode"] == "default"
             && mode["settings"]["model"] == self.model
             && mode["settings"]["reasoning_effort"] == self.reasoning_effort
-            && mode["settings"]["developer_instructions"].is_null()
+            && mode["settings"]
+                .get("developer_instructions")
+                .is_some_and(Value::is_null)
     }
 }
 
@@ -621,8 +636,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn index_aliases_cannot_enter_the_checkout() {
+        let root = tempfile::tempdir().unwrap();
+        let checkout = root.path().join("repo");
+        fs::create_dir(&checkout).unwrap();
+        let checkout = dunce::canonicalize(checkout).unwrap();
+        assert!(index_directory(root.path(), &checkout).is_ok());
+        let sibling = root.path().join("outside");
+        fs::create_dir(&sibling).unwrap();
+        let alias = sibling.join("../repo");
+        assert!(!alias.starts_with(&checkout));
+        assert!(index_directory(&alias, &checkout).is_err());
+        #[cfg(unix)]
+        {
+            let alias = root.path().join("alias");
+            std::os::unix::fs::symlink(&checkout, &alias).unwrap();
+            assert!(index_directory(&alias, &checkout).is_err());
+        }
+    }
+
+    fn accept(listener: &TcpListener) -> std::net::TcpStream {
+        let timeout = Duration::from_secs(30);
+        let start = std::time::Instant::now();
+        listener.set_nonblocking(true).unwrap();
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(timeout)).unwrap();
+                    stream.set_write_timeout(Some(timeout)).unwrap();
+                    return stream;
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && start.elapsed() < timeout =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("loopback connection failed: {error}"),
+            }
+        }
+    }
+
     fn respond(listener: &TcpListener, reply: &str, marker: &Path) -> Value {
-        let (mut socket, _) = listener.accept().unwrap();
+        let mut socket = accept(listener);
         let mut reader = BufReader::new(&socket);
         let mut length = 0;
         for line in reader.by_ref().lines() {
@@ -799,7 +857,7 @@ required = true
         let stop = pass.interrupted.clone();
         let peer = listener.try_clone().unwrap();
         let interrupt = thread::spawn(move || {
-            let (mut client, _) = peer.accept().unwrap();
+            let mut client = accept(&peer);
             client.read_exact(&mut [0]).unwrap();
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
             let mut ignored = Vec::new();

@@ -142,7 +142,27 @@ struct Prepared {
     inputs: OnceCell<Material>,
 }
 
+fn startup_error(source: Cause) -> PassError {
+    match source.downcast::<PassError>() {
+        Ok(error) => *error,
+        Err(source) => PassError::Start {
+            program: "codex".into(),
+            source,
+        },
+    }
+}
+
 impl Prepared {
+    fn stopped(&self, started: Instant) -> Option<PassError> {
+        if self.pass.interrupted.load(Ordering::SeqCst) {
+            return Some(PassError::Interrupted);
+        }
+        (started.elapsed() >= self.pass.deadline).then(|| PassError::Timeout {
+            program: "codex".into(),
+            limit: self.pass.deadline,
+        })
+    }
+
     fn open<'a>(&self, pass: &'a Pass) -> Result<server::Server<'a>, Cause> {
         if Profile::find(pass)? != self.binding.profile {
             return Err(Unavailable::Unapproved.into());
@@ -170,14 +190,8 @@ impl Prepared {
                 limit: self.pass.deadline,
             })?;
         let server = self.open(&pass).map_err(|source| {
-            if pass.interrupted.load(Ordering::SeqCst) {
-                PassError::Interrupted
-            } else {
-                PassError::Start {
-                    program: "codex".into(),
-                    source,
-                }
-            }
+            self.stopped(started)
+                .unwrap_or_else(|| startup_error(source))
         })?;
         server
             .run(prompt, schema, |server| self.binding.check(server))
@@ -206,11 +220,8 @@ impl Confined for Prepared {
             return Err(unreadable("review")("the change has already been reviewed"));
         }
         let inputs = Material::read(&self.pass, candidate).map_err(|source| {
-            if self.pass.interrupted.load(Ordering::SeqCst) {
-                PassError::Interrupted
-            } else {
-                unreadable("Codex native review inputs")(source)
-            }
+            self.stopped(started)
+                .unwrap_or_else(|| unreadable("Codex native review inputs")(source))
         })?;
         let prompt = inputs
             .prompt(&format!(
@@ -242,6 +253,18 @@ impl Confined for Prepared {
 mod tests {
     use super::*;
     use crate::domain::lane::Override;
+
+    #[test]
+    fn server_deadline_survives_a_longer_pass_budget() {
+        let limit = std::time::Duration::from_secs(60);
+        let source = PassError::Timeout {
+            program: "codex app-server".into(),
+            limit,
+        };
+        assert!(
+            matches!(startup_error(source.into()), PassError::Timeout { limit: actual, .. } if actual == limit)
+        );
+    }
 
     #[test]
     fn naming_the_default_is_an_explicit_model_but_naming_the_effort_alone_is_not() {

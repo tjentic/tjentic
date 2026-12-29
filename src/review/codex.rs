@@ -129,7 +129,7 @@ impl Adapter for Codex {
             inputs: OnceCell::new(),
         };
         // Prove the thread has no environment before TJ can set pending.
-        prepared.open(&prepared.pass)?;
+        prepared.open(&prepared.pass, Instant::now())?;
         Ok(Box::new(prepared))
     }
 }
@@ -163,11 +163,11 @@ impl Prepared {
         })
     }
 
-    fn open<'a>(&self, pass: &'a Pass) -> Result<server::Server<'a>, Cause> {
+    fn open<'a>(&self, pass: &'a Pass, setup: Instant) -> Result<server::Server<'a>, Cause> {
         if Profile::find(pass)? != self.binding.profile {
             return Err(Unavailable::Unapproved.into());
         }
-        let mut server = self.environment.open(pass, false)?;
+        let mut server = self.environment.open_at(pass, false, setup)?;
         self.binding.check(&mut server)?;
         self.environment.thread(&mut server, &self.model)?;
         self.binding.check(&mut server)?;
@@ -189,11 +189,26 @@ impl Prepared {
                 program: "codex".into(),
                 limit: self.pass.deadline,
             })?;
-        let server = self.open(&pass).map_err(|source| {
-            self.stopped(started)
-                .unwrap_or_else(|| startup_error(source))
-        })?;
-        server.run(prompt, schema, |server| self.binding.check(server))
+        let setup = Instant::now();
+        let open = || {
+            self.open(&pass, setup).map_err(|source| {
+                self.stopped(started)
+                    .unwrap_or_else(|| startup_error(source))
+            })
+        };
+        open()?
+            .run(prompt, schema, open, |server| self.binding.check(server))
+            .map_err(|error| match error {
+                PassError::Unreadable { source, .. } => {
+                    let what = if schema.is_some() {
+                        "Codex standards response"
+                    } else {
+                        "Codex native review response"
+                    };
+                    unreadable(what)(source)
+                }
+                other => other,
+            })
     }
 }
 
@@ -209,14 +224,14 @@ impl Confined for Prepared {
         }
         let inputs = Material::read(&self.pass, candidate).map_err(|source| {
             self.stopped(started)
-                .unwrap_or_else(|| unreadable("detached inputs")(source))
+                .unwrap_or_else(|| unreadable("Codex native review inputs")(source))
         })?;
         let prompt = inputs
             .prompt(&format!(
                 "Review the change {}.",
                 candidate.reviewed_range()
             ))
-            .map_err(unreadable("detached inputs"))?;
+            .map_err(unreadable("Codex native review inputs"))?;
         let review = self.ask(started, &prompt, None)?;
         self.inputs
             .set(inputs)
@@ -232,7 +247,7 @@ impl Confined for Prepared {
             .ok_or_else(|| unreadable("review")("missing change review"))?;
         let prompt = inputs
             .prompt(brief)
-            .map_err(unreadable("detached inputs"))?;
+            .map_err(unreadable("Codex standards inputs"))?;
         self.ask(started, &prompt, Some(schema))
     }
 }

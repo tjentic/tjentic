@@ -1,6 +1,8 @@
 //! One private stdio connection. Unlike a session's short request/response calls, a
 //! pass must keep reading notifications and remain interruptible even while writing.
 
+mod history;
+
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
@@ -23,7 +25,8 @@ use crate::{
     review::{JsonObject, POLL, Pass, adapter::Unavailable, unreadable},
 };
 
-const INVALID: &str = "Codex sent an unexpected or incomplete response";
+const INVALID: &str =
+    "Codex sent an unexpected or incomplete response. Retry with the pinned client";
 const PROGRAM: &str = "codex app-server";
 
 pub(super) struct Server<'a> {
@@ -48,6 +51,119 @@ struct Message {
 }
 
 #[derive(Deserialize)]
+struct RpcFailure {
+    data: Option<InputFailure>,
+}
+
+#[derive(Deserialize)]
+struct InputFailure {
+    input_error_code: Option<InputCode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InputCode {
+    InputTooLarge,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct ProgressKind {
+    item: ItemKind,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum ItemKind {
+    ContextCompaction,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct TurnOutcome {
+    turn: Outcome,
+}
+
+#[derive(Deserialize)]
+struct Outcome {
+    error: Option<ClientFailure>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientFailure {
+    codex_error_info: Option<FailureCode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum FailureCode {
+    ContextWindowExceeded,
+    #[serde(other)]
+    Other,
+}
+
+impl Message {
+    fn check_context(&self) -> Result<(), PassError> {
+        let compacted = || {
+            unreadable("review input")(
+                "Codex compacted the review context. Split the change and retry",
+            )
+        };
+        if let Some(error) = &self.error
+            && error.is_object()
+            && error.get("data").is_some_and(Value::is_object)
+            && let Ok(failure) = RpcFailure::deserialize(error)
+            && matches!(
+                failure.data.and_then(|data| data.input_error_code),
+                Some(InputCode::InputTooLarge)
+            )
+        {
+            return Err(unreadable("review input")(
+                "the input exceeds the Codex client limit. Split the change and retry",
+            ));
+        }
+        let params = self.params.as_ref().filter(|value| value.is_object());
+        let outcome = match self.method.as_deref() {
+            Some("thread/compacted") => return Err(compacted()),
+            Some("item/started" | "item/completed") => {
+                if let Some(ProgressKind {
+                    item: ItemKind::ContextCompaction,
+                }) = params.and_then(|value| ProgressKind::deserialize(value).ok())
+                {
+                    return Err(compacted());
+                }
+                None
+            }
+            Some("error") => params
+                .filter(|p| p.get("error").is_some_and(Value::is_object))
+                .and_then(|value| Outcome::deserialize(value).ok()),
+            Some("turn/completed") => params
+                .filter(|p| {
+                    p.get("turn").is_some_and(Value::is_object)
+                        && p.pointer("/turn/error").is_some_and(Value::is_object)
+                })
+                .and_then(|value| TurnOutcome::deserialize(value).ok())
+                .map(|result| result.turn),
+            _ => None,
+        };
+        if matches!(
+            outcome
+                .and_then(|value| value.error)
+                .and_then(|error| error.codex_error_info),
+            Some(FailureCode::ContextWindowExceeded)
+        ) {
+            return Err(unreadable("review input")(
+                "the complete change does not fit the model context. Split the change and retry",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Started {
     turn: Turn,
@@ -56,7 +172,7 @@ struct Started {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Completed {
+struct TurnEvent {
     thread_id: String,
     turn: Turn,
 }
@@ -67,6 +183,12 @@ struct Turn {
     status: String,
     error: Option<Value>,
     items: Vec<Item>,
+}
+
+impl Turn {
+    fn is_in_progress(&self) -> bool {
+        !self.id.is_empty() && self.status == "inProgress" && self.error.is_none()
+    }
 }
 
 #[derive(Deserialize)]
@@ -102,8 +224,8 @@ enum Response {
         tools: Vec<Namespace>,
     },
     Message {
-        role: String,
-        content: Vec<Text>,
+        role: Role,
+        content: Content,
         status: Option<String>,
         phase: Option<Phase>,
     },
@@ -130,8 +252,51 @@ struct Tool {
 }
 
 #[derive(Deserialize)]
-struct Text {
-    text: String,
+#[serde(rename_all = "snake_case")]
+enum Role {
+    Developer,
+    User,
+    Assistant,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Text {
+    InputText { text: String },
+    OutputText { text: String },
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+struct Content(Vec<Text>);
+
+impl Content {
+    fn matches_input(&self, expected: &str) -> bool {
+        matches!(self.0.as_slice(), [Text::InputText { text }] if text == expected)
+    }
+
+    fn is_instruction(&self) -> bool {
+        !self.0.is_empty()
+            && self
+                .0
+                .iter()
+                .all(|part| matches!(part, Text::InputText { .. }))
+    }
+}
+
+impl Namespace {
+    // This built-in prompt is unavailable in Default and native review modes.
+    fn check(&self) -> Result<(), PassError> {
+        if self.name != "functions"
+            || self
+                .tools
+                .iter()
+                .any(|tool| tool.name != "request_user_input")
+        {
+            return Err(unreadable("review")(INVALID));
+        }
+        Ok(())
+    }
 }
 
 /// The built-in review returns this document before Codex formats it for display.
@@ -194,7 +359,11 @@ impl Native {
 }
 
 impl<'a> Server<'a> {
-    pub(super) fn start(pass: &'a Pass, mut command: Command) -> Result<Self, PassError> {
+    pub(super) fn start(
+        pass: &'a Pass,
+        mut command: Command,
+        started: Instant,
+    ) -> Result<Self, PassError> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -227,7 +396,7 @@ impl<'a> Server<'a> {
             pass,
             input: Some(input),
             output,
-            started: Instant::now(),
+            started,
             limit: pass.deadline.min(Duration::from_secs(60)),
             next: 0,
             routing_update: false,
@@ -263,8 +432,10 @@ impl<'a> Server<'a> {
         line.push(b'\n');
         // Validate pending notifications after encoding large prompts, immediately
         // before handing the request to the writer.
-        if matches!(method, "review/start" | "turn/start")
-            && (self.receive(false)?.is_some() || self.routing_update)
+        if matches!(
+            method,
+            "review/start" | "turn/start" | "thread/inject_items"
+        ) && (self.receive(false)?.is_some() || self.routing_update)
         {
             return Err(unreadable("response")(INVALID));
         }
@@ -313,6 +484,7 @@ impl<'a> Server<'a> {
             };
             // Never quote the wire or Codex's own errors. They may carry account details.
             let message: Message = decode(&line)?;
+            message.check_context()?;
             if message.error.is_some()
                 || message.id.is_some() == message.method.is_some()
                 || matches!(
@@ -321,7 +493,6 @@ impl<'a> Server<'a> {
                         "error"
                             | "model/rerouted"
                             | "configWarning"
-                            | "thread/compacted"
                             | "thread/environment/connected"
                     )
                 )
@@ -369,23 +540,39 @@ impl<'a> Server<'a> {
         }
     }
 
+    fn request(&mut self, method: &str, params: &Value) -> Result<(), PassError> {
+        self.next += 1;
+        self.send(method, params, Some(self.next))
+    }
+
     pub(super) fn call<T: DeserializeOwned>(
         &mut self,
         method: &str,
         params: &Value,
     ) -> Result<T, PassError> {
-        self.next += 1;
-        self.send(method, params, Some(self.next))?;
+        self.request(method, params)?;
+        self.response(|_| Err(unreadable("response")(INVALID)))
+    }
+
+    fn response<T: DeserializeOwned>(
+        &mut self,
+        mut on_start: impl FnMut(Message) -> Result<(), PassError>,
+    ) -> Result<T, PassError> {
         loop {
             let message = self.read()?;
             if message.id == Some(self.next) {
                 return decode_value(message.result);
+            }
+            if message.method.as_deref() == Some("turn/started") {
+                on_start(message)?;
+                continue;
             }
             if message.id.is_some()
                 || matches!(
                     message.method.as_deref(),
                     Some(
                         "turn/completed"
+                            | "item/agentMessage/delta"
                             | "item/started"
                             | "item/completed"
                             | "rawResponseItem/completed"
@@ -401,37 +588,68 @@ impl<'a> Server<'a> {
         mut self,
         prompt: &str,
         schema: Option<&str>,
+        reference: impl FnOnce() -> Result<Self, PassError>,
         recheck: impl FnOnce(&mut Self) -> Result<(), Unavailable>,
     ) -> Result<String, PassError> {
         let thread = self.thread_id()?.to_owned();
+        // Confirm injected input within the existing local setup budget.
+        let mut verified_history = false;
+        let prompt = if schema.is_some() {
+            let (earlier, last) = history::StandardsPrompt(prompt).split();
+            if !earlier.is_empty() {
+                let instructions = reference()?.instructions()?;
+                self.history(&thread, &earlier, &instructions)?;
+                verified_history = true;
+            }
+            last
+        } else {
+            prompt
+        };
         self.limit = self.pass.deadline;
-        let started: Started = match schema {
-            None => self.call(
+        match schema {
+            None => self.request(
                 "review/start",
                 &json!({
                     "threadId":thread, "delivery":"inline",
                     "target":{"type":"custom","instructions":prompt}
                 }),
             )?,
-            Some(schema) => self.call(
+            Some(schema) => self.request(
                 "turn/start",
                 &json!({
                     "threadId":thread, "environments":[],
                     "input":[{"type":"text","text":prompt}], "outputSchema":decode::<Value>(schema)?
                 }),
             )?,
-        };
+        }
         let failed = || unreadable("review")(INVALID);
-        if started.turn.id.is_empty()
-            || started.turn.status != "inProgress"
-            || started.turn.error.is_some()
+        // The listener may announce the turn before the start RPC replies.
+        // Replay that single notification once we know the authoritative ID.
+        let mut early = None;
+        let started: Started = self.response(|event| {
+            if early.replace(event).is_some() {
+                return Err(failed());
+            }
+            Ok(())
+        })?;
+        // Native review/start can include a user display item. Only the raw
+        // stream proves what Codex actually received.
+        let display =
+            schema.is_none() && matches!(started.turn.items.as_slice(), [Item::UserMessage {}]);
+        if !started.turn.is_in_progress()
+            || (!started.turn.items.is_empty() && !display)
             || started.review_thread_id.as_deref() != schema.is_none().then_some(thread.as_str())
         {
             return Err(failed());
         }
-        let answer = collect(&thread, &started.turn.id, prompt, schema.is_none(), || {
-            self.read()
-        })?;
+        let answer = collect(
+            &thread,
+            &started.turn.id,
+            prompt,
+            schema.is_none(),
+            verified_history,
+            || early.take().map_or_else(|| self.read(), Ok),
+        )?;
         // Wait for turn completion before issuing another request, so no
         // intervening stream event can be lost to an account lookup.
         if self.take_routing_update() {
@@ -458,9 +676,11 @@ fn collect(
     turn: &str,
     prompt: &str,
     native: bool,
+    verified_history: bool,
     mut next: impl FnMut() -> Result<Message, PassError>,
 ) -> Result<String, PassError> {
     let failed = || unreadable("review")(INVALID);
+    let mut announced = false;
     let mut entered = false;
     let mut exited = None;
     let mut original = None;
@@ -469,12 +689,26 @@ fn collect(
     let answer = loop {
         let event = next()?;
         match event.method.as_deref() {
+            Some("item/agentMessage/delta") if !saw_prompt => return Err(failed()),
+            Some("turn/started") => {
+                let start: TurnEvent = decode_value(event.params)?;
+                if announced
+                    || start.thread_id != thread
+                    || !start.turn.is_in_progress()
+                    || !start.turn.items.is_empty()
+                    || (!native && start.turn.id != turn)
+                {
+                    return Err(failed());
+                }
+                announced = true;
+            }
             Some(method @ ("item/started" | "item/completed")) => {
                 let progress: Progress = decode_value(event.params)?;
                 if progress.thread_id != thread || progress.turn_id != turn {
                     return Err(failed());
                 }
                 match progress.item {
+                    Item::AgentMessage { .. } if !saw_prompt => return Err(failed()),
                     Item::EnteredReviewMode {} if method == "item/completed" => {
                         if entered || !native {
                             return Err(failed());
@@ -496,62 +730,61 @@ fn collect(
                     return Err(failed());
                 }
                 match raw.item {
-                    // This built-in prompt is unavailable in Default and native
-                    // review modes. Neither TJ nor a human will answer a request.
                     Response::AdditionalTools { tools } => {
-                        if !tools.iter().all(|scope| {
-                            scope.name == "functions"
-                                && scope
-                                    .tools
-                                    .iter()
-                                    .all(|tool| tool.name == "request_user_input")
-                        }) {
+                        tools.iter().try_for_each(Namespace::check)?;
+                    }
+                    Response::Message {
+                        role: Role::Developer,
+                        ..
+                    } if !saw_prompt && !verified_history => {}
+                    Response::Message {
+                        role: Role::User,
+                        content,
+                        status: None,
+                        phase: None,
+                    } => {
+                        if !saw_prompt && content.matches_input(prompt) {
+                            saw_prompt = true;
+                        } else if native
+                            && original.is_some()
+                            && summary.is_none()
+                            && exited.is_none()
+                        {
+                            let [Text::InputText { text }] = content.0.as_slice() else {
+                                return Err(failed());
+                            };
+                            summary = Some(text.clone());
+                        } else {
                             return Err(failed());
                         }
                     }
                     Response::Message {
-                        role,
+                        role: Role::Assistant,
+                        status: None,
+                        ..
+                    } if summary.is_some() => {}
+                    Response::Message {
+                        role: Role::Assistant,
                         content,
-                        status,
+                        status: Some(status),
                         phase,
-                    } => {
-                        if role == "user" {
-                            let [item] = content.as_slice() else {
-                                return Err(failed());
-                            };
-                            if !saw_prompt && item.text == prompt {
-                                saw_prompt = true;
-                            } else if native && original.is_some() && summary.is_none() {
-                                // Codex echoes the rendered native review as a user action.
-                                // Verify its exact contents against the final answer below.
-                                summary = Some(item.text.clone());
-                            } else {
-                                return Err(failed());
-                            }
+                    } if saw_prompt && original.is_none() && status == "completed" => {
+                        // Legacy models omit the phase. Preserve their single
+                        // completed answer, but never use progress as evidence.
+                        if matches!(phase, Some(Phase::Commentary | Phase::PartialAnswer)) {
+                            continue;
                         }
-                        if role == "assistant" && status.is_some() {
-                            if !saw_prompt
-                                || original.is_some()
-                                || status.as_deref() != Some("completed")
-                            {
-                                return Err(failed());
-                            }
-                            // Legacy models omit the phase. Preserve their single
-                            // completed answer, but never use progress as evidence.
-                            if matches!(phase, Some(Phase::Commentary | Phase::PartialAnswer)) {
-                                continue;
-                            }
-                            let [answer] = content.as_slice() else {
-                                return Err(failed());
-                            };
-                            original = Some(answer.text.clone());
-                        }
+                        let [Text::OutputText { text }] = content.0.as_slice() else {
+                            return Err(failed());
+                        };
+                        original = Some(text.clone());
                     }
+                    Response::Message { .. } => return Err(failed()),
                     Response::Reasoning {} => {}
                 }
             }
             Some("turn/completed") => {
-                let done: Completed = decode_value(event.params)?;
+                let done: TurnEvent = decode_value(event.params)?;
                 if done.thread_id != thread
                     || done.turn.id != turn
                     || done.turn.status != "completed"
@@ -631,11 +864,11 @@ mod tests {
             event("item/completed", json!({"type":"enteredReviewMode"})),
             event(
                 "rawResponseItem/completed",
-                json!({"type":"message","role":"user","content":[{"text":"change"}]}),
+                json!({"type":"message","role":"user","content":[{"type":"input_text","text":"change"}]}),
             ),
             event(
                 "rawResponseItem/completed",
-                json!({"type":"message","role":"assistant","status":"completed","content":[{"text":answer}]}),
+                json!({"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":answer}]}),
             ),
             event(
                 "item/completed",
@@ -661,9 +894,66 @@ mod tests {
 
     fn collect_events(events: Vec<Value>, native: bool) -> Result<String, PassError> {
         let mut events = events.into_iter();
-        collect("thread", "turn", "change", native, || {
+        collect("thread", "turn", "change", native, false, || {
             decode_value(events.next())
         })
+    }
+
+    #[test]
+    fn verified_history_allows_no_extra_instructions_on_the_final_turn() {
+        let mut events = pass_evidence(CLEAN, false);
+        let mut extra = events[0].clone();
+        extra["params"]["item"]["role"] = json!("developer");
+        events.insert(0, extra);
+        assert!(collect_events(events.clone(), false).is_ok());
+        let mut events = events.into_iter();
+        assert!(
+            collect("thread", "turn", "change", false, true, || decode_value(
+                events.next()
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn positional_errors_do_not_diagnose_a_size_limit() {
+        let message: Message =
+            decode_value(Some(json!({"id":1,"error":{"data":["input_too_large"]}}))).unwrap();
+        message.check_context().unwrap();
+    }
+
+    #[test]
+    fn both_passes_require_one_exact_input_before_any_answer() {
+        for native in [true, false] {
+            let events = pass_evidence(CLEAN, native);
+            let user = usize::from(native);
+            for early in [
+                json!({"method":"item/agentMessage/delta"}),
+                json!({"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","text":"early"}}}),
+            ] {
+                let mut altered = events.clone();
+                altered.insert(user, early);
+                assert!(collect_events(altered, native).is_err());
+            }
+            let mut duplicate = events.clone();
+            duplicate.insert(user, events[user].clone());
+            assert!(collect_events(duplicate, native).is_err());
+            let mut early = events.clone();
+            early.swap(user, user + 1);
+            assert!(collect_events(early, native).is_err());
+            let mut shortened = events.clone();
+            shortened[user]["params"]["item"]["content"][0]["text"] = json!("chang");
+            assert!(collect_events(shortened, native).is_err());
+            let mut foreign = events.clone();
+            foreign[user]["params"]["turnId"] = json!("auto-compact-0");
+            assert!(collect_events(foreign, native).is_err());
+            let mut summary = events;
+            let mut action = summary[user].clone();
+            action["params"]["item"]["content"][0]["text"] =
+                json!("<user_action>\nreview\n</user_action>");
+            summary.insert(user + 2, action);
+            assert!(collect_events(summary, native).is_err());
+        }
     }
 
     #[test]
@@ -728,6 +1018,15 @@ mod tests {
         frames: Vec<Value>,
         check: impl FnOnce(Server<'_>, Profile) -> T,
     ) -> T {
+        scripted_reply(pass, frames, vec![], check)
+    }
+
+    fn scripted_reply<T>(
+        pass: &Pass,
+        pending: Vec<Value>,
+        reply: Vec<Value>,
+        check: impl FnOnce(Server<'_>, Profile) -> T,
+    ) -> T {
         let mut command = Command::new("git");
         command
             .arg("--version")
@@ -737,13 +1036,8 @@ mod tests {
         let child = Child::start(command, Seat::Apart).unwrap();
         let (input, written) = mpsc::channel::<Vec<u8>>();
         let (lines, output) = mpsc::channel();
-        // The script's turn reply cannot exist before the prompt is sent.
-        let mut frames = frames.into_iter().peekable();
-        while frames
-            .peek()
-            .is_some_and(|frame| frame["result"]["turn"].is_null())
-        {
-            lines.send(frames.next().unwrap().to_string()).unwrap();
+        for frame in pending {
+            lines.send(frame.to_string()).unwrap();
         }
         thread::spawn(move || {
             loop {
@@ -751,12 +1045,12 @@ mod tests {
                 let request: Value = serde_json::from_slice(&request).unwrap();
                 if matches!(
                     request["method"].as_str(),
-                    Some("review/start" | "turn/start")
+                    Some("review/start" | "turn/start" | "thread/inject_items")
                 ) {
                     break;
                 }
             }
-            for frame in frames {
+            for frame in reply {
                 if lines.send(frame.to_string()).is_err() {
                     return;
                 }
@@ -794,6 +1088,135 @@ mod tests {
         )
     }
 
+    #[test]
+    fn context_failures_offer_a_next_step_without_repeating_the_wire() {
+        for event in [
+            json!({"method":"thread/compacted"}),
+            json!({"method":"item/started","params":{"item":{"type":"contextCompaction"}}}),
+            json!({"id":1,"error":{"data":{"input_error_code":"input_too_large"},"message":"private"}}),
+            json!({"method":"error","params":{"error":{"codexErrorInfo":"contextWindowExceeded","message":"private"}}}),
+            json!({"method":"turn/completed","params":{"turn":{"error":{"codexErrorInfo":"contextWindowExceeded"}}}}),
+        ] {
+            let reason = match event["method"].as_str() {
+                None => "client limit",
+                Some("error" | "turn/completed") => "model context",
+                _ => "compacted",
+            };
+            let root = tempfile::tempdir().unwrap();
+            let result = scripted(&pass(&root), vec![event], |mut server, _| server.read());
+            let Err(PassError::Unreadable { source, .. }) = result else {
+                panic!("context loss must stop the review")
+            };
+            assert!(source.to_string().contains(reason));
+            assert!(source.to_string().contains("Split the change"));
+            assert!(!source.to_string().contains("private"));
+        }
+    }
+
+    #[test]
+    fn missing_history_on_an_open_connection_stops_with_setup() {
+        let root = tempfile::tempdir().unwrap();
+        scripted_reply(
+            &pass(&root),
+            vec![],
+            vec![json!({"id":1,"result":{}})],
+            |mut server, _| {
+                server.limit = Duration::from_millis(50);
+                let Err(PassError::Unreadable { source, .. }) =
+                    server.history("thread", &["first"], &[])
+                else {
+                    panic!("missing evidence should explain the refusal")
+                };
+                assert!(source.to_string().contains("Retry with a smaller change"));
+            },
+        );
+    }
+
+    #[test]
+    fn only_the_expected_history_can_precede_a_standards_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let reply = json!({"id":1,"result":{}});
+        let echo = |text| {
+            json!({"method":"rawResponseItem/completed","params":{
+                "turnId":"auto-compact-0","threadId":"thread",
+                "item":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}
+            }})
+        };
+        let confirm = |frames| {
+            scripted_reply(&pass(&root), vec![], frames, |mut server, _| {
+                server.limit = Duration::from_millis(150);
+                server.history("thread", &["first", "second"], &[])
+            })
+        };
+        let frames = vec![reply.clone(), echo("first"), echo("second")];
+        confirm(frames.clone()).unwrap();
+        confirm(vec![echo("first"), echo("second"), reply.clone()]).unwrap();
+        for index in 0..frames.len() {
+            let mut missing = frames.clone();
+            missing.remove(index);
+            assert!(confirm(missing).is_err());
+        }
+        let mut developer = echo("extra instructions");
+        developer["params"]["item"]["role"] = json!("developer");
+        for (text, valid) in [("extra instructions", true), ("changed", false)] {
+            let mut altered = frames.clone();
+            altered.insert(0, developer.clone());
+            let expected = Content(vec![Text::InputText { text: text.into() }]);
+            let result = scripted_reply(&pass(&root), vec![], altered, |mut server, _| {
+                server.history("thread", &["first", "second"], &[expected])
+            });
+            assert_eq!(result.is_ok(), valid);
+        }
+        for early in [developer, json!({"method":"item/agentMessage/delta"})] {
+            let mut altered = frames.clone();
+            altered.insert(0, early);
+            assert!(confirm(altered).is_err());
+        }
+        let mut reordered = frames.clone();
+        reordered.swap(1, 2);
+        assert!(confirm(reordered).is_err());
+        for (pointer, value) in [
+            ("/0/id", json!(2)),
+            ("/1/params/threadId", json!("foreign")),
+            ("/1/params/turnId", json!("turn")),
+            ("/1/params/item/role", json!("assistant")),
+            ("/2/params/item/content/0/text", json!("secon")),
+            ("/2/params/item/content/0/type", json!("output_text")),
+        ] {
+            let mut changed = Value::Array(frames.clone());
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                confirm(changed.as_array().unwrap().clone()).is_err(),
+                "{pointer}"
+            );
+        }
+        for unexpected in [
+            echo("first"),
+            reply.clone(),
+            json!({"method":"turn/started"}),
+            json!({"method":"thread/compacted"}),
+            json!({"method":"item/completed","params":{"item":{"type":"contextCompaction"}}}),
+            json!({"method":"rawResponseItem/completed","params":{
+                "threadId":"thread","turnId":"auto-compact-0",
+                "item":{"type":"additional_tools","tools":[{"name":"functions","tools":[{"name":"exec"}]}]}
+            }}),
+        ] {
+            let mut altered = frames.clone();
+            altered.insert(2, unexpected);
+            assert!(confirm(altered).is_err());
+        }
+        // Ordinary RPCs still reject pre-response messages, even if an echo
+        // matches the expected text and history ID.
+        scripted_reply(
+            &pass(&root),
+            vec![],
+            vec![echo("first"), reply],
+            |mut server, _| {
+                assert!(server.call::<Value>("turn/start", &json!({})).is_err());
+            },
+        );
+    }
+
     fn identity(id: u64, workspace: &str) -> [Value; 2] {
         [
             json!({"id":id,"result":{"account":{"type":"chatgpt"},"userId":"user","requiresOpenaiAuth":true,"workspaceRouting":{"chatgptAccountId":workspace}}}),
@@ -826,6 +1249,15 @@ mod tests {
         stage: Stage,
         workspace: &str,
         change: impl FnOnce(&mut Value),
+    ) -> Result<String, Stage> {
+        with_frames(stage, workspace, change, |_| {})
+    }
+
+    fn with_frames(
+        stage: Stage,
+        workspace: &str,
+        change: impl FnOnce(&mut Value),
+        edit: impl FnOnce(&mut Vec<Value>),
     ) -> Result<String, Stage> {
         let root = tempfile::tempdir().unwrap();
         let model = Model::new("gpt-6.2-sol".into(), Effort::new("high".into()).unwrap()).unwrap();
@@ -867,16 +1299,22 @@ mod tests {
         }
         frames.extend(turn);
         frames.extend(identity(6, workspace));
-        scripted(&pass(&root), frames, |mut server, profile| {
+        edit(&mut frames);
+        let boundary = frames.iter().position(|f| f["id"] == 4).unwrap() + 1;
+        let reply = frames.split_off(boundary);
+        scripted_reply(&pass(&root), frames, reply, |mut server, profile| {
             let environment = Environment::scripted(profile.clone(), root);
             environment
                 .thread(&mut server, &model)
                 .map_err(|_| Stage::Inventory)?;
             let binding = Binding::read(profile, &mut server).map_err(|_| Stage::Account)?;
             server
-                .run("change", (!native).then_some("{}"), |server| {
-                    binding.check(server)
-                })
+                .run(
+                    "change",
+                    (!native).then_some("{}"),
+                    || panic!("short prompt"),
+                    |server| binding.check(server),
+                )
                 .map_err(|_| {
                     if native {
                         Stage::Review
@@ -888,9 +1326,75 @@ mod tests {
     }
 
     #[test]
+    fn the_start_notification_can_race_the_reply_but_cannot_change_the_turn() {
+        let start = json!({"method":"turn/started","params":{
+            "threadId":"thread","turn":{"id":"turn","status":"inProgress","items":[]}
+        }});
+        for position in [4, 5] {
+            let check = |event| {
+                with_frames(
+                    Stage::Judgment,
+                    "A",
+                    |_| {},
+                    |frames| frames.insert(position, event),
+                )
+            };
+            assert_eq!(check(start.clone()).unwrap(), CLEAN);
+            for item in [
+                json!({"type":"agentMessage","text":"early answer"}),
+                json!({"type":"userMessage"}),
+            ] {
+                let mut premature = start.clone();
+                premature["params"]["turn"]["items"] = json!([item]);
+                assert!(check(premature).is_err());
+            }
+            let mut foreign = start.clone();
+            foreign["params"]["threadId"] = json!("foreign");
+            assert!(check(foreign).is_err());
+            let mut other = start.clone();
+            other["params"]["turn"]["id"] = json!("other");
+            assert!(check(other).is_err());
+        }
+        for stage in [Stage::Review, Stage::Judgment] {
+            let reply = |item: Value| {
+                with_frames(
+                    stage,
+                    "A",
+                    |_| {},
+                    |frames| {
+                        frames[4]["result"]["turn"]["items"] = json!([item]);
+                    },
+                )
+            };
+            assert_eq!(
+                reply(json!({"type":"userMessage"})).is_ok(),
+                stage == Stage::Review
+            );
+            assert!(reply(json!({"type":"agentMessage","text":"early answer"})).is_err());
+        }
+        let root = tempfile::tempdir().unwrap();
+        scripted(
+            &pass(&root),
+            vec![start, json!({"id":1,"result":{}})],
+            |mut server, _| {
+                assert!(server.call::<Value>("account/read", &json!({})).is_err());
+            },
+        );
+    }
+
+    #[test]
     fn both_passes_require_the_same_settings_during_preparation_and_execution() {
         for stage in STAGES {
             assert_eq!(with_update(stage, "A", |_| {}).unwrap(), CLEAN);
+            assert_eq!(
+                with_update(stage, "A", |event| {
+                    event["params"]["threadSettings"]["collaborationMode"]["settings"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("developer_instructions");
+                }),
+                Err(stage)
+            );
         }
         for (field, value) in [
             ("/model", json!("other")),
@@ -1002,7 +1506,7 @@ mod tests {
     #[test]
     fn pending_lifecycle_notifications_allow_dispatch_but_never_hide_a_conflict() {
         let root = tempfile::tempdir().unwrap();
-        for method in ["review/start", "turn/start"] {
+        for method in ["review/start", "turn/start", "thread/inject_items"] {
             for conflict in [false, true] {
                 let mut frames = vec![
                     json!({"method":"thread/started"}),
@@ -1024,7 +1528,7 @@ mod tests {
     #[test]
     fn queued_changes_stop_both_prompts_before_dispatch() {
         let root = tempfile::tempdir().unwrap();
-        for method in ["review/start", "turn/start"] {
+        for method in ["review/start", "turn/start", "thread/inject_items"] {
             for event in [
                 "account/updated",
                 "thread/environment/connected",
@@ -1145,7 +1649,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            collect("thread", "turn", "change", true, || Err(
+            collect("thread", "turn", "change", true, false, || Err(
                 PassError::Interrupted
             )),
             Err(PassError::Interrupted)

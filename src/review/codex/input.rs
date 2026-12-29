@@ -25,10 +25,11 @@ use crate::{
     review::{DIFF, Pass, SINCE_DIFF},
 };
 
-/// Bound the complete prompt, including the brief. Both 0.172.0 passes delivered this
-/// many bytes intact to the loopback model. A smaller model context may still refuse it.
-const MAX: usize = 1_000_000;
-const TOO_LARGE: &str = "the complete review exceeds Codex's inline input limit";
+/// Bound the assembled prompt separately from the client's character limit.
+/// Allow a whole standards turn even at four UTF-8 bytes per character.
+const MAX: usize = 4 * 1024 * 1024;
+const TOO_LARGE: &str =
+    "the complete Codex prompt exceeds TJ's 4 MiB budget. Split the change and retry";
 const MISMATCH: &str = "the detached Git objects do not match the review manifest";
 
 pub(super) struct Material(String);
@@ -151,11 +152,14 @@ impl Material {
                 return Err(MISMATCH.into());
             }
         }
-        let mut text = String::new();
+        let mut bytes = Vec::new();
         File::open(path)?
             .take((MAX + 1) as u64)
-            .read_to_string(&mut text)?;
-        Ok(text)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX {
+            return Err(TOO_LARGE.into());
+        }
+        Ok(String::from_utf8(bytes)?)
     }
 
     fn add(&mut self, name: &str, content: impl Serialize) -> Result<(), Cause> {
@@ -422,6 +426,27 @@ mod tests {
     }
 
     #[test]
+    fn large_changes_keep_the_whole_diff_and_head_for_both_passes() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("checkout");
+        fs::create_dir(&folder).unwrap();
+        git(&folder, &["init", "--quiet"]);
+        fs::write(folder.join("code"), "old").unwrap();
+        let base = commit(&folder);
+        let source = format!("start{}end", "x".repeat(1_080_000));
+        fs::write(folder.join("code"), &source).unwrap();
+        let candidate = Candidate::new("main".into(), base, commit(&folder));
+        let pass = pass(&folder, &Change::new(vec!["code".into()]));
+        fs::write(folder.join(DIFF), format!("+{source}")).unwrap();
+        let material = Material::read(&pass, &candidate).unwrap();
+        for instructions in ["native review", "standards and native findings"] {
+            let prompt = material.prompt(instructions).unwrap();
+            assert!(prompt.starts_with(instructions));
+            assert_eq!(prompt.matches(&source).count(), 2);
+        }
+    }
+
+    #[test]
     fn an_unreadable_or_oversize_input_is_never_silently_truncated() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("checkout");
@@ -429,7 +454,14 @@ mod tests {
         let pass = pass(&folder, &Change::new(vec!["path".into()]));
         fs::write(folder.join(DIFF), [255]).unwrap();
         assert!(Material(String::new()).diff(&pass, DIFF).is_err());
-        fs::write(folder.join(DIFF), "x".repeat(MAX + 1)).unwrap();
+        fs::write(folder.join(DIFF), format!("{}é", "x".repeat(MAX))).unwrap();
+        assert_eq!(
+            Material(String::new())
+                .diff(&pass, DIFF)
+                .unwrap_err()
+                .to_string(),
+            TOO_LARGE
+        );
         assert!(Material(String::new()).diff(&pass, DIFF).is_err());
         assert!(Material(String::new()).prompt(&"a".repeat(MAX)).is_err());
     }

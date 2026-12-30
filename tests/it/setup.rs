@@ -515,18 +515,26 @@ fn a_personal_plugin_needs_a_local_install_even_with_no_pins() {
 }
 
 #[test]
-fn a_development_build_beside_an_installed_tj_reports_no_path_problem() {
+fn a_development_build_needs_an_installed_tj_on_path_and_not_itself() {
     let machine = Machine::new();
     // Cargo leaves this folder beside the programs it builds.
     fs::create_dir(machine.programs.join("examples")).unwrap();
     let git = which::which("git").unwrap();
+    let git = git.parent().unwrap();
+    let other = machine.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::copy(machine.program("tj"), other.join(format!("tj{EXE_SUFFIX}"))).unwrap();
 
-    let result = output_of_a_copy(machine.command().env("PATH", git.parent().unwrap()));
+    for (path, installed) in [(vec![other.as_path(), git], true), (vec![git], false)] {
+        let path = env::join_paths(path).unwrap();
+        let result = output_of_a_copy(machine.command().env("PATH", path));
 
-    assert!(result.status.success(), "{result:?}");
-    let said = String::from_utf8_lossy(&result.stdout);
-    assert!(said.contains("Development build"), "{said}");
-    assert!(!said.contains("first on PATH"), "{said}");
+        assert_eq!(result.status.success(), installed, "{result:?}");
+        let said = String::from_utf8_lossy(&result.stdout);
+        assert!(said.contains("Development build"), "{said}");
+        assert!(!said.contains("first on PATH"), "{said}");
+        assert_eq!(said.contains("No installed tj"), !installed, "{said}");
+    }
 }
 
 #[test]

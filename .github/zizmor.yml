@@ -3,6 +3,7 @@ rules:
     ignore:
       # actionlint, which CI runs beside zizmor, rejects GitHub's `$/` form for a local action or
       # reusable workflow.
+      - action.yml
       - ci.yml
       - item.yml
   stale-action-refs:

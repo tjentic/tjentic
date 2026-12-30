@@ -25,7 +25,11 @@ pub(super) struct Conversation<'a> {
     init: Option<(Vec<String>, String)>,
     own: Option<String>,
     pending: Option<Update>,
-    /// What the user sent while Claude had yet to start on a handoff.
+    /// Whether Claude has yet to end a turn that failed. It names the error first, and then the
+    /// turn's result, which would otherwise be taken for the next turn's.
+    failing: bool,
+    /// What the user sent while Claude had yet to start on a handoff, or to end the turn that
+    /// failed to.
     waiting: VecDeque<Value>,
 }
 
@@ -44,8 +48,25 @@ impl<'a> Conversation<'a> {
             init: Some((init, instructions)),
             own: None,
             pending: None,
+            failing: false,
             waiting: VecDeque::new(),
         }
+    }
+
+    /// Whether the next message has to wait.
+    fn holds(&self) -> bool {
+        self.pending.is_some() || self.failing
+    }
+
+    /// The chat ended for `why`, and with it what the user sent meanwhile.
+    fn ended(&self, why: &str) -> Result<ExitCode> {
+        if self.waiting.is_empty() {
+            return refusal(self.id, why);
+        }
+        refusal(
+            self.id,
+            &format!("{why}. Claude never got what you sent since, so send that again too"),
+        )
     }
 
     /// Prepare for the user message `msg`. A refusal ends the chat with the code returned.
@@ -238,7 +259,7 @@ impl Handler for Conversation<'_> {
     }
 
     fn ready(&mut self) -> Result<Option<Delivery>> {
-        if self.pending.is_some() {
+        if self.holds() {
             return Ok(None);
         }
         let Some(msg) = self.waiting.pop_front() else {
@@ -249,7 +270,7 @@ impl Handler for Conversation<'_> {
     }
 
     fn agent(&mut self, msg: &Value) -> Result<Delivery> {
-        if self.own.is_none() && self.pending.is_none() {
+        if self.own.is_none() && !self.holds() {
             return Ok(Delivery::Pass);
         }
         let Ok(output) = Output::read(msg) else {
@@ -268,17 +289,23 @@ impl Handler for Conversation<'_> {
             }
             return refusal(self.id, "Claude refused TJ's initialization").map(Delivery::Stop);
         }
-        if self.pending.is_some()
+        if self.failing {
+            self.failing = !matches!(
+                output,
+                Output::Result { session_id, parent_tool_use_id: None, .. } if session_id == self.id
+            );
+        } else if self.pending.is_some()
             && let Some(accepted) = output.acknowledged(self.id)
         {
             // A refusal releases the reservation. The assignment stays in the conversation, so
             // the next turn reserves it again.
             let turn = self.pending.take();
+            self.failing = !accepted && matches!(output, Output::Assistant { .. });
             if accepted
                 && let Some(turn) = turn
                 && let Err(error) = self.threads.confirm(turn, Ok(()))
             {
-                return refusal(self.id, &error.to_string()).map(Delivery::Stop);
+                return self.ended(&error.to_string()).map(Delivery::Stop);
             }
         }
         Ok(Delivery::Pass)
@@ -318,6 +345,18 @@ impl Handler for Conversation<'_> {
                 relay::reply(&super::refused_control(&json!(request_id), &why))?;
                 return Ok(Delivery::Consumed);
             }
+            if let Control::CancelAsyncMessage { message_uuid } = request
+                && let Some(at) = self.waiting.iter().position(|held| {
+                    held["uuid"]
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(message_uuid))
+                })
+            {
+                self.waiting.remove(at);
+                let answer = json!({"cancelled":true,"message_uuid":message_uuid});
+                relay::reply(&super::granted_control(request_id, &answer))?;
+                return Ok(Delivery::Consumed);
+            }
             if matches!(request, Control::ApplyFlagSettings {}) {
                 // The project selects these, whatever the app's own settings say.
                 if let Some(plugins) = msg["request"]["settings"].get_mut("enabledPlugins") {
@@ -354,7 +393,7 @@ impl Handler for Conversation<'_> {
         }
         if matches!(input, Input::User) {
             // Until Claude starts on a handoff, it isn't known whose work the next message is about.
-            if self.preparing() || self.pending.is_some() {
+            if self.preparing() || self.holds() {
                 self.waiting.push_back(msg);
                 return Ok(Delivery::Consumed);
             }

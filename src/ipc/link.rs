@@ -4,17 +4,17 @@
 use std::{
     error::Error as StdError,
     ffi::{OsStr, OsString},
-    fs::OpenOptions,
-    io,
+    fmt,
+    fs::{File, OpenOptions},
+    io::{self, Read as _, Seek as _, SeekFrom},
     path::PathBuf,
     process::{Command, Stdio},
     time::Duration,
 };
 
-use interprocess::local_socket::{
-    GenericFilePath, ToFsName,
-    tokio::{Stream, prelude::*},
-};
+use interprocess::local_socket::tokio::{Stream, prelude::*};
+#[cfg(unix)]
+use interprocess::local_socket::{GenericFilePath, ToFsName};
 use newtype_uuid::TypedUuid;
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use thiserror::Error;
@@ -36,11 +36,12 @@ use crate::{
             ports::{HoldError, Revisions},
             replica::{Place, Replica},
         },
-        session::Handle,
+        session::{Handle, Wrapper, ports::ProcessTableError},
     },
     folders::PathExt as _,
     plugins::revisions::copies::Archives,
-    sqlite::{Lease, OpenError},
+    processes::{EndRuntimeError, Table},
+    sqlite::Store,
 };
 
 /// How long a session keeps trying to reach a runtime it started.
@@ -54,6 +55,39 @@ const LAST_WAIT: Duration = Duration::from_millis(400);
 /// How long the last try, at the deadline, has to connect and read the runtime's greeting.
 const LAST_TRY: Duration = Duration::from_millis(500);
 
+/// How long a pipe has to accept, longer than a runtime takes between two sessions.
+#[cfg(windows)]
+const ACCEPT: Duration = Duration::from_millis(200);
+
+/// Where a runtime writes its errors, in its state folder.
+const LOG: &str = "store-runtime.log";
+
+/// What a runtime says as it fails, before its reason: its process ID tells whoever started it
+/// which line of the log it shares with others is its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Failure {
+    process: u32,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "runtime {} failed", self.process)
+    }
+}
+
+impl Failure {
+    /// The failure of the runtime `process`.
+    pub fn of(process: u32) -> Self {
+        Self { process }
+    }
+
+    /// The reason `line` gives for it.
+    fn reason(self, line: &str) -> Option<&str> {
+        line.split_once(&format!("{self}: "))
+            .map(|(_, reason)| reason)
+    }
+}
+
 /// Connects a session to the runtime for its state folder, starting one when none answers.
 #[derive(Debug, Clone)]
 pub struct Connector {
@@ -61,6 +95,13 @@ pub struct Connector {
     program: PathBuf,
     arguments: Vec<OsString>,
     folder: PathBuf,
+    quiet: bool,
+}
+
+/// A runtime this started, and where its lines in the log it shares with others begin.
+struct Started {
+    child: Box<dyn ChildWrapper>,
+    log: u64,
 }
 
 /// The session couldn't reach a runtime it can talk to.
@@ -74,7 +115,23 @@ pub enum ConnectError {
         /// Why it failed.
         source: io::Error,
     },
-    /// No runtime answered within five seconds of the first try.
+    /// The runtime this started failed, for the reason it gave in `store-runtime.log`.
+    #[error("TJ's background runtime failed to start: {reason}")]
+    Failed {
+        /// Its own line, or how it ended when it wrote none.
+        reason: String,
+    },
+    /// The runtime that answers uses another store than this build's, and can't be ended.
+    #[error(
+        "the background runtime {process} uses the store of another tj, and tj can't end it; end it yourself and try again"
+    )]
+    Outdated {
+        /// Its process ID.
+        process: u32,
+        /// Why.
+        source: EndRuntimeError,
+    },
+    /// No runtime answered within five seconds of the first try, or of ending an older one.
     #[error("no runtime answered within {} seconds; see store-runtime.log in TJ's state folder", PATIENCE.as_secs())]
     Timeout,
     /// The runtime speaks another protocol and its program wasn't replaced, so it stays; restart
@@ -90,10 +147,14 @@ pub enum ConnectError {
 
 /// What one try found.
 enum Answer {
-    Connected(Link),
+    Runtime {
+        link: Link,
+        protocol: u32,
+        /// The file name of its store, if it says.
+        store: Option<String>,
+    },
     /// Nothing listens, it closed, or it is retiring.
     Absent,
-    Protocol(u32),
 }
 
 impl Connector {
@@ -110,6 +171,16 @@ impl Connector {
             program,
             arguments,
             folder,
+            quiet: false,
+        }
+    }
+
+    /// Connect without having the runtime poll the waits, for a caller that added none.
+    #[must_use]
+    pub fn quietly(self) -> Self {
+        Self {
+            quiet: true,
+            ..self
         }
     }
 
@@ -117,14 +188,15 @@ impl Connector {
     /// try again, waiting 50 ms and doubling up to 400 ms, for up to five seconds, the last try
     /// given half a second to answer. Two sessions starting at once both start one; one wins the
     /// lock, the other exits, and both connect to the winner.
-    /// A runtime that is retiring for a newer build is waited out the same way.
+    /// A runtime that is retiring for a newer build is waited out the same way, and so is one
+    /// that has another build's store open, once this has ended it.
     pub async fn connect(&self, session: Option<Handle>) -> Result<Link, ConnectError> {
         let mut started = None;
         let link = self.attempt(session, &mut started).await;
         // The runtime this started outlives the call, or exits when it loses the lock. A thread
         // waits for it, so a caller that lives as long as its session, such as `tj mcp`, doesn't
         // keep it as a zombie.
-        if let Some(mut child) = started {
+        if let Some(Started { mut child, .. }) = started {
             std::thread::spawn(move || child.wait());
         }
         link
@@ -134,9 +206,11 @@ impl Connector {
     async fn attempt(
         &self,
         session: Option<Handle>,
-        started: &mut Option<Box<dyn ChildWrapper>>,
+        started: &mut Option<Started>,
     ) -> Result<Link, ConnectError> {
-        let deadline = Instant::now() + PATIENCE;
+        let mut deadline = Instant::now() + PATIENCE;
+        // The runtime this ended, which answers until it has left.
+        let mut ended = None;
         let mut wait = FIRST_WAIT;
         loop {
             // Even a try at the deadline gets time to connect and read the greeting.
@@ -144,23 +218,56 @@ impl Connector {
                 .saturating_duration_since(Instant::now())
                 .max(LAST_TRY);
             match timeout(left, self.answer(session)).await {
-                Ok(Answer::Connected(link)) => return Ok(link),
-                Ok(Answer::Protocol(theirs)) => {
-                    return Err(ConnectError::Protocol {
-                        ours: PROTOCOL,
-                        theirs,
-                    });
+                Ok(Answer::Runtime { link, .. }) if ended == Some(link.process) => {}
+                Ok(Answer::Runtime {
+                    link,
+                    protocol,
+                    store,
+                }) => {
+                    // Its connection stays open meanwhile, so its process ID is still its own.
+                    let outdated = if ended.is_none() {
+                        self.outdated(&link, store.as_deref())?
+                    } else {
+                        None
+                    };
+                    if let Some(runtime) = outdated {
+                        Table
+                            .end_runtime(runtime)
+                            .map_err(|source| ConnectError::Outdated {
+                                process: runtime.pid(),
+                                source,
+                            })?;
+                        ended = Some(runtime.pid());
+                        deadline = Instant::now() + PATIENCE;
+                    } else if protocol == PROTOCOL {
+                        return Ok(link);
+                    } else {
+                        return Err(ConnectError::Protocol {
+                            ours: PROTOCOL,
+                            theirs: protocol,
+                        });
+                    }
                 }
                 Ok(Answer::Absent) | Err(_) => {}
             }
             if Instant::now() >= deadline {
                 return Err(ConnectError::Timeout);
             }
-            // Start one when none is starting: the last one started may have lost the lock to a
-            // runtime that has since retired.
-            let running = match started.as_mut().map(|child| child.try_wait()) {
-                Some(Ok(None)) => true,
-                Some(Ok(Some(_)) | Err(_)) | None => false,
+            // Start one when none is starting: the last one started may have lost the lock, and
+            // so exited cleanly, to a runtime that has since retired.
+            let running = match started
+                .as_mut()
+                .map(|started| (started.child.try_wait(), &*started))
+            {
+                Some((Ok(None), _)) => true,
+                Some((Ok(Some(status)), started)) if !status.success() => {
+                    return Err(ConnectError::Failed {
+                        reason: self
+                            .failure_of(started)
+                            .unwrap_or_else(|| format!("it ended with {status}")),
+                    });
+                }
+                Some((Ok(Some(_)) | Err(_), _)) | None => false,
             };
             if !running {
                 *started = Some(self.start().map_err(|source| ConnectError::Start {
@@ -173,6 +280,42 @@ impl Connector {
         }
     }
 
+    /// The process of the runtime at the other end of `link`, unless its `store` is this build's,
+    /// or this build has none yet or a later build has replaced it. One that doesn't name its store is of a build whose store had
+    /// one name for every schema, so it isn't this build's.
+    fn outdated(&self, link: &Link, store: Option<&str>) -> Result<Option<Wrapper>, ConnectError> {
+        // One that can't be told stops no command that has this build's store open.
+        let Ok(own) = Store::file_in(&self.folder) else {
+            return Ok(None);
+        };
+        if own.file_name().and_then(OsStr::to_str) == store
+            || !Store::is_in_use(&self.folder).unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        let failed = |source: ProcessTableError| ConnectError::Outdated {
+            process: link.process,
+            source: source.into(),
+        };
+        Wrapper::running(link.process, &Table).map_err(failed)
+    }
+
+    /// The line the runtime `started` wrote in `store-runtime.log` as it failed.
+    fn failure_of(&self, started: &Started) -> Option<String> {
+        let mut log = File::open(self.folder.join(LOG)).ok()?;
+        log.seek(SeekFrom::Start(started.log)).ok()?;
+        let mut lines = Vec::new();
+        log.read_to_end(&mut lines).ok()?;
+        String::from_utf8_lossy(&lines)
+            .lines()
+            .rev()
+            .find_map(|line| {
+                Failure::of(started.child.id())
+                    .reason(line)
+                    .map(str::to_owned)
+            })
+    }
+
     /// Try this endpoint's socket, then the one the runtime recorded, if that is another.
     async fn answer(&self, session: Option<Handle>) -> Answer {
         match self.answer_at(self.endpoint.socket(), session).await {
@@ -180,15 +323,12 @@ impl Connector {
                 Some(recorded) => self.answer_at(&recorded, session).await,
                 None => Answer::Absent,
             },
-            answer => answer,
+            answer @ Answer::Runtime { .. } => answer,
         }
     }
 
     async fn answer_at(&self, socket: &SocketPath, session: Option<Handle>) -> Answer {
-        let Ok(name) = socket.as_path().to_fs_name::<GenericFilePath>() else {
-            return Answer::Absent;
-        };
-        let Ok(stream) = Stream::connect(name).await else {
+        let Ok(stream) = Self::open(socket).await else {
             return Answer::Absent;
         };
         // What another user runs there is no runtime of this user's, whatever it answers.
@@ -205,25 +345,27 @@ impl Connector {
             protocol: PROTOCOL,
             build: BUILD.to_owned(),
             session: session.map(|session| session.to_string()),
+            quiet: self.quiet,
         };
         if writer.send(&hello).await.is_err() {
             return Answer::Absent;
         }
         match frames.next::<Down>().await {
             Some(Ok(Down::Hello {
-                protocol, process, ..
-            })) => {
-                if protocol == PROTOCOL {
-                    Answer::Connected(Link {
-                        frames,
-                        writer,
-                        session,
-                        process,
-                    })
-                } else {
-                    Answer::Protocol(protocol)
-                }
-            }
+                protocol,
+                process,
+                store,
+                ..
+            })) => Answer::Runtime {
+                link: Link {
+                    frames,
+                    writer,
+                    session,
+                    process,
+                },
+                protocol,
+                store,
+            },
             // Retiring, closed while it exits, or not a runtime TJ can read: try again.
             Some(
                 Ok(
@@ -239,13 +381,40 @@ impl Connector {
         }
     }
 
+    /// Open the socket `socket`.
+    #[cfg(unix)]
+    async fn open(socket: &SocketPath) -> io::Result<Stream> {
+        Stream::connect(socket.as_path().to_fs_name::<GenericFilePath>()?).await
+    }
+
+    /// Open the pipe `socket`, waiting only briefly for a runtime to accept. One that has gone
+    /// leaves its pipe for as long as a session holds the other end, and nothing accepts there.
+    #[cfg(windows)]
+    async fn open(socket: &SocketPath) -> io::Result<Stream> {
+        use interprocess::{
+            ConnectWaitMode,
+            os::windows::named_pipe::{
+                local_socket::tokio::Stream as Pipe, pipe_mode::Bytes, tokio::DuplexPipeStream,
+            },
+        };
+
+        DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
+            socket.as_path(),
+            ConnectWaitMode::Timeout(ACCEPT),
+        )
+        .await
+        .map(|stream| Stream::from(Pipe::from(stream)))
+    }
+
     /// Start a runtime in a session of its own, with no terminal, so closing the tab that started
     /// it doesn't end it.
     #[cfg(unix)]
-    fn start(&self) -> io::Result<Box<dyn ChildWrapper>> {
-        let mut wrapped = CommandWrap::from(self.command()?);
+    fn start(&self) -> io::Result<Started> {
+        let (command, log) = self.command()?;
+        let mut wrapped = CommandWrap::from(command);
         wrapped.wrap(process_wrap::std::ProcessSession);
-        wrapped.spawn()
+        let child = wrapped.spawn()?;
+        Ok(Started { child, log })
     }
 
     /// Start a runtime with a console of its own that has no window, so closing the tab that
@@ -253,34 +422,38 @@ impl Connector {
     /// group of its own, and out of the tab's job where the job allows that. A job that forbids
     /// breaking away refuses the start, so it starts inside the job instead.
     #[cfg(windows)]
-    fn start(&self) -> io::Result<Box<dyn ChildWrapper>> {
+    fn start(&self) -> io::Result<Started> {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-        let mut wrapped = CommandWrap::from(self.command()?);
+        let (command, log) = self.command()?;
+        let mut wrapped = CommandWrap::from(command);
         wrapped.wrap(process_wrap::std::CreationFlags(
             flags | CREATE_BREAKAWAY_FROM_JOB,
         ));
-        match wrapped.spawn() {
+        let child = match wrapped.spawn() {
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 // A command keeps one set of flags, so the retry is a new command.
-                let mut wrapped = CommandWrap::from(self.command()?);
+                let (command, _) = self.command()?;
+                let mut wrapped = CommandWrap::from(command);
                 wrapped.wrap(process_wrap::std::CreationFlags(flags));
                 wrapped.spawn()
             }
             spawned => spawned,
-        }
+        }?;
+        Ok(Started { child, log })
     }
 
     /// The runtime's command, writing to `store-runtime.log` in its folder, with this process's
-    /// environment but for the variables that belong to one session.
-    fn command(&self) -> io::Result<Command> {
+    /// environment but for the variables that belong to one session, and the log's length now.
+    fn command(&self) -> io::Result<(Command, u64)> {
         self.folder.create_private()?;
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.folder.join("store-runtime.log"))?;
+            .open(self.folder.join(LOG))?;
+        let length = log.metadata()?.len();
         let mut command = Command::new(&self.program);
         for (name, _) in std::env::vars_os() {
             if Variable(&name).belongs_to_one_session() {
@@ -293,7 +466,7 @@ impl Connector {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log);
-        Ok(command)
+        Ok((command, length))
     }
 }
 
@@ -473,26 +646,18 @@ impl Link {
 
 /// The plugin copies, as a session reaches them: through its state folder's runtime, the only
 /// process that writes them.
-///
-/// It holds the store's lock shared for as long as it lives, so no newer build resets the
-/// store, forgetting the holds that keep these copies, while the session uses them. A launcher
-/// keeps it until its client exits.
 pub struct Copies {
     connector: Connector,
     archives: Archives,
-    _lease: Lease,
 }
 
 impl Copies {
-    /// The copies `connector`'s runtime holds, downloaded through `archives`, once the store is
-    /// current and no other process is building or resetting it.
-    pub fn new(connector: Connector, archives: Archives) -> Result<Self, OpenError> {
-        let lease = Lease::take(&connector.folder)?;
-        Ok(Self {
+    /// The copies `connector`'s runtime holds, downloaded through `archives`.
+    pub fn new(connector: Connector, archives: Archives) -> Self {
+        Self {
             connector,
             archives,
-            _lease: lease,
-        })
+        }
     }
 
     /// A new link to the runtime, starting one when none answers.

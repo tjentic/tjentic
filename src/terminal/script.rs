@@ -40,12 +40,13 @@ impl Script {
     }
 
     /// Write the script that runs `command` in a tab titled `title` with the variables
-    /// `environment`, under a new name in `folder`, and remove the old ones there.
+    /// `environment`, where one without a value is cleared, under a new name in `folder`, and
+    /// remove the old ones there.
     pub fn write(
         folder: &Path,
         title: &str,
         command: &[OsString],
-        environment: &[(OsString, OsString)],
+        environment: &[(OsString, Option<OsString>)],
     ) -> Result<Self, WriteError> {
         // A control character would end the title and start a command to the terminal.
         let title: String = title.chars().filter(|c| !c.is_control()).collect();
@@ -157,13 +158,19 @@ pub(super) impl [OsString] {
 }
 
 /// The POSIX shell script.
-fn shell(title: &str, command: &[OsString], environment: &[(OsString, OsString)]) -> Vec<u8> {
+fn shell(
+    title: &str,
+    command: &[OsString],
+    environment: &[(OsString, Option<OsString>)],
+) -> Vec<u8> {
     let mut script = OsString::from("#!/bin/sh\n");
     for (name, value) in environment {
-        script.push("export ");
+        script.push(if value.is_some() { "export " } else { "unset " });
         script.push(name);
-        script.push("=");
-        script.push([value.clone()].quoted());
+        if let Some(value) = value {
+            script.push("=");
+            script.push([value.clone()].quoted());
+        }
         script.push("\n");
     }
     script.push("printf '\\033]0;%s\\007' ");
@@ -212,12 +219,19 @@ fn line(words: &[OsString]) -> String {
 }
 
 /// The batch file.
-fn batch(title: &str, command: &[OsString], environment: &[(OsString, OsString)]) -> String {
+fn batch(
+    title: &str,
+    command: &[OsString],
+    environment: &[(OsString, Option<OsString>)],
+) -> String {
     let mut script = String::from(OPENING);
     for (name, value) in environment {
         // Each is a path or a list of them. No path holds a quote or a control character, `PATH`
-        // needs no quotes around its folders, and a line break would start a command.
+        // needs no quotes around its folders, and a line break would start a command. `set` with
+        // no value clears the variable.
         let value: String = value
+            .as_deref()
+            .unwrap_or_default()
             .to_string_lossy()
             .chars()
             .filter(|character| *character != '"' && !character.is_control())
@@ -262,7 +276,7 @@ mod tests {
             batch(
                 "50% a & b",
                 &["tj".into(), "claude".into()],
-                &[("PATH".into(), r"C:\100%;C:\b".into())]
+                &[("PATH".into(), Some(r"C:\100%;C:\b".into()))]
             ),
             "@echo off\r\nchcp 65001 >nul\r\nset \"PATH=C:\\100%%;C:\\b\"\r\n\
              title 50%% a  b\r\ntj claude & pause & exit\r\n"
@@ -270,16 +284,17 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_file_keeps_each_variable_on_its_own_line_without_quotes() {
+    fn a_batch_file_keeps_each_variable_on_its_own_line_without_quotes_and_clears_one() {
         let environment = [
-            ("PATH".into(), "\"C:\\a b\";C:\\c".into()),
-            ("HOME".into(), "C:\\h\r\ncalc\n".into()),
+            ("PATH".into(), Some("\"C:\\a b\";C:\\c".into())),
+            ("HOME".into(), Some("C:\\h\r\ncalc\n".into())),
+            ("CODEX_HOME".into(), None),
         ];
 
         assert_eq!(
             batch("T", &["tj".into()], &environment),
             "@echo off\r\nchcp 65001 >nul\r\nset \"PATH=C:\\a b;C:\\c\"\r\n\
-             set \"HOME=C:\\hcalc\"\r\ntitle T\r\ntj & pause & exit\r\n"
+             set \"HOME=C:\\hcalc\"\r\nset \"CODEX_HOME=\"\r\ntitle T\r\ntj & pause & exit\r\n"
         );
     }
 
@@ -324,8 +339,13 @@ mod tests {
         let script = Script::write(
             &folder.path().join(&odd),
             "a\x07\x1b]52;c;aGk=\x07",
-            &["printf".into(), "%s|%s".into(), odd.clone(), "end".into()],
-            &[("PROBE".into(), odd.clone())],
+            &[
+                "sh".into(),
+                "-c".into(),
+                "printf '%s|%s' \"$0\" \"${GONE-cleared}\"".into(),
+                odd.clone(),
+            ],
+            &[("PROBE".into(), Some(odd.clone())), ("GONE".into(), None)],
         )
         .unwrap();
 
@@ -337,12 +357,13 @@ mod tests {
                 line
             })
             .env("PROBE", &odd)
+            .env("GONE", "the terminal's")
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
 
         let mut wanted = b"\x1b]0;a]52;c;aGk=\x07".to_vec();
-        wanted.extend_from_slice(b"caf\xe9 '$x|end\n[Press Enter to close]|caf\xe9 '$x");
+        wanted.extend_from_slice(b"caf\xe9 '$x|cleared\n[Press Enter to close]|caf\xe9 '$x");
         assert_eq!(output.stdout, wanted, "{output:?}");
         assert!(
             fs::read(script.path())
@@ -428,7 +449,7 @@ mod tests {
             &root.path().join("100% a & (b)"),
             "a & b",
             &[say.into(), "x y".into()],
-            &[("PROBE".into(), r"C:\50%\z".into())],
+            &[("PROBE".into(), Some(r"C:\50%\z".into()))],
         )
         .unwrap();
 

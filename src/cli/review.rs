@@ -17,19 +17,20 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use clap::Args;
+use display_full_error::DisplayFullErrorExt as _;
 use strum::IntoEnumIterator as _;
 use tj::{
     awake::{self, Awake, Sleeps},
     azure::{self, servers::Approvals},
     config,
     domain::{
-        client::Client,
         forge::{Oid, Repository},
         item::PriorityPlace,
         part::Parts,
         plugin::{self, Identity, Selection},
         review::{
-            Part, Procedure, Procedures, Skill, Standards, Status,
+            Candidate, Part, Procedure, Procedures, Skill, Standards, Status,
+            ports::Keep as _,
             record::{Cap, Ledger, Next, Record, Settled, Since},
             service::{self, Concluded, Ports, ReviewError},
             subject::{Subject, Subjects},
@@ -37,12 +38,13 @@ use tj::{
         standards,
     },
     escape::StrExt,
-    folders,
+    folders::{self, PathExt as _},
     github::{
         issues::Issues,
         pull::{
             self, Named, Pull,
             filing::{Filing, Target},
+            patience::Patience,
         },
     },
     ipc::runtime::Runtime,
@@ -50,14 +52,12 @@ use tj::{
         revisions::Tree,
         upstream::{self, Upstream},
     },
+    processes::signals::{Endings, Work},
     project::{self, parts, selection::Checkout},
-    review::{
-        Pass,
-        claude::{self, Claude},
-    },
+    review::{DIFF, Pass, SINCE_DIFF, adapter, selection::Request, unposted},
     sqlite::Store,
     update::gate,
-    worktree::{Detached, FetchError, Worktree},
+    worktree::{Detached, Worktree},
 };
 
 use super::{Invocation, arguments::GitHubApi};
@@ -67,10 +67,9 @@ pub(super) struct Review {
     /// The pull request: a number, #N, OWNER/REPO#N or its address
     #[arg(value_name = "PR")]
     pull_request: String,
-    /// The client that reviews, which only a plain shell must name. Claude reviews, from
-    /// either client's session, until Codex can be confined to the checkout.
-    #[arg(long, value_parser = Client::parse)]
-    host: Option<Client>,
+    /// The registered review agent. Required in a plain shell.
+    #[arg(long)]
+    host: Option<String>,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
@@ -81,6 +80,10 @@ pub(super) struct Review {
     /// again, doubled each time
     #[arg(long, hide = true, default_value_t = awake::SETTLE.as_secs())]
     settle_seconds: u64,
+    /// How many milliseconds TJ pauses before asking GitHub again after the connection failed,
+    /// doubled each time
+    #[arg(long, hide = true, default_value_t = 1000)]
+    pause_milliseconds: u64,
     /// Let the computer sleep as soon as the review ends, and start no runtime
     #[arg(long, hide = true)]
     no_handover: bool,
@@ -114,7 +117,8 @@ impl Review {
 
     /// Reviews the pull request with the computer kept from idle-sleeping, and again from the
     /// start when the computer slept all the same and the review didn't finish. Nothing of a
-    /// broken run is kept but its status, which the next replaces.
+    /// broken run is kept but its status, which the next replaces, and a review that finished
+    /// but couldn't be posted, which the next posts with no reviewer.
     fn review_awake(
         &self,
         invocation: &Invocation,
@@ -129,21 +133,8 @@ impl Review {
         ) {
             return Ok(code);
         }
-        match (self.host, invocation.caller.client()) {
-            (Some(Client::Codex), _) => bail!(
-                "tj review can't review with Codex yet: its read-only sandbox can read every file \
-                 on this machine, your credentials included. Pass --host claude."
-            ),
-            (None, None) => bail!(
-                "no client's session runs tj, so pass --host claude to name the client that \
-                 reviews"
-            ),
-            (Some(Client::Claude), _) | (None, Some(_)) => {}
-        }
-        let interrupted = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&interrupted);
-        ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
-            .context("cannot handle Ctrl-C")?;
+        let state = invocation.folders.state()?;
+        let interrupted = Endings::take(Work::Command, Store::refusing(state))?.shared_flag();
         // Held until the review ends, so the computer can't idle-sleep under the fetches, the
         // passes or the posting. After the handler, so a Ctrl-C while taking it is a stop.
         let awake = Awake::hold(
@@ -158,7 +149,7 @@ impl Review {
         let mut settle = Duration::from_secs(self.settle_seconds);
         let code = loop {
             let code = self
-                .review(invocation, credential.clone(), &interrupted)
+                .review(invocation, credential, &interrupted)
                 .unwrap_or_else(|error| Self::refused(&error));
             if code != Self::unfinished() || interrupted.load(Ordering::SeqCst) || !sleeps.slept() {
                 break code;
@@ -186,13 +177,32 @@ impl Review {
         Ok(code)
     }
 
-    /// Reviews the pull request once, stopped when `interrupted` is set.
+    /// Reviews the pull request, stopped when `interrupted` is set: again from the start when it
+    /// changed just as a kept review was to be posted.
     fn review(
+        &self,
+        invocation: &Invocation,
+        credential: &azure::Credential,
+        interrupted: &Arc<AtomicBool>,
+    ) -> Result<ExitCode> {
+        loop {
+            if let Some(code) = self.attempt(invocation, credential.clone(), interrupted)? {
+                return Ok(code);
+            }
+        }
+    }
+
+    /// Reviews the pull request once, as it is now, or posts the review kept for it. `None` when
+    /// that no longer fits because the pull request changed since this run read it.
+    fn attempt(
         &self,
         invocation: &Invocation,
         credential: azure::Credential,
         interrupted: &Arc<AtomicBool>,
-    ) -> Result<ExitCode> {
+    ) -> Result<Option<ExitCode>> {
+        let adapters = adapter::adapters();
+        let request = Request::new(&adapters, self.host.as_deref(), &invocation.caller)
+            .map_err(anyhow::Error::from_boxed)?;
         let interrupted = Arc::clone(interrupted);
         let directory = invocation.directory()?;
         let clone =
@@ -204,14 +214,18 @@ impl Review {
                 }
             })?;
         let named = Named::parse(&self.pull_request)?;
-        let pull = Pull::read(&named, clone.root(), &interrupted)?;
+        let patience = Patience::new(
+            Duration::from_millis(self.pause_milliseconds),
+            Arc::clone(&interrupted),
+        );
+        let pull = Pull::read(&named, clone.root(), &patience)?;
         let state = invocation.folders.state()?;
         // One review of a pull request at a time on this machine, from reading its record to
         // posting the next.
         let (_turn, waited) = turn(state, &pull, &interrupted)?;
         // The head and the base branch may have moved while another review ran.
         let pull = if waited {
-            Pull::read(&named, clone.root(), &interrupted)?
+            Pull::read(&named, clone.root(), &patience)?
         } else {
             pull
         };
@@ -231,7 +245,7 @@ impl Review {
         let folder = scratch.path().join("checkout");
         // GitHub updates a pull request's reported head and its `refs/pull/N/head` apart, so
         // the two can differ for a moment, after a push or without one: read both again
-        // before refusing.
+        // before refusing. A fetch whose connection failed starts again too.
         let mut waits = MOVED_WAITS.iter();
         let mut pull = pull;
         let (candidate, checkout) = loop {
@@ -241,22 +255,28 @@ impl Review {
                 pull.base(),
                 pull.head(),
                 &folder,
-                Path::new(claude::DIFF),
+                Path::new(DIFF),
                 &interrupted,
             ) {
                 Ok(fetched) => break fetched,
-                Err(moved @ FetchError::Moved { .. }) => {
+                Err(error) if error.is_moved() || error.is_dropped() => {
                     let Some(&wait) = waits.next() else {
-                        return Err(anyhow::Error::new(moved).context(
-                            "GitHub's reported head and the fetched one still differed after 15 \
-                             seconds of reading them again",
-                        ));
+                        let moved = error.is_moved();
+                        let error = anyhow::Error::new(error);
+                        return Err(if moved {
+                            error.context(
+                                "GitHub's reported head and the fetched one still differed after \
+                                 15 seconds of reading them again",
+                            )
+                        } else {
+                            error
+                        });
                     };
                     pause(wait, &interrupted)?;
                     fs::remove_dir_all(&folder).with_context(|| {
                         format!("cannot empty {} to fetch again", folder.display())
                     })?;
-                    pull = Pull::read(&named, clone.root(), &interrupted)?;
+                    pull = Pull::read(&named, clone.root(), &patience)?;
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -289,7 +309,7 @@ impl Review {
             .map_or_default(|settings| settings.parts().clone());
         // Where findings are filed, and TJ's record of what it files there, which the item
         // service needs. Nowhere doesn't stop the review.
-        let (target, requests) = match Store::open(state) {
+        let (target, requests) = match Runtime::of(state).store() {
             Ok(store) => (
                 Self::backlog(
                     checkout.repository(),
@@ -314,6 +334,32 @@ impl Review {
             Utc::now,
             Arc::clone(&interrupted),
         );
+        if interrupted.load(Ordering::SeqCst) {
+            bail!("the review was interrupted before it started");
+        }
+        let keep = unposted::File::new(state, pull.repository(), pull.number());
+        match keep.read() {
+            Ok(Some(unposted)) if unposted.fits(candidate.head(), pull.base(), posted.as_ref()) => {
+                // Settings a new review would refuse refuse a kept one too.
+                let settings = project::review::settings(checkout.repository(), pull.base_head())?;
+                return Ok(service::deliver(&pull, &keep, &unposted)
+                    .transpose()
+                    .map(|concluded| conclude(concluded, &backlog, &pull, &candidate, &settings)));
+            }
+            Ok(Some(_)) => keep.discard(),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "{}",
+                    format!(
+                        "tj review can't use the review it kept: {}",
+                        error.to_string_full()
+                    )
+                    .for_terminal()
+                );
+            }
+        }
         // The boxes ticked come first, whether or not anything new was pushed.
         let mut ledger = match posted {
             Some(posted) => service::decide(&backlog, posted),
@@ -334,7 +380,7 @@ impl Review {
         let moved = record.round() > 0
             && (candidate.head() != record.head() || candidate.merge_base() != record.merge_base());
         let since = if moved {
-            checkout.since(record, &candidate, Path::new(claude::SINCE_DIFF))?
+            checkout.since(record, &candidate, Path::new(SINCE_DIFF))?
         } else {
             None
         };
@@ -354,13 +400,23 @@ impl Review {
             } else {
                 service::restate(&pull, settled, &ledger, &candidate)
             };
-            return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
+            return Ok(Some(report(
+                concluded,
+                Some(&backlog),
+                &pull,
+                candidate.head(),
+            )));
         }
         if candidate.since().is_some_and(Since::is_empty) {
             ledger.carry(&candidate);
             let concluded =
                 service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
-            return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
+            return Ok(Some(report(
+                concluded,
+                Some(&backlog),
+                &pull,
+                candidate.head(),
+            )));
         }
         let change = checkout.render(&candidate, change)?;
         // The base's, so the pull request can't choose its own review.
@@ -383,7 +439,6 @@ impl Review {
         // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
         let lane = lead.lane();
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let setting = ladder.setting(lane, Client::Claude);
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
@@ -392,40 +447,41 @@ impl Review {
             scratch.path(),
             Duration::from_secs(self.pass_seconds),
             interrupted,
+            &change,
         )
         .listing(listed);
-        let passes = Claude::new(pass, setting.family(), setting.effort().clone(), lane)?;
+        let passes = request
+            .prepare(lane, &ladder, &pass)
+            .map_err(anyhow::Error::from_boxed)?;
+        if let Some(reason) = passes.reason() {
+            let reviewer = passes.reviewer();
+            let notice = format!(
+                "tj review: {} {} at {} ({lane}), {reason}",
+                reviewer.agent(),
+                reviewer.model(),
+                reviewer.effort().as_str()
+            );
+            let _ = writeln!(std::io::stderr().lock(), "{}", notice.for_terminal());
+        }
         let concluded = service::review(
             &Ports {
                 forge: &pull,
                 passes: &passes,
                 checkout: &checkout,
                 backlog: &backlog,
+                keep: &keep,
             },
             &candidate,
             &change,
             &standards,
             ledger,
         );
-        let failed = concluded
-            .as_ref()
-            .is_ok_and(|concluded| concluded.status == Status::Failure);
-        let code = report(concluded, Some(&backlog), &pull, candidate.head());
-        if failed {
-            // A closed output can't change how the review ended.
-            let _ = writeln!(
-                std::io::stdout(),
-                "{}",
-                Recheck {
-                    head: candidate.head(),
-                    settings: &settings,
-                }
-            );
-        }
-        // The checkout goes before its folder.
+        let code = conclude(concluded, &backlog, &pull, &candidate, &settings);
+        // A confined process may still hold files in the checkout.
+        drop(passes);
         drop(checkout);
         drop(scratch);
-        Ok(code)
+        Ok(Some(code))
     }
 
     /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or
@@ -840,6 +896,27 @@ fn issues(
     }
 }
 
+/// Say on the terminal how a review of `candidate` ended, as [`report`] does, and after a failing
+/// one, how to check the fixes with what `settings` name.
+fn conclude<R: tj::domain::item::ports::Requests>(
+    concluded: Result<Concluded, ReviewError>,
+    backlog: &Filing<'_, R>,
+    pull: &Pull,
+    candidate: &Candidate,
+    settings: &project::review::Settings,
+) -> ExitCode {
+    let failed = concluded
+        .as_ref()
+        .is_ok_and(|concluded| concluded.status == Status::Failure);
+    let head = candidate.head();
+    let code = report(concluded, Some(backlog), pull, head);
+    if failed {
+        // A closed output can't change how the review ended.
+        let _ = writeln!(std::io::stdout(), "{}", Recheck { head, settings });
+    }
+    code
+}
+
 /// Say on the terminal how a run at `head` ended, and what only the terminal may hear: why
 /// `backlog`, when it filed, stopped, what went wrong while it filed, and a comment `pull` couldn't post. The exit code is the
 /// status's.
@@ -889,6 +966,24 @@ fn report<R: tj::domain::item::ports::Requests>(
             "could not post its comment, which said"
         };
         let _ = writeln!(stderr, "tj review {what}:\n\n{}\n", report.for_terminal());
+    }
+    match concluded.as_ref().err().and_then(ReviewError::kept) {
+        Some(Ok(())) => {
+            let _ = writeln!(
+                stderr,
+                "tj review kept this finished review. Run it again to post the review without \
+                 running a reviewer, as long as the head, the base branch and the ticked boxes \
+                 stay as they are."
+            );
+        }
+        Some(Err(error)) => {
+            let _ = writeln!(
+                stderr,
+                "tj review couldn't keep this finished review, so the next run reviews again: {}",
+                error.to_string_full().for_terminal()
+            );
+        }
+        None => {}
     }
     // Even when posting failed, since only the terminal says what the client said.
     let unfinished = match &concluded {
@@ -950,7 +1045,9 @@ fn turn(state: &Path, pull: &Pull, interrupted: &AtomicBool) -> Result<(fs::File
         pull.number()
     ));
     // The state folder exists only once something of TJ's has needed it.
-    fs::create_dir_all(state).with_context(|| format!("cannot make {}", state.display()))?;
+    state
+        .create_private()
+        .with_context(|| format!("cannot make {}", state.display()))?;
     let lock = fs::File::options()
         .create(true)
         .truncate(false)

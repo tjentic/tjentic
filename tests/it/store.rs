@@ -1,7 +1,10 @@
-//! The store's lifecycle against real `SQLite` files: built from the baseline, refused when
-//! newer, reset with a copy when older, and opened by several processes in turn.
+//! The store's lifecycle against real `SQLite` files: built from the migrations, updated from an
+//! earlier build's, which is sealed, refused when newer, and opened by several processes at once.
 
-use super::{ISSUE, MERGE, PR, SHA, THREAD, open, read_only, sql};
+use super::{
+    ISSUE, MERGE, PR, SHA, THREAD, open, read_only, sql,
+    stores::{self, Older},
+};
 use diesel::{
     RunQueryDsl,
     connection::SimpleConnection,
@@ -12,11 +15,11 @@ use diesel::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Barrier,
+    sync::{Barrier, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tj::sqlite::{OpenError, Store};
+use tj::sqlite::{OpenError, StorageError, Store};
 
 /// The baseline's tables, by name, with Diesel's record of the migrations it applied.
 const TABLES: [&str; 25] = [
@@ -47,8 +50,9 @@ const TABLES: [&str; 25] = [
     "worktree_ids",
 ];
 
-/// A version earlier than the baseline's, as a replaced baseline recorded it.
-const OLDER: &str = "20200101000000";
+/// What a session of an earlier build is told once its store is sealed.
+const MESSAGE: &str =
+    "tj was updated: restart this session with tj recover, or update this tj if it is older";
 
 fn init(root: &Path) -> std::process::Output {
     super::tj_at(root).arg("init").output().unwrap()
@@ -72,7 +76,7 @@ fn count(db: &mut SqliteConnection, query: &str) -> i64 {
     dsl::sql::<BigInt>(query).get_result(db).unwrap()
 }
 
-/// The copies a reset left beside the store.
+/// The copies of a store beside it.
 fn copies(root: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = fs::read_dir(root)
         .unwrap()
@@ -80,26 +84,12 @@ fn copies(root: &Path) -> Vec<PathBuf> {
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("store.sqlite3."))
+                .is_some_and(|name| name.starts_with("store"))
                 && path.extension().is_some_and(|extension| extension == "bak")
         })
         .collect();
     found.sort();
     found
-}
-
-/// A store an earlier baseline built: its record names `OLDER`, and it holds a row of a table
-/// the baseline no longer has.
-fn older(root: &Path) -> SqliteConnection {
-    let mut db = sql(root);
-    db.batch_execute(&format!(
-        "CREATE TABLE __diesel_schema_migrations(version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
-         INSERT INTO __diesel_schema_migrations(version) VALUES('{OLDER}');
-         CREATE TABLE deliveries(id TEXT PRIMARY KEY, prompt TEXT NOT NULL);
-         INSERT INTO deliveries VALUES('kept','an old record');"
-    ))
-    .unwrap();
-    db
 }
 
 #[test]
@@ -124,7 +114,7 @@ fn a_fresh_state_folder_gets_exactly_the_baseline_and_never_touches_workflows_sq
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let mut db = read_only(&root.join("store.sqlite3"));
+    let mut db = read_only(&own(root));
     assert_eq!(tables(&mut db), TABLES);
     assert_eq!(count(&mut db, "SELECT count(*) FROM reports"), 0);
     assert_eq!(copies(root), Vec::<PathBuf>::new());
@@ -163,163 +153,649 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("99990101000000"));
 }
 
+/// This build's store in `root`.
+fn own(root: &Path) -> PathBuf {
+    super::store_file(root)
+}
+
+/// The copy of the first store in `root` that an update of it migrates.
+fn draft(root: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.{}.draft", own(root).display(), stores::FIRST))
+}
+
+/// The backup of the first store an update left in `root`.
+fn backup(root: &Path) -> PathBuf {
+    let [backup] = copies(root).try_into().unwrap();
+    backup
+}
+
+/// Every object of a store but Diesel's record, as SQL.
+fn schema(db: &mut SqliteConnection) -> Vec<String> {
+    dsl::sql::<Text>(
+        "SELECT type || ' ' || name || ' ' || coalesce(sql, '') FROM sqlite_schema \
+         WHERE name <> '__diesel_schema_migrations' ORDER BY type, name",
+    )
+    .load(db)
+    .unwrap()
+}
+
+/// The records of `root`'s own store are those of the copy taken of the store before it, apart
+/// from requests to create tracker items, and so are the numbers it won't use again.
+fn assert_holds_every_row(root: &Path) {
+    let mut db = open(&own(root));
+    sql_query("ATTACH ? AS old")
+        .bind::<Text, _>(backup(root).to_str().unwrap())
+        .execute(&mut db)
+        .unwrap();
+    for table in TABLES
+        .into_iter()
+        .filter(|table| !matches!(*table, "item_requests" | "__diesel_schema_migrations"))
+        .chain(["sqlite_sequence"])
+    {
+        assert!(
+            count(&mut db, &format!("SELECT count(*) FROM old.{table}")) > 0,
+            "{table} had no row to keep"
+        );
+        for (from, to) in [("old", "main"), ("main", "old")] {
+            assert_eq!(
+                count(
+                    &mut db,
+                    &format!(
+                        "SELECT count(*) FROM (SELECT * FROM {from}.{table} EXCEPT SELECT * FROM {to}.{table})"
+                    )
+                ),
+                0,
+                "{table}: rows of {from} that {to} lacks"
+            );
+        }
+    }
+    assert_eq!(count(&mut db, "SELECT count(*) FROM old.item_requests"), 1);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM item_requests"), 0);
+}
+
 #[test]
-fn an_older_store_is_reset_with_a_consistent_copy_and_a_report() {
+fn a_store_of_5_dec_keeps_every_row_but_item_requests_while_a_session_has_it_open() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &super::state(tmp.path());
-    std::fs::create_dir_all(root).unwrap();
-    let mut db = older(root);
-    // A row the old database holds only in its journal: it stays in the write-ahead log while
-    // this connection is open, which never checkpoints.
-    db.batch_execute(
-        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
-         INSERT INTO deliveries VALUES('journal','only in the log');",
-    )
-    .unwrap();
+    let mut older = Older::december_5(root);
+    older.db.batch_execute(stores::ROWS).unwrap();
+    // A wait is read back only when its owner's profile is a full path on this system.
+    sql_query("UPDATE pr_waits SET profile = ?")
+        .bind::<Text, _>(tmp.path().to_str().unwrap())
+        .execute(&mut older.db)
+        .unwrap();
+    // A row the old store holds only in its log, since this connection never checkpoints.
+    older
+        .db
+        .batch_execute(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             INSERT INTO trusted_folders VALUES('/profile','/log',1,'2026-12-08T09:00:00Z');",
+        )
+        .unwrap();
 
     let mut store = Store::open(root).unwrap();
 
-    let [copy] = copies(root).try_into().unwrap();
-    let name = copy.file_name().unwrap().to_str().unwrap().to_owned();
-    assert!(
-        name.starts_with(&format!("store.sqlite3.{OLDER}.")),
-        "{name}"
-    );
-    let mut saved = read_only(&copy);
-    assert_eq!(versions(&mut saved), [OLDER]);
-    assert_eq!(count(&mut saved, "SELECT count(*) FROM deliveries"), 2);
-    drop(db);
-    let mut db = read_only(&root.join("store.sqlite3"));
-    assert_eq!(tables(&mut db), TABLES);
-    assert_ne!(versions(&mut db), [OLDER]);
-    let output: String = dsl::sql::<Text>("SELECT output FROM reports")
-        .get_result(&mut db)
+    assert!(store.was_updated());
+    assert_holds_every_row(root);
+    assert_eq!(store.waits().unwrap().len(), 1);
+    assert_eq!(versions(&mut read_only(&backup(root))), ["20261205000000"]);
+    assert!(!Store::open(root).unwrap().was_updated());
+}
+
+#[test]
+fn each_earlier_schema_reaches_the_one_a_new_store_has() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fresh = &tmp.path().join("fresh");
+    Store::open(fresh).unwrap();
+    let mut fresh = read_only(&own(fresh));
+    let baseline = include_str!("../../migrations/2026-12-20-000000_baseline/up.sql");
+    for (version, schema_then) in [
+        ("20261205000000", stores::DECEMBER_5),
+        ("20261220000000", baseline),
+    ] {
+        let root = &tmp.path().join(version);
+        let _older = Older::built(root, &[version], schema_then);
+
+        Store::open(root).unwrap();
+
+        let mut db = read_only(&own(root));
+        assert_eq!(schema(&mut db), schema(&mut fresh), "{version}");
+        assert_eq!(versions(&mut db), versions(&mut fresh), "{version}");
+    }
+}
+
+#[test]
+fn a_connection_opened_before_the_update_is_refused_every_write_saying_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let mut older = Older::december_5(root);
+    older.db.batch_execute(stores::ROWS).unwrap();
+    Store::open(root).unwrap();
+
+    // What a listening `tj watch` of that build reads every second.
+    let refused = older.db.batch_execute("SELECT * FROM pr_waits");
+    assert!(refused.unwrap_err().to_string().contains(MESSAGE));
+    for table in TABLES
+        .into_iter()
+        .filter(|table| *table != "__diesel_schema_migrations")
+    {
+        for write in [
+            format!("INSERT INTO {table} SELECT * FROM {table}"),
+            format!("UPDATE {table} SET rowid = rowid"),
+            format!("DELETE FROM {table}"),
+        ] {
+            let refused = older.db.batch_execute(&write).unwrap_err().to_string();
+            assert!(refused.contains(MESSAGE), "{write}: {refused}");
+        }
+    }
+}
+
+/// What a build from 20 to 25 Dec does with a store of an earlier baseline once it has decided to
+/// reset it: takes the store's lock alone, looks again, and resets what still isn't newer.
+fn a_reset_is_refused(root: &Path) -> bool {
+    let lock = fs::File::options()
+        .write(true)
+        .open(root.join("store.sqlite3.lock"))
         .unwrap();
-    assert!(output.contains(OLDER), "{output}");
-    assert!(output.contains(&name), "{output}");
-    assert!(store.waits().unwrap().is_empty());
-}
-
-#[test]
-fn a_store_whose_tables_no_migration_recorded_is_reset_as_unversioned() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &super::state(tmp.path());
-    std::fs::create_dir_all(root).unwrap();
-    let mut db = sql(root);
-    db.batch_execute("CREATE TABLE stray(value TEXT); INSERT INTO stray VALUES('kept');")
+    lock.try_lock().unwrap();
+    let newest = versions(&mut open(&root.join(stores::FIRST)))
+        .pop()
         .unwrap();
-    drop(db);
-
-    Store::open(root).unwrap();
-
-    let [copy] = copies(root).try_into().unwrap();
-    assert!(
-        copy.to_str()
-            .unwrap()
-            .contains("store.sqlite3.unversioned."),
-        "{}",
-        copy.display()
-    );
-    assert_eq!(
-        count(&mut read_only(&copy), "SELECT count(*) FROM stray"),
-        1
-    );
+    newest.as_str() > "20261220000000"
 }
 
 #[test]
-fn a_store_whose_copy_cannot_be_written_is_left_as_it_was() {
+fn an_older_build_refuses_the_sealed_store_even_when_it_was_about_to_reset_it() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &super::state(tmp.path());
-    std::fs::create_dir_all(root).unwrap();
-    drop(older(root));
-    // A folder where the copy is written first, which a file can't replace.
-    let staging = root.join("store.sqlite3.bak.partial");
-    fs::create_dir(&staging).unwrap();
-    fs::write(staging.join("in the way"), "").unwrap();
+    let mut older = Older::december_5(root);
+    older.db.batch_execute(stores::ROWS).unwrap();
+    // That build has the lock to itself: it is about to look at the store again.
+    older.lock.unlock().unwrap();
+    older.lock.lock().unwrap();
 
-    let refused = Store::open(root).err().unwrap();
+    thread::scope(|scope| {
+        let updating = scope.spawn(|| Store::open(root).map(drop));
+        thread::sleep(Duration::from_millis(500));
+        assert!(!updating.is_finished(), "it updated a store being reset");
+        assert!(!stores::is_sealed(root));
+        older.lock.unlock().unwrap();
+        updating.join().unwrap().unwrap();
+    });
 
-    assert!(matches!(refused, OpenError::BackupFile(_)), "{refused}");
-    assert_eq!(copies(root), Vec::<PathBuf>::new());
-    let mut db = read_only(&root.join("store.sqlite3"));
-    assert_eq!(versions(&mut db), [OLDER]);
-    assert_eq!(count(&mut db, "SELECT count(*) FROM deliveries"), 1);
-
-    fs::remove_dir_all(&staging).unwrap();
-    Store::open(root).unwrap();
-    assert_eq!(copies(root).len(), 1);
+    assert!(a_reset_is_refused(root));
+    let kept = count(&mut older.db, "SELECT count(*) FROM reports");
+    assert_eq!(kept, 1);
 }
 
 #[test]
-fn a_partial_copy_an_interrupted_reset_left_is_replaced() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &super::state(tmp.path());
-    std::fs::create_dir_all(root).unwrap();
-    drop(older(root));
-    fs::write(root.join("store.sqlite3.bak.partial"), "not a database").unwrap();
+fn a_write_that_succeeds_during_an_update_is_never_lost() {
+    for _ in 0..3 {
+        let root = tempfile::tempdir().unwrap();
+        let older = stores::Older::december_5(root.path());
+        let (writing, written) = mpsc::channel();
+        let kept = thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let mut db = older.db;
+                db.set_busy_timeout(Duration::from_secs(10));
+                let mut kept = 0;
+                loop {
+                    match db.batch_execute(
+                        "INSERT INTO reports(recorded_at, tj_version, command, output)
+                         VALUES('2026-12-25T00:00:00Z', '0', 'x', 'x')",
+                    ) {
+                        Ok(()) => kept += 1,
+                        Err(error) => {
+                            assert!(error.to_string().contains(MESSAGE), "{error}");
+                            return kept;
+                        }
+                    }
+                    // The update has given up.
+                    if writing.send(()).is_err() {
+                        return kept;
+                    }
+                    // SQLite gives a waiting writer no turn: it only looks again, at most 100 ms
+                    // later. So leave the update a gap it can't miss after each few writes.
+                    let gap = if kept % 10 == 0 { 250 } else { 2 };
+                    thread::sleep(Duration::from_millis(gap));
+                }
+            });
+            written.recv().unwrap();
+            let updated = Store::open(root.path());
+            drop(written);
+            updated.unwrap();
+            writer.join().unwrap()
+        });
 
-    Store::open(root).unwrap();
-
-    assert!(!root.join("store.sqlite3.bak.partial").exists());
-    let [copy] = copies(root).try_into().unwrap();
-    let mut saved = read_only(&copy);
-    assert_eq!(versions(&mut saved), [OLDER]);
-    assert_eq!(count(&mut saved, "SELECT count(*) FROM deliveries"), 1);
+        let moved: i64 = dsl::sql::<BigInt>("SELECT count(*) FROM reports")
+            .get_result(&mut sql(root.path()))
+            .unwrap();
+        assert_eq!(moved, kept);
+    }
 }
 
 #[test]
-fn a_reset_waits_for_every_other_opener_to_close_the_store() {
+fn an_update_stopped_before_the_seal_is_done_again() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &super::state(tmp.path());
-    std::fs::create_dir_all(root).unwrap();
-    let holder = Store::open(root).unwrap();
-    // Another build's baseline, recorded while the holder has the store open.
-    let mut db = sql(root);
-    sql_query("UPDATE __diesel_schema_migrations SET version=?")
-        .bind::<Text, _>(OLDER)
-        .execute(&mut db)
+    let mut older = Older::december_5(root);
+    older.db.batch_execute(stores::ROWS).unwrap();
+    // The copies it had begun, one with the journal of a migration cut short.
+    let draft = draft(root).display().to_string();
+    fs::write(&draft, "not a database").unwrap();
+    fs::write(format!("{draft}-journal"), "not a journal").unwrap();
+    let partial = root.join("store.sqlite3.20261205000000.20261225T000000.000000Z.bak.partial");
+    fs::write(&partial, "not a database").unwrap();
+
+    Store::open(root).unwrap();
+
+    assert_holds_every_row(root);
+    assert_eq!(leftovers(root), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_update_stopped_after_the_seal_is_finished_by_the_next_tj() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let mut older = Older::december_5(root);
+    older.db.batch_execute(stores::ROWS).unwrap();
+    Store::open(root).unwrap();
+    fs::rename(own(root), draft(root)).unwrap();
+    let copy = backup(root);
+    fs::rename(&copy, format!("{}.partial", copy.display())).unwrap();
+
+    let store = Store::open(root).unwrap();
+
+    // Whoever finishes it starts the runtime and names the sessions, as who updates it does.
+    assert!(store.was_updated());
+    assert_holds_every_row(root);
+    assert_eq!(leftovers(root), Vec::<PathBuf>::new());
+}
+
+/// The files of an unfinished update in `root`.
+fn leftovers(root: &Path) -> Vec<PathBuf> {
+    fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.to_str().unwrap();
+            name.contains(".draft") || name.contains(".partial")
+        })
+        .collect()
+}
+
+#[test]
+fn a_copy_cut_short_is_not_taken_for_the_one_a_sealed_store_was_moved_to() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let middle = root.join("store-20261210000000-0badcafe.sqlite3");
+    let sealed = Older::december_5(root);
+    drop(sealed);
+    fs::rename(root.join(stores::FIRST), &middle).unwrap();
+    // It was sealed for this build's store, which a person moved out to roll back past it.
+    let successor = own(root);
+    open(&middle)
+        .batch_execute(&format!(
+            "INSERT INTO __diesel_schema_migrations(version) \
+             VALUES('moved to {} (restart this session)')",
+            successor.file_name().unwrap().to_str().unwrap()
+        ))
         .unwrap();
+    let mut older = Older::december_5(root);
+    older.db.batch_execute(stores::ROWS).unwrap();
+    // Then a `tj` updating the store they put back was stopped while it copied.
+    for copy in [
+        draft(root),
+        PathBuf::from(format!("{}.draft", successor.display())),
+    ] {
+        fs::write(copy, "not a database").unwrap();
+    }
 
-    let started = Instant::now();
-    let refused = Store::open(root).err().unwrap();
-    assert!(matches!(refused, OpenError::InUse), "{refused}");
-    assert!(started.elapsed() >= Duration::from_secs(5));
-    assert_eq!(copies(root), Vec::<PathBuf>::new());
-    assert_eq!(versions(&mut db), [OLDER]);
+    let store = Store::open(root).unwrap();
 
-    drop(holder);
-    Store::open(root).unwrap();
-    assert_eq!(copies(root).len(), 1);
-    assert_ne!(versions(&mut db), [OLDER]);
+    assert!(store.was_updated());
+    assert!(stores::is_sealed(root));
+    assert_holds_every_row(root);
 }
 
 #[test]
-fn openers_of_a_new_or_older_store_take_turns_and_reset_it_once() {
-    for start_older in [false, true] {
+fn a_store_built_with_the_other_line_endings_is_updated() {
+    let baseline = include_str!("../../migrations/2026-12-20-000000_baseline/up.sql");
+    for (version, schema) in [
+        ("20261205000000", stores::DECEMBER_5),
+        ("20261220000000", baseline),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let root = &super::state(tmp.path());
-        std::fs::create_dir_all(root).unwrap();
-        if start_older {
-            drop(older(root));
-        }
-        let barrier = Barrier::new(6);
-        thread::scope(|scope| {
-            for _ in 0..6 {
-                scope.spawn(|| {
-                    barrier.wait();
-                    // Each holds the store only briefly, so every waiting opener gets its turn.
-                    let mut store = Store::open(root).unwrap();
-                    assert!(store.waits().unwrap().is_empty());
-                });
-            }
-        });
-        let mut db = read_only(&root.join("store.sqlite3"));
-        assert_eq!(versions(&mut db).len(), 1);
-        assert_eq!(copies(root).len(), usize::from(start_older));
-        assert_eq!(
-            count(&mut db, "SELECT count(*) FROM reports"),
-            i64::from(start_older)
+        assert!(
+            !schema.contains('\r'),
+            "{version} isn't checked out with LF"
         );
+        let _older = Older::built(root, &[version], &schema.replace('\n', "\r\n"));
+
+        let store = Store::open(root).unwrap();
+
+        assert!(store.was_updated(), "{version}");
+    }
+}
+
+#[test]
+fn a_store_left_out_of_an_update_is_named_and_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let mut named = Older::december_5(root);
+    named.db.batch_execute(stores::ROWS).unwrap();
+    drop(named);
+    fs::rename(
+        root.join(stores::FIRST),
+        root.join("store-20261210000000-0badcafe.sqlite3"),
+    )
+    .unwrap();
+    // An older install, which knows only this name, made a store of its own beside it.
+    let mut left = Older::december_5(root);
+    left.db.batch_execute(stores::ROWS).unwrap();
+
+    let updated = init(root);
+
+    let said = String::from_utf8_lossy(&updated.stderr);
+    assert!(updated.status.success(), "{said}");
+    let file = root.join(stores::FIRST);
+    assert!(
+        said.contains(&format!(
+            "another store, {}, wasn't updated",
+            file.display()
+        )),
+        "{said}"
+    );
+    assert!(!stores::is_sealed(root));
+    assert_eq!(count(&mut left.db, "SELECT count(*) FROM reports"), 1);
+}
+
+#[test]
+fn an_update_waits_for_an_item_another_tj_is_creating() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let _older = Older::december_5(root);
+    let creating = fs::File::create(root.join("store.sqlite3.items.lock")).unwrap();
+    creating.lock().unwrap();
+
+    thread::scope(|scope| {
+        let updating = scope.spawn(|| Store::open(root).map(drop));
+        thread::sleep(Duration::from_millis(500));
+        assert!(!updating.is_finished());
+        assert!(!stores::is_sealed(root));
+        creating.unlock().unwrap();
+        updating.join().unwrap().unwrap();
+    });
+
+    assert!(stores::is_sealed(root));
+}
+
+/// The receipts and the review notices' deliveries in `db`.
+fn deliveries(db: &mut SqliteConnection) -> Vec<String> {
+    dsl::sql::<Text>(
+        "SELECT state FROM receipts UNION ALL \
+         SELECT delivery || coalesce(dispatch_token, '') FROM pr_decisions",
+    )
+    .load(db)
+    .unwrap()
+}
+
+/// What claims every message and notice of `stores::ROWS`.
+const CLAIM: &str = "UPDATE receipts SET state = 'claimed', reply = NULL;
+    UPDATE pr_decisions SET delivery = 'dispatching', dispatch_token = 'token'";
+
+#[test]
+fn what_was_being_given_to_a_session_as_the_store_was_updated_is_kept_as_uncertain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let mut older = Older::december_5(root);
+    older.db.batch_execute(stores::ROWS).unwrap();
+    older.db.batch_execute(CLAIM).unwrap();
+
+    Store::open(root).unwrap();
+
+    assert_eq!(deliveries(&mut sql(root)), ["uncertain", "uncertain"]);
+    assert_eq!(count(&mut sql(root), "SELECT count(*) FROM messages"), 1);
+}
+
+#[test]
+fn what_a_session_gets_while_the_update_waits_is_recorded_as_given() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let mut older = Older::december_5(root);
+    older.db.batch_execute(stores::ROWS).unwrap();
+    older.db.batch_execute(CLAIM).unwrap();
+
+    thread::scope(|scope| {
+        let updating = scope.spawn(|| Store::open(root).map(drop));
+        thread::sleep(Duration::from_millis(500));
+        older
+            .db
+            .batch_execute(
+                "BEGIN IMMEDIATE; UPDATE receipts SET state = 'delivered'; \
+                 UPDATE pr_decisions SET delivery = 'emitted', dispatch_token = NULL; COMMIT",
+            )
+            .unwrap();
+        updating.join().unwrap().unwrap();
+    });
+
+    assert_eq!(deliveries(&mut sql(root)), ["delivered", "emitted"]);
+}
+
+#[test]
+fn a_store_too_old_to_update_is_refused_saying_where_it_is() {
+    for versions in [&["20261204000000"][..], &[]] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &super::state(tmp.path());
+        let mut older = Older::built(root, versions, "CREATE TABLE sessions(id INTEGER) STRICT");
+
+        let refused = Store::open(root).err().unwrap();
+
+        let store = root.join(stores::FIRST);
+        assert!(
+            matches!(&refused, OpenError::TooOld { store: named, .. } if *named == store),
+            "{refused}"
+        );
+        assert!(refused.to_string().contains(store.to_str().unwrap()));
+        older
+            .db
+            .batch_execute("INSERT INTO sessions VALUES(1)")
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_sealed_store_refuses_a_delivery_or_report_saying_so() {
+    use tj::{
+        domain::{
+            client::Client,
+            delivery::{Failure as Undelivered, Receipt},
+            message::{Body, Message, ports::Messages},
+            report::{Failure, ports::Reports},
+            session::Handle,
+        },
+        sqlite::{Superseded, worker::Worker},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let mut store = Store::open(root).unwrap();
+    let session = Handle::new(Client::Claude, THREAD.parse().unwrap());
+    let message = Message::new(
+        THREAD.parse().unwrap(),
+        session,
+        Body::new("hi".into()).unwrap(),
+    );
+    assert!(
+        store.claim_message(&message).is_err(),
+        "it isn't stored yet"
+    );
+    let worker = Worker::spawn(Store::open(root).unwrap()).unwrap();
+    crate::tokio().block_on(worker.send(&message)).unwrap();
+    assert!(store.claim_message(&message).unwrap());
+    for table in ["messages", "receipts", "reports"] {
+        for event in ["INSERT", "UPDATE", "DELETE"] {
+            sql(root)
+                .batch_execute(&format!(
+                    "CREATE TRIGGER seal_{table}_{event} BEFORE {event} ON {table} \
+                     BEGIN SELECT RAISE(ABORT, '{MESSAGE}'); END"
+                ))
+                .unwrap();
+        }
+    }
+    let report = Failure {
+        at: chrono::Utc::now(),
+        session: None,
+        tj_version: "0".into(),
+        client_version: None,
+        command: "tj".into(),
+        output: "it failed".into(),
+    };
+
+    let refused = crate::tokio().block_on(async {
+        [
+            worker
+                .send(&message)
+                .await
+                .map_err(anyhow::Error::from)
+                .err(),
+            store
+                .claim_message(&message)
+                .map_err(anyhow::Error::from)
+                .err(),
+            worker
+                .record_receipt(session, message.id())
+                .await
+                .map_err(anyhow::Error::from)
+                .err(),
+            store
+                .finish_message(
+                    &message,
+                    &Err::<Receipt, _>(Undelivered::Unsubmitted(std::io::Error::other("no"))),
+                )
+                .map_err(anyhow::Error::from)
+                .err(),
+            worker
+                .record(&report)
+                .await
+                .map_err(anyhow::Error::from)
+                .err(),
+        ]
+    });
+
+    for (index, refused) in refused.into_iter().enumerate() {
+        let refused = refused.unwrap();
+        assert!(
+            Superseded::among(refused.chain()).is_some(),
+            "{index}: {refused:#}"
+        );
+    }
+}
+
+#[test]
+fn a_store_whose_copy_cannot_be_written_stays_in_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let mut older = Older::december_5(root);
+    // A folder where the copy goes, which a file can't replace.
+    let draft = draft(root);
+    fs::create_dir(&draft).unwrap();
+
+    let refused = Store::open(root).err().unwrap();
+
+    assert!(
+        matches!(&refused, OpenError::Upgrade { from, .. } if from.to_string() == "20261205000000"),
+        "{refused}"
+    );
+    assert_eq!(copies(root), Vec::<PathBuf>::new());
+    older.db.batch_execute(stores::ROWS).unwrap();
+    fs::remove_dir(&draft).unwrap();
+    Store::open(root).unwrap();
+    assert_holds_every_row(root);
+}
+
+#[test]
+fn a_store_with_a_migration_this_build_lacks_is_refused_naming_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let baseline = include_str!("../../migrations/2026-12-20-000000_baseline/up.sql");
+    let mut older = Older::built(root, &["20261220000000", "20261221000000"], baseline);
+
+    let refused = Store::open(root).err().unwrap();
+
+    assert!(refused.to_string().contains("20261221000000"), "{refused}");
+    assert_eq!(copies(root), Vec::<PathBuf>::new());
+    older
+        .db
+        .batch_execute(
+            "INSERT INTO trusted_folders VALUES('/profile','/folder',1,'2026-12-08T09:00:00Z')",
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_store_a_later_build_sealed_is_refused_and_its_backup_named_once_that_build_s_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    let _older = Older::december_5(root);
+    Store::open(root).unwrap();
+    assert!(Store::is_in_use(root).unwrap());
+    // A later build has moved this build's store on.
+    let later = root.join("store-20270101000000-0badcafe.sqlite3");
+    fs::write(&later, "").unwrap();
+    sql(root)
+        .batch_execute("INSERT INTO __diesel_schema_migrations(version) VALUES('moved to store-20270101000000-0badcafe.sqlite3 (restart this session)')")
+        .unwrap();
+
+    // So this build ends no runtime for being on another store.
+    assert!(!Store::is_in_use(root).unwrap());
+    let refused = Store::open(root).err().unwrap();
+    assert!(
+        matches!(refused, OpenError::Storage(StorageError::Replaced(_))),
+        "{refused}"
+    );
+
+    // Its own store gone, the older one can't be updated a second time: its records moved.
+    fs::remove_file(own(root)).unwrap();
+    fs::remove_file(&later).unwrap();
+    let refused = Store::open(root).err().unwrap().to_string();
+    assert!(
+        refused.contains(backup(root).to_str().unwrap()),
+        "{refused}"
+    );
+}
+
+#[test]
+fn processes_that_start_together_make_one_store() {
+    for from_older in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &super::state(tmp.path());
+        let _older = from_older.then(|| {
+            let mut older = Older::december_5(root);
+            older.db.batch_execute(stores::ROWS).unwrap();
+            older
+        });
+        let barrier = Barrier::new(6);
+        let updated = thread::scope(|scope| {
+            let openers: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        Store::open(root).unwrap().was_updated()
+                    })
+                })
+                .collect();
+            openers
+                .into_iter()
+                .map(|opener| usize::from(opener.join().unwrap()))
+                .sum::<usize>()
+        });
+
+        assert_eq!(updated, usize::from(from_older));
+        assert_eq!(copies(root).len(), usize::from(from_older));
+        if from_older {
+            assert_holds_every_row(root);
+        }
     }
 }
 
@@ -474,7 +950,7 @@ fn signed_issue_numbers_reconcile_and_an_invalid_record_only_blocks_its_own_item
 }
 
 #[test]
-fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_resets_copy() {
+fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_sealed_store_s() {
     let root = tempfile::tempdir().unwrap();
     let build = |digit: char| tj::domain::forge::Oid::parse(&digit.to_string().repeat(40)).unwrap();
     let at = |minute| {
@@ -490,10 +966,15 @@ fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_resets_copy() {
     sql(root.path())
         .batch_execute("INSERT INTO reports(recorded_at, command, output, tj_version) VALUES('2026-12-05T01:00:00Z', 'tj', 'kept', '0')")
         .unwrap();
-    let reset = root
+    let sealed = root
         .path()
-        .join("store.sqlite3.unversioned.20261205T000000.000000Z.bak");
-    fs::write(&reset, "a reset's copy").unwrap();
+        .join("store.sqlite3.20261205000000.20261205T000000.000000Z.bak");
+    fs::write(&sealed, "a sealed store's backup").unwrap();
+    // A build before this one named its copies for its own store.
+    let earlier = root
+        .path()
+        .join("store.sqlite3.20261204T000000.000000Z.eeeeeeeeeeee.bak");
+    fs::write(&earlier, "an earlier build's copy").unwrap();
 
     // Four builds, then the last one's update tried again, which replaces its own copy.
     let mut kept = Vec::new();
@@ -506,14 +987,14 @@ fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_resets_copy() {
     }
 
     let newest = kept[4].clone();
-    let mut expected = vec![reset, kept[1].clone(), kept[2].clone(), newest.clone()];
+    let mut expected = vec![sealed, kept[1].clone(), kept[2].clone(), newest.clone()];
     expected.sort();
     assert_eq!(copies(root.path()), expected);
     assert!(
         newest
             .to_str()
             .unwrap()
-            .ends_with("store.sqlite3.20261205T010500.000000Z.dddddddddddd.bak"),
+            .ends_with(".sqlite3.20261205T010500.000000Z.dddddddddddd.bak"),
         "{}",
         newest.display()
     );
@@ -526,6 +1007,14 @@ fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_resets_copy() {
         1
     );
     assert_eq!(versions(&mut copy), versions(&mut sql(root.path())));
+
+    // A later build seals the store: a copy of that is one no build can open.
+    sql(root.path())
+        .batch_execute("INSERT INTO __diesel_schema_migrations(version) VALUES('moved to store-20270101000000-0badcafe.sqlite3 (restart this session)')")
+        .unwrap();
+    let copied = Store::keep_before_update(root.path(), &build('d'), at(6)).unwrap();
+    assert_eq!(copied, None);
+    assert_eq!(copies(root.path()), expected);
 }
 
 #[cfg(unix)]

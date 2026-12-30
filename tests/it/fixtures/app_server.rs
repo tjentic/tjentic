@@ -77,6 +77,19 @@ fn main() {
         let result = match method {
             "initialize" => "{}".to_owned(),
             "config/read" => r#"{"config":{}}"#.to_owned(),
+            // The limits a test says the account is at, or none.
+            "account/rateLimits/read" => fs::read_to_string(directory.join("codex-usage.json"))
+                .unwrap_or_else(|_| r#"{"rateLimits":{}}"#.to_owned()),
+            "model/list" => {
+                // The families a test says the account is offered, or all of them.
+                let offered = fs::read_to_string(directory.join("codex-models"))
+                    .unwrap_or_else(|_| "astra sol terra luna".to_owned());
+                let offered: Vec<_> = offered
+                    .split_whitespace()
+                    .map(|family| format!(r#"{{"model":"gpt-6.1-{family}"}}"#))
+                    .collect();
+                format!(r#"{{"data":[{}]}}"#, offered.join(","))
+            }
             "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),
             // The thread as a search for it finds it.
             "thread/resume" => {

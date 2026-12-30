@@ -17,8 +17,9 @@ use crate::{
     },
     folders::{Folders, UnknownError},
     history::{Conversation, ProfileError, Profiles, Query},
+    ipc::runtime::Runtime,
     processes::Table,
-    sqlite::{OpenError, ReadError, Store},
+    sqlite::{OpenError, ReadError},
     workspace::{DiscoverError, Workspace},
 };
 
@@ -241,7 +242,7 @@ pub fn list(
     }
     conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_at()));
     conversations.truncate(limit);
-    let mut store = Store::open(folders.state()?)?;
+    let mut store = Runtime::of(folders.state()?).store()?;
     let recorded: HashMap<Handle, Session> = store
         .sessions()?
         .into_iter()

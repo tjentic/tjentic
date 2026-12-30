@@ -4,6 +4,7 @@
 pub mod cargo;
 pub mod gate;
 pub mod git;
+pub mod outdated;
 pub mod program;
 pub mod record;
 pub mod remote;
@@ -457,6 +458,7 @@ impl Check<'_> {
             commit: &head,
             channel: channel.as_deref(),
             folder: &folder,
+            state: self.state,
         }
         .run(&environment)
         .map_err(|error| CheckError::Build {

@@ -1,11 +1,10 @@
 //! Opening a client's own screen, the session service every launcher runs: `tj claude`,
-//! `tj codex`, `tj recover <id>` and a handoff's recipient, through the same [`Driver`] port;
-//! the claim that recipient holds on its transfer; and whether something has a session open.
+//! `tj codex`, `tj recover <id>` and a handoff's recipient through the same [`Driver`] port,
+//! and the claim that recipient holds on its transfer.
 
 #[cfg(unix)]
 use std::io::IsTerminal as _;
 use std::{
-    collections::HashMap,
     error::Error as StdError,
     fmt,
     fs::{self, File, OpenOptions, TryLockError},
@@ -24,14 +23,18 @@ use std::{
 
 use chrono::{DateTime, TimeDelta, Utc};
 use display_full_error::DisplayFullErrorExt as _;
+#[cfg(unix)]
+use newtype_uuid::GenericUuid as _;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
 
-use super::codex::{self, Program, binding, server::Server};
+use super::context::Context;
+use crate::agents::codex::{self, Program, binding, server::Server};
 use crate::{
     awake::{self, Sleeps, turns::Turns},
+    development::CommandExt as _,
     domain::{
         client::Client,
         delivery::{Failure as Undelivered, Receipt, Submission},
@@ -45,9 +48,9 @@ use crate::{
         },
         report::{Failure, ports::Reports as _},
         session::{
-            Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Session, Start,
-            State as Recorded, Title, Wrapper,
-            ports::{Driver, ProcessTableError, Processes},
+            Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Start, Title,
+            Wrapper,
+            ports::{Driver, ProcessTableError},
         },
         standards::Skills,
         tab::{self, Items},
@@ -66,10 +69,10 @@ use crate::{
         upstream::{AddressError, Upstream},
     },
     processes::{
-        Ancestor, CodexScreens, Table,
+        Ancestor, Table,
         child::{self, Child, Seat, WaitError},
         ending,
-        signals::{AtomicBoolExt as _, Endings, EndingsError},
+        signals::{AtomicBoolExt as _, Endings, EndingsError, Work},
     },
     project::{
         items,
@@ -82,9 +85,12 @@ use crate::{
         worker::{SpawnError, Stopped, Worker},
     },
     terminal::{self, Called, Renames},
-    update::gate,
+    update::{gate, outdated::Outdated},
     worktree::{DiscoverError, LOCATION_VARIABLES, Worktree},
 };
+
+#[cfg(unix)]
+use crate::terminal::tmux::{ServerFolder, ServerFolderError};
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.
@@ -119,7 +125,7 @@ pub enum OpenError {
     /// The background runtime didn't answer.
     #[error("cannot reach TJ's background runtime")]
     Runtime(#[source] ConnectError),
-    /// The store couldn't be opened, or another process was still building or resetting it.
+    /// The store couldn't be opened, or updated from an earlier build's.
     #[error(transparent)]
     Store(#[from] sqlite::OpenError),
     /// The store's thread couldn't be started.
@@ -236,6 +242,10 @@ pub enum RunError {
     /// The launch couldn't be recorded.
     #[error(transparent)]
     Record(#[from] sessions::OpenError),
+    /// The folder of the session's own tmux servers couldn't be created.
+    #[cfg(unix)]
+    #[error(transparent)]
+    Tmux(#[from] ServerFolderError),
     /// The client's program couldn't be started.
     #[error(transparent)]
     Child(#[from] child::StartError),
@@ -422,10 +432,10 @@ impl Opening {
                 state: handoff.transfer.state(),
             });
         }
-        if handoff.item.client() != client {
+        if handoff.client != client {
             return Err(ResolveError::OtherClient {
                 id,
-                client: handoff.item.client(),
+                client: handoff.client,
             });
         }
         // A named recipient keeps the items it owns, and comes to own these too.
@@ -835,6 +845,7 @@ impl Naming {
 pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     make: impl FnOnce(Arc<Worker>, Arc<AtomicBool>) -> Result<D, E>,
     opening: Opening,
+    context: &Context,
     command: &str,
     caller: &Caller,
     folders: &Folders,
@@ -853,16 +864,18 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         });
     }
     // Taken before anything starts, so a closed tab still ends what this launch started.
-    let endings = Endings::take()?;
+    let endings = Endings::take(Work::Client, Store::refusing(state))?;
     let background = Runtime::of(state);
     let runtime = tokio()?;
+    // Before the runtime is reached: updating the store may take longer than that waits.
+    let mut store = Store::open(state)?;
+    Outdated::announce(&mut store);
     // Held while the session runs, so the runtime polls its waits, and sweeps whatever it leaves
-    // when this process is killed. It is reached first, so an older build's runtime has retired
-    // before the store is opened.
+    // when this process is killed.
     let link: Link = runtime
         .block_on(background.connector()?.connect(None))
         .map_err(OpenError::Runtime)?;
-    let worker = Arc::new(Worker::spawn(Store::open(state)?)?);
+    let worker = Arc::new(Worker::spawn(store)?);
     // One recipient opens a transfer at a time, and its sender can't cancel it meanwhile.
     let claim = opening
         .transfer
@@ -913,7 +926,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .map(|(identity, _)| identity.clone())
         .collect();
     let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
-    let copies = Copies::new(background.connector()?, upstream.archives())?;
+    let copies = Copies::new(background.connector()?, upstream.archives());
     let pins = Followed::new(upstream.remote(), &worker);
     // Raced against the ending, so a slow download, which may take minutes, stops at once when
     // this process is asked to end, which is no failure.
@@ -986,9 +999,13 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     };
     let title = naming.name();
     // On Windows only `tj handoff`, whose script does it, names a tab.
-    let tab_named = title.is_some() && (cfg!(unix) || opening.transfer.is_some());
+    let tab_named =
+        context.names_tabs() && title.is_some() && (cfg!(unix) || opening.transfer.is_some());
     let opened = Opened {
+        context: context.clone(),
         launch,
+        #[cfg(unix)]
+        state: state.to_path_buf(),
         naming,
         scratch,
         worker,
@@ -1118,7 +1135,11 @@ const UNREADABLE_POLLS: u32 = 20;
 
 /// A launch from the moment it has a scratch folder, which it removes however it ends.
 struct Opened {
+    context: Context,
     launch: TypedUuid<Launch>,
+    /// TJ's state folder.
+    #[cfg(unix)]
+    state: PathBuf,
     naming: Naming,
     scratch: PathBuf,
     worker: Arc<Worker>,
@@ -1162,7 +1183,7 @@ impl Opened {
             client: D::CLIENT,
             cwd: start.folder.clone(),
             worktree,
-            terminal: None,
+            terminal: self.context.host().cloned(),
             title: self.naming.words.clone(),
             item: None,
             parent: None,
@@ -1435,16 +1456,34 @@ impl Opened {
         conversation: Option<Handle>,
     ) -> Result<ExitCode, RunError> {
         let mut command = Command::new(&screen.program);
+        command.on_own_profiles();
         command.args(&screen.arguments).current_dir(folder);
         // No parent session's markers: the client marks its own session. Nor Git's location
         // variables, which a hook or alias that started `tj` exports: the client's own Git
         // commands would act on that repository, not the folder's.
-        for name in Caller::MARKERS.into_iter().chain(LOCATION_VARIABLES) {
+        // Nor the terminal's address, by which it could close another session's tab.
+        for name in Caller::MARKERS
+            .into_iter()
+            .chain(LOCATION_VARIABLES)
+            .chain(terminal::ADDRESS)
+        {
             command.env_remove(name);
         }
         command.envs(screen.environment.iter().map(|(name, value)| (name, value)));
+        // Named for the conversation, so recovering it finds a server its agent left running.
+        #[cfg(unix)]
+        let servers = {
+            let id = conversation.map_or(*self.launch.as_untyped_uuid(), Handle::native_id);
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+            ServerFolder::create(id, runtime.as_deref(), &self.state)?
+        };
+        #[cfg(unix)]
+        command.env(ServerFolder::VARIABLE, servers.path());
+        if let Some(conversation) = conversation {
+            endings.runs(conversation);
+        }
         // Asked first, since a terminal can be slow to answer.
-        let terminal = terminal::renames(|name| std::env::var_os(name), &Ancestor::all());
+        let terminal = self.context.renames();
         // The last moment an ending stops the client before it starts; held notices then stay
         // pending, which `run` records.
         if endings.asked() {
@@ -1456,7 +1495,7 @@ impl Opened {
             .map(|((id, handle), profile)| (id, handle, profile, Before::read(profile, handle)));
         // The tab `tj handoff` opened has its name already.
         #[cfg(unix)]
-        if self.transfer.is_none() {
+        if self.context.names_tabs() && self.transfer.is_none() {
             self.naming.announce();
         }
         let since = Utc::now();
@@ -1516,15 +1555,31 @@ impl Opened {
                     });
                 }
             }
+            #[cfg(unix)]
+            let (with_servers, no_client) = mpsc::channel();
+            #[cfg(unix)]
+            scope.spawn({
+                let servers = &servers;
+                move || servers.keep(&no_client)
+            });
             let waited = child.wait_unless(endings);
             stopped.store(true, Ordering::Release);
             drop(running);
+            #[cfg(unix)]
+            drop(with_servers);
             let renamed = named.and_then(|named| named.join().ok().flatten());
             (waited, renamed)
         });
         if let Err(error) = ending::end(vec![child]) {
             report(&format!(
                 "ending what the client started: {}",
+                error.display_full()
+            ));
+        }
+        #[cfg(unix)]
+        if let Err(error) = servers.remove_unused() {
+            report(&format!(
+                "removing the folder of the session's tmux: {}",
                 error.display_full()
             ));
         }
@@ -1762,116 +1817,6 @@ fn runs_under(pid: u32) -> bool {
     Ancestor::all().iter().any(|ancestor| ancestor.pid == pid)
 }
 
-/// Whether something has a recorded session open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Presence {
-    /// Its `tj` runs, or it runs this command.
-    Running,
-    /// Its client has it open with no `tj`.
-    Outside,
-    /// Nothing has it open.
-    Closed,
-    /// TJ can't tell: its process can't be read, or it is a Codex session no `tj` is recorded for
-    /// and a Codex runs that ran when TJ recorded it, or that was opened with `codex resume` and
-    /// no session ID.
-    Unknown,
-}
-
-impl Presence {
-    /// How TJ writes it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Outside => "outside TJ",
-            Self::Closed => "closed",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-/// What the clients have open at one moment, read once for all the sessions a command shows.
-pub struct Snapshot {
-    /// The session that runs this command.
-    caller: Option<Handle>,
-    /// The conversations Claude has open, by its own record, each with whether its process could
-    /// be read. `None` when the record couldn't be.
-    claude: Option<HashMap<Uuid, bool>>,
-    /// The Codex screens, `None` when the process table couldn't be read.
-    codex: Option<CodexScreens>,
-}
-
-impl Snapshot {
-    /// Read what runs now. What can't be read leaves the sessions it would tell of unknown.
-    pub fn read(folders: &Folders, caller: Option<Handle>) -> Self {
-        Self {
-            caller,
-            claude: folders
-                .claude()
-                .ok()
-                .and_then(|profile| ClaudeProfile::new(profile.to_path_buf()).open(&Table).ok()),
-            codex: Table.codex_screens().ok(),
-        }
-    }
-
-    /// Whether something has `session` open.
-    pub fn of(&self, session: &Session) -> Presence {
-        self.with(session, &Table)
-    }
-
-    fn with(&self, session: &Session, processes: &impl Processes) -> Presence {
-        if self.caller == Some(session.id()) {
-            return Presence::Running;
-        }
-        let active = *session.state() == Recorded::Active;
-        let wrapper = session.wrapper().filter(|_| active);
-        let ran = wrapper.map(|wrapper| wrapper.is_running(processes));
-        if let Some(Ok(true)) = ran {
-            return Presence::Running;
-        }
-        let id = session.id().native_id();
-        let open = match session.id().client() {
-            Client::Claude => match &self.claude {
-                Some(open) => open.get(&id).map(|read| {
-                    if *read {
-                        Presence::Outside
-                    } else {
-                        Presence::Unknown
-                    }
-                }),
-                None => Some(Presence::Unknown),
-            },
-            Client::Codex => match &self.codex {
-                Some(screens) if screens.name(id) => Some(Presence::Outside),
-                // A new Codex session is bound to its `tj` only once its screen exits.
-                Some(screens)
-                    if active && wrapper.is_none() && screens.may_show(session.started_at()) =>
-                {
-                    Some(Presence::Unknown)
-                }
-                Some(_) => None,
-                None => Some(Presence::Unknown),
-            },
-        };
-        open.unwrap_or(match ran {
-            Some(Err(_)) => Presence::Unknown,
-            _ => Presence::Closed,
-        })
-    }
-
-    /// Whether `launch`, whose conversation isn't known yet, still runs.
-    pub fn of_launch(launch: &Launch) -> Presence {
-        Self::of_wrapper(launch.wrapper(), &Table)
-    }
-
-    fn of_wrapper(wrapper: Wrapper, processes: &impl Processes) -> Presence {
-        match wrapper.is_running(processes) {
-            Ok(true) => Presence::Running,
-            Ok(false) => Presence::Closed,
-            Err(ProcessTableError(_)) => Presence::Unknown,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use diesel::{Connection as _, connection::SimpleConnection as _};
@@ -1966,7 +1911,7 @@ mod tests {
 
     /// Another process's lock on the store of `state`, until it is dropped.
     fn lock(state: &Path) -> diesel::SqliteConnection {
-        let file = state.join("store.sqlite3");
+        let file = Store::file_in(state).unwrap();
         let mut other = diesel::SqliteConnection::establish(file.to_str().unwrap()).unwrap();
         other.batch_execute("BEGIN EXCLUSIVE").unwrap();
         other
@@ -2080,94 +2025,5 @@ mod tests {
         assert!(Holder::parse("").is_none());
         assert!(Holder::parse("42").is_none());
         assert!(Holder::parse("x 019a0000-0000-7000-8000-0000000000aa 0 /work").is_none());
-    }
-
-    /// A process table that can't read any process, as Windows can't one of another account.
-    struct Unreadable;
-
-    impl Processes for Unreadable {
-        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
-            Err(ProcessTableError("access is denied".into()))
-        }
-    }
-
-    /// A process table that holds nothing.
-    struct Empty;
-
-    impl Processes for Empty {
-        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
-            Ok(None)
-        }
-    }
-
-    fn nothing_open() -> Snapshot {
-        Snapshot {
-            caller: None,
-            claude: Some(HashMap::new()),
-            codex: Some(CodexScreens::default()),
-        }
-    }
-
-    /// The Claude session a launch under this process's ID opened in `folder`.
-    fn opened(folder: &Path) -> Session {
-        let handle = Handle::parse("claude:019a0000-0000-7000-8000-0000000000a1").unwrap();
-        let wrapper = Wrapper::running(std::process::id(), &Table)
-            .unwrap()
-            .unwrap();
-        let placement = Placement {
-            client: Client::Claude,
-            cwd: folder.to_path_buf(),
-            worktree: None,
-            terminal: None,
-            title: None,
-            item: None,
-            parent: None,
-        };
-        let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
-        let mut store = Store::open(folder).unwrap();
-        store
-            .open_launch(launch, Some(handle), &Table, Utc::now())
-            .unwrap();
-        store.session(handle).unwrap().unwrap()
-    }
-
-    #[test]
-    fn a_session_whose_process_cannot_be_read_is_unknown_and_stops_nothing() {
-        let folder = tempfile::tempdir().unwrap();
-        let session = opened(folder.path());
-        let snapshot = nothing_open();
-
-        assert_eq!(snapshot.with(&session, &Unreadable), Presence::Unknown);
-        let wrapper = session.wrapper().unwrap();
-        assert_eq!(
-            Snapshot::of_wrapper(wrapper, &Unreadable),
-            Presence::Unknown
-        );
-        assert_eq!(snapshot.with(&session, &Table), Presence::Running);
-    }
-
-    #[test]
-    fn a_session_claude_has_open_without_tj_is_open_outside_it() {
-        let folder = tempfile::tempdir().unwrap();
-        let session = opened(folder.path());
-        let id = session.id().native_id();
-        let claude = |read| Snapshot {
-            claude: Some(HashMap::from([(id, read)])),
-            ..nothing_open()
-        };
-
-        assert_eq!(claude(true).with(&session, &Empty), Presence::Outside);
-        assert_eq!(claude(false).with(&session, &Empty), Presence::Unknown);
-        assert_eq!(nothing_open().with(&session, &Empty), Presence::Closed);
-        let unread = Snapshot {
-            claude: None,
-            ..nothing_open()
-        };
-        assert_eq!(unread.with(&session, &Empty), Presence::Unknown);
-        let its_own = Snapshot {
-            caller: Some(session.id()),
-            ..nothing_open()
-        };
-        assert_eq!(its_own.with(&session, &Empty), Presence::Running);
     }
 }

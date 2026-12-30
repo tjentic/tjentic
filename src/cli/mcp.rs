@@ -33,8 +33,9 @@ use tj::{
         session::{Caller, Handle},
     },
     github::replacements::Replacements,
-    ipc::runtime::tokio,
+    ipc::runtime::{Runtime, tokio},
     notes,
+    processes::signals::refuse_other_agents,
     project::parts::Settings,
     sqlite::Store,
     worktree::Worktree,
@@ -61,10 +62,12 @@ impl Mcp {
         // A server that can't tell its client fails here, where the client shows it, rather
         // than on the first call.
         let client = client(&invocation.caller, self.host)?;
+        refuse_other_agents(Store::refusing(invocation.folders.state()?))?;
         let server = Server(Arc::new(Tools {
             client,
             service,
             invocation: Invocation {
+                context: invocation.context.clone(),
                 caller: invocation.caller.clone(),
                 folders: invocation.folders.clone(),
                 directory: Ok(invocation.directory()?.to_path_buf()),
@@ -448,15 +451,9 @@ impl Tools {
                 }
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
-                let mut store = Store::open(self.invocation.folders.state()?)?;
-                self.service.register(
-                    &mut store,
-                    &owner,
-                    item,
-                    &issue,
-                    self.invocation.directory()?,
-                    false,
-                )
+                let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
+                self.service
+                    .register(&mut store, &owner, item, &issue, &self.invocation, false)
             }
             Name::Create => {
                 let arguments: CreateArguments = tool.decode(arguments)?;
@@ -472,7 +469,7 @@ impl Tools {
                 let directory = self.invocation.directory()?;
                 // Claude starts no session in a folder you don't trust, so only Codex's is asked.
                 if self.client == Client::Codex {
-                    let mut store = Store::open(self.invocation.folders.state()?)?;
+                    let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
                     let home = self.invocation.folders.codex()?;
                     if !Driver::trusts(home, &mut store, directory)? {
                         bail!(

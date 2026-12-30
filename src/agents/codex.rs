@@ -13,6 +13,8 @@ pub mod server;
 pub mod settings;
 /// Which folders Codex's own settings trust.
 pub mod trust;
+/// What Codex's account has left.
+pub mod usage;
 /// A session's notices and messages through `codex queue`.
 pub mod watch;
 /// The app-server calls TJ makes, written by hand.
@@ -25,7 +27,9 @@ use std::{
 
 use thiserror::Error;
 
-use crate::{domain::session::Caller, worktree::CommandExt as _};
+use crate::{
+    development::CommandExt as _, domain::session::Caller, terminal, worktree::CommandExt as _,
+};
 
 /// Codex couldn't be found.
 #[derive(Debug, Error)]
@@ -147,14 +151,15 @@ impl Program {
     }
 
     /// A command running it with this process's environment, but without a parent session's
-    /// markers, so it carries only its own, nor a hook's variables that would point Git at
+    /// markers, so it carries only its own, nor the terminal's address, nor a hook's variables that would point Git at
     /// another repository than its folder's. The user's own `CODEX_*` settings, such as
     /// `CODEX_SQLITE_HOME` and `CODEX_CA_CERTIFICATE`, stay, since the screen keeps them and
     /// the app-server must read the same history and trust the same certificates.
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.0);
-        for marker in Caller::MARKERS {
-            command.env_remove(marker);
+        command.on_own_profiles();
+        for name in Caller::MARKERS.into_iter().chain(terminal::ADDRESS) {
+            command.env_remove(name);
         }
         command.without_repository();
         command

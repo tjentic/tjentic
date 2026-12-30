@@ -73,6 +73,14 @@ impl Lane {
         }
     }
 
+    /// This lane, then each less capable one, then each more capable one, the nearest first: the
+    /// order work tries them in when a model is at its limit.
+    pub fn nearest(self) -> impl Iterator<Item = Self> {
+        let lanes = Self::VARIANTS.iter().copied();
+        let above = lanes.clone().rev().filter(move |lane| *lane < self);
+        lanes.filter(move |lane| *lane >= self).chain(above)
+    }
+
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.
@@ -114,11 +122,14 @@ impl Setting {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Ladder {
     settings: EnumMap<Lane, EnumMap<Client, Setting>>,
+    /// Choosing the default model by name still takes precedence over a session model.
+    provided: EnumMap<Lane, EnumMap<Client, bool>>,
 }
 
 impl Default for Ladder {
     fn default() -> Self {
         Self {
+            provided: EnumMap::default(),
             settings: EnumMap::from_fn(|lane| {
                 EnumMap::from_fn(|client: Client| client.default_setting(lane))
             }),
@@ -132,6 +143,12 @@ impl Ladder {
         &self.settings[lane][client]
     }
 
+    /// The model the user named for this lane and client, even when it equals the default.
+    /// An effort alone leaves the model unspecified.
+    pub fn explicit_model(&self, lane: Lane, client: Client) -> Option<Family> {
+        self.provided[lane][client].then(|| self.setting(lane, client).family())
+    }
+
     /// Apply the overrides in order. Each replaces only the fields it gives, on its own lane and
     /// client.
     pub(crate) fn with_overrides(mut self, overrides: impl IntoIterator<Item = Override>) -> Self {
@@ -139,6 +156,7 @@ impl Ladder {
             let setting = &mut self.settings[change.lane][change.client];
             if let Some(family) = change.family {
                 setting.family = family;
+                self.provided[change.lane][change.client] = true;
             }
             if let Some(effort) = change.effort {
                 setting.effort = effort;
@@ -326,22 +344,26 @@ mod tests {
     }
 
     #[test]
-    fn overrides_that_end_at_the_default_leave_the_default_ladder() {
-        let repeated = change(Client::Codex, Lane::L3, Some("sol"), Some("high"));
-        assert_eq!(
-            Ladder::default().with_overrides([repeated]),
-            Ladder::default()
-        );
+    fn naming_the_default_picks_it_even_when_an_effort_alone_would_leave_the_model_open() {
+        let client = Client::Codex;
+        let lane = Lane::L3;
+        let defaults = Ladder::default();
+        let effort = change(client, lane, None, Some("high"));
+        let ladder = defaults.clone().with_overrides([effort.clone()]);
+        assert_eq!(ladder.explicit_model(lane, client), None);
+        assert_eq!(ladder, defaults);
 
-        let changed = Ladder::default().with_overrides([change(
-            Client::Codex,
-            Lane::L3,
-            Some("terra"),
-            None,
-        )]);
-        assert_ne!(changed, Ladder::default());
-        let reverted = changed.with_overrides([change(Client::Codex, Lane::L3, Some("sol"), None)]);
-        assert_eq!(reverted, Ladder::default());
+        let repeated = change(client, lane, Some("sol"), None);
+        for changes in [
+            vec![repeated.clone(), effort],
+            vec![change(client, lane, Some("terra"), None), repeated],
+        ] {
+            let ladder = defaults.clone().with_overrides(changes);
+            assert_eq!(ladder.setting(lane, client), defaults.setting(lane, client));
+            assert_eq!(ladder.explicit_model(lane, client), Some(Family::Sol));
+            assert_eq!(ladder.explicit_model(lane, Client::Claude), None);
+            assert_eq!(ladder.explicit_model(Lane::L4, client), None);
+        }
     }
 
     #[test]

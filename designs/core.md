@@ -5,6 +5,7 @@
 | Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). Tommy accepted step 2d's design answers on 3 Dec 2026, and [PR #197](https://github.com/tjentic/tjentic/pull/197) builds it. Step 2e's design answers were written while building it on 3 Dec 2026, for Tommy to accept with [PR #238](https://github.com/tjentic/tjentic/pull/238), which merged before he accepted them. Step 2f's were written while building it on 3 Dec 2026, for Tommy to accept with its pull request. |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
+| The vision | Where this page names it, it means [the page as last published](https://github.com/tjentic/tjentic/blob/63bbf2ff4e7e750fa0e45b3bfb02424d484cfec0/VISION.md), deleted on 25 Dec 2026. The `tjentic` skills now hold its rules. |
 | Decided before this page | [Full control of Claude and Codex](../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../plans/migration/PLAN.md#core-rebuild) |
 | Clients checked | Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model, 29 and 30 Nov 2026 (marked ✔; [how](#37-tjs-tools-and-errors)) |
 | Standards followed | `tommystandards/rust@263f041`, including its `design-checklist` and `naming` conventions, `tommystandards/agent@71f9b6e` and `tommystandards/documentation@9574265`: the marketplace's pins on 30 Nov 2026 |
@@ -1159,7 +1160,7 @@ Someone must answer, including when no `tj open` view is attached. The options:
 | Who answers | Chosen | Rejected because |
 | --- | --- | --- |
 | **A person, and the prompt waits until they do** | Yes | — |
-| TJ allows automatically | No | That is TJ approving on your behalf, which the vision rules out |
+| TJ allows automatically | No | That is TJ approving on your behalf, which it never does (`tjentic:overview`) |
 | The parent agent, through a tool | No | That is an agent approving on your behalf |
 | TJ denies automatically (Claude's `--permission-prompts none` ✔, Codex's `decline` ✔) | Not by default | The subagent then quietly works around the refusal, and you never learn it wanted something. A repository could choose it later for unattended work, as a setting |
 
@@ -1494,7 +1495,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 ### 6.3 Step 3: Codex driver and relay
 
-**Gate: design first** ([open question](#7-open-questions)). Step 3 doesn't start until a design is written and Tommy has accepted it: when TJ marks a pull request ready for a person's review, or merges it. The second gate this step had, how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), was withdrawn on 12 Dec 2026: TJ requires no plugin and holds no design level or stage ([vision](../VISION.md#5-how-work-happens)).
+**Gate: design first** ([open question](#7-open-questions)). Step 3 doesn't start until a design is written and Tommy has accepted it: when TJ marks a pull request ready for a person's review, or merges it. The second gate this step had, how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), was withdrawn on 12 Dec 2026: TJ requires no plugin and holds no design level or stage ([vision](https://github.com/tjentic/tjentic/blob/63bbf2ff4e7e750fa0e45b3bfb02424d484cfec0/VISION.md#5-how-work-happens)).
 
 `tj codex` in Rust, built on the `tj codex` that the [Rust-only design](rust-only/design.md) builds first: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
 

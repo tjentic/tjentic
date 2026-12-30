@@ -6,7 +6,7 @@
 | Level | Full, confirmed by Tommy, 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
 | Work item | [#602](https://github.com/tjentic/tjentic/issues/602) |
 | Design | None. Tommy accepted the design with its [decisions](https://github.com/tjentic/tjentic/blob/870764a6/designs/priority/design.md#5-decisions), D1 to D16, on 20 Dec 2026, and the same day dropped the page but kept the decisions: its reviews kept raising detail that building settles, so only these requirements merge. Step 1, the fields, is built in [#611](https://github.com/tjentic/tjentic/pull/611), whose changes to [`docs/items`](../../docs/items/README.md) describe it. Each later step is designed when it is built, against these requirements, and its design restates each of those decisions it builds on for Tommy's acceptance, so they reach `main` with the code they decide. |
-| Serves | [Vision §5, how work happens](../../VISION.md#5-how-work-happens), and [§6, what TJ never does](../../VISION.md#6-what-tj-never-does) |
+| Serves | [Vision §5, how work happens](https://github.com/tjentic/tjentic/blob/63bbf2ff4e7e750fa0e45b3bfb02424d484cfec0/VISION.md#5-how-work-happens), and [§6, what TJ never does](https://github.com/tjentic/tjentic/blob/63bbf2ff4e7e750fa0e45b3bfb02424d484cfec0/VISION.md#6-what-tj-never-does) |
 
 ### In 30 seconds
 

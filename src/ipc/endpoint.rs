@@ -59,7 +59,7 @@ impl SocketPath {
         &self.0
     }
 
-    /// The path as the lock file holds it, which [`Endpoint::recorded`] reads back: its own
+    /// The path as the runtime records it, which [`Endpoint::recorded`] reads back: its own
     /// bytes, because a Unix path needn't be Unicode.
     pub(super) fn as_bytes(&self) -> &[u8] {
         #[cfg(unix)]
@@ -214,10 +214,30 @@ impl Endpoint {
         &self.lock
     }
 
-    /// The socket the runtime recorded in its lock file, when it is another than this endpoint's:
-    /// that runtime was started by a session whose environment names another runtime folder.
+    /// The file the runtime records its socket in: its lock file, or one beside it on Windows,
+    /// where nothing else can read a locked file.
+    pub(super) fn record(&self) -> PathBuf {
+        if cfg!(windows) {
+            self.lock.with_extension("pipe")
+        } else {
+            self.lock.clone()
+        }
+    }
+
+    /// Another name for this endpoint's pipe, which no pipe has yet. A pipe's own name stays taken
+    /// for as long as any session holds its end of one a runtime that has gone made.
+    #[cfg(windows)]
+    pub(super) fn fresh_socket(&self) -> SocketPath {
+        let mut name = self.socket.0.clone().into_os_string();
+        name.push(format!("-{}", Uuid::new_v4().simple()));
+        SocketPath(PathBuf::from(name))
+    }
+
+    /// The socket the runtime recorded, when it is another than this endpoint's: that runtime was
+    /// started by a session whose environment names another runtime folder, or on Windows while
+    /// sessions still held the pipe of the one before it.
     pub fn recorded(&self) -> Option<SocketPath> {
-        let bytes = std::fs::read(&self.lock).ok()?;
+        let bytes = std::fs::read(self.record()).ok()?;
         let bytes = bytes.trim_ascii();
         if bytes.is_empty() {
             return None;
@@ -227,9 +247,12 @@ impl Endpoint {
         #[cfg(windows)]
         let path = std::str::from_utf8(bytes).ok()?;
         let recorded = SocketPath::new(PathBuf::from(path)).ok()?;
-        // Its name carries the state folder's key, so a lock file copied from another state
-        // folder, which names that folder's runtime, is ignored.
+        // Its name carries the state folder's key, so a record copied from another state folder,
+        // which names that folder's runtime, is ignored.
+        #[cfg(unix)]
         let same_key = recorded.as_path().file_name() == self.socket.as_path().file_name();
+        #[cfg(windows)]
+        let same_key = path.starts_with(self.socket.as_path().to_str()?);
         // Named pipes have no folder to check; a session checks who runs whatever answers.
         #[cfg(unix)]
         let private = self.in_private_folder(&recorded);

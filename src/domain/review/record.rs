@@ -687,6 +687,21 @@ impl Decisions {
         }
     }
 
+    /// Whether another round is allowed.
+    pub fn another_round(&self) -> bool {
+        self.another_round
+    }
+
+    /// The findings to waive.
+    pub fn waive(&self) -> &[FindingId] {
+        &self.waive
+    }
+
+    /// The findings to file.
+    pub fn file(&self) -> &[FindingId] {
+        &self.file
+    }
+
     /// Whether nothing is ticked.
     pub fn is_empty(&self) -> bool {
         !self.another_round && self.waive.is_empty() && self.file.is_empty()
@@ -1653,6 +1668,11 @@ impl Ledger {
     /// Whether this is a first review, with no record read.
     pub(crate) fn is_first(&self) -> bool {
         self.read.is_none()
+    }
+
+    /// The boxes of the comment the record was read from that are applied to it.
+    pub(crate) fn ticked(&self) -> &Decisions {
+        &self.ticked
     }
 
     pub(crate) fn decisions_applied(&self) -> &Decided {

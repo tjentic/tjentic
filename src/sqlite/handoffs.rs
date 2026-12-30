@@ -64,6 +64,8 @@ pub struct Handoff {
     pub transfer: Transfer,
     /// Its item.
     pub item: Work,
+    /// The client the recipient opens on.
+    pub client: Client,
     /// Its lane.
     pub decision: Option<Decision>,
     /// What the offer was asked with.
@@ -108,6 +110,17 @@ pub struct Status {
     pub waits: Vec<Wait>,
     /// Its owner's messages.
     pub notices: Vec<Notice>,
+}
+
+/// An offer couldn't be recorded.
+#[derive(Debug, Error)]
+pub enum OfferError {
+    /// A session took the item, or gave it up, after this offer read it.
+    #[error("{0} changed owner while it was being offered: run the handoff again")]
+    OwnerChanged(String),
+    /// It couldn't be written.
+    #[error(transparent)]
+    Storage(#[from] StorageError),
 }
 
 /// A transfer's recipient couldn't take its item.
@@ -246,7 +259,14 @@ type TransferRow = (
     String,
 );
 
-fn transfer(client: Client, row: TransferRow) -> Result<Transfer, ReadError> {
+/// The transfer in `row`, of an item `client` had last. Its recipient's sessions are on the client
+/// it opens on.
+fn transfer(
+    tx: &mut SqliteConnection,
+    client: Client,
+    row: TransferRow,
+) -> Result<Transfer, ReadError> {
+    let client = recipient(tx, &row.0)?.unwrap_or(client);
     let (id, item, sender, requested, receiver, next_action, state) = row;
     let id = Uuid::parse_str(&id).map_err(|error| invalid("transfer", error))?;
     let optional = |text: Option<String>| -> Result<Option<Handle>, ReadError> {
@@ -258,7 +278,7 @@ fn transfer(client: Client, row: TransferRow) -> Result<Transfer, ReadError> {
     Ok(Transfer::restore(
         TypedUuid::from_untyped_uuid(id),
         item,
-        thread(client, &sender)?,
+        thread(client, &sender)?.map(Handle::native_id),
         optional(requested)?,
         optional(receiver)?,
         next_action,
@@ -323,6 +343,82 @@ fn decision_of(
     .transpose()
 }
 
+/// The client the recipient of the transfer `id` opens on, or `None` for a transfer recorded
+/// without a launch. It is the item's own once the recipient takes it, but not before, since the
+/// recipient may open on another client than the sender's.
+fn recipient(tx: &mut SqliteConnection, id: &str) -> Result<Option<Client>, ReadError> {
+    recipient_launches::table
+        .find(id)
+        .select(recipient_launches::host)
+        .first::<String>(tx)
+        .optional()
+        .map_err(StorageError::from)?
+        .map(|host| Client::parse(&host).map_err(|error| invalid("recipient host", error)))
+        .transpose()
+}
+
+/// Write `offer`, as [`Store::record_offer`] records it.
+fn insert_offer(tx: &mut SqliteConnection, offer: &Offer<'_>) -> Result<(), StorageError> {
+    let item = offer.item;
+    let transfer = offer.transfer;
+    let id = transfer.id().to_string();
+    if let Some(new) = &offer.new_item {
+        diesel::insert_into(items::table)
+            .values((
+                items::id.eq(item.key()),
+                items::name.eq(item.name()),
+                items::host.eq(item.client().as_str()),
+                items::thread.eq(thread_text(item.owner())),
+                items::worktree.eq(item.worktree().to_string_lossy()),
+                items::git_dir.eq(new.git_dir.to_string_lossy()),
+            ))
+            .execute(tx)?;
+    }
+    if let Some(title) = offer.title {
+        // The first title an offer records stays.
+        diesel::update(items::table.find(item.key()).filter(items::title.is_null()))
+            .set(items::title.eq(title))
+            .execute(tx)?;
+    }
+    diesel::insert_into(transfers::table)
+        .values((
+            transfers::id.eq(&id),
+            transfers::item.eq(item.key()),
+            transfers::sender.eq(transfer
+                .sender()
+                .map_or_default(|sender| sender.to_string())),
+            transfers::requested_thread.eq(transfer.requested().map(|h| h.native_id().to_string())),
+            transfers::next_action.eq(transfer.next_action()),
+        ))
+        .execute(tx)?;
+    diesel::insert_into(offers::table)
+        .values((
+            offers::transfer.eq(&id),
+            offers::new_item.eq(offer.new_item.is_some()),
+        ))
+        .execute(tx)?;
+    diesel::insert_into(lane_decisions::table)
+        .values((
+            lane_decisions::id.eq(&id),
+            lane_decisions::lane.eq(offer.decision.lane.to_string()),
+            lane_decisions::model.eq(offer.decision.setting.family().to_string()),
+            lane_decisions::effort.eq(offer.decision.setting.effort().as_str()),
+            lane_decisions::reason.eq(&offer.decision.reason),
+            lane_decisions::input_hash.eq(offer.input_hash),
+        ))
+        .execute(tx)?;
+    diesel::insert_into(recipient_launches::table)
+        .values((
+            recipient_launches::transfer.eq(&id),
+            recipient_launches::host.eq(offer.decision.setting.family().client().as_str()),
+            recipient_launches::prompt.eq(offer.prompt),
+            recipient_launches::directory.eq(offer.directory.to_string_lossy()),
+            recipient_launches::history.eq(""),
+        ))
+        .execute(tx)?;
+    Ok(())
+}
+
 impl Store {
     /// The item named `name` in the worktree `worktree`, if TJ holds one.
     pub fn handoff_item(&mut self, worktree: &Path, name: &str) -> Result<Option<Work>, ReadError> {
@@ -341,83 +437,49 @@ impl Store {
     }
 
     /// The offer of the item `key` still waiting for a recipient, if any.
-    pub fn waiting_offer(
-        &mut self,
-        key: &str,
-        client: Client,
-    ) -> Result<Option<Transfer>, ReadError> {
-        let row: Option<TransferRow> = transfers::table
-            .filter(transfers::item.eq(key))
-            .filter(transfers::state.eq(State::Offered.to_string()))
-            .select(transfer_columns())
-            .first(&mut self.connection)
-            .optional()
-            .map_err(StorageError::from)?;
-        row.map(|row| transfer(client, row)).transpose()
+    pub fn waiting_offer(&mut self, key: &str) -> Result<Option<Transfer>, ReadError> {
+        let key = key.to_owned();
+        self.connection.read(ReadError::from, |tx| {
+            let row: Option<(TransferRow, String)> = transfers::table
+                .inner_join(items::table)
+                .filter(transfers::item.eq(&key))
+                .filter(transfers::state.eq(State::Offered.to_string()))
+                .select((transfer_columns(), items::host))
+                .first(tx)
+                .optional()
+                .map_err(StorageError::from)?;
+            row.map(|(row, host)| {
+                let host = Client::parse(&host).map_err(|error| invalid("host", error))?;
+                transfer(tx, host, row)
+            })
+            .transpose()
+        })
     }
 
     /// Record `offer`: its new item, if it brings one, the transfer, its lane and the
-    /// recipient's first prompt, all or none.
-    pub fn record_offer(&mut self, offer: &Offer<'_>) -> Result<(), StorageError> {
-        let item = offer.item;
-        let transfer = offer.transfer;
-        let id = transfer.id().to_string();
-        self.connection.write(StorageError::from, |tx| {
-            if let Some(new) = &offer.new_item {
-                diesel::insert_into(items::table)
-                    .values((
-                        items::id.eq(item.key()),
-                        items::name.eq(item.name()),
-                        items::host.eq(item.client().as_str()),
-                        items::thread.eq(thread_text(item.owner())),
-                        items::worktree.eq(item.worktree().to_string_lossy()),
-                        items::git_dir.eq(new.git_dir.to_string_lossy()),
-                    ))
-                    .execute(tx)?;
-            }
-            if let Some(title) = offer.title {
-                // The first title an offer records stays.
-                diesel::update(items::table.find(item.key()).filter(items::title.is_null()))
-                    .set(items::title.eq(title))
-                    .execute(tx)?;
-            }
-            diesel::insert_into(transfers::table)
-                .values((
-                    transfers::id.eq(&id),
-                    transfers::item.eq(item.key()),
-                    transfers::sender.eq(thread_text(transfer.sender())),
-                    transfers::requested_thread
-                        .eq(transfer.requested().map(|h| h.native_id().to_string())),
-                    transfers::next_action.eq(transfer.next_action()),
-                ))
-                .execute(tx)?;
-            diesel::insert_into(offers::table)
-                .values((
-                    offers::transfer.eq(&id),
-                    offers::new_item.eq(offer.new_item.is_some()),
-                ))
-                .execute(tx)?;
-            diesel::insert_into(lane_decisions::table)
-                .values((
-                    lane_decisions::id.eq(&id),
-                    lane_decisions::lane.eq(offer.decision.lane.to_string()),
-                    lane_decisions::model.eq(offer.decision.setting.family().to_string()),
-                    lane_decisions::effort.eq(offer.decision.setting.effort().as_str()),
-                    lane_decisions::reason.eq(&offer.decision.reason),
-                    lane_decisions::input_hash.eq(offer.input_hash),
-                ))
-                .execute(tx)?;
-            diesel::insert_into(recipient_launches::table)
-                .values((
-                    recipient_launches::transfer.eq(&id),
-                    recipient_launches::host.eq(item.client().as_str()),
-                    recipient_launches::prompt.eq(offer.prompt),
-                    recipient_launches::directory.eq(offer.directory.to_string_lossy()),
-                    recipient_launches::history.eq(""),
-                ))
-                .execute(tx)?;
-            Ok(())
-        })
+    /// recipient's first prompt, all or none. The item stays as it is until a recipient takes it.
+    ///
+    /// # Errors
+    ///
+    /// [`OfferError::OwnerChanged`] when the item isn't as `offer` read it any more.
+    pub fn record_offer(&mut self, offer: &Offer<'_>) -> Result<(), OfferError> {
+        self.connection.write(
+            |error| OfferError::Storage(error.into()),
+            |tx| {
+                let item = offer.item;
+                let unchanged: i64 = items::table
+                    .find(item.key())
+                    .filter(items::host.eq(item.client().as_str()))
+                    .filter(items::thread.eq(thread_text(item.owner())))
+                    .count()
+                    .get_result(tx)
+                    .map_err(StorageError::from)?;
+                if offer.new_item.is_none() && unchanged != 1 {
+                    return Err(OfferError::OwnerChanged(item.name().to_owned()));
+                }
+                Ok(insert_offer(tx, offer)?)
+            },
+        )
     }
 
     /// The transfer `id`, its item, lane and first prompt.
@@ -435,8 +497,9 @@ impl Store {
                 return Ok(None);
             };
             let item = item(tx, item_row)?;
-            let transfer = transfer(item.client(), transfer_row)?;
-            let decided = decision_of(tx, item.client(), &id)?;
+            let transfer = transfer(tx, item.client(), transfer_row)?;
+            let client = recipient(tx, &id)?.unwrap_or(item.client());
+            let decided = decision_of(tx, client, &id)?;
             let launch: Option<(String, String)> = recipient_launches::table
                 .find(&id)
                 .select((recipient_launches::prompt, recipient_launches::directory))
@@ -450,11 +513,38 @@ impl Store {
             Ok(Some(Handoff {
                 transfer,
                 item,
+                client,
                 decision,
                 input_hash,
                 prompt,
                 directory,
             }))
+        })
+    }
+
+    /// Open the recipient of the waiting transfer `id` with `setting` and the first prompt
+    /// `prompt`, in place of what its offer recorded.
+    pub fn place_offer(
+        &mut self,
+        id: TypedUuid<Transfer>,
+        setting: &Setting,
+        prompt: &str,
+    ) -> Result<(), StorageError> {
+        let id = id.to_string();
+        self.connection.write(StorageError::from, |tx| {
+            diesel::update(lane_decisions::table.find(&id))
+                .set((
+                    lane_decisions::model.eq(setting.family().to_string()),
+                    lane_decisions::effort.eq(setting.effort().as_str()),
+                ))
+                .execute(tx)?;
+            diesel::update(recipient_launches::table.find(&id))
+                .set((
+                    recipient_launches::host.eq(setting.family().client().as_str()),
+                    recipient_launches::prompt.eq(prompt),
+                ))
+                .execute(tx)?;
+            Ok(())
         })
     }
 
@@ -470,7 +560,7 @@ impl Store {
             rows.into_iter()
                 .map(|(offer, work)| {
                     let work = item(tx, work)?;
-                    Ok((transfer(work.client(), offer)?, work))
+                    Ok((transfer(tx, work.client(), offer)?, work))
                 })
                 .collect()
         })
@@ -499,7 +589,7 @@ impl Store {
                     .map_err(StorageError::from)?
                     .ok_or(AcceptError::Unknown(id))?;
                 let item = item(tx, item_row)?;
-                let mut transfer = transfer(item.client(), transfer_row)?;
+                let mut transfer = transfer(tx, item.client(), transfer_row)?;
                 if transfer.state() == State::Accepted && transfer.receiver() == Some(receiver) {
                     return Ok(Vec::new());
                 }
@@ -569,6 +659,7 @@ impl Store {
                     .map_err(StorageError::from)?
                     .ok_or(CancelError::Unknown(id))?;
                 let mut transfer = transfer(
+                    tx,
                     Client::parse(&host).map_err(|error| invalid("host", error))?,
                     transfer_row,
                 )?;
@@ -613,9 +704,10 @@ impl Store {
                 .map_err(StorageError::from)?;
             let mut transfers = Vec::new();
             for row in rows {
-                let transfer = transfer(client, row)?;
-                let decision = decision_of(tx, client, &transfer.id().to_string())?
-                    .map(|(decision, _)| decision);
+                let transfer = transfer(tx, client, row)?;
+                let id = transfer.id().to_string();
+                let opens_on = recipient(tx, &id)?.unwrap_or(client);
+                let decision = decision_of(tx, opens_on, &id)?.map(|(decision, _)| decision);
                 transfers.push((transfer, decision));
             }
             let waits = pr_waits::table

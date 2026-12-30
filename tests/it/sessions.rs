@@ -389,6 +389,64 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
 }
 
 #[test]
+fn the_sessions_an_update_leaves_behind_are_named_until_each_is_restarted() {
+    let mut bench = Bench::new();
+    let root = bench.root.path().to_path_buf();
+    let _reaper = super::Reaper(&root);
+    let work = workspace(&bench, "work");
+    let (claude_tj, codex_tj, ended_tj) = (bench.process(), bench.process(), bench.process());
+    bench
+        .open(ONE, Client::Claude, claude_tj, Some(claude()), &work)
+        .unwrap();
+    bench
+        .open(TWO, Client::Codex, codex_tj, None, &work)
+        .unwrap();
+    bench
+        .open(
+            "33333333-3333-4333-8333-333333333333",
+            Client::Codex,
+            ended_tj,
+            Some(codex()),
+            &work,
+        )
+        .unwrap();
+    bench.stop(ended_tj);
+    super::stores::outdate(&bench.state());
+
+    let updated = bench.run(bench.root.path(), &["sessions", "items"]);
+
+    text(&updated);
+    let recover = format!("tj recover {CLAUDE}");
+    let new_codex = format!("a new Codex session in {}", work.display());
+    let said = stderr(&updated);
+    assert!(said.contains("2 open sessions"), "{said}");
+    let listed = bench.ok(&["sessions", "outdated"]);
+    for list in [&said, &listed] {
+        assert!(list.contains(&recover), "{list}");
+        assert!(list.contains(&new_codex), "{list}");
+        assert!(!list.contains(CODEX), "{list}");
+    }
+
+    bench.stop(claude_tj);
+    let restarted = bench.process();
+    bench
+        .open(
+            "44444444-4444-4444-8444-444444444444",
+            Client::Claude,
+            restarted,
+            Some(claude()),
+            &work,
+        )
+        .unwrap();
+    let listed = bench.ok(&["sessions", "outdated"]);
+    assert!(!listed.contains(&recover), "{listed}");
+    assert!(listed.contains(&new_codex), "{listed}");
+    bench.stop(codex_tj);
+    let listed = bench.ok(&["sessions", "outdated"]);
+    assert!(!listed.contains("Codex"), "{listed}");
+}
+
+#[test]
 fn concurrent_resumes_of_one_session_bind_exactly_one_terminal() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");
@@ -448,7 +506,7 @@ fn a_claude_session_open_outside_tj_is_refused_until_its_process_exits() {
         stderr(&refused)
     );
     // Refused before TJ opened its store, so nothing was launched.
-    assert!(!bench.state().join("store.sqlite3").exists());
+    assert!(!super::store_file(&bench.state()).exists());
     bench.stop(native);
 }
 
@@ -474,7 +532,7 @@ fn a_codex_session_a_plain_codex_terminal_has_open_is_refused() {
         stderr(&refused)
     );
     // Refused before TJ opened its store, so nothing was launched.
-    assert!(!bench.state().join("store.sqlite3").exists());
+    assert!(!super::store_file(&bench.state()).exists());
 }
 
 #[test]

@@ -1,3 +1,5 @@
+/// Which agent asked a process to end, and whether it may.
+pub mod asker;
 /// Children a session starts, each in a process group or job of its own.
 pub mod child;
 /// Ending a session's process groups, and those of a session process that died.
@@ -18,6 +20,7 @@ use easy_ext::ext;
 #[cfg(unix)]
 use nix::unistd::getpgid;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, ThreadKind, UpdateKind};
+use thiserror::Error;
 use uuid::Uuid;
 
 #[cfg(unix)]
@@ -171,9 +174,15 @@ pub struct Ancestor {
 impl Ancestor {
     /// This process and the ones it runs under, nearest first, or none when they can't be read.
     pub fn all() -> Vec<Self> {
+        Self::of(std::process::id())
+    }
+
+    /// The process `pid` and the ones it runs under, nearest first, or none when they can't be
+    /// read.
+    pub fn of(pid: u32) -> Vec<Self> {
         let mut table = Self::table();
         let mut found = Vec::new();
-        let mut next = std::process::id();
+        let mut next = pid;
         // Taken out as it is found, since a reused ID could name a process under itself.
         while let Some((parent, name)) = table.remove(&next) {
             found.push(Self { pid: next, name });
@@ -312,7 +321,57 @@ fn started_at_from(
     }
 }
 
+/// A TJ runtime couldn't be ended.
+#[derive(Debug, Error)]
+pub enum EndRuntimeError {
+    /// Whether it still runs can't be told.
+    #[error(transparent)]
+    Table(#[from] ProcessTableError),
+    /// The process isn't a runtime.
+    #[error("it isn't a runtime of tj's")]
+    Another,
+    /// The system refused.
+    #[error("the system refused to end it")]
+    Refused,
+}
+
 impl Table {
+    /// End the TJ runtime `runtime`, unless it has gone. On Unix it is asked to, and leaves in its
+    /// own time as it does for a build that replaces it; Windows gives a process with no window
+    /// no such request, so there it ends at once.
+    pub fn end_runtime(&self, runtime: Wrapper) -> Result<(), EndRuntimeError> {
+        if !runtime.is_running(self)? {
+            return Ok(());
+        }
+        let pid = Pid::from_u32(runtime.pid());
+        let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+        let Some(process) = system.process(pid) else {
+            return Ok(());
+        };
+        if process
+            .command()?
+            .get(1)
+            .is_none_or(|command| command != "runtime")
+        {
+            return Err(EndRuntimeError::Another);
+        }
+        if process
+            .kill_with(sysinfo::Signal::Term)
+            .unwrap_or_else(|| process.kill())
+            // Another `tj` may have ended it since it was read.
+            || !runtime.is_running(self)?
+        {
+            Ok(())
+        } else {
+            Err(EndRuntimeError::Refused)
+        }
+    }
+
     /// The variables `process` started with, or `None` when it has ended or they can't be read.
     pub fn environment(&self, process: Wrapper) -> Option<Vec<(OsString, OsString)>> {
         if !process.is_running(self).ok()? {

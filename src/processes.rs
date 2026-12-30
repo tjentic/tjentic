@@ -406,6 +406,21 @@ impl Table {
         (!variables.is_empty()).then_some(variables)
     }
 
+    /// The name of the program `process` runs, or `None` when it has ended or can't be read.
+    pub(crate) fn program(&self, process: Wrapper) -> Option<OsString> {
+        if !process.is_running(self).ok()? {
+            return None;
+        }
+        let pid = Pid::from_u32(process.pid());
+        let mut system = System::new().ok()?;
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        Some(system.process(pid)?.name().to_owned())
+    }
+
     /// When the machine last booted, as the process table gives it.
     pub fn booted_at(&self) -> Result<DateTime<Utc>, ProcessTableError> {
         let seconds = System::boot_time().map_err(|e| ProcessTableError(Box::new(e)))?;

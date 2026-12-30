@@ -317,6 +317,22 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     assert_eq!(copies.len(), 1, "{copies:?}");
 }
 
+/// Cargo had replaced `tj` when the update stopped, so nothing but the next check can tell.
+#[cfg(unix)]
+#[test]
+fn a_current_build_finishes_an_update_that_left_the_app_programs_behind() {
+    let install = Install::new(0);
+    install.builds(0);
+    let beside = |name| install.program().with_file_name(name);
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), beside("tj-agent")).unwrap();
+
+    install.run(&REVIEW, &[]);
+
+    for name in ["tj-claude", "tj-codex"] {
+        assert!(beside(name).is_file(), "{name}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_current_build_goes_on_without_building() {

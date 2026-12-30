@@ -7,6 +7,7 @@ use crate::{
 };
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     path::{Path, PathBuf},
 };
@@ -17,7 +18,8 @@ pub(super) struct Chat<'a> {
     id: Uuid,
     pub(super) cwd: PathBuf,
     pub(super) settings: Settings,
-    locks: Vec<File>,
+    /// A shared lock for each plugin copy the client may still read, by the copy's folder.
+    locks: BTreeMap<PathBuf, File>,
     seen: Option<Vec<u8>>,
     listener: Option<app::socket::Listener>,
     /// The host's own ID for this chat, whose access the listener holds.
@@ -46,7 +48,7 @@ impl<'a> Chat<'a> {
             id,
             settings: Settings::default(),
             cwd: folder.to_path_buf(),
-            locks: Vec::new(),
+            locks: BTreeMap::new(),
             seen: None,
             listener: None,
             host: None,
@@ -79,7 +81,7 @@ impl<'a> Chat<'a> {
             if !path.is_dir() {
                 return Err("plugin copy disappeared during startup".into());
             }
-            chat.locks.push(file);
+            chat.locks.insert(path, file);
         }
         Ok(chat)
     }
@@ -193,7 +195,9 @@ impl<'a> Chat<'a> {
             },
         )?;
         self.cwd.clone_from(&prepared.cwd);
-        std::mem::swap(&mut self.locks, &mut prepared.locks);
+        // A client that was still running can keep reading the copies it loaded first, so their
+        // locks stay until the chat closes.
+        self.locks.append(&mut prepared.locks);
         std::mem::swap(&mut self.settings, &mut prepared.settings);
         let rehosted = host.is_some() && host != self.host;
         if rehosted {
@@ -305,9 +309,7 @@ impl Drop for Chat<'_> {
         // A pending handoff can outlast the next relay's resume deadline.
         // Record the close before dropping the listener joins its worker.
         let listener = self.stop_listening();
-        if let Err(e) = self.relay.request(self.id, Action::Close) {
-            eprintln!("tj: ending chat: {e}");
-        }
+        self.relay.close(self.id);
         drop(listener);
     }
 }

@@ -12,10 +12,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+use chrono::Utc;
+use newtype_uuid::TypedUuid;
 use nix::sys::signal::Signal;
 use serde_json::Value;
 use tempfile::TempDir;
-use tj::{domain::session::Handle, sqlite::Store};
+use tj::{
+    domain::{
+        client::Client,
+        session::{Handle, Host, Launch, Placement, Wrapper},
+    },
+    processes::Table,
+    sqlite::Store,
+};
 use uuid::Uuid;
 
 use super::{Reaper, local_github::GitHub, say_yes, scratch, signal, state};
@@ -864,7 +873,6 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
         "[terminal]\ncommand = [\"my-terminal\", \"--\", \"{command}\"]\n",
     )
     .unwrap();
-
     let offered = rig
         .plain_handoff()
         .env("PATH", path)
@@ -899,6 +907,64 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
             script.lines().any(|line| line == format!("unset {name}")),
             "{script}"
         );
+    }
+}
+
+#[test]
+fn a_session_in_a_terminal_inside_an_app_hands_off_through_the_terminal() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.path_with(
+        &["my-terminal"],
+        "#!/bin/sh\n: > \"$(dirname \"$0\")/../given\"\n",
+    );
+    let config = super::settings(rig.root.path());
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!(
+            "[terminal]\ncommand = [{:?}, \"{{command}}\"]\n",
+            rig.path("bin/my-terminal")
+        ),
+    )
+    .unwrap();
+    let sender = Uuid::new_v4();
+    let placement = Placement {
+        client: Client::Claude,
+        cwd: rig.project.clone(),
+        worktree: None,
+        host: Some(Host::new("t3", Some("sender")).unwrap()),
+        title: None,
+        item: None,
+        parent: None,
+    };
+    let wrapper = Wrapper::running(std::process::id(), &Table)
+        .unwrap()
+        .unwrap();
+    let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
+    Store::open(&state(rig.root.path()))
+        .unwrap()
+        .open_launch(
+            launch,
+            Some(Handle::new(Client::Claude, sender)),
+            &Table,
+            Utc::now(),
+        )
+        .unwrap();
+
+    let offered = rig
+        .plain_handoff()
+        .env("T3CODE_THREAD_ID", "sender")
+        .env("CLAUDE_CODE_SESSION_ID", sender.to_string())
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&offered.stderr);
+    assert!(offered.status.success(), "{said}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !rig.path("given").exists() {
+        assert!(Instant::now() < deadline, "the terminal never started");
+        thread::sleep(Duration::from_millis(20));
     }
 }
 

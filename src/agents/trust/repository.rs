@@ -3,7 +3,8 @@
 
 use std::{
     ffi::OsStr,
-    fs, io,
+    fs,
+    io::{self, Read as _},
     iter::Peekable,
     path::{Path, PathBuf},
     str::Chars,
@@ -35,7 +36,7 @@ impl Checkout {
         let git = if found.is_dir() {
             found
         } else {
-            let text = fs::read_to_string(&found).ok()?;
+            let text = text(&found).ok()?;
             let named = text.strip_prefix("gitdir: ")?;
             dunce::canonicalize(folder.join(named.trim_end_matches(['\r', '\n']))).ok()?
         };
@@ -70,9 +71,29 @@ fn main_folder(git: &Path) -> Option<PathBuf> {
     }
 }
 
+/// More than any settings file Git writes, and little enough to read before anyone trusts it.
+const LARGEST: u64 = 1024 * 1024;
+
+/// What `file` holds. Nobody has trusted the folder yet, so a pipe or a device, which might never
+/// answer, and a file larger than [`LARGEST`] are refused rather than read.
+fn text(file: &Path) -> io::Result<String> {
+    let refused = |why| Err(io::Error::new(io::ErrorKind::InvalidData, why));
+    if !fs::metadata(file)?.is_file() {
+        return refused("not a regular file");
+    }
+    let mut text = String::new();
+    fs::File::open(file)?
+        .take(LARGEST + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > LARGEST {
+        return refused("too large for Git's own files");
+    }
+    Ok(text)
+}
+
 /// The one line `file` holds, or `None` when there is no such file.
 fn line(file: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(file) {
+    match text(file) {
         Ok(text) => Ok(Some(text.trim_end_matches(['\r', '\n']).to_owned())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -103,7 +124,7 @@ impl Settings {
 
     /// Take what `file` sets, over what is set already. A file that isn't there sets nothing.
     fn apply(&mut self, file: &Path) -> Option<()> {
-        let text = match fs::read_to_string(file) {
+        let text = match text(file) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(()),
             Err(_) => return None,
@@ -505,6 +526,34 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_file_too_large_to_be_git_s_leaves_the_folder_unclaimed() {
+        let (_root, root) = scratch();
+        let main = repository(&root, "main");
+        let config = main.join(".git/config");
+        let mut settings = fs::read_to_string(&config).unwrap();
+        settings.push_str(&"#".repeat(usize::try_from(LARGEST).unwrap()));
+        fs::write(config, settings).unwrap();
+
+        assert_eq!(Checkout::read(&main), Some(Checkout::Unclaimed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_a_file_is_refused_without_waiting() {
+        let (_root, root) = scratch();
+        let pipe = root.join(".git");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        assert_eq!(Checkout::read(&root), Some(Checkout::Unclaimed));
     }
 
     fn entries(text: &str) -> Option<Vec<(String, Option<String>)>> {

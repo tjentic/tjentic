@@ -43,7 +43,7 @@ A session loads the plugins selected on the project's default branch, plus any t
 - When TJ can't read what the branch selected where it left the default branch, the session keeps every plugin the checkout names. The checkout's marketplace declaration then applies only to a marketplace it takes a plugin from that the default branch doesn't.
 - A [replaced marketplace](#replaced-marketplaces) is never selected.
 
-Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session. Two cases get no selection:
+Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session in a terminal. In an app, one Codex process can hold chats from several projects, so TJ puts the selection in the `config` of each request that starts, resumes or forks a thread, and takes the app's own choices for those plugins out of the request and the process's arguments. Two cases get no selection:
 
 - A pull-request notice for a Codex session waits, pending, until TJ can check a Codex thread before waking it.
 - Codex asks you to review a plugin's hooks only in a folder whose own settings enable the plugin.
@@ -95,7 +95,7 @@ metadata:
   - Two always-on skills of one plugin in folders of one name.
 - **What doesn't stop it.** A skill that isn't marked always-on is read only for its size: its file needn't be UTF-8, and its frontmatter needn't be YAML unless a line opens with `always-on:`. The clients read it as usual, and a description that merely says "always-on" marks nothing. Nor does a folder, link or `SKILL.md` that can't be read, which no client lists either.
 
-Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. A subagent gets the always-on texts alone, without TJ's handoff hint, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list.
+In a terminal, Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. In an app, TJ adds them to the `appendSystemPrompt` of the message that initializes the chat, and to a Codex thread's `developerInstructions` as it opens. When the standards changed since a Codex chat last had them, its next turn carries the new text once. A subagent gets the always-on texts alone, without TJ's handoff hint, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list.
 
 Codex takes them in `developer_instructions`, after your own developer instructions and the launch's label.
 

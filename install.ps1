@@ -189,7 +189,16 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     $found = (Get-Command tj -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if ($found -ne $tj) { Fail "$found comes before $tj on PATH; remove it" }
-    Invoke $tj @('agents')
+    # An earlier build, as when you roll back, has no programs for chats in apps.
+    Quietly { & $tj agents --help } | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        & $tj agents
+        if ($LASTEXITCODE -ne 0) { Write-Host 'install.ps1: tj works in a terminal, but chats in apps need the step above' }
+    } elseif (@('tj-claude.exe', 'tj-codex.exe') | Where-Object { Test-Path (Join-Path (Split-Path $tj) $_) }) {
+        Write-Host "install.ps1: this build doesn't run chats in apps; point your app back at claude and codex"
+    }
+    # Neither answer fails the install, so a caller that reads the last exit code sees none.
+    $global:LASTEXITCODE = 0
     Write-Host "install.ps1: installed $built at $tj"
     Write-Host "Open a new terminal in your project and run tj setup."
 } finally {

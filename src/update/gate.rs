@@ -10,8 +10,8 @@ use std::{
 use display_full_error::DisplayFullErrorExt as _;
 use thiserror::Error;
 
-use super::{Audience, Check, Next, program};
-use crate::{domain::session::Caller, folders::Folders};
+use super::{Audience, Check, Install, Next, program};
+use crate::{agents::relay, domain::session::Caller, folders::Folders};
 
 /// The new build couldn't be run.
 #[derive(Debug, Error)]
@@ -58,19 +58,16 @@ pub fn require_current(
 pub fn require_for_tool(folders: &Folders, command: &str) -> Result<(), String> {
     match check(folders, command, Audience::Agent)? {
         Next::Start => Ok(()),
-        Next::Restart(program) => {
-            refresh(&program).map_err(|error| error.display_full().to_string())?;
-            Err(format!(
-                "TJ was updated. Please restart the TJ tool server and retry {command}."
-            ))
-        }
+        Next::Restart(_) => Err(format!(
+            "TJ was updated. Please restart the TJ tool server and retry {command}."
+        )),
     }
 }
 
 fn check(folders: &Folders, command: &str, audience: Audience) -> Result<Next, String> {
     let program = program::installed()
         .map_err(|error| format!("{}\n{}", error.display_full(), audience.advice()))?;
-    Check {
+    let next = Check {
         program: &program,
         cache: folders.cache().ok(),
         state: folders.state().ok(),
@@ -78,7 +75,20 @@ fn check(folders: &Folders, command: &str, audience: Audience) -> Result<Next, S
         at: chrono::Utc::now(),
     }
     .require_current(&mut std::io::stderr().lock())
-    .map_err(|error| format!("{}\n{}", error.display_full(), error.advice(audience)))
+    .map_err(|error| format!("{}\n{}", error.display_full(), error.advice(audience)))?;
+    // An update that stopped early leaves the programs apps start on the old build. A terminal
+    // session doesn't need them, so it starts all the same.
+    if matches!(next, Next::Start)
+        && Install::find(&program).is_some()
+        && let Err(error) = relay::refresh(&program)
+    {
+        let _ = writeln!(
+            std::io::stderr(),
+            "tj: chats in apps can't use this build yet: {}",
+            error.display_full()
+        );
+    }
+    Ok(next)
 }
 
 /// Run `program`, the new build, with this command's arguments in place of this process, or
@@ -88,7 +98,6 @@ fn restart(program: &Path) -> Result<ExitCode, RestartError> {
         program: program.to_path_buf(),
         source,
     };
-    refresh(program)?;
     let mut command = Command::new(program);
     command.args(std::env::args_os().skip(1));
     #[cfg(unix)]
@@ -104,28 +113,4 @@ fn restart(program: &Path) -> Result<ExitCode, RestartError> {
             .and_then(|code| u8::try_from(code).ok())
             .map_or(ExitCode::FAILURE, ExitCode::from))
     }
-}
-
-fn refresh(program: &Path) -> Result<(), RestartError> {
-    let failed = |source| RestartError {
-        program: program.to_path_buf(),
-        source,
-    };
-    if program
-        .with_file_name(format!("tj-agent{}", std::env::consts::EXE_SUFFIX))
-        .is_file()
-    {
-        let refreshed = Command::new(program)
-            .arg("agents")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .status()
-            .map_err(failed)?;
-        if !refreshed.success() {
-            return Err(failed(io::Error::other(
-                "cannot refresh the programs for chats in apps",
-            )));
-        }
-    }
-    Ok(())
 }

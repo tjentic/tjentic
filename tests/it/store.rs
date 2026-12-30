@@ -253,6 +253,14 @@ fn a_store_of_5_dec_keeps_every_row_but_item_requests_while_a_session_has_it_ope
 
     assert!(store.was_updated());
     assert_holds_every_row(root);
+    assert_eq!(
+        count(
+            &mut open(&backup(root)),
+            "SELECT count(*) FROM trusted_folders WHERE path = '/log'"
+        ),
+        1,
+        "the row only the log held"
+    );
     assert_eq!(store.waits().unwrap().len(), 1);
     assert_eq!(versions(&mut read_only(&backup(root))), ["20261205000000"]);
     assert!(!Store::open(root).unwrap().was_updated());

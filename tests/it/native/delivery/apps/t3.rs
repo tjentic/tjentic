@@ -818,8 +818,58 @@ fn an_unrecorded_move_stops_only_that_chat_until_reopened() {
     );
 }
 
-/// Put a script in front of the installed command that fails to record a handoff while the file
-/// it returns exists. It replaces itself with the command, so the relay is still its parent.
+fn has_ended(profile: &Profile, id: &Value) -> bool {
+    let handle = Handle::new(Client::Codex, id.as_str().unwrap().parse().unwrap());
+    let session = Store::open(&crate::state(&profile.folder("")))
+        .unwrap()
+        .session(handle)
+        .unwrap();
+    matches!(session.unwrap().state(), State::Ended { .. })
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn archiving_a_thread_ends_its_chat() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&id, "one turn to save");
+
+    app.send(&json!({"id":"archive","method":"thread/archive","params":{"threadId":id}}));
+    app.until(|m| m["method"] == "thread/archived");
+
+    assert!(has_ended(&profile, &id));
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_close_tj_could_not_record_is_recorded_with_the_next_request() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&id, "one turn to save");
+    let failing = fail_commits(&profile);
+
+    app.call("thread/unsubscribe", &json!({"threadId":id}));
+    assert!(!has_ended(&profile, &id));
+
+    std::fs::remove_file(failing).unwrap();
+    app.call("thread/start", &json!({"cwd":folder}));
+    assert!(has_ended(&profile, &id));
+}
+
+/// Put a script in front of the installed command that fails to record a handoff or a close while
+/// the file it returns exists. It replaces itself with the command, so the relay is still its parent.
 fn fail_commits(profile: &Profile) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let tj = profile.folder("program/tj");
@@ -835,7 +885,7 @@ fn fail_commits(profile: &Profile) -> std::path::PathBuf {
 if [ "$1" != relay ]; then exec '{0}' "$@"; fi
 request='{1}'.$$
 cat > "$request"
-if [ -e '{1}' ] && grep -q '"commit":true' "$request"; then echo 'store is locked' >&2; exit 1; fi
+if [ -e '{1}' ] && grep -q -e '"commit":true' -e '"action":"Close"' "$request"; then echo 'store is locked' >&2; exit 1; fi
 exec '{0}' "$@" < "$request"
 "#,
             real.join("tj").display(),

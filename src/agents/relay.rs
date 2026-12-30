@@ -12,11 +12,12 @@ use crate::{
     domain::{
         client::Client,
         plugin::{Identity, Marketplace, replica::Place},
-        session::{Caller, Start},
+        session::{Caller, Start, Wrapper},
         standards::Skills,
     },
     folders::{Folders, PathExt as _},
     plugins::revisions::copies,
+    processes::Table,
     terminal,
     update::program,
     worktree::CommandExt as _,
@@ -26,11 +27,13 @@ use serde_json::Value;
 use std::{
     env,
     error::Error,
+    ffi::OsStr,
     fs,
     io::{self, Write},
+    mem,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
-    sync::atomic::AtomicBool,
+    sync::{Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
     time::Duration,
 };
 use strum::VariantArray;
@@ -137,15 +140,113 @@ struct Prepared {
     cwd: PathBuf,
 }
 
-/// Refresh the executable names next to an installed tj, replacing each only once ready.
+/// Text that only TJ's own programs hold, so an install replaces no program of the user's that
+/// has the same name.
+static MARK: &str = "tjentic's relay for chats in apps";
+
+/// Put the program each app starts beside an installed `tj`, replacing an older one TJ put there
+/// only once its successor is ready.
 pub fn install(tj: &Path) -> io::Result<Vec<PathBuf>> {
-    names(tj, Existing::Refresh)
+    let source = source(tj);
+    #[cfg(windows)]
+    remove_replaced(tj)?;
+    // One name that is the user's own doesn't stop the other from following an update.
+    let put: Vec<_> = Client::VARIANTS
+        .iter()
+        .map(|agent| {
+            let target = tj.with_file_name(format!("tj-{agent}{}", env::consts::EXE_SUFFIX));
+            put(&source, &target).map(|()| target)
+        })
+        .collect();
+    put.into_iter().collect()
 }
 
-#[derive(Clone, Copy)]
-enum Existing {
-    Refresh,
-    Verify,
+/// Bring the app programs beside `tj` to its own build. An update can stop once Cargo has
+/// replaced `tj` and before they follow, so this looks each time.
+pub(crate) fn refresh(tj: &Path) -> io::Result<()> {
+    // A build from before chats in apps has none.
+    if source(tj).is_file() {
+        install(tj)?;
+    }
+    Ok(())
+}
+
+/// Delete the copies an earlier update moved aside but couldn't delete while a chat ran them.
+#[cfg(windows)]
+fn remove_replaced(tj: &Path) -> io::Result<()> {
+    if let Some(directory) = tj.parent() {
+        for entry in fs::read_dir(directory)?.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix(".tj-old-"))
+                .is_some_and(|id| Uuid::parse_str(id).is_ok())
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Make `target` the program `source`, unless a program that isn't TJ's is there.
+fn put(source: &Path, target: &Path) -> io::Result<()> {
+    let found = match fs::symlink_metadata(target) {
+        Ok(found) => Some(found),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if let Some(found) = &found {
+        if found.is_file() && file_id::get_file_id(target)? == file_id::get_file_id(source)? {
+            return Ok(());
+        }
+        let program = if found.is_file() {
+            fs::read(target)?
+        } else {
+            Vec::new()
+        };
+        if found.len() == source.metadata()?.len() && program == fs::read(source)? {
+            return Ok(());
+        }
+        if !program
+            .windows(MARK.len())
+            .any(|part| part == MARK.as_bytes())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "kept {}, which isn't TJ's. Move it aside and run tj agents",
+                    target.display()
+                ),
+            ));
+        }
+    }
+    let staging = target.with_file_name(format!(".tj-agent-{}", Uuid::new_v4()));
+    if cfg!(windows) {
+        fs::copy(source, &staging)?;
+    } else {
+        fs::hard_link(source, &staging)?;
+    }
+    let staging = tempfile::TempPath::try_from_path(staging)?;
+    if found.is_none() {
+        staging.persist_noclobber(target)?;
+        return Ok(());
+    }
+    let old = target.with_file_name(format!(".tj-old-{}", Uuid::new_v4()));
+    // Windows can't replace a program a chat is running, but can move it aside.
+    if cfg!(windows) {
+        fs::rename(target, &old)?;
+    }
+    if let Err(error) = staging.persist(target) {
+        if cfg!(windows) {
+            let _ = fs::rename(&old, target);
+        }
+        return Err(error.into());
+    }
+    if cfg!(windows) {
+        let _ = fs::remove_file(old);
+    }
+    Ok(())
 }
 
 pub(crate) fn source(tj: &Path) -> PathBuf {
@@ -168,91 +269,25 @@ pub(crate) fn ensure(tj: &Path) -> Result<Vec<PathBuf>> {
     if !output.status.success() || output.stdout != format!("{VERSION}\n").as_bytes() {
         return Err("tj-agent is incompatible with this tj. Reinstall both together".into());
     }
-    Ok(names(tj, Existing::Verify)?)
+    Ok(install(tj)?)
 }
 
-fn names(tj: &Path, existing: Existing) -> io::Result<Vec<PathBuf>> {
-    let source = source(tj);
-    // A previous Windows update may have renamed a running copy that
-    // couldn't be deleted until its last chat ended.
-    #[cfg(windows)]
-    if let Some(directory) = tj.parent() {
-        for entry in fs::read_dir(directory)?.flatten() {
-            if entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.strip_prefix(".tj-old-"))
-                .is_some_and(|id| Uuid::parse_str(id).is_ok())
-            {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-    }
-    let mut names = vec![];
-    for agent in Client::VARIANTS {
-        let target = tj.with_file_name(format!("tj-{agent}{}", env::consts::EXE_SUFFIX));
-        if matches!(existing, Existing::Verify) {
-            match fs::symlink_metadata(&target) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-                Ok(meta) => {
-                    // An older installation and a user's own program can have the same name.
-                    if !meta.is_file()
-                        || (file_id::get_file_id(&target)? != file_id::get_file_id(&source)?
-                            && (meta.len() != source.metadata()?.len()
-                                || fs::read(&source)? != fs::read(&target)?))
-                    {
-                        return Err(io::Error::new(
-                            io::ErrorKind::AlreadyExists,
-                            format!(
-                                "kept {} because it differs from {}. Move it aside or run tj agents to replace the app programs",
-                                target.display(),
-                                source.display()
-                            ),
-                        ));
-                    }
-                    names.push(target);
-                    continue;
-                }
-            }
-        }
-        let staging = tj.with_file_name(format!(".tj-agent-{}", Uuid::new_v4()));
-        if cfg!(windows) {
-            fs::copy(&source, &staging)?;
-        } else {
-            fs::hard_link(&source, &staging)?;
-        }
-        if matches!(existing, Existing::Verify) {
-            tempfile::TempPath::try_from_path(staging)?.persist_noclobber(&target)?;
-            names.push(target);
-            continue;
-        }
-        let old = tj.with_file_name(format!(".tj-old-{}", Uuid::new_v4()));
-        let moved = cfg!(windows) && target.exists();
-        if moved {
-            fs::rename(&target, &old)?;
-        }
-        if let Err(e) = fs::rename(&staging, &target) {
-            if moved {
-                let _ = fs::rename(&old, &target);
-            }
-            let _ = fs::remove_file(staging);
-            return Err(e);
-        }
-        // POSIX rename is a no-op when the links already name the same file.
-        let _ = fs::remove_file(staging);
-        if moved {
-            let _ = fs::remove_file(old);
-        }
-        names.push(target);
-    }
-    Ok(names)
+/// Whether `process` is a relay. A session in a terminal inside an app has the app's markers too,
+/// so only the program that opened it tells the two apart.
+pub fn runs(process: Wrapper) -> bool {
+    Table.program(process).is_some_and(|name| {
+        let name = Path::new(&name).file_stem().and_then(OsStr::to_str);
+        name.and_then(|name| name.strip_prefix("tj-"))
+            .is_some_and(|agent| Client::parse(agent).is_ok())
+    })
 }
 
 /// Start the unmodified client indicated by the name under which the app ran us.
 pub fn run() -> Result<ExitCode> {
     #[cfg(windows)]
     crate::processes::withhold_standard_handles()?;
+    // Read here so that the linker keeps it in the program.
+    std::hint::black_box(MARK);
     let program = program::installed()?;
     let name = program
         .file_stem()
@@ -275,6 +310,7 @@ pub fn run() -> Result<ExitCode> {
             agent,
         },
         folder: env::current_dir()?,
+        unclosed: Mutex::default(),
     };
     super::protocol(agent).run(&relay, env::args().skip(1).collect())
 }
@@ -297,6 +333,9 @@ pub(super) struct Relay {
     pub(super) trust: Trust,
     pub(super) folder: PathBuf,
     installed: Installed,
+    /// Chats that ended while TJ couldn't record it, as when the store was locked. This process
+    /// runs on, so only it can say they ended.
+    unclosed: Mutex<Vec<Uuid>>,
 }
 
 /// The installed command, which alone opens the store. A chat's listener asks it from a thread
@@ -357,7 +396,23 @@ pub(super) fn isolate(command: &mut Command) {
 
 impl Relay {
     fn request(&self, launch: Uuid, action: Action) -> Result<Value> {
+        let unclosed = mem::take(&mut *self.unclosed());
+        for id in unclosed {
+            self.close(id);
+        }
         self.installed.request(launch, action)
+    }
+
+    /// Record that the chat `launch` ended, or keep it for the next request to try again.
+    fn close(&self, launch: Uuid) {
+        if let Err(error) = self.installed.request(launch, Action::Close) {
+            eprintln!("tj: ending chat: {error}");
+            self.unclosed().push(launch);
+        }
+    }
+
+    fn unclosed(&self) -> MutexGuard<'_, Vec<Uuid>> {
+        self.unclosed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn empty(&self) -> Result<tempfile::TempDir> {

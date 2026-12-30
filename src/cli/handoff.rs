@@ -255,6 +255,7 @@ impl Handoff {
                     s.host() == Some(host)
                         && matches!(s.state(), tj::domain::session::State::Active)
                 })
+                .filter(|s| s.wrapper().is_some_and(tj::agents::relay::runs))
                 .and_then(|s| s.launch()),
             _ => None,
         };

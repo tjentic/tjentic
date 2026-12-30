@@ -141,6 +141,8 @@ impl Protocol for AppServer {
             return Err(Refusal::Arguments.into());
         }
         let empty = relay.empty()?;
+        let mut args = parameters::arguments(args);
+        let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
         replace_cd(&mut args[..end], empty.path());
         command.args(args).current_dir(empty.path());
         Requests::run(command, relay, folder, empty.path())

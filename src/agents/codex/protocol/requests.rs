@@ -69,7 +69,16 @@ impl Handler for Requests<'_> {
 
     fn agent(&mut self, msg: &Value) -> Result<Delivery> {
         // Server requests use an independent ID space, even with a matching ID.
-        if msg.get("method").is_some() {
+        if let Some(method) = msg.get("method") {
+            // Codex also unloads a thread the app didn't unsubscribe from, as when it archives one.
+            let unloaded = method == "thread/closed"
+                || (method == "thread/status/changed"
+                    && msg["params"]["status"]["type"] == "notLoaded");
+            if unloaded
+                && let Ok(closed) = result_object::<parameters::Subscription>(&msg["params"])
+            {
+                self.closed(closed.thread_id);
+            }
             return Ok(Delivery::Pass);
         }
         let Ok(id) = RequestId::deserialize(&msg["id"]) else {
@@ -474,22 +483,25 @@ impl<'a> Requests<'a> {
             Pending::Close(id) => match SubscriptionStatus::deserialize(&result["status"])? {
                 SubscriptionStatus::Unsubscribed
                 | SubscriptionStatus::NotSubscribed
-                | SubscriptionStatus::NotLoaded => {
-                    // Keep the request ID reserved until its reply arrives, but never
-                    // credit a reopened chat with the closed chat's standards.
-                    for pending in self.pending.values_mut() {
-                        if let Pending::Update { update, .. } = pending
-                            && update.thread() == id
-                            && update.only_standards()
-                        {
-                            *pending = Pending::RetiredTurn;
-                        }
-                    }
-                    self.threads.close(id);
-                }
+                | SubscriptionStatus::NotLoaded => self.closed(id),
             },
         }
         Ok(())
+    }
+
+    /// End TJ's side of a thread Codex closed.
+    fn closed(&mut self, id: Uuid) {
+        // Keep the request ID reserved until its reply arrives, but never
+        // credit a reopened chat with the closed chat's standards.
+        for pending in self.pending.values_mut() {
+            if let Pending::Update { update, .. } = pending
+                && update.thread() == id
+                && update.only_standards()
+            {
+                *pending = Pending::RetiredTurn;
+            }
+        }
+        self.threads.close(id);
     }
 }
 

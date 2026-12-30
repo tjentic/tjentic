@@ -242,8 +242,10 @@ fn servers(config: &mut Value) -> Result<(Option<app::Access>, Option<String>)> 
     Ok((access, thread))
 }
 
-/// Codex rebuilds developer instructions at compaction. Until then send
-/// changed standards once, alongside the app's own context.
+/// Send changed standards once, alongside the app's own context.
+// WORKAROUND(Codex 0.172.0, https://github.com/tjentic/tjentic/issues/853): a loaded thread keeps
+// its old developer instructions until it compacts, whatever a resume gives it. Remove when a
+// resumed thread's next turn follows the developer instructions the resume named.
 pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
     let context = &mut params["additionalContext"];
     if context.is_null() {
@@ -267,14 +269,68 @@ fn app_plugins(config: &mut Value) {
             relay::app_plugins(plugins);
         }
         // Codex also accepts dotted overrides alongside whole tables.
-        table.retain(|key, _| {
-            let Some(name) = key.strip_prefix("plugins.") else {
-                return true;
-            };
-            let identity = name.strip_suffix(".enabled").unwrap_or(name);
-            !relay::managed(identity.trim_matches(['"', '\'']))
-        });
+        table.retain(|key, _| !names_managed_plugin(key));
     }
+}
+
+/// Whether the dotted setting `key` is about a plugin whose loading TJ decides.
+fn names_managed_plugin(key: &str) -> bool {
+    key.strip_prefix("plugins.").is_some_and(|name| {
+        let identity = name.strip_suffix(".enabled").unwrap_or(name);
+        relay::managed(identity.trim_matches(['"', '\'']))
+    })
+}
+
+/// The app server's own `args`, without the settings that choose a plugin whose loading TJ
+/// decides. They would apply to every thread, whatever its project selects.
+pub(super) fn arguments(args: Vec<String>) -> Vec<String> {
+    let mut kept = Vec::with_capacity(args.len());
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            kept.push(arg);
+            break;
+        }
+        let setting = if matches!(arg.as_str(), "-c" | "--config") {
+            args.next()
+        } else {
+            arg.strip_prefix("--config=")
+                .or_else(|| arg.strip_prefix("-c"))
+                .map(|setting| setting.trim_start_matches('=').to_owned())
+        };
+        match setting {
+            Some(setting) => {
+                if let Some(setting) = without_managed_plugins(setting) {
+                    kept.extend(["-c".to_owned(), setting]);
+                }
+            }
+            None => kept.push(arg),
+        }
+    }
+    kept.extend(args);
+    kept
+}
+
+/// The `key=value` setting without TJ's plugins, or `None` when nothing else is left of it.
+fn without_managed_plugins(setting: String) -> Option<String> {
+    let Some((key, value)) = setting.split_once('=') else {
+        return Some(setting);
+    };
+    let key = key.trim();
+    if names_managed_plugin(key) {
+        return None;
+    }
+    if key != "plugins" {
+        return Some(setting);
+    }
+    let Ok(mut table) = toml::from_str::<toml::Table>(&format!("plugins = {value}")) else {
+        // Codex refuses it too, and says why.
+        return Some(setting);
+    };
+    if let Some(plugins) = table.get_mut(key).and_then(toml::Value::as_table_mut) {
+        plugins.retain(|identity, _| !relay::managed(identity));
+    }
+    table.get(key).map(|plugins| format!("{key}={plugins}"))
 }
 
 // Only a thread opening carries Codex overrides. In that table the
@@ -293,13 +349,38 @@ pub(super) fn check_overrides(config: &Value, trust: &Trust) -> Result<()> {
     Ok(())
 }
 
+/// Fields whose contents belong to a tool, a server or the model, where a `cwd` is only a name.
+const OPAQUE: [&str; 10] = [
+    "additionalContext",
+    "arguments",
+    "dynamicTools",
+    "env",
+    "env_http_headers",
+    "http_headers",
+    "input",
+    "inputSchema",
+    "outputSchema",
+    "shell_environment_policy",
+];
+
 pub(super) fn check_field(key: &str, value: &Value, trust: &Trust) -> Result<()> {
-    if value.is_null() {
+    // Codex also takes a setting's whole path as one dotted key.
+    if value.is_null() || key.split('.').any(|part| OPAQUE.contains(&part)) {
         return Ok(());
     }
     match key {
         "cwd" => {
             trust.require(Path::new(value.as_str().ok_or("invalid cwd")?))?;
+        }
+        // The names in this table are the servers'.
+        "mcp_servers" => {
+            for server in value
+                .as_object()
+                .into_iter()
+                .flat_map(|table| table.values())
+            {
+                check_paths(server, trust)?;
+            }
         }
         "cwds" => {
             for path in value.as_array().ok_or("invalid cwds")? {
@@ -398,6 +479,61 @@ mod tests {
                 "features.plugins":true
             })
         );
+    }
+
+    #[test]
+    fn the_app_servers_own_arguments_cannot_choose_a_managed_plugin() {
+        let args = [
+            "-c",
+            "plugins.\"old@tjentic\".enabled=true",
+            "app-server",
+            "--config=plugins.other@tommystandards.enabled=true",
+            "-cmodel=\"x\"",
+            "--config",
+            "plugins={\"old@tjentic\"={enabled=true},\"extra@elsewhere\"={enabled=true}}",
+            "--",
+            "-c",
+            "plugins.old@tjentic.enabled=true",
+        ];
+        let kept = arguments(args.map(str::to_owned).to_vec());
+
+        assert_eq!(
+            kept,
+            [
+                "app-server",
+                "-c",
+                "model=\"x\"",
+                "-c",
+                "plugins={ \"extra@elsewhere\" = { enabled = true } }",
+                "--",
+                "-c",
+                "plugins.old@tjentic.enabled=true",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cwd_counts_as_a_folder_only_where_codex_reads_one() {
+        let [state, root] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let trust = Trust::new(state.path(), None, [".codex"]);
+        // A folder with nothing an agent reads needs no yes.
+        std::fs::create_dir(root.path().join(".codex")).unwrap();
+        for named in [
+            json!({"dynamicTools":[{"inputSchema":{"properties":{"cwd":{"type":"string"}}}}]}),
+            json!({"outputSchema":{"properties":{"cwd":{"type":"string"}}}}),
+            json!({"config":{"mcp_servers":{"cwd":{"env":{"cwd":"anything"}}}}}),
+            json!({"config":{"mcp_servers.tools.env":{"cwd":"anything"}}}),
+            json!({"config":{"shell_environment_policy":{"set":{"cwd":"anything"}}}}),
+        ] {
+            assert!(check_paths(&named, &trust).is_ok(), "{named}");
+        }
+        for folder in [
+            json!({"config":{"mcp_servers":{"tools":{"cwd":root.path()}}}}),
+            json!({"environments":[{"cwd":root.path()}]}),
+            json!({"cwds":[root.path()]}),
+        ] {
+            assert!(check_paths(&folder, &trust).is_err(), "{folder}");
+        }
     }
 
     #[test]

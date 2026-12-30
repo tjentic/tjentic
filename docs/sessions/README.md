@@ -32,7 +32,7 @@ Run `tj setup` again after installing another client or app, or in a different p
 | A missing client | Install it only if you want to use it. One working CLI is enough. On Windows use the native program or the supported Codex npm package. |
 | A command cannot be verified | Check `git --version`, `tj --version` and your client's `--version` in that terminal. Put the intended programs first on `PATH`. Setup runs the client's version check through its app program. A wrapper must forward the native version output. |
 | An incompatible `tj-agent` | Rerun the TJ installer so `tj` and its app programs use the same protocol. Then reopen the app. |
-| A different program beside `tj` | Check the named file first. Move a custom command aside if you want to keep it. Use `tj agents` to replace the app programs from the installed `tj-agent`. |
+| A different program beside `tj` | Check the named file first. TJ replaces only programs it made, so move your own command aside and run `tj agents`. |
 | A missing or unreadable plugin | Check `tj selection`, the project's [settings](../project-standards/README.md) and access to the named publisher. Setup downloads or repairs TJ's own pinned copies and reads their skills. It reports when it uses cached pins. |
 | A development build | Run the installed `tj setup` to change app settings. The checkout's build keeps separate folders. |
 
@@ -189,7 +189,9 @@ This doesn't stop an agent that uses `kill -9`, ends a client itself, looks up t
 
 ## Keep TJentic current
 
-Before a command that starts or resumes a session, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL Cargo's install record (`.crates2.json`, beside Cargo's `bin` folder) names. `tj claude`, `tj codex`, `tj review`, `tj recover` with a session and `tj handoff` with a task or `--retry` check. Other commands never check.
+Before a command that starts or resumes a session, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL Cargo's install record (`.crates2.json`, beside Cargo's `bin` folder) names. `tj claude`, `tj codex`, `tj review`, `tj recover` with a session and `tj handoff` with a task or `--retry` check. So does each chat an app starts or resumes through TJ, and TJ's `handoff` tool. Other commands never check.
+
+When the `handoff` tool updates TJ, it asks the agent to have you restart the TJ tool server, which still runs the old build, and to try again. When an app's chat updates TJ, restart the app if it says so. The next command that checks also brings the programs that apps start, `tj-claude` and `tj-codex`, to the new build, so an update that stopped halfway finishes then.
 
 If the build is behind, `tj` copies its store, has Cargo rebuild it from the branch with the toolchain the branch pins, and runs the command again from the new build, in the same terminal. The build reuses TJ's cache folder, so it compiles only what changed; clearing the folder costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. Two `tj` never update one install at once: the second waits for the first and starts its build. A background runtime of the old build retires when the next session connects and finds its program replaced.
 

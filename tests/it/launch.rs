@@ -1600,6 +1600,38 @@ fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
     }
 }
 
+#[test]
+fn an_install_replaces_only_the_app_programs_tj_made() {
+    let rig = Rig::new();
+    copy_of_tj(&rig.path("bin/tj"));
+    let agent = rig.path("bin/tj-agent");
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), &agent).unwrap();
+    let [claude, codex] = ["bin/tj-claude", "bin/tj-codex"].map(|name| rig.path(name));
+    let own = "#!/bin/sh\necho my own\n";
+    fs::write(&claude, own).unwrap();
+    let mut older = fs::read(&agent).unwrap();
+    older.extend(b"an older build");
+    fs::write(&codex, older).unwrap();
+    let install = || {
+        let mut command = Command::new(rig.path("bin/tj"));
+        scratch(&mut command, rig.root.path())
+            .env("HOME", rig.path("home"))
+            .arg("agents");
+        output_of_a_copy(&mut command)
+    };
+
+    let refused = install();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(stderr(&refused).contains("isn't TJ's"), "{refused:?}");
+    assert_eq!(fs::read_to_string(&claude).unwrap(), own);
+    assert!(fs::read(&codex).unwrap() == fs::read(&agent).unwrap());
+
+    fs::remove_file(&claude).unwrap();
+    let installed = install();
+    assert!(installed.status.success(), "{installed:?}");
+    assert!(fs::read(&claude).unwrap() == fs::read(&agent).unwrap());
+}
+
 /// Supply replies a real pinned client wouldn't send, through the actual relay pipes.
 fn relay_fixture(rig: &Rig, client: &str, script: &str, input: &str) -> Command {
     let path = rig.path_with(&[client], script);

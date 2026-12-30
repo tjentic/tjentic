@@ -236,7 +236,10 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 if launch.wrapper() != owner {
                     return Err("another process owns the launch".into());
                 }
-                store.end_launch(id, &EndReason::relay_stopped(), Utc::now())?;
+                // An earlier close may have stopped between here and the end.
+                if launch.state().is_open() {
+                    store.end_launch(id, &EndReason::relay_stopped(), Utc::now())?;
+                }
             }
             store.release_launch(id)?;
             let path = state.join("launches").join(id.to_string());

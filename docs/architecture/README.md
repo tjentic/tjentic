@@ -1,6 +1,6 @@
 # How TJentic is built
 
-TJentic is one Rust program, `tj`: its launchers, store, recovery, handoffs, trackers, pull-request waits and reviews. `install.sh` and `install.ps1` install it, and every command that starts a session or a review updates it first.
+TJentic is two Rust programs from one crate. `tj` holds its launchers, store, recovery, handoffs, trackers, pull-request waits and reviews. `tj-agent`, installed as `tj-claude` and `tj-codex`, is what [an app starts](#chats-in-apps) in place of a client. `install.sh` and `install.ps1` install both, and every command that starts a session or a review updates it first.
 
 ```mermaid
 ---
@@ -11,8 +11,10 @@ config:
 ---
 flowchart TB
     You([You or an agent's shell]):::outside
+    App[An app, such as T3 Code]:::outside
     subgraph TJ[TJentic]
         Tj[tj]:::inside
+        Relay[tj-agent<br>one per app process]:::inside
         Runtime[tj runtime<br>background runtime]:::inside
         Store[(TJ's store)]:::inside
     end
@@ -27,6 +29,9 @@ flowchart TB
     Runtime -->|6 notices| Client
     Tj -->|7 runs a review's two<br>headless passes| Client
     Client -->|8 calls TJ's tools<br>through tj mcp| Tj
+    App <-->|9 the client's own<br>protocol| Relay
+    Relay <-->|10 the same messages, with<br>the project's standards| Client
+    Relay -->|11 asks for settings and<br>records each chat| Tj
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
@@ -42,6 +47,9 @@ flowchart TB
 | 6 | For Claude, `tj watch` prints each notice as a line of JSON. A Codex notice is held until the session is next opened through TJ, which adds it to the session's first prompt. A message telling a session that an item was filed for it goes the same two ways. While another process holds the store locked, `tj watch` keeps trying. |
 | 7 | `tj review` runs the session's agent or the one named in a shell. The agent's native reviewer goes first, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob in the detached repository. Codex receives the change as text without an execution environment. |
 | 8 | Each session `tj claude` or `tj codex` opens runs `tj mcp` as its `tj` MCP server. Its `create_item` and `watch_pull_request` tools run `tj item create`'s and `tj register`'s use cases for the calling conversation, from the session's folder. Its `write_note` tool saves a [memory note](../sessions/README.md#memory-notes) once GitHub says that what replaces it is open. Before the client starts, the launch itself asks GitHub about every note's replacement and archives the notes whose replacement shipped. |
+| 9 | The app starts `tj-claude` or `tj-codex` where it would start the client, and speaks the client's own protocol to it. |
+| 10 | `tj-agent` runs the unmodified client and passes the messages on, adding the project's standards, plugins and tools as a chat opens ([chats in apps](#chats-in-apps)). |
+| 11 | `tj-agent` runs `tj relay` for each thing it needs from the store, since only the installed `tj` opens it. |
 
 ---
 
@@ -53,6 +61,8 @@ flowchart TB
 | `claude -p`, a review pass | `tj review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
 | `claude -p`, asked for its account's limits | `tj handoff` | It answers, or 30 seconds pass |
 | `tj runtime` | `tj claude`, `codex`, `ensure`, `register` or `watch`, or `tj mcp`'s `watch_pull_request`, when nothing answers on the runtime's socket, and any command that updated the store, or finds waits in it and no runtime, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. It takes its starter's environment without one session's own variables: a client's markers and session variables, every `CODEX_*` but `CODEX_HOME`, and `TJ_*`. On Windows no `tj` lets a child inherit its standard handles, so the runtime never holds its starter's output pipes. | 30 seconds pass with no session connected and no wait left, a session finds its program replaced by an update, it reads that an update has replaced its store, a `tj` whose store is another, and not itself replaced, ends it, or it [obeys](#who-may-end-a-tj) a signal to end |
+| `tj-agent`, as `tj-claude` or `tj-codex` | An app, in place of `claude` or `codex` | The client exits, after the app closes its input |
+| `tj relay` | `tj-agent`, for each thing it reads from or records in the store | It answers |
 | `tj watch` | A Claude session | The session ends |
 | `tj mcp` | Each Claude or Codex session TJ opens, as its `tj` MCP server, from the session's folder | The session closes its input |
 | `codex app-server` | `tj codex`, to read Codex's settings, hooks and models and find the thread a launch started, `tj recover` and `tj sessions link`, to read Codex's saved threads, and `tj handoff`, to read its account's limits, through the `codex` program `tj codex` finds | That command finishes |
@@ -151,7 +161,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | Module | Owns |
 | --- | --- |
 | `cli`, in the binary | Each subcommand: `claude` and `codex`, which open a session through `session::startup`, `handoff`, `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` and the hidden `mcp`, TJ's tools, in `cli::mcp` |
-| `domain::session`, `tab`, `owner`, `id`, `slug` | Native sessions, what their tabs are called, TJ launches, tracker links and worktree claims, and `Caller`, who runs a command: its client and conversation, if any, and its worktree |
+| `domain::session`, `tab`, `owner`, `id`, `slug` | Native sessions, what their tabs are called, TJ launches, tracker links and worktree claims, and `Caller`, who runs a command: its client and conversation, if any |
 | `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |
 | `domain::item`, `tracker` | Work items and their fields, creating one once across lost replies, restarts and concurrent callers, and reading one back and checking its fields; in `domain::item::description` its Markdown sections; provider-scoped item references; in `domain::item::handoff` an item's owner and each offer of it to a recipient; and in `domain::item::assignment` which session a filed item goes to and what that session is told |
 | `domain::part`, `priority` | The parts a repository lists, which a work item affects and needs, and a work item's priority, `P1` to `P3` |
@@ -166,9 +176,11 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `ipc` | The local socket between sessions and the runtime: where a state folder's runtime listens (`endpoint`), the runtime's side (`listener`), a session's side, which starts the runtime when none answers (`link`), how a command reaches a state folder's runtime (`runtime`), and the frames, JSON lines that open with each side's protocol number |
 | `awake` | Holding off the computer's idle sleep, with GNOME's own hold in `awake::gnome`: for a review, for as long as a session works, and for a short handover; and noticing that the computer slept |
 | `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a reviewed pull request's reading, comment and status in `github::pull`, with the filing of its findings outside the change in `github::pull::filing`, what replaces memory notes, in any repository, in `github::replacements`, and Azure Boards through its REST API, with the servers the user approved |
-| `agents::claude`, `agents::codex` | Each client's driver: the screen TJ starts it with, on TJ's plugins at their pins, its always-on skills and tools; what the account has left, in each `usage`, which `agents::usage` asks for either client; for Claude what would stop a session nobody watches from opening, in `questions`; for Codex its app-server, trust and models, and where Codex loads a personal plugin's skills from, as its `skills/list` says; and in each `watch`, how a notice or a message reaches its session: a JSON line for Claude's monitor, and `codex queue` for Codex once TJ checks the thread before a wake, which it doesn't yet, so what is for a Codex session waits for its next start through TJ |
+| `agents::claude`, `agents::codex` | Each client's driver: the screen TJ starts it with, on TJ's plugins at their pins, its always-on skills and tools; what the account has left, in each `usage`, which `agents::usage` asks for either client; for Claude what would stop a session nobody watches from opening, in `questions`; for Codex its app-server and models, and where Codex loads a personal plugin's skills from, as its `skills/list` says; and in each `watch`, how a notice or a message reaches its session: a JSON line for Claude's monitor, and `codex queue` for Codex once TJ checks the thread before a wake, which it doesn't yet, so what is for a Codex session waits for its next start through TJ |
 | `session::startup`, `session::context` | Each launch selects its host once, holds the plugins at their pins, records the launch, runs the client's screen and holds any handoff claim. The agent driver is independent of the host. |
 | `session::presence` | A fresh view of which sessions are still open when a command needs it |
+| `agents::trust` | The folders the user trusts for every client, asked about before Git or a client runs in one, with what a folder's `.git` says of its repository read in `agents::trust::repository` |
+| `worktree` | Finding the worktree a folder is in, with Git run without the variables that would name another |
 | `agents::relay` | `stream` runs the message loop for both clients. `threads` owns the open conversations, their trusted folders and pending changes. Only the relay uses `chat` to hold plugin leases, listen for handoffs and commit a claim after the client accepts it. The installed command runs `service` to access the store. |
 | `agents::notices` | What each client's `watch` provides |
 | `app` | Selects the app for the current thread. `socket` carries a handoff request from the installed command to the sender's live relay. |

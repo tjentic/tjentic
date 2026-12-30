@@ -65,7 +65,9 @@ impl Title {
 
 /// What kind of work an item is, as GitHub's default issue types and Azure Boards' work item
 /// types name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, strum::Display, strum::IntoStaticStr,
+)]
 pub enum Kind {
     /// Something is wrong.
     Bug,
@@ -94,17 +96,7 @@ impl Kind {
 
     /// The kind's name.
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Bug => "Bug",
-            Self::Task => "Task",
-            Self::Feature => "Feature",
-        }
-    }
-}
-
-impl fmt::Display for Kind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        self.into()
     }
 }
 
@@ -208,16 +200,6 @@ pub enum State {
     Open(Created),
     /// In its tracker, closed.
     Closed(Created),
-}
-
-impl State {
-    /// The tracker's item, once it has one.
-    pub fn created(&self) -> Option<&Created> {
-        match self {
-            Self::Unsent => None,
-            Self::Open(created) | Self::Closed(created) => Some(created),
-        }
-    }
 }
 
 /// A work item, with every field TJ requires. Each field is a checked value, so a work item
@@ -356,27 +338,29 @@ impl Mark {
     /// label, such as `needs:triage` where no part is called `triage`, isn't TJ's, so an edit
     /// keeps it. Marks match in any case, as the trackers' own label names do.
     pub fn claims(label: &str, priority: bool, parts: &Parts) -> bool {
-        Self::part(label).is_some_and(|(_, name)| parts.part(&name).is_ok())
+        Self::part(label, parts).is_some()
             || label.eq_ignore_ascii_case(Self::BROKEN)
             || (priority && Priority::parse(label).is_ok())
     }
 
-    /// The part a part's mark names, in lowercase as part names are, and whether it is
-    /// `affects:` rather than `needs:`. The mark matches in any case, as GitHub's labels and
-    /// Azure Boards' tags do, so `Affects:Review` is the mark TJ wrote as `affects:review`.
-    fn part(label: &str) -> Option<(bool, String)> {
+    /// The mark `label` is of one of `parts`, if it is one. It matches in any case, as GitHub's
+    /// labels and Azure Boards' tags do, so `Affects:Review` is the mark TJ wrote as
+    /// `affects:review`.
+    fn part(label: &str, parts: &Parts) -> Option<Self> {
         let after = |prefix: &str| {
             label
                 .get(..prefix.len())
                 .filter(|start| start.eq_ignore_ascii_case(prefix))
                 .map(|_| &label[prefix.len()..])
         };
-        let (affects, name) = match after(Self::AFFECTS) {
-            Some(name) => (true, name),
-            None => (false, after(Self::NEEDS)?),
+        let (mark, name): (fn(Part) -> Self, &str) = match after(Self::AFFECTS) {
+            Some(name) => (Self::Affects, name),
+            None => (Self::Needs, after(Self::NEEDS)?),
         };
         let name = name.to_ascii_lowercase();
-        part::Name::parse(&name).ok().map(|_| (affects, name))
+        // `Parts::part` trims its text, but TJ never writes `needs: ci`, so that isn't its mark.
+        part::Name::parse(&name).ok()?;
+        parts.part(&name).ok().map(mark)
     }
 
     /// The field it is part of.
@@ -400,8 +384,9 @@ impl fmt::Display for Mark {
     }
 }
 
-/// One of the fields TJ requires on a work item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// One of the fields TJ requires on a work item, displayed by the name TJ shows for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, strum::Display)]
+#[strum(serialize_all = "lowercase")]
 pub enum Field {
     /// Its title.
     Title,
@@ -416,31 +401,10 @@ pub enum Field {
     /// Its problem.
     Problem,
     /// When it is done.
+    #[strum(to_string = "done when")]
     DoneWhen,
     /// Its design.
     Design,
-}
-
-impl Field {
-    /// The field's name, as TJ shows it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Title => "title",
-            Self::Type => "type",
-            Self::Priority => "priority",
-            Self::Affects => "affects",
-            Self::Needs => "needs",
-            Self::Problem => "problem",
-            Self::DoneWhen => "done when",
-            Self::Design => "design",
-        }
-    }
-}
-
-impl fmt::Display for Field {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
 }
 
 /// What a work item read back lacks.
@@ -546,8 +510,8 @@ impl Saved {
     pub fn differs(&self, item: &Item, parts: &Parts) -> bool {
         let marks: Vec<String> = item.marks().iter().map(ToString::to_string).collect();
         let foreign_mark = self.labels.iter().any(|label| {
-            let ours = label.eq_ignore_ascii_case(Mark::BROKEN)
-                || Mark::part(label).is_some_and(|(_, name)| parts.part(&name).is_ok());
+            let ours =
+                label.eq_ignore_ascii_case(Mark::BROKEN) || Mark::part(label, parts).is_some();
             ours && !marks.iter().any(|mark| mark.eq_ignore_ascii_case(label))
         });
         self.kind
@@ -580,21 +544,15 @@ impl Saved {
     pub fn lost(&self, item: &Item, parts: &Parts) -> Vec<Mark> {
         let sent = item.marks();
         let carried = self.part_marks(parts);
-        let replaced = |affects: bool| {
-            carried.iter().any(|mark| {
-                let same_field = match mark {
-                    Mark::Affects(_) => affects,
-                    Mark::Needs(_) => !affects,
-                    Mark::Broken | Mark::Priority(_) => false,
-                };
-                same_field && !sent.contains(mark)
-            })
-        };
         self.unmarked(item)
             .into_iter()
             .filter(|mark| match mark {
-                Mark::Affects(part) => !replaced(true) && parts.part(part.as_str()).is_ok(),
-                Mark::Needs(part) => !replaced(false) && parts.part(part.as_str()).is_ok(),
+                Mark::Affects(part) | Mark::Needs(part) => {
+                    let replaced = carried
+                        .iter()
+                        .any(|other| other.field() == mark.field() && !sent.contains(other));
+                    !replaced && parts.part(part.as_str()).is_ok()
+                }
                 Mark::Broken | Mark::Priority(_) => true,
             })
             .collect()
@@ -604,15 +562,7 @@ impl Saved {
     fn part_marks(&self, parts: &Parts) -> Vec<Mark> {
         self.labels
             .iter()
-            .filter_map(|label| {
-                let (affects, name) = Mark::part(label)?;
-                let part = parts.part(&name).ok()?;
-                Some(if affects {
-                    Mark::Affects(part)
-                } else {
-                    Mark::Needs(part)
-                })
-            })
+            .filter_map(|label| Mark::part(label, parts))
             .collect()
     }
 
@@ -661,16 +611,11 @@ impl Saved {
         let mut affected = Vec::new();
         let mut needed = Vec::new();
         // A part's mark for a part the repository doesn't list is someone else's label.
-        for label in &self.labels {
-            let Some((affects, Ok(part))) =
-                Mark::part(label).map(|(affects, name)| (affects, parts.part(&name)))
-            else {
-                continue;
-            };
-            if affects {
-                affected.push(part);
-            } else {
-                needed.push(part);
+        for mark in self.part_marks(parts) {
+            match mark {
+                Mark::Affects(part) => affected.push(part),
+                Mark::Needs(part) => needed.push(part),
+                Mark::Broken | Mark::Priority(_) => {}
             }
         }
         let broken = self
@@ -953,17 +898,6 @@ pub enum Mismatch {
     },
 }
 
-/// A stored request is not a state the live transitions reach.
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum RestoreError {
-    /// A step of its progress is refused.
-    #[error(transparent)]
-    Transition(TransitionError),
-    /// Its item is outside its tracker scope.
-    #[error(transparent)]
-    Scope(ScopeError),
-}
-
 /// One request to create a work item, persisted before the tracker is contacted. It owns its
 /// unsent work item and placement. Its id is derived from everything it asks for, so repeating
 /// the same request (after a lost reply, a restart or from another caller) finds the earlier
@@ -983,23 +917,6 @@ impl TypedUuidKind for Request {
         const TAG: TypedUuidTag = TypedUuidTag::new("item_request");
         TAG
     }
-}
-
-/// What a stored request holds, unchecked until [`Request::restore`].
-#[derive(Debug, Clone)]
-pub struct Recorded {
-    /// The request's id.
-    pub id: TypedUuid<Request>,
-    /// Where the item is created.
-    pub destination: Destination,
-    /// The work item, unsent.
-    pub item: Item,
-    /// Its declared fields and parent.
-    pub placement: Placement,
-    /// When the request was first recorded.
-    pub requested_at: DateTime<Utc>,
-    /// What is known about it.
-    pub progress: Progress,
 }
 
 impl Request {
@@ -1070,44 +987,20 @@ impl Request {
         }
     }
 
-    /// Rebuild a stored request. Its progress is replayed through the transitions live requests
-    /// make, so a stored item outside the request's tracker is refused as it would be live.
-    pub fn restore(recorded: Recorded) -> Result<Self, RestoreError> {
-        let Recorded {
-            id,
-            destination,
-            item,
-            placement,
-            requested_at,
-            progress,
-        } = recorded;
+    /// Rebuild a stored request, refusing an item outside its tracker as a live request does.
+    pub fn restore(
+        id: TypedUuid<Self>,
+        destination: Destination,
+        item: Item,
+        placement: Placement,
+        requested_at: DateTime<Utc>,
+        progress: Progress,
+    ) -> Result<Self, ScopeError> {
         let mut request = Self::new(id, destination, item, placement, requested_at);
-        let refused = RestoreError::Transition;
-        match progress {
-            Progress::Requested { refusal: None } => {}
-            Progress::Requested {
-                refusal: Some(reason),
-            } => {
-                request.attempt(requested_at).map_err(refused)?;
-                request.refused(&reason).map_err(refused)?;
-            }
-            Progress::Attempted { at, detail } => {
-                request.attempt(at).map_err(refused)?;
-                if let Some(detail) = detail {
-                    request.interrupted(&detail).map_err(refused)?;
-                }
-            }
-            Progress::Created { item, pending } => {
-                request.created_first(item).map_err(RestoreError::Scope)?;
-                if let Some(reason) = pending {
-                    request.stalled(&reason).map_err(refused)?;
-                }
-            }
-            Progress::Complete { item } => {
-                request.created_first(item).map_err(RestoreError::Scope)?;
-                request.complete().map_err(refused)?;
-            }
+        if let Some(item) = progress.item() {
+            request.created_first(item.clone())?;
         }
+        request.progress = progress;
         Ok(request)
     }
 
@@ -1139,13 +1032,6 @@ impl Request {
     /// What is known about it.
     pub fn progress(&self) -> &Progress {
         &self.progress
-    }
-
-    /// The work item, open in its tracker, once the request created it.
-    pub fn created(&self) -> Option<Item> {
-        self.progress
-            .item()
-            .map(|created| self.item.clone().at(State::Open(created.clone())))
     }
 
     fn refuse(&self, change: &'static str) -> TransitionError {
@@ -1547,6 +1433,7 @@ pub(crate) mod tests {
         assert!(Mark::claims("needs:items", false, &parts()));
         assert!(Mark::claims("Broken", false, &parts()));
         assert!(!Mark::claims("needs:triage", false, &parts()));
+        assert!(!Mark::claims("needs: ci", false, &parts()));
         assert!(Mark::claims("Affects:Review", false, &parts()));
         assert!(!Mark::claims("Needs:Triage", false, &parts()));
         assert!(Mark::claims("P1", true, &parts()));
@@ -1691,7 +1578,6 @@ pub(crate) mod tests {
         // Every created request is read back before it completes.
         finishing(&mut request).finished();
         assert!(matches!(request.progress(), Progress::Complete { .. }));
-        assert_eq!(request.created().unwrap().state(), &State::Open(item("7")));
         // Recording the same item again is harmless; a different one is refused.
         request.created_item(item("7")).unwrap();
         assert!(matches!(
@@ -1745,17 +1631,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stored_request_is_replayed_through_the_live_transitions() {
+    fn a_stored_request_keeps_its_progress_and_refuses_an_item_outside_its_tracker() {
         let restore = |progress: Progress| {
             let base = request(None);
-            Request::restore(Recorded {
-                id: base.id(),
-                destination: destination(),
-                item: base.item().clone(),
-                placement: placement(None),
-                requested_at: now(),
+            Request::restore(
+                base.id(),
+                destination(),
+                base.item().clone(),
+                placement(None),
+                now(),
                 progress,
-            })
+            )
         };
         for progress in [
             Progress::Requested { refusal: None },
@@ -1787,7 +1673,7 @@ pub(crate) mod tests {
         );
         assert!(matches!(
             restore(Progress::Complete { item: elsewhere }),
-            Err(RestoreError::Scope(_))
+            Err(ScopeError { .. })
         ));
     }
 

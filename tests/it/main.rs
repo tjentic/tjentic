@@ -78,8 +78,9 @@ mod worktree;
 mod write_outcomes;
 
 use chrono::Utc;
-use diesel::{Connection, sqlite::SqliteConnection};
+use diesel::{Connection, RunQueryDsl, dsl, sql_types::Text, sqlite::SqliteConnection};
 use easy_ext::ext;
+use newtype_uuid::TypedUuid;
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -93,7 +94,7 @@ use tj::{
     agents::{self, trust::Trust},
     domain::{
         item::{
-            Created, Item, Kind, Saved, Title,
+            Created, Item, Kind, Request, Saved, Title,
             description::{Description, DoneWhen, Problem},
         },
         part::{Name, Parts},
@@ -357,6 +358,18 @@ fn store_file(state: &Path) -> PathBuf {
 
 fn sql(path: &Path) -> SqliteConnection {
     open(&store_file(path))
+}
+
+/// The recorded item requests in `state`'s store whose item is not yet established, oldest first.
+fn pending_requests(state: &Path) -> Vec<TypedUuid<Request>> {
+    dsl::sql::<Text>(
+        "SELECT id FROM item_requests WHERE state <> 'complete' ORDER BY requested_at, id",
+    )
+    .load::<String>(&mut sql(state))
+    .expect("read the item requests")
+    .iter()
+    .map(|id| id.parse().expect("a request ID"))
+    .collect()
 }
 
 /// Open a fixture database file, creating it when absent, and wait up to five seconds for another

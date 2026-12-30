@@ -10,6 +10,8 @@ pub mod record;
 pub mod service;
 /// What each changed path is, which decides the review's lane.
 pub mod subject;
+/// A finished review GitHub didn't get, kept until it does.
+pub mod unposted;
 
 use std::{collections::BTreeMap, fmt};
 
@@ -23,12 +25,13 @@ use strum::Display;
 use thiserror::Error;
 
 use super::{
-    client::{Client, Effort, Family},
+    client::Effort,
     forge::Oid,
     lane::Lane,
     part,
     plugin::{self, Identity, NameError, Revision},
     priority::Priority,
+    slug::Slug,
     standards,
 };
 
@@ -91,8 +94,9 @@ impl Candidate {
         self.since.as_ref()
     }
 
-    /// `<tree>..<head>`, the change since an earlier review, or the whole range.
-    pub(crate) fn reviewed_range(&self) -> String {
+    /// The range to give the native reviewer, from an earlier review's tree or the merge
+    /// base to the head.
+    pub fn reviewed_range(&self) -> String {
         match &self.since {
             Some(since) => format!("{}..{}", since.tree().as_str(), self.head.as_str()),
             None => self.range(),
@@ -300,7 +304,7 @@ pub struct Finding {
 
 impl Finding {
     /// A finding at `location`. `convention` names the rule a standards finding breaks, and
-    /// `native` the built-in reviewer's finding it keeps, counting from 0. A finding must say
+    /// `native` the first pass's finding it keeps, counting from 0. A finding must say
     /// what is wrong. A standards finding that names no convention breaks no rule the review
     /// applies, so it is a preference.
     pub(crate) fn new(
@@ -456,7 +460,7 @@ impl Finding {
 
 /// What a finding says on one line: whether it could expose something first, since that makes
 /// it block whatever its severity and a cut must keep it, then its summary and consequence, and
-/// the built-in finding it keeps.
+/// the first-pass finding it keeps.
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.exposes {
@@ -464,13 +468,13 @@ impl fmt::Display for Finding {
         }
         write!(f, "{} {}", self.summary, self.consequence)?;
         match self.native {
-            Some(native) => write!(f, " (built-in finding {native})"),
+            Some(native) => write!(f, " (first-pass finding {native})"),
             None => Ok(()),
         }
     }
 }
 
-/// A built-in reviewer's finding the second pass dropped, and why.
+/// A first-pass finding the second pass dropped, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Dismissal {
     native: u32,
@@ -478,7 +482,7 @@ pub struct Dismissal {
 }
 
 impl Dismissal {
-    /// The built-in finding `native`, counting from 0, dropped for `reason`.
+    /// The first-pass finding `native`, counting from 0, dropped for `reason`.
     pub(crate) fn new(native: u32, reason: String) -> Self {
         Self { native, reason }
     }
@@ -506,7 +510,7 @@ pub struct Findings {
 }
 
 impl Findings {
-    /// The findings, the dismissed built-in findings, and what the reviewer couldn't check.
+    /// The findings, the dismissed first-pass findings, and what the reviewer couldn't check.
     pub(crate) fn new(
         findings: Vec<Finding>,
         dismissed: Vec<Dismissal>,
@@ -675,7 +679,7 @@ impl Findings {
         (places.len(), outside().count() - filed_findings)
     }
 
-    /// The built-in findings the second pass dropped.
+    /// The first-pass findings the second pass dropped.
     pub(crate) fn dismissed(&self) -> &[Dismissal] {
         &self.dismissed
     }
@@ -1121,74 +1125,102 @@ impl Standards {
     }
 }
 
-/// Who reviews: the client, the lane, and the model and effort the lane gives, or the model that
-/// stands in for the lane's.
+/// What one reviewer is asked to run. The adapter checks which names it can honour.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Model {
+    name: String,
+    effort: Effort,
+}
+
+/// A model needs a name that can be reported on one line.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("a review model needs a nonblank name without control characters")]
+pub struct ModelError;
+
+impl Model {
+    /// Keep the agent's own model identifier, including its release when known.
+    pub fn new(name: String, effort: Effort) -> Result<Self, ModelError> {
+        if name.trim().is_empty() || name.chars().any(char::is_control) {
+            return Err(ModelError);
+        }
+        Ok(Self { name, effort })
+    }
+
+    /// The identifier the adapter passes to the agent.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The reasoning effort, separate from the model's name.
+    pub fn effort(&self) -> &Effort {
+        &self.effort
+    }
+}
+
+/// Who ran both passes, on the lane the change required.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reviewer {
-    client: Client,
+    agent: Slug,
     lane: Lane,
-    model: Family,
-    effort: Effort,
-    /// The models that reached a limit before `model` stood in, the lane's own first.
-    limited: Vec<Family>,
+    model: Model,
+    /// The models that reached a limit before this one ran, in order.
+    limited: Vec<String>,
 }
 
 impl Reviewer {
-    /// `client` running `model` at `effort`, which `lane` gives it.
-    pub fn new(client: Client, lane: Lane, model: Family, effort: Effort) -> Self {
+    pub(crate) fn new(agent: Slug, lane: Lane, model: Model) -> Self {
         Self {
-            client,
+            agent,
             lane,
             model,
-            effort,
             limited: Vec::new(),
         }
     }
 
-    /// This reviewer on the next model that [stands in](Family::stand_ins) for the lane's, now
-    /// that its own reached a limit too, at the same effort. None once each has.
-    pub(crate) fn stand_in(&self) -> Option<Self> {
-        let lane = self.limited.first().copied().unwrap_or(self.model);
-        let model = *lane.stand_ins().get(self.limited.len())?;
+    /// Both passes start over on this agent, retaining the models that met a limit.
+    pub(crate) fn standing_in(&self, model: Model) -> Self {
         let mut limited = self.limited.clone();
-        limited.push(self.model);
-        Some(Self {
+        limited.push(self.model().to_owned());
+        Self {
             model,
             limited,
             ..self.clone()
-        })
+        }
     }
 
-    pub(crate) fn client(&self) -> Client {
-        self.client
+    /// The registered agent, independent of the authoring client.
+    pub fn agent(&self) -> &str {
+        self.agent.as_str()
     }
 
-    pub(crate) fn lane(&self) -> Lane {
+    /// The lane TJ chose from the subjects of the change.
+    pub fn lane(&self) -> Lane {
         self.lane
     }
 
-    pub(crate) fn model(&self) -> Family {
-        self.model
+    /// The model used for this attempt.
+    pub fn model(&self) -> &str {
+        self.model.name()
     }
 
-    /// The models that reached a limit before [`Self::model`] stood in, the lane's own first.
-    pub(crate) fn limited(&self) -> &[Family] {
+    pub(crate) fn limited(&self) -> &[String] {
         &self.limited
     }
 
-    pub(crate) fn effort(&self) -> &Effort {
-        &self.effort
+    /// The reasoning effort used for this attempt.
+    pub fn effort(&self) -> &Effort {
+        self.model.effort()
     }
 }
 
 /// How a review ended: what it found, or why it didn't finish.
 #[derive(Debug, Clone, Copy)]
 pub enum Outcome<'a> {
-    /// Both passes ran and returned `findings`; the built-in reviewer said `native`.
+    /// Both passes ran and returned `findings`; the first reviewer said `native`.
     Reviewed {
         /// What the second pass returned.
         findings: &'a Findings,
-        /// The built-in reviewer's output.
+        /// The first pass's output.
         native: &'a str,
     },
     /// A pass gave no result TJ can trust.
@@ -1320,7 +1352,6 @@ impl fmt::Display for Report<'_> {
         // First, because GitHub's length limit cuts a status's end.
         let limited = self.reviewer.limited();
         if !limited.is_empty() {
-            let limited: Vec<String> = limited.iter().map(Family::to_string).collect();
             write!(
                 f,
                 "By {}, as {} hit a limit: ",
@@ -1495,7 +1526,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             finding.to_string(),
-            "x is wrong. It breaks. (built-in finding 2)"
+            "x is wrong. It breaks. (first-pass finding 2)"
         );
         assert!(
             finding

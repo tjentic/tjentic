@@ -1,5 +1,5 @@
-//! Codex, as TJ starts it: the program on `PATH`, the settings that make it load TJ's plugins
-//! and tools, its app-server's calls, and the thread a launch started.
+//! Configures Codex sessions, identifies their threads and connects apps to the Codex app
+//! server.
 
 /// Which thread a new launch started.
 pub mod binding;
@@ -7,12 +7,11 @@ pub mod binding;
 pub mod driver;
 /// The developer instructions TJ gives a thread.
 pub mod instructions;
+pub(super) mod protocol;
 /// A `codex app-server` TJ talks to.
 pub mod server;
 /// The `-c` settings TJ passes.
 pub mod settings;
-/// Which folders Codex's own settings trust.
-pub mod trust;
 /// What Codex's account has left.
 pub mod usage;
 /// A session's notices and messages through `codex queue`.
@@ -27,7 +26,12 @@ use std::{
 
 use thiserror::Error;
 
-use crate::{domain::session::Caller, worktree::CommandExt as _};
+use crate::{
+    development::CommandExt as _, domain::session::Caller, terminal, worktree::CommandExt as _,
+};
+
+/// What Codex loads by itself from the folder it starts in or one above it.
+pub const FILES: &[&str] = &[".codex", ".agents", "AGENTS.md", "AGENTS.override.md"];
 
 /// Codex couldn't be found.
 #[derive(Debug, Error)]
@@ -149,14 +153,15 @@ impl Program {
     }
 
     /// A command running it with this process's environment, but without a parent session's
-    /// markers, so it carries only its own, nor a hook's variables that would point Git at
+    /// markers, so it carries only its own, nor the terminal's address, nor a hook's variables that would point Git at
     /// another repository than its folder's. The user's own `CODEX_*` settings, such as
     /// `CODEX_SQLITE_HOME` and `CODEX_CA_CERTIFICATE`, stay, since the screen keeps them and
     /// the app-server must read the same history and trust the same certificates.
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.0);
-        for marker in Caller::MARKERS {
-            command.env_remove(marker);
+        command.on_own_profiles();
+        for name in Caller::MARKERS.into_iter().chain(terminal::ADDRESS) {
+            command.env_remove(name);
         }
         command.without_repository();
         command

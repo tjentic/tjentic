@@ -383,14 +383,14 @@ impl Connector {
 
     /// Open the socket `socket`.
     #[cfg(unix)]
-    async fn open(socket: &SocketPath) -> io::Result<Stream> {
+    pub(crate) async fn open(socket: &SocketPath) -> io::Result<Stream> {
         Stream::connect(socket.as_path().to_fs_name::<GenericFilePath>()?).await
     }
 
     /// Open the pipe `socket`, waiting only briefly for a runtime to accept. One that has gone
     /// leaves its pipe for as long as a session holds the other end, and nothing accepts there.
     #[cfg(windows)]
-    async fn open(socket: &SocketPath) -> io::Result<Stream> {
+    pub(crate) async fn open(socket: &SocketPath) -> io::Result<Stream> {
         use interprocess::{
             ConnectWaitMode,
             os::windows::named_pipe::{

@@ -2,22 +2,30 @@
 //! a local GitHub serving the marketplace and the plugins' tarballs, and a real store.
 
 use std::{
-    collections::BTreeMap,
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Output, Stdio},
-    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
 
+use chrono::Utc;
+use newtype_uuid::TypedUuid;
+use nix::sys::signal::Signal;
 use serde_json::Value;
 use tempfile::TempDir;
-use tj::{domain::session::Handle, sqlite::Store};
+use tj::{
+    domain::{
+        client::Client,
+        session::{Handle, Host, Launch, Placement, Wrapper},
+    },
+    processes::Table,
+    sqlite::Store,
+};
 use uuid::Uuid;
 
-use super::{Reaper, local_github::GitHub, scratch, state};
+use super::{Reaper, local_github::GitHub, say_yes, scratch, signal, stand_in, state};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -34,11 +42,12 @@ pub(super) const EXIT: i32 = 7;
 /// as Claude does, unless
 /// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended. Asked for its limits, it only
-/// prints `usage.json` from the same folder, which says it is at none until a test writes another.
+/// prints `usage.json` from the same folder, which says it is at none until a test writes another,
+/// and writes a setting of a test's own, then the variables it must not get, to `usage-env`.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/.."
 case " $* " in
-*" --input-format=stream-json "*) cat "$out/usage.json" 2> /dev/null; exit 0 ;;
+*" --input-format=stream-json "*) printf '%s|%s|%s|%s\n' "$TJ_TEST_SETTING" "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$GIT_INDEX_FILE" > "$out/usage-env"; cat "$out/usage.json" 2> /dev/null; exit 0 ;;
 esac
 printf '%s\n' "$PWD" > "$out/cwd"
 printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"
@@ -75,7 +84,7 @@ exit 7
 
 /// A scratch user with the stand-in first on `PATH`, a local GitHub whose marketplace lists
 /// `acme`, `lambda` and `example`, each with an always-on skill and an ordinary one, and a
-/// project that selects only `example`.
+/// project that selects only `example`, which the user trusts.
 pub(super) struct Rig {
     pub(super) root: TempDir,
     pub(super) github: GitHub,
@@ -84,6 +93,13 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) fn new() -> Self {
+        let rig = Self::untrusted();
+        rig.trust(&rig.project);
+        rig
+    }
+
+    /// As [`Self::new`], before the user trusts the project.
+    pub(super) fn untrusted() -> Self {
         let root = tempfile::tempdir().unwrap();
         let bin = root.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -146,6 +162,11 @@ impl Rig {
         self.root.path().join(name)
     }
 
+    /// Say yes to an agent's start in `folder`.
+    pub(super) fn trust(&self, folder: &Path) {
+        say_yes(self.root.path(), &state(self.root.path()), folder);
+    }
+
     /// `tj claude` in `folder`, from a plain shell, or from inside the Claude session `inside`.
     pub(super) fn claude(&self, folder: &Path, inside: Option<&str>) -> Output {
         self.command(folder, inside).output().unwrap()
@@ -187,7 +208,7 @@ impl Rig {
     /// Put a stand-in `codex` among the executables: an app-server double that answers what a
     /// launch asks and logs the environment it started with to `app-server.env`.
     pub(super) fn with_codex(&self) {
-        fs::copy(compiled("app_server"), self.path("bin/codex")).unwrap();
+        stand_in("app_server", &self.path("bin/codex"));
     }
 
     /// The arguments Codex's stand-in last started its screen with.
@@ -301,7 +322,10 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         .filter(|(flag, _)| *flag == "--plugin-dir")
         .map(|(_, folder)| folder)
         .collect();
-    let revisions = state(rig.root.path()).join("revisions");
+    // The runtime names its copies without links, and macOS's temporary folder is behind one.
+    let revisions = fs::canonicalize(state(rig.root.path()))
+        .unwrap()
+        .join("revisions");
     let loads = |plugin: &str| {
         folders
             .iter()
@@ -407,32 +431,6 @@ fn a_plugin_that_cannot_be_downloaded_refuses_the_start_and_names_it() {
         "{errors}"
     );
     assert!(!rig.path("args").exists(), "Claude started anyway");
-}
-
-/// The test fixture `tests/it/fixtures/<name>.rs`, compiled once for the whole run, since every
-/// compile is a load the tests that time a runtime's start feel.
-pub(super) fn compiled(name: &'static str) -> PathBuf {
-    static BUILT: Mutex<BTreeMap<&str, PathBuf>> = Mutex::new(BTreeMap::new());
-    let mut built = BUILT.lock().unwrap();
-    built
-        .entry(name)
-        .or_insert_with(|| {
-            let output = Path::new(env!("CARGO_TARGET_TMPDIR"))
-                .join(format!("fixture-{name}{}", std::env::consts::EXE_SUFFIX));
-            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/it/fixtures")
-                .join(format!("{name}.rs"));
-            let status = Command::new("rustc")
-                .args(["--edition", "2024"])
-                .arg(source)
-                .arg("-o")
-                .arg(&output)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            output
-        })
-        .clone()
 }
 
 /// Waits up to a minute for `done`, failing with `what` if it never holds.
@@ -666,7 +664,6 @@ fn a_handoff_without_a_lane_or_a_screen_is_refused_before_anything_is_recorded()
     assert!(String::from_utf8_lossy(&unlaned.stderr).contains("--lane and --reason"));
     let refused = rig
         .plain_handoff()
-        .env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")
         .env("PATH", rig.path("bin"))
         .output()
         .unwrap();
@@ -674,22 +671,8 @@ fn a_handoff_without_a_lane_or_a_screen_is_refused_before_anything_is_recorded()
     assert!(String::from_utf8_lossy(&refused.stderr).contains("install tmux"));
 }
 
-/// Take from `command` what would have it open tabs in the terminal these tests run in.
-fn in_no_known_terminal(command: &mut Command) {
-    for name in [
-        "TMUX",
-        "KITTY_LISTEN_ON",
-        "GHOSTTY_SURFACE_ID",
-        "TERM_PROGRAM",
-        "TERMINAL",
-        "SSH_CONNECTION",
-    ] {
-        command.env_remove(name);
-    }
-}
-
 impl Rig {
-    /// `tj handoff` of a task from a plain shell, in a terminal TJ has no command for.
+    /// `tj handoff` of a task from a plain shell, with no terminal.
     fn plain_handoff(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         scratch(&mut command, self.root.path());
@@ -701,12 +684,11 @@ impl Rig {
             .current_dir(&self.project)
             .env("HOME", self.path("home"))
             .stdin(Stdio::null());
-        in_no_known_terminal(&mut command);
         command
     }
 
     /// The `PATH` with the stand-in `script` first on it as each of `names`.
-    fn path_with(&self, names: &[&str], script: &str) -> std::ffi::OsString {
+    pub(super) fn path_with(&self, names: &[&str], script: &str) -> std::ffi::OsString {
         for name in names {
             let program = self.path("bin").join(name);
             fs::write(&program, script).unwrap();
@@ -734,6 +716,7 @@ fn a_handoff_in_any_other_terminal_opens_the_recipient_in_the_user_s_default() {
     let offered = rig
         .plain_handoff()
         .env("PATH", path)
+        .env_remove("SSH_CONNECTION")
         .env("DISPLAY", ":0")
         .env("CLAUDECODE", "1")
         .env("CLAUDE_CODE_SESSION_ID", Uuid::new_v4().to_string())
@@ -761,16 +744,18 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
     let _reaper = Reaper(rig.root.path());
     let path = rig.path_with(
         &["my-terminal"],
-        "#!/bin/sh\necho \"$THE_USER_S|$ONLY_THE_CLIENT_S|$CLAUDECODE|$GIT_PREFIX\" \
+        "#!/bin/sh\nprofiles=$(grep -c '^export CLAUDE_CONFIG_DIR=' \"$2\")\n\
+         echo \"$THE_USER_S|$ONLY_THE_CLIENT_S|$CLAUDECODE|$GIT_PREFIX|$profiles\" \
          >> \"$(dirname \"$0\")/../given\"\n",
     );
     // Claude, which adds a variable to the commands it runs and hands a task off: as itself, as a
-    // thread TJ hasn't recorded yet, as a new Codex one is, and from a shell that ends first.
+    // thread TJ hasn't recorded yet, as a new Codex one is, and from a shell that ends first. It
+    // keeps its profile's folder from them all.
     let client = format!(
         "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
          case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
          while [ \"$1\" != --session-id ]; do shift; done\n\
-         export ONLY_THE_CLIENT_S=1\n\
+         export ONLY_THE_CLIENT_S=1\nunset CLAUDE_CONFIG_DIR\n\
          CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" '{tj}' handoff Task --title 'A task' \
          --lane L4 --reason r > \"$out/said\" 2>&1\n\
          CODEX_THREAD_ID={thread} '{tj}' handoff Other --title 'Another' \
@@ -787,7 +772,7 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
         thread = Uuid::new_v4()
     );
     rig.path_with(&["claude"], &client);
-    let config = rig.path("config/tjentic");
+    let config = super::settings(rig.root.path());
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
@@ -805,8 +790,12 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
 
     let said = fs::read_to_string(rig.path("said"))
         .unwrap_or_else(|_| String::from_utf8_lossy(&ran.stderr).into_owned());
-    let given = fs::read_to_string(rig.path("given")).unwrap_or_else(|_| panic!("{said}"));
-    assert_eq!(given, "a b|||\n".repeat(3), "{said}");
+    // `tj handoff` doesn't wait for the terminal it starts.
+    let given = || fs::read_to_string(rig.path("given")).unwrap_or_default();
+    eventually(&format!("three terminals to start: {said}"), || {
+        given().lines().count() == 3
+    });
+    assert_eq!(given(), "a b||||1\n".repeat(3), "{said}");
 }
 
 #[test]
@@ -823,6 +812,7 @@ fn a_terminal_that_refuses_is_followed_by_the_default_one_and_one_that_may_have_
         let offered = rig
             .plain_handoff()
             .env("PATH", path)
+            .env_remove("SSH_CONNECTION")
             .env("DISPLAY", ":0")
             .env("KITTY_LISTEN_ON", "unix:/kitty")
             .env("KITTY_WINDOW_ID", "3")
@@ -850,15 +840,24 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
         &["my-terminal"],
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/../given\"\n",
     );
-    let config = rig.path("config/tjentic");
+    let config = super::settings(rig.root.path());
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
         "[terminal]\ncommand = [\"my-terminal\", \"--\", \"{command}\"]\n",
     )
     .unwrap();
-
-    let offered = rig.plain_handoff().env("PATH", path).output().unwrap();
+    let offered = rig
+        .plain_handoff()
+        .env("PATH", path)
+        .env("T3CODE_THREAD_ID", "sender")
+        .env("T3CODE_CLI_PATH", "/sender/t3")
+        .env(
+            "CLAUDE_CODE_SESSION_ID",
+            "019a0000-0000-7000-8000-0000000000a1",
+        )
+        .output()
+        .unwrap();
 
     assert!(
         offered.status.success(),
@@ -877,18 +876,191 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
     let script = given.trim().strip_prefix("--\nsh\n").unwrap();
     let script = fs::read_to_string(script).unwrap();
     assert!(script.contains(" claude --handoff "), "{script}");
+    for name in ["T3CODE_THREAD_ID", "T3CODE_CLI_PATH"] {
+        assert!(
+            script.lines().any(|line| line == format!("unset {name}")),
+            "{script}"
+        );
+    }
 }
 
-/// tmux itself runs the sender and the tab, in a server of this test's own.
 #[test]
-fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
+fn a_session_in_a_terminal_inside_an_app_hands_off_through_the_terminal() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
-    let folder = tempfile::tempdir_in("/tmp").unwrap();
-    let tmux = |arguments: &[&str]| {
+    rig.path_with(
+        &["my-terminal"],
+        "#!/bin/sh\n: > \"$(dirname \"$0\")/../given\"\n",
+    );
+    let config = super::settings(rig.root.path());
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!(
+            "[terminal]\ncommand = [{:?}, \"{{command}}\"]\n",
+            rig.path("bin/my-terminal")
+        ),
+    )
+    .unwrap();
+    let sender = Uuid::new_v4();
+    let placement = Placement {
+        client: Client::Claude,
+        cwd: rig.project.clone(),
+        worktree: None,
+        host: Some(Host::new("t3", Some("sender")).unwrap()),
+        title: None,
+        item: None,
+        parent: None,
+    };
+    let wrapper = Wrapper::running(std::process::id(), &Table)
+        .unwrap()
+        .unwrap();
+    let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
+    Store::open(&state(rig.root.path()))
+        .unwrap()
+        .open_launch(
+            launch,
+            Some(Handle::new(Client::Claude, sender)),
+            &Table,
+            Utc::now(),
+        )
+        .unwrap();
+
+    let offered = rig
+        .plain_handoff()
+        .env("T3CODE_THREAD_ID", "sender")
+        .env("CLAUDE_CODE_SESSION_ID", sender.to_string())
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&offered.stderr);
+    assert!(offered.status.success(), "{said}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !rig.path("given").exists() {
+        assert!(Instant::now() < deadline, "the terminal never started");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// With no terminal of its own, and with one that fails. Every program `tj` opens a tab with, but
+/// tmux, is a stand-in that says it was run.
+#[test]
+fn a_handoff_no_test_gave_a_working_terminal_fails_and_opens_nothing() {
+    for kitten in [None, Some("#!/bin/sh\nexit 1\n")] {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        let path = rig.path_with(
+            &[
+                "osascript",
+                "open",
+                "ghostty",
+                "xdg-terminal-exec",
+                "x-terminal-emulator",
+            ],
+            "#!/bin/sh\necho \"$0\" >> \"$(dirname \"$0\")/../opened\"\n",
+        );
+        let mut handoff = rig.plain_handoff();
+        handoff.env("PATH", path);
+        if let Some(kitten) = kitten {
+            rig.path_with(&["kitten"], kitten);
+            handoff
+                .env("KITTY_LISTEN_ON", "unix:/kitty")
+                .env("KITTY_WINDOW_ID", "3")
+                .env("KITTY_PID", std::process::id().to_string());
+        }
+
+        let offered = handoff.output().unwrap();
+
+        let said = String::from_utf8_lossy(&offered.stderr);
+        let opened = fs::read_to_string(rig.path("opened")).unwrap_or_default();
+        assert_eq!(opened, "", "{said}");
+        assert!(!offered.status.success(), "{said}");
+    }
+}
+
+/// A tmux server of a test's own, whose session `sender` hands a task off to a Claude that runs
+/// a stand-in, which opens it in the window `A task`.
+struct SentInTmux {
+    folder: tempfile::TempDir,
+}
+
+impl SentInTmux {
+    /// Hand the task off, with `claude` as the stand-in's script, and wait until the handoff ends.
+    fn new(rig: &Rig, claude: &str) -> Self {
+        let sent = Self {
+            folder: tempfile::tempdir_in("/tmp").unwrap(),
+        };
+        let path = rig.path_with(&["claude"], claude);
+        // The tab's `tj` reads GitHub's own pins, so the project selects no plugin.
+        fs::write(rig.project.join(".claude/settings.json"), "{}").unwrap();
+        fs::write(rig.project.join(".codex/config.toml"), "").unwrap();
+        git(
+            &rig.project,
+            &["commit", "--quiet", "-am", "Select nothing"],
+        );
+        let mut handoff = rig.plain_handoff();
+        handoff.env("PATH", path).env_remove("XDG_CACHE_HOME");
+        let quoted =
+            |text: &std::ffi::OsStr| format!("'{}'", text.to_str().unwrap().replace('\'', r"'\''"));
+        let mut sender = vec![format!("cd {}", quoted(rig.project.as_os_str()))];
+        for (name, value) in handoff.get_envs() {
+            let name = name.to_str().unwrap();
+            // tmux sets its own in the pane.
+            if name == "TMUX" {
+                continue;
+            }
+            sender.push(match value {
+                Some(value) => format!("export {name}={}", quoted(value)),
+                None => format!("unset {name}"),
+            });
+        }
+        let words: Vec<String> = std::iter::once(handoff.get_program())
+            .chain(handoff.get_args())
+            .map(quoted)
+            .collect();
+        let said = rig.path("said");
+        // The tab waits for a key for ever, so the server ends itself when this test is killed.
+        sender.push(format!(
+            "{} > {} 2>&1\necho \"gave $?\" >> {1}\n\
+             while kill -0 {} 2> /dev/null; do sleep 1; done\ntmux kill-server\n",
+            words.join(" "),
+            quoted(said.as_os_str()),
+            std::process::id()
+        ));
+        let script = rig.path("sender.sh");
+        fs::write(&script, sender.join("\n")).unwrap();
+
+        // The server has a folder the sender hasn't, which the recipient must not take over.
+        let elsewhere = format!("XDG_CACHE_HOME={}", rig.path("elsewhere").display());
+        sent.tmux(&[
+            "new-session",
+            "-d",
+            "-s",
+            "sender",
+            "-e",
+            &elsewhere,
+            "sh",
+            script.to_str().unwrap(),
+        ]);
+
+        let output = || fs::read_to_string(&said).unwrap_or_default();
+        eventually("the handoff never ended", || {
+            output().lines().any(|line| line.starts_with("gave "))
+        });
+        assert!(output().contains("gave 0"), "{}", output());
+        sent
+    }
+
+    /// What the recipient's window shows.
+    fn tab(&self) -> String {
+        self.tmux(&["capture-pane", "-p", "-t", "sender:A task"])
+    }
+
+    /// What `tmux` says to `arguments`.
+    fn tmux(&self, arguments: &[&str]) -> String {
         let output = Command::new("tmux")
             .env_remove("TMUX")
-            .env("TMUX_TMPDIR", folder.path())
+            .env("TMUX_TMPDIR", self.folder.path())
             .args(arguments)
             .output()
             .unwrap();
@@ -898,58 +1070,81 @@ fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    };
-    // The recipient's Claude ends at once, which leaves only the script's own wait.
-    let path = rig.path_with(&["claude"], "#!/bin/sh\nexit 3\n");
-    let mut handoff = rig.plain_handoff();
-    handoff.env("PATH", path);
-    let quoted =
-        |text: &std::ffi::OsStr| format!("'{}'", text.to_str().unwrap().replace('\'', r"'\''"));
-    let mut sender = vec![format!("cd {}", quoted(rig.project.as_os_str()))];
-    for (name, value) in handoff.get_envs() {
-        let name = name.to_str().unwrap();
-        // tmux sets its own in the pane.
-        if name == "TMUX" {
-            continue;
-        }
-        sender.push(match value {
-            Some(value) => format!("export {name}={}", quoted(value)),
-            None => format!("unset {name}"),
-        });
     }
-    let words: Vec<String> = std::iter::once(handoff.get_program())
-        .chain(handoff.get_args())
-        .map(quoted)
-        .collect();
-    let said = rig.path("said");
-    sender.push(format!(
-        "{} > {} 2>&1\necho \"gave $?\" >> {1}\nsleep 60\n",
-        words.join(" "),
-        quoted(said.as_os_str())
-    ));
-    let script = rig.path("sender.sh");
-    fs::write(&script, sender.join("\n")).unwrap();
+}
 
-    tmux(&[
-        "new-session",
-        "-d",
-        "-s",
-        "sender",
-        "sh",
-        script.to_str().unwrap(),
-    ]);
+impl Drop for SentInTmux {
+    fn drop(&mut self) {
+        let _ = Command::new("tmux")
+            .env_remove("TMUX")
+            .env("TMUX_TMPDIR", self.folder.path())
+            .arg("kill-server")
+            .stderr(Stdio::null())
+            .status();
+    }
+}
 
-    let output = || fs::read_to_string(&said).unwrap_or_default();
-    eventually("the handoff never ended", || {
-        output().lines().any(|line| line.starts_with("gave "))
-    });
-    let windows = tmux(&["list-windows", "-t", "sender", "-F", "#{window_name}"]);
-    assert!(output().contains("gave 0"), "{}", output());
+#[test]
+fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+
+    // The recipient's Claude ends at once, which leaves only the wait at the end.
+    let sent = SentInTmux::new(
+        &rig,
+        "#!/bin/sh\n\
+         case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
+         echo \"${XDG_CACHE_HOME-none}\" > \"$(dirname \"$0\")/../cache-home\"\nexit 3\n",
+    );
+
+    let windows = sent.tmux(&["list-windows", "-t", "sender", "-F", "#{window_name}"]);
     assert!(windows.lines().any(|name| name == "A task"), "{windows}");
     eventually("the window did not wait at its end", || {
-        tmux(&["capture-pane", "-p", "-t", "sender:A task"]).contains("[Press Enter to close]")
+        sent.tab().contains("[Press Enter to close]")
     });
-    tmux(&["kill-server"]);
+    let cache_home = fs::read_to_string(rig.path("cache-home")).unwrap_or_default();
+    assert_eq!(cache_home, "none\n", "{}", sent.tab());
+}
+
+/// The recipient's `tj` isn't the tab's first process, the only one a closing terminal tells
+/// beside the client. A terminal closes the tab, or first asks that process to end.
+#[test]
+fn closing_a_recipient_s_tab_ends_what_its_claude_left_in_a_group_of_its_own() {
+    for asks_first in [false, true] {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        // Claude takes a moment to end.
+        let sent = SentInTmux::new(
+            &rig,
+            "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
+             case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
+             trap 'sleep 1; exit 0' HUP TERM\n\
+             set -m\n\
+             sh -c 'trap \"\" HUP; while :; do sleep 0.2; done' &\n\
+             set +m\n\
+             echo $! > \"$out/left.part\" && mv \"$out/left.part\" \"$out/left\"\n\
+             while :; do sleep 0.1; done\n",
+        );
+        let left = rig.path("left");
+        eventually("the recipient's Claude never started", || left.exists());
+        let left = fs::read_to_string(left).unwrap().trim().to_owned();
+        assert!(exists(&left));
+
+        if asks_first {
+            let first = sent.tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                "sender:A task",
+                "#{pane_pid}",
+            ]);
+            signal(first.parse().unwrap(), Signal::SIGHUP);
+        } else {
+            sent.tmux(&["kill-window", "-t", "sender:A task"]);
+        }
+
+        eventually("the closed tab left a process running", || !exists(&left));
+    }
 }
 
 #[test]
@@ -1120,7 +1315,7 @@ fn a_clone_s_settings_cannot_set_the_permission_mode_or_the_terminal() {
 fn claude_opens_in_the_permission_mode_the_config_sets() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
-    let config = rig.path("config/tjentic");
+    let config = super::settings(rig.root.path());
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
@@ -1249,10 +1444,7 @@ fn a_launch_asked_to_end_while_it_starts_never_starts_claude() {
         rig.github.state().stalled > 0
     });
 
-    Command::new("kill")
-        .args(["-TERM", &launch.id().to_string()])
-        .status()
-        .unwrap();
+    signal(launch.id(), Signal::SIGTERM);
     let ended = exit_within(&mut launch, ENDS_WITHIN);
     rig.github.state().stall = false;
     let _ = launch.kill();
@@ -1287,10 +1479,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_a_plugin_download_without_waiting_for_it()
         rig.github.state().stalled > 0
     });
 
-    Command::new("kill")
-        .args(["-INT", &launch.id().to_string()])
-        .status()
-        .unwrap();
+    signal(launch.id(), Signal::SIGINT);
     let ended = exit_within(&mut launch, ENDS_WITHIN);
     rig.github.state().stall_archives = false;
     let _ = launch.kill();

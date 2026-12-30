@@ -37,8 +37,6 @@ After editing a workflow or action, lint them with `actionlint` and `zizmor --pe
 
 CI installs `check-rust-standards` at the commit `.github/workflows/ci.yml` pins.
 
-Don't test a development build of TJentic against your real data. A build with a new migration updates TJ's store the first time it opens it and seals the old one, which the installed `tj` then refuses. Before a manual run, point TJ's folders and the clients' profiles at empty scratch folders: `XDG_STATE_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` on Unix, `LOCALAPPDATA` and `APPDATA` on Windows, and `CLAUDE_CONFIG_DIR` and `CODEX_HOME` on both. The tests already isolate themselves; manual runs don't.
-
 When implementing a generic requirement, treat named examples as test cases. During review, trace each restriction to the requirement or an upstream contract and exercise a valid case the request never named.
 
-For standards discovery, open two unrelated repositories with different plugin selections using the same native profile. Check the first request from the installed command against each repository’s selected publisher content.
+For standards discovery, open two unrelated repositories with different plugin selections using the same native profile. Check the first request from the installed command, [on scratch folders](docs/architecture/README.md#a-development-builds-folders), against each repository’s selected publisher content.

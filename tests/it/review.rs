@@ -1,19 +1,27 @@
 //! `tj review` against a local GitHub: a bare repository with one pull request, a
 //! clone of it with a second worktree, and `gh`, `claude` and `codex` stand-ins on PATH.
 
+mod adapter;
+mod codex;
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::LazyLock,
 };
 
+#[cfg(unix)]
+use nix::sys::signal::Signal;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use url::Url;
 
 use crate::local_github::GitHub;
+#[cfg(unix)]
+use crate::signal;
 
 const REPOSITORY: &str = "tjentic/demo";
 const PULL: &str = "https://github.com/tjentic/demo/pull/7";
@@ -67,39 +75,68 @@ fn commit_files(directory: &Path, files: &[(&str, &str)], message: &str) -> Stri
     git(directory, &["rev-parse", "HEAD"])
 }
 
-fn compile(source: &str, output: &Path) {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/it/fixtures")
-        .join(source);
-    assert!(
-        Command::new("rustc")
-            .arg("--edition=2024")
-            .arg(source)
-            .arg("-o")
-            .arg(output)
-            .status()
-            .unwrap()
-            .success()
-    );
+/// Leave Git and its helpers on PATH, but expose only the clients in this fixture.
+fn fixture_path(bin: PathBuf) -> std::ffi::OsString {
+    let path = env::var_os("PATH").unwrap();
+    let dirs = env::split_paths(&path).filter(|dir| {
+        dir.is_absolute()
+            && ["claude", "codex"]
+                .iter()
+                .all(|name| !dir.join(executable(name)).exists())
+    });
+    env::join_paths([bin].into_iter().chain(dirs)).unwrap()
 }
 
-/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
-/// and its publishers on a local GitHub API.
-pub(super) struct Forge {
-    root: TempDir,
+/// The repositories every [`Forge`] starts from: the bare one that stands in for GitHub, the
+/// author's, and the reviewer's clone with a second worktree. They are made once for the whole run
+/// and kept in memory, since making them runs Git some 25 times.
+struct Repositories {
+    /// Each folder, and each file with its bytes, a folder before what it holds.
+    entries: Vec<(PathBuf, Option<Vec<u8>>)>,
     base: String,
     head: String,
-    github: GitHub,
-    /// Each plugin the marketplace pins, with its pin.
-    pins: RefCell<BTreeMap<String, String>>,
-    /// How many marketplace commits there have been.
-    marketplace: Cell<u32>,
-    /// The plugins of other marketplaces the base branch's Claude settings enable.
-    others: Vec<String>,
 }
 
-impl Forge {
-    pub(super) fn new() -> Self {
+impl Repositories {
+    /// Copy them into `path`, where nothing in them refers to any other copy.
+    fn copied_into(path: &Path) -> &'static Self {
+        static MADE: LazyLock<Repositories> = LazyLock::new(Repositories::make);
+        for (name, bytes) in &MADE.entries {
+            let entry = path.join(name);
+            match bytes {
+                Some(bytes) => fs::write(entry, bytes).unwrap(),
+                None => fs::create_dir(entry).unwrap(),
+            }
+        }
+        let clone = path.join("clone");
+        let other = path.join("other");
+        let bare = path.join("github.git");
+        git(
+            &clone,
+            &["remote", "set-url", "origin", bare.to_str().unwrap()],
+        );
+        // What links a worktree and its repository, as gitrepository-layout describes. `git
+        // worktree repair` mends both ends of a copy only from Git 2.48.
+        let record = clone.join(".git/worktrees/other");
+        let slashed = |path: &Path| path.to_str().unwrap().replace('\\', "/");
+        fs::write(
+            other.join(".git"),
+            format!("gitdir: {}\n", slashed(&record)),
+        )
+        .unwrap();
+        fs::write(
+            record.join("gitdir"),
+            format!("{}\n", slashed(&other.join(".git"))),
+        )
+        .unwrap();
+        // The copied files have new times, which the indexes would otherwise take for changes.
+        for tree in [&clone, &other] {
+            git(tree, &["update-index", "--refresh"]);
+        }
+        &MADE
+    }
+
+    fn make() -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
         let bare = path.join("github.git");
@@ -142,22 +179,60 @@ impl Forge {
             ],
         );
         commit(&other, &[("unrelated.txt", "z = 3\n")], "Unrelated work");
+        let mut entries = Vec::new();
+        let mut folders = vec![PathBuf::new()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(path.join(&folder)).unwrap() {
+                let entry = entry.unwrap();
+                let name = folder.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    entries.push((name.clone(), None));
+                    folders.push(name);
+                } else {
+                    entries.push((name, Some(fs::read(entry.path()).unwrap())));
+                }
+            }
+        }
+        Self {
+            entries,
+            base,
+            head,
+        }
+    }
+}
+
+/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
+/// and its publishers on a local GitHub API.
+pub(super) struct Forge {
+    root: TempDir,
+    base: String,
+    head: String,
+    github: GitHub,
+    /// Each plugin the marketplace pins, with its pin.
+    pins: RefCell<BTreeMap<String, String>>,
+    /// How many marketplace commits there have been.
+    marketplace: Cell<u32>,
+    /// The plugins of other marketplaces the base branch's Claude settings enable.
+    others: Vec<String>,
+}
+
+impl Forge {
+    pub(super) fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let started = Repositories::copied_into(path);
         let bin = path.join("bin");
         fs::create_dir(&bin).unwrap();
-        compile("review_gh.rs", &bin.join(executable("gh")));
-        compile("reviewer.rs", &bin.join(executable("claude")));
-        fs::copy(
-            bin.join(executable("claude")),
-            bin.join(executable("codex")),
-        )
-        .unwrap();
+        super::stand_in("review_gh", &bin.join(executable("gh")));
+        super::stand_in("reviewer", &bin.join(executable("claude")));
+        super::stand_in("reviewer", &bin.join(executable("codex")));
         for folder in ["gh", "reviewer", "cache", "config"] {
             fs::create_dir(path.join(folder)).unwrap();
         }
         let forge = Self {
             root,
-            base,
-            head,
+            base: started.base.clone(),
+            head: started.head.clone(),
             github: GitHub::start(),
             pins: RefCell::new(BTreeMap::new()),
             marketplace: Cell::new(0),
@@ -180,11 +255,7 @@ impl Forge {
     /// Where the reviews' folders are: in TJ's cache folder, which the test's environment
     /// names.
     fn reviews(&self) -> PathBuf {
-        if cfg!(windows) {
-            self.path().join("state/tjentic/cache/reviews")
-        } else {
-            self.path().join("cache/tjentic/reviews")
-        }
+        super::cache(self.path()).join("reviews")
     }
 
     fn author(&self) -> PathBuf {
@@ -337,9 +408,14 @@ impl Forge {
             .arg("review")
             .arg("--github-api")
             .arg(self.github.api().as_str())
+            .args(["--pause-milliseconds", "20"])
             .args(args)
             .current_dir(self.path().join("other"))
             .env("PATH", env::join_paths(path).unwrap())
+            .env_remove("CODEX_SESSION_ID")
+            .env_remove("CODEX_TOOL_CALL_ID")
+            .env_remove("CLAUDE_PID")
+            .env_remove("TJ_HOST")
             .env("FAKE_GH", self.path().join("gh"))
             .env("FAKE_REVIEWER", self.path().join("reviewer"))
             // The pull request's repository address reads from the local bare repository.
@@ -624,10 +700,10 @@ fn windows_lists_the_review_s_hold_while_it_runs_and_not_after() {
     forge.answer("native", "hang");
     let name = "tj-held-probe.exe";
     let program = forge.path().join(name);
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+    super::copy_of_tj(&program);
     let plain = forge.command(&["7", "--host", "claude", "--pass-seconds", "20"]);
     let mut command = Command::new(&program);
-    command
+    super::scratch(&mut command, forge.path())
         .args(plain.get_args())
         .current_dir(plain.get_current_dir().unwrap())
         .stdout(Stdio::null())
@@ -755,10 +831,7 @@ fn ctrl_c_while_a_bus_never_answers_stops_the_review_before_anything_is_posted()
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) > 0);
-    Command::new("kill")
-        .args(["-INT", &review.id().to_string()])
-        .status()
-        .unwrap();
+    signal(review.id(), Signal::SIGINT);
 
     let started = std::time::Instant::now();
     let status = loop {
@@ -1535,6 +1608,8 @@ fn a_finding_that_can_wait_gets_one_item_however_a_run_stops() {
         "no comment holds it yet"
     );
     fs::remove_file(&refuse).unwrap();
+    // A push drops the review the first run kept, so the next is a review of its own.
+    forge.publish(&[("app.txt", "x = 4\ny = 1\n")]);
     let refuse = forge.path().join("gh/refuse-edits");
     fs::write(&refuse, "").unwrap();
 
@@ -2481,17 +2556,22 @@ fn a_review_that_did_not_read_the_whole_change_ends_in_error() {
 #[test]
 fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
     let extra = findings(&[&DEFECT.replace("\"native\":0", "\"native\":0,\"extra\":1")]);
+    let duplicate = findings(&[]).replace(r#""unread":[]"#, r#""unread":["lost"],"unread":[]"#);
     let cases = [
         ("native", "crash"),
         ("judge", "write"),
         ("native", "silent"),
         ("native", "blank"),
         ("native", "plain"),
+        ("native", "invalid-utf8"),
+        ("native", "array"),
+        ("findings.json", "[{},[],[],[],[]]"),
         (
             "findings.json",
             r#"{"findings":[],"dismissed":[],"gaps":[]}"#,
         ),
         ("findings.json", extra.as_str()),
+        ("findings.json", duplicate.as_str()),
     ];
     for (file, text) in cases {
         let forge = Forge::new();
@@ -2501,6 +2581,12 @@ fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
 
         assert_eq!(code(&output), 2, "{file} {text}: {}", stderr(&output));
         assert_eq!(forge.states(), ["pending", "error"], "{file} {text}");
+        if file == "native" {
+            // Even a successful ordinary reply ("plain") lacks proof of /code-review.
+            let calls = forge.calls();
+            assert_eq!(calls.len(), 1, "{text}: the standards pass must not run");
+            assert_eq!(calls[0]["step"], "native", "{text}");
+        }
         let [comment] = forge.comments().try_into().unwrap();
         assert!(
             comment.contains("**The review did not finish:**"),
@@ -2684,7 +2770,7 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
     ] {
         let mut forge = Forge::new();
         forge.configure(settings);
-        let own = forge.path().join("config/tjentic");
+        let own = super::settings(forge.path());
         fs::create_dir_all(&own).unwrap();
         fs::write(own.join("config.toml"), lanes).unwrap();
         forge.answer("native", limited);
@@ -2696,6 +2782,18 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
         assert!(forge.said().starts_with(by), "{}", forge.said());
         let [comment] = forge.comments().try_into().unwrap();
         assert!(comment.contains(why), "{comment}");
+    }
+}
+
+#[test]
+fn a_substitute_never_inherits_a_checkout_the_limited_reviewer_changed() {
+    for step in ["native", "judge"] {
+        let forge = Forge::new();
+        forge.answer(step, "write-limit");
+        let output = forge.review(&[]);
+        assert_eq!(code(&output), 2, "{step}: {}", stderr(&output));
+        assert_eq!(forge.states(), ["pending", "error"]);
+        assert_eq!(forge.calls().len(), if step == "native" { 1 } else { 2 });
     }
 }
 
@@ -2831,14 +2929,7 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
         assert!(Instant::now() < deadline, "the pass never started");
         thread::sleep(Duration::from_millis(50));
     }
-    let pid = child.id().to_string();
-    assert!(
-        Command::new("kill")
-            .args(["-INT", &pid])
-            .status()
-            .unwrap()
-            .success()
-    );
+    signal(child.id(), Signal::SIGINT);
 
     let output = child.wait_with_output().unwrap();
 
@@ -2854,11 +2945,14 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
 fn a_review_no_client_can_run_is_refused_before_anything_is_fetched_or_set() {
     let forge = Forge::new();
 
-    let output = forge.command(&["7", "--host", "codex"]).output().unwrap();
+    let output = forge
+        .command(&["7", "--host", "unregistered"])
+        .output()
+        .unwrap();
 
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains("can't review with Codex yet"),
+        stderr(&output).contains("no confined reviewer named \"unregistered\""),
         "{}",
         stderr(&output)
     );
@@ -2887,7 +2981,7 @@ fn a_review_no_client_can_run_is_refused_before_anything_is_fetched_or_set() {
 fn an_effort_claude_s_review_does_not_take_is_refused_before_pending() {
     let effort = "minimal";
     let forge = Forge::new();
-    let settings = forge.path().join("config/tjentic");
+    let settings = super::settings(forge.path());
     fs::create_dir_all(&settings).unwrap();
     fs::write(
         settings.join("config.toml"),
@@ -2919,16 +3013,26 @@ fn the_reviewer_runs_apart_from_tj_state_the_session_and_tokens() {
     .unwrap();
 
     let output = forge
-        .command(&["7", "--host", "claude"])
+        // No --host. TJ must recognise its caller before stripping the child's markers.
+        .command(&["7"])
         .env("CLAUDE_CODE_SESSION_ID", super::THREAD)
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_PID", "123")
+        .env("CODEX_SESSION_ID", super::THREAD)
+        .env("CODEX_TOOL_CALL_ID", "call_synthetic")
+        .env("T3CODE_THREAD_ID", super::THREAD)
+        .env("T3CODE_CLI_PATH", forge.path().join("no-t3"))
+        .env("TJ_HOST", "claude")
         .env("GH_TOKEN", "a-token")
         .env("AZURE_DEVOPS_EXT_PAT", "a-pat")
         .output()
         .unwrap();
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
-    for call in forge.calls() {
-        assert!(call["session"].is_null());
+    let calls = forge.calls();
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        assert!(call["session"].is_null(), "leaked {}", call["session"]);
         assert!(call["token"].is_null());
         assert!(call["pat"].is_null());
         let state = PathBuf::from(call["state"].as_str().unwrap());
@@ -2978,21 +3082,26 @@ fn a_submodule_the_pull_request_hides_with_ignore_all_is_still_in_the_change() {
 }
 
 #[test]
-fn claude_reviews_from_either_clients_session_without_naming_a_client() {
+fn a_claude_session_can_review_without_codex_or_a_host_override() {
     for marker in [
         ("CLAUDE_CODE_SESSION_ID", super::THREAD),
-        ("CODEX_THREAD_ID", super::THREAD),
+        ("CLAUDECODE", "1"),
     ] {
         let forge = Forge::new();
+        let bin = forge.path().join("bin");
+        fs::remove_file(bin.join(executable("codex"))).unwrap();
 
         let output = forge
             .command(&["7"])
+            .env("PATH", fixture_path(bin))
             .env(marker.0, marker.1)
             .output()
             .unwrap();
 
         assert_eq!(code(&output), 0, "{marker:?}: {}", stderr(&output));
-        assert_eq!(forge.calls()[1]["client"], "claude", "{marker:?}");
+        let calls = forge.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|call| call["client"] == "claude"));
     }
 }
 
@@ -3319,14 +3428,7 @@ fn a_stop_during_a_git_step_stops_git_and_what_it_started() {
             }
         };
         let stopped = Instant::now();
-        let pid = child.id().to_string();
-        assert!(
-            Command::new("kill")
-                .args(["-TERM", &pid])
-                .status()
-                .unwrap()
-                .success()
-        );
+        signal(child.id(), Signal::SIGTERM);
 
         let output = child.wait_with_output().unwrap();
 
@@ -4602,4 +4704,374 @@ fn a_base_branch_force_pushed_back_reads_the_whole_pull_request_again() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert!(forge.passes() > passes, "the reviewer ran");
     assert_eq!(forge.since(), None);
+}
+
+/// The API path of the pull request's comments, as a `gh` stand-in's rule names a request to
+/// post one.
+const POST_COMMENT: &str = "POST repos/tjentic/demo/issues/7/comments";
+
+impl Forge {
+    /// Have the next requests that each of `rules` names, as `N METHOD path`, fail to connect.
+    fn unreachable(&self, rules: &[&str]) {
+        fs::write(self.path().join("gh/unreachable"), rules.join("\n")).unwrap();
+    }
+
+    /// The file that keeps the finished review.
+    fn kept(&self) -> PathBuf {
+        fs::read_dir(super::state(self.path()))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .unwrap()
+    }
+
+    /// Review with GitHub taking no comment, so the finished review is kept, and then let
+    /// comments through again.
+    fn keep_a_review(&self) {
+        self.unreachable(&[&format!("99 {POST_COMMENT}")]);
+        let output = self.review(&[]);
+        assert_eq!(code(&output), 2, "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("kept this finished review"),
+            "{}",
+            stderr(&output)
+        );
+        self.unreachable(&[]);
+    }
+}
+
+#[test]
+fn a_connection_lost_while_starting_is_tried_again() {
+    let forge = Forge::new();
+    forge.unreachable(&[
+        "2 GET repos/{owner}/{repo}",
+        "2 GET repos/tjentic/demo/pulls/7",
+        "2 GET repos/tjentic/demo/git/ref/heads/main",
+        "2 GET repos/tjentic/demo/issues/7/comments",
+        "2 POST repos/tjentic/demo/statuses/",
+    ]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_connection_git_loses_while_starting_is_tried_again() {
+    for said in [
+        "fatal: unable to access 'https://github.com/tjentic/demo.git/': Could not resolve host: \
+         github.com",
+        "error: RPC failed; curl 56 Recv failure: Connection reset by peer",
+    ] {
+        lose_a_fetch(said);
+    }
+}
+
+/// Review with `git fetch` failing once, saying `said`.
+#[cfg(unix)]
+fn lose_a_fetch(said: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let forge = Forge::new();
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+    let script = forge.path().join("bin/git");
+    let lost = forge.path().join("lost");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             case \" $* \" in *\" fetch \"*) if [ ! -e '{lost}' ]; then\n\
+             touch '{lost}'\n\
+             echo \"{said}\" >&2\n\
+             exit 128\n\
+             fi;; esac\n\
+             exec '{real}' \"$@\"\n",
+            lost = lost.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert!(lost.exists());
+    assert_eq!(code(&output), 0, "{said}: {}", stderr(&output));
+}
+
+#[test]
+fn a_connection_lost_while_posting_is_tried_again() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    forge.unreachable(&[&format!("2 {POST_COMMENT}")]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.comments().len(), 1);
+    assert_eq!(forge.states(), ["pending", "failure"]);
+}
+
+#[test]
+fn a_comment_whose_reply_is_lost_is_found_once_listed_and_never_posted_again() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    fs::write(forge.path().join("gh/reset-comments"), "").unwrap();
+    fs::write(forge.path().join("gh/list-late"), "3").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.comments().len(), 1);
+    assert_eq!(forge.states(), ["pending", "failure"]);
+}
+
+#[test]
+fn a_finished_review_github_never_got_is_posted_by_the_next_run_with_no_reviewer() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    forge.keep_a_review();
+    assert_eq!(forge.comments(), Vec::<String>::new());
+    assert_eq!(forge.states(), ["pending", "error"]);
+    let passes = forge.passes();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes, "no reviewer runs");
+    assert!(
+        stdout(&output).contains("Before the next tj review"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(forge.comments().len(), 1);
+    assert!(forge.shown().contains("x is wrong."));
+    assert_eq!(forge.states(), ["pending", "error", "failure"]);
+
+    // The record it holds counts as any other, and nothing is kept any longer.
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes);
+    assert_eq!(forge.comments().len(), 1);
+}
+
+#[test]
+fn a_kept_review_is_dropped_once_the_pull_request_is_not_as_it_reviewed_it() {
+    type Change = fn(&mut Forge);
+    let changes: [(&str, Change); 4] = [
+        ("the head", |forge| {
+            forge.publish(&[("app.txt", "x = 5\n")]);
+        }),
+        ("the base branch's tip", |forge| {
+            forge.advance_main(&[("more.md", "more\n")]);
+        }),
+        ("a ticked decision", |forge| forge.tick("Waive R1-1")),
+        ("the newest record", |forge| {
+            let held = forge.held().pop().unwrap();
+            // The stand-in finds a comment by the ID its line starts with.
+            let newer = format!(
+                r#"{{"id":99,"html_url":{},"body":{},"user":{{"login":"you"}}}}"#,
+                held["html_url"], held["body"]
+            );
+            let file = forge.path().join("gh/comments");
+            let text = fs::read_to_string(&file).unwrap();
+            fs::write(&file, format!("{text}{newer}\n")).unwrap();
+        }),
+    ];
+    for (changed, change) in changes {
+        let mut forge = Forge::new();
+        forge.answer("findings.json", &findings(&[DEFECT]));
+        assert_eq!(code(&forge.review(&[])), 1);
+        forge.publish(&[("app.txt", "x = 3\n")]);
+        // It would pass, so posting it where it no longer holds would let a merge through.
+        forge.verdicts(&[("R1-1", true)], &[]);
+        forge.keep_a_review();
+        let passes = forge.passes();
+        let left = forge.comments().len();
+        change(&mut forge);
+        let waived = changed == "a ticked decision";
+        forge.verdicts(if waived { &[] } else { &[("R1-1", false)] }, &[]);
+
+        let output = forge.review(&[]);
+
+        assert!(forge.passes() > passes, "{changed}: a reviewer runs");
+        assert_eq!(forge.comments().len(), left + 1, "{changed}");
+        assert_eq!(
+            code(&output),
+            i32::from(!waived),
+            "{changed}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn a_part_an_earlier_try_left_is_not_there_twice_once_the_kept_review_is_posted() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/refuse-comments-from"), "1").unwrap();
+    fs::write(forge.path().join("gh/refuse-deletes"), "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 2);
+    assert_eq!(forge.held().len(), 1);
+    let passes = forge.passes();
+    fs::remove_file(forge.path().join("gh/refuse-comments-from")).unwrap();
+    fs::remove_file(forge.path().join("gh/refuse-deletes")).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes);
+    let bodies: Vec<String> = forge
+        .held()
+        .iter()
+        .map(|comment| comment["body"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(bodies.len() > 1);
+    for (index, body) in bodies.iter().enumerate() {
+        assert!(
+            !bodies[..index].contains(body),
+            "part {index} is there twice"
+        );
+    }
+    assert!(bodies.last().unwrap().contains("tj-review-record"));
+}
+
+#[test]
+fn a_kept_review_s_finding_that_can_wait_keeps_its_boxes_in_the_one_comment() {
+    let forge = Forge::with_parts();
+    forge.answer(
+        "findings.json",
+        &can_wait(&rated(&[("MEDIUM", "change", false)])),
+    );
+    forge.keep_a_review();
+    let passes = forge.passes();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes);
+    assert_eq!(forge.comments().len(), 1, "no second set of boxes");
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    assert!(
+        forge.said().ends_with(": 1 to fix in this PR, 0 filed"),
+        "{}",
+        forge.said()
+    );
+    forge.tick("File R1-1");
+    assert_eq!(code(&forge.review(&[])), 0);
+    assert_eq!(forge.issues().len(), 1);
+}
+
+#[test]
+fn a_kept_review_github_refuses_for_good_does_not_stop_the_next_review() {
+    let forge = Forge::new();
+    let refuse = forge.path().join("gh/refuse-comments");
+    fs::write(&refuse, "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 2);
+    let passes = forge.passes();
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 2);
+    assert_eq!(forge.passes(), passes, "it tries the kept review once more");
+    assert!(
+        stderr(&output).contains("so the next run reviews again"),
+        "{}",
+        stderr(&output)
+    );
+    fs::remove_file(&refuse).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(forge.passes() > passes);
+}
+
+#[test]
+fn parts_an_earlier_try_left_that_cannot_be_deleted_are_all_named_and_a_new_review_posts() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/refuse-comments-from"), "1").unwrap();
+    fs::write(forge.path().join("gh/refuse-deletes"), "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 2);
+    // Another failed run left the same part.
+    let mut left = forge.held();
+    assert_eq!(left.len(), 1);
+    let mut again = left[0].clone();
+    again["id"] = 1000.into();
+    again["html_url"] = "https://github.com/tjentic/demo/pull/7#comment-1000".into();
+    left.push(again);
+    let lines: Vec<String> = left.iter().map(Value::to_string).collect();
+    fs::write(
+        forge.path().join("gh/comments"),
+        format!("{}\n", lines.join("\n")),
+    )
+    .unwrap();
+    let passes = forge.passes();
+    fs::remove_file(forge.path().join("gh/refuse-comments-from")).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2);
+    assert_eq!(forge.passes(), passes);
+    for part in &left {
+        let address = part["html_url"].as_str().unwrap();
+        assert!(stderr(&output).contains(address), "{address}");
+    }
+    assert_eq!(code(&forge.review(&[])), 1);
+    assert!(forge.passes() > passes);
+}
+
+#[test]
+fn a_change_while_a_kept_review_is_fetched_starts_the_run_again_on_what_is_there_now() {
+    let mut forge = Forge::new();
+    forge.keep_a_review();
+    let passes = forge.passes();
+    let old = forge.base.clone();
+    forge.configure("[review]\ndesign-paths = [\"app.txt\"]\n");
+    // The next run first reads the base branch where the kept review had it.
+    fs::write(forge.path().join("gh/base-was"), format!("1 {old}")).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes * 2, "one new review");
+    assert_eq!(forge.comments().len(), 1);
+    // The new base branch's settings make the change a design.
+    assert!(
+        forge.shown().contains("Procedures: design ("),
+        "{}",
+        forge.shown()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn only_its_owner_can_read_a_kept_review() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let forge = Forge::new();
+    forge.keep_a_review();
+
+    let mode = fs::metadata(forge.kept()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_kept_review_tj_cannot_read_is_reviewed_again() {
+    let forge = Forge::new();
+    forge.keep_a_review();
+    fs::write(forge.kept(), r#"{"version":99}"#).unwrap();
+    let passes = forge.passes();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(stderr(&output).contains("can't use the review it kept"));
+    assert!(forge.passes() > passes);
 }

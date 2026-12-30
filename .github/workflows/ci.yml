@@ -198,13 +198,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/cargo-cache
+      - name: Restore the crates tj depends on
+        id: cargo
+        uses: ./.github/actions/cargo-cache
         with:
           build: tests
       - name: Test the Rust crate
         run: cargo test --locked --all-features
-      - name: Leave tj's own build out of the cache
-        run: cargo clean --locked -p tj
+      - name: Save the crates tj depends on
+        if: steps.cargo.outputs.save == 'true'
+        uses: ./.github/actions/cargo-cache/save
+        with:
+          key: ${{ steps.cargo.outputs.key }}
 
   workflows:
     name: Workflows

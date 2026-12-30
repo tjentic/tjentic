@@ -4,7 +4,7 @@ use super::{
     Failure, Relay, Result, Settings,
     chat::{self, Chat, FirstTurn, Reservation},
 };
-use crate::{agents::trust::ResolvedFolder, app, worktree::Worktree};
+use crate::{agents::trust::ResolvedFolder, app};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -43,14 +43,10 @@ enum Refusal {
     #[error("the client opened another folder")]
     OtherFolder,
     #[error(
-        "this chat loaded another project's standards. Resume it in {} to load that project's, or open a new chat there",
-        .0.display()
+        "Codex or Claude has started this handoff but TJ couldn't record who took it: {why}. Reopen this chat in {} to try again",
+        .folder.display()
     )]
-    OtherProject(PathBuf),
-    #[error(
-        "Codex or Claude has started this handoff but TJ couldn't record who took it: {0}. Reopen this chat to try again"
-    )]
-    Unrecorded(Failure),
+    Unrecorded { folder: PathBuf, why: Failure },
 }
 
 /// A prepared conversation owns its leases until it binds or the request is discarded.
@@ -177,7 +173,10 @@ impl<'a> Threads<'a> {
             running
                 .chat
                 .settle(reservation)
-                .map_err(Refusal::Unrecorded)?;
+                .map_err(|why| Refusal::Unrecorded {
+                    folder: reservation.folder.clone(),
+                    why,
+                })?;
             self.unrecorded.remove(&id);
         }
         self.live.insert(id, running);
@@ -186,6 +185,13 @@ impl<'a> Threads<'a> {
 
     pub(in crate::agents) fn folder(&self, id: Uuid) -> Option<&Path> {
         self.live.get(&id).map(|running| running.chat.cwd.as_path())
+    }
+
+    /// Whether the next turn of `id` has to bring standards that changed since the last one.
+    pub(in crate::agents) fn awaits_standards(&self, id: Uuid) -> bool {
+        self.live
+            .get(&id)
+            .is_some_and(|running| running.chat.undelivered().is_some())
     }
 
     pub(in crate::agents) fn listen(
@@ -226,7 +232,7 @@ impl<'a> Threads<'a> {
         let text = texts.next();
         if folder.as_ref().is_some_and(|f| f.destination != chat.cwd)
             && chat.is_first()
-            && text.into_iter().chain(texts).any(offers_handoff)
+            && (chat.is_assigned() || text.into_iter().chain(texts).any(offers_handoff))
         {
             return Err("open the handoff in its intended folder".into());
         }
@@ -269,12 +275,17 @@ impl<'a> Threads<'a> {
         if let Some(first) = first
             && let Err((error, reservation)) = running.chat.started(first)
         {
+            let folder = reservation.folder.clone();
             self.unrecorded.insert(thread, reservation);
             self.live.remove(&thread);
-            return Err(Refusal::Unrecorded(error).into());
+            return Err(Refusal::Unrecorded { folder, why: error }.into());
         }
-        if let Some(text) = standards {
-            running.chat.delivered(&text)?;
+        // The client is on the turn already, so an error here would have the user send it again.
+        // Without the record, the next turn brings the same standards once more.
+        if let Some(text) = standards
+            && let Err(error) = running.chat.delivered(&text)
+        {
+            eprintln!("tj: recording this chat's standards: {error}");
         }
         Ok(())
     }
@@ -301,20 +312,10 @@ impl Running<'_> {
             return Err(Refusal::OtherFolder.into());
         }
         self.chat.relay.trust.require_resolved(&folder)?;
-        // The client loaded its plugins for the checkout it opened in, and a turn can't change
-        // them. Opening a chat is what reads another checkout's selection.
-        if folder.destination != self.chat.cwd
-            && root(&folder.destination)? != root(&self.chat.cwd)?
-        {
-            return Err(Refusal::OtherProject(folder.destination).into());
-        }
+        // The chat keeps the plugins and standards it started with, wherever it moves. Opening it
+        // again is what reads another project's selection.
         Ok(Some(folder))
     }
-}
-
-/// The top folder of the checkout `folder` is in, whose files select its standards.
-fn root(folder: &Path) -> Result<Option<PathBuf>> {
-    Ok(Worktree::discover_if_in_git(folder)?.map(|tree| tree.root().to_path_buf()))
 }
 
 impl Drop for Threads<'_> {

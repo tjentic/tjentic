@@ -95,7 +95,9 @@ pub(super) struct Turn {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Queued {
+    pub(super) thread_id: Uuid,
     pub(super) input: Vec<Input>,
 }
 

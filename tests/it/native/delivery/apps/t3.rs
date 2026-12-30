@@ -12,7 +12,7 @@ use std::{
     os::unix::net::UnixStream,
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tj::{
     domain::{
@@ -243,6 +243,52 @@ fn a_chat_that_ends_during_its_handoff_holds_up_no_other_chat() {
 
         assert_eq!(pending.join().unwrap()["threadId"], "new-thread");
     });
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_relay_waiting_for_its_last_handoff_ends_when_asked() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let (release, wait) = mpsc::channel();
+    let (config, opened) = server(Some(wait));
+    let sender =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&sender, "sender ready");
+    let mut request = profile.command(profile.folder("program/tj"));
+    let mut request = request
+        .current_dir(&folder)
+        .env("CODEX_THREAD_ID", sender.as_str().unwrap())
+        .env("T3CODE_THREAD_ID", "sender")
+        .args(["handoff", "Check the sender", "--title", "Check sender"])
+        .args(["--lane", "L1", "--reason", "Shared session behaviour"])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    opened.recv_timeout(Duration::from_secs(15)).unwrap();
+    app.child.stdin.take();
+    let limit = Instant::now() + Duration::from_secs(15);
+    while !has_ended(&profile, &sender) {
+        assert!(Instant::now() < limit, "the chat never closed");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        app.child.try_wait().unwrap().is_none(),
+        "nothing to wait for"
+    );
+
+    let asked = Instant::now();
+    crate::signal(app.child.id(), nix::sys::signal::Signal::SIGTERM);
+
+    app.child.wait().unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(10), "{asked:?}");
+    release.send(()).unwrap();
+    request.wait().unwrap();
 }
 
 #[test]
@@ -919,6 +965,41 @@ fn a_close_tj_could_not_record_is_recorded_with_the_next_request() {
     assert!(has_ended(&profile, &id));
 }
 
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_turn_codex_took_is_no_error_when_tj_cannot_record_its_standards() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let other = project(&profile, "unpicked");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&id, "one turn to save");
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        std::fs::copy(other.join(file), folder.join(file)).unwrap();
+    }
+    app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
+    let failing = fail_commits(&profile);
+
+    app.turn(&id, "the store is locked");
+    std::fs::remove_file(failing).unwrap();
+    app.turn(&id, "the store is free");
+    app.turn(&id, "nothing left to bring");
+
+    let brought = |prompt| {
+        let request = model.request_with(prompt).unwrap().to_string();
+        request.matches("replace the previous TJ standards").count()
+    };
+    assert_eq!(brought("the store is locked"), 1);
+    assert_eq!(
+        brought("the store is free"),
+        brought("nothing left to bring")
+    );
+}
+
 /// How many of the locks that keep plugin copies from a sweep a relay holds now.
 fn locked_copies(profile: &Profile) -> usize {
     std::fs::read_dir(crate::state(&profile.folder("")).join("revision-locks"))
@@ -973,7 +1054,7 @@ fn fail_commits(profile: &Profile) -> std::path::PathBuf {
 if [ "$1" != relay ]; then exec '{0}' "$@"; fi
 request='{1}'.$$
 cat > "$request"
-if [ -e '{1}' ] && grep -q -e '"commit":true' -e '"action":"Close"' "$request"; then echo 'store is locked' >&2; exit 1; fi
+if [ -e '{1}' ] && grep -q -e '"commit":true' -e '"action":"Close"' -e '"Standards":{{"digest":\[' "$request"; then echo 'store is locked' >&2; exit 1; fi
 exec '{0}' "$@" < "$request"
 "#,
             real.join("tj").display(),
@@ -1016,7 +1097,8 @@ fn a_handoff_codex_started_stays_with_its_chat_until_tj_can_record_it() {
     assert!(
         failed
             .as_ref()
-            .is_some_and(|s| s.contains("couldn't record")),
+            .is_some_and(|s| s.contains("couldn't record")
+                && s.contains(&*folder.file_name().unwrap().to_string_lossy())),
         "{failed:?}"
     );
     app.until(|m| m["method"] == "turn/completed");

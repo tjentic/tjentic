@@ -210,6 +210,10 @@ struct Entry {
 
 /// Reads Git's settings format, as `git help config` gives its syntax. It gives up on text Git
 /// would refuse, so that a folder is asked about rather than misread.
+///
+/// `git config` can't read them here, since no Git command runs in a folder before you trust it.
+/// The crate that can, `gix-config`, also brings gitoxide's refs, globs and ownership checks, for
+/// the three names above.
 struct Reader<'a> {
     rest: Peekable<Chars<'a>>,
 }

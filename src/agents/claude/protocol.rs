@@ -3,7 +3,7 @@
 mod conversation;
 
 use self::conversation::Conversation;
-use super::{DISALLOWED, Driver};
+use super::{DISALLOWED, Driver, SettingsFile, ours};
 use crate::{
     agents::{
         mcp::Host,
@@ -178,6 +178,11 @@ impl Protocol for StreamJson {
         }
         let mut command = Command::new(which::which("claude")?);
         let Some((id, resume)) = conversation(&args)? else {
+            for flag in LOADS {
+                if let Some(path) = value(&args, flag) {
+                    require(&relay.trust, flag, path)?;
+                }
+            }
             let empty = relay.one_off(&relay.folder)?;
             command.args(args);
             return Relay::pass(
@@ -199,6 +204,7 @@ impl Protocol for StreamJson {
         let mut init = vec![];
         let mut settings = json!({});
         let mut access = None;
+        let mut roots = vec![];
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
             let (flag, inline) = arg
@@ -211,20 +217,15 @@ impl Protocol for StreamJson {
                     .ok_or_else(|| format!("{flag} needs a value"))
             };
             match flag {
-                // Claude reads this folder's settings, hooks and servers in place of the chat's.
-                "--project-config-root" => {
-                    let root = take()?;
-                    if let Err(error) = relay.trust.require(Path::new(&root)) {
+                _ if LOADS.contains(&flag) => {
+                    let path = take()?;
+                    if let Err(error) = require(&relay.trust, flag, &path) {
                         return refused_start(id, &error.to_string());
                     }
-                    command.args([flag, &root]);
-                }
-                "--plugin-dir" | "--plugin-dir-no-mcp" => {
-                    let plugin = take()?;
-                    if let Err(error) = require_plugin(&relay.trust, Path::new(&plugin)) {
-                        return refused_start(id, &error.to_string());
+                    command.args([flag, &path]);
+                    if flag == CONFIG_ROOT {
+                        roots.push(std::path::absolute(path)?);
                     }
-                    command.args([flag, &plugin]);
                 }
                 "--append-system-prompt" => init.push(take()?),
                 "--append-system-prompt-file" => init.push(fs::read_to_string(take()?)?),
@@ -259,6 +260,13 @@ impl Protocol for StreamJson {
             Err(error) => return refused_start(id, &error.to_string()),
         };
         overlay(&mut settings, &selected.config);
+        for root in roots {
+            for file in SettingsFile::of_project(&root) {
+                for identity in ours(&file.value()?) {
+                    settings["enabledPlugins"][identity] = json!(false);
+                }
+            }
+        }
         // Other programs can read a process's arguments, and settings can hold credentials.
         command
             .args(&selected.arguments)
@@ -269,14 +277,31 @@ impl Protocol for StreamJson {
         let mut threads = Threads::default();
         threads.opened(opening, Ok((id, relay.folder.clone())), None, access)?;
         stream::run(
+            relay,
             command,
             Conversation::new(id, &relay.trust, threads, init, instructions),
         )
     }
 }
 
+/// The folder whose settings, hooks and servers Claude reads in place of the chat's.
+const CONFIG_ROOT: &str = "--project-config-root";
+
+/// The options that name a folder Claude loads files from, besides the one it starts in.
+const LOADS: [&str; 3] = [CONFIG_ROOT, "--plugin-dir", "--plugin-dir-no-mcp"];
+
+/// Check that an app may have Claude load `path`, which it gave the option `flag` of [`LOADS`].
+fn require(trust: &Trust, flag: &str, path: &str) -> Result<()> {
+    if flag == CONFIG_ROOT {
+        trust.require(&std::path::absolute(path)?)?;
+        return Ok(());
+    }
+    require_plugin(trust, Path::new(path))
+}
+
 /// Check that an app may load the plugin at `plugin`, a folder or an archive.
 fn require_plugin(trust: &Trust, plugin: &Path) -> Result<()> {
+    let plugin = &std::path::absolute(plugin)?;
     // Claude passes over one that isn't there.
     if !plugin.exists() {
         return Ok(());
@@ -372,12 +397,24 @@ impl Input {
     }
 }
 
+/// Why TJ refuses a request that isn't in the form Claude gives it.
+const UNREADABLE: &str = "TJ can't read this request";
+
+/// The answer to the app's control request `id` that refuses it.
+fn refused_control(id: &Value, why: &str) -> Value {
+    json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":why}})
+}
+
 /// The SDK retries a process that exits before the turn starts. Finish its
 /// initialization locally, then answer the first user message with Claude's
 /// error result. No client, plugin, hook or tool server has been started.
 fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
     for line in io::stdin().lock().lines() {
-        let message = Input::read(&serde_json::from_str(&line?)?)?;
+        let line = serde_json::from_str(&line?)?;
+        let Ok(message) = Input::read(&line) else {
+            relay::reply(&refused_control(&line["request_id"], UNREADABLE))?;
+            continue;
+        };
         let (request_id, request) = match message {
             Input::User => break,
             Input::Other => continue,

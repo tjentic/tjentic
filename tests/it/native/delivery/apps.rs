@@ -21,6 +21,10 @@ use std::{
     thread,
     time::Duration,
 };
+use tj::{
+    domain::{client::Client, session::Handle},
+    sqlite::Store,
+};
 use uuid::Uuid;
 
 fn install(profile: &Profile) {
@@ -424,20 +428,26 @@ fn two_projects_in_one_server() {
             "{error}"
         );
     }
-    // Codex can't swap a chat's plugins mid-chat, so another project's folder is refused even
-    // though it is trusted.
-    for method in ["turn/start", "thread/settings/update"] {
-        app.send(&json!({"id":11,"method":method,
-            "params":{"threadId":threads[0],"cwd":second,"input":[]}}));
-        let error = app.until(|msg| msg["id"] == 11);
-        assert!(
-            error["error"]["message"]
-                .as_str()
-                .is_some_and(|s| s.contains("another project's standards")),
-            "{error}"
+    // A chat keeps the standards it started with in another trusted project, and TJ's tools
+    // work there.
+    let session = |id: &Value| {
+        let handle = Handle::new(Client::Codex, id.as_str().unwrap().parse().unwrap());
+        let mut store = Store::open(&crate::state(&profile.folder(""))).unwrap();
+        store.session(handle).unwrap().unwrap().cwd().to_path_buf()
+    };
+    for (method, folder) in [("turn/start", &second), ("thread/settings/update", &first)] {
+        let prompt = format!("Moved with {method}");
+        app.call(
+            method,
+            &json!({"threadId":threads[0],"cwd":folder,"input":[{"type":"text","text":prompt}]}),
         );
+        if method == "turn/start" {
+            app.until(|m| m["method"] == "turn/completed");
+            check(&model, &prompt, "notes", "unpicked");
+        }
+        assert_eq!(session(&threads[0]), dunce::canonicalize(folder).unwrap());
     }
-    app.turn(&threads[0], "Still in its own project");
+    app.turn(&threads[0], "Back in its own project");
     let missing = project(&profile, "absent");
     app.send(&json!({"method":"thread/start","id":9,"params":{"cwd":missing}}));
     let refusal = app.until(|m| m["id"] == 9);
@@ -492,6 +502,12 @@ fn a_resume_and_a_fork_get_changed_standards_on_their_next_turn() {
         .unwrap();
     assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 1);
     changed.call("thread/resume", &json!({"threadId":id}));
+    let queue = json!({"id":"queue","method":"thread/queue/add","params":{"threadId":id,
+        "clientUserMessageId":"queued","input":[{"type":"text","text":"Follow the old standards"}]}});
+    changed.send(&queue);
+    let refused = changed.until(|m| m["id"] == "queue");
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("standards have changed"), "{refused}");
     changed.turn(&id, "Run with the new selection");
     let request = model.request_with("Run with the new selection").unwrap();
     assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 1);
@@ -640,6 +656,8 @@ fn an_open_claude_chat_cannot_be_given_another_folder() {
         json!({"subtype":"register_repo_root","directory":nested,"reload_claude_md":true,
             "reload_skills":true}),
         json!({"subtype":"reload_plugins","add_plugins":[{"type":"local","path":nested}]}),
+        // In a form TJ can't read.
+        json!({"subtype":"initialize","appendSystemPrompt":["not text"]}),
     ] {
         app.send(&json!({"type":"control_request","request_id":"move","request":request}));
         let reply = app.until(|m| m["response"]["request_id"] == "move");
@@ -665,7 +683,54 @@ fn an_open_claude_chat_cannot_be_given_another_folder() {
         );
     }
     assert!(model.request_with("Must never reach the model").is_none());
+
+    // The same goes for a question that is no chat.
+    for (flag, unchecked) in [("--project-config-root", &other), ("--plugin-dir", &nested)] {
+        let refused = profile
+            .command(profile.folder("program/tj-claude"))
+            .current_dir(&folder)
+            .args([
+                "-p",
+                "Must never reach the model",
+                "--no-session-persistence",
+            ])
+            .args([flag, unchecked.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(!refused.status.success(), "{flag}: {refused:?}");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(said.contains("tj trust"), "{flag}: {said}");
+    }
+    assert!(model.request_with("Must never reach the model").is_none());
     assert!(!ran.exists());
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code"]
+fn another_project_s_settings_never_turn_on_a_plugin_tj_loads_at_a_pin() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let other = project(&profile, "unpicked");
+    let id = Uuid::new_v4().to_string();
+    let mut args = stream("--session-id", &id).to_vec();
+    args.extend(["--project-config-root", other.to_str().unwrap()]);
+    let mut app = App::start(&profile, &github, "claude", &folder, &args);
+    app.send(&json!({"type":"user","session_id":id,"message":{"role":"user","content":"hello"}}));
+    let result = app.until(|m| m["type"] == "result");
+    assert_eq!(result["is_error"], false, "{result}");
+    let started = fs::read_dir(crate::state(&profile.folder("")).join("launches"))
+        .unwrap()
+        .map(|launch| launch.unwrap().path().join("settings.json"))
+        .find(|settings| settings.is_file())
+        .unwrap();
+    let settings: Value = serde_json::from_str(&fs::read_to_string(started).unwrap()).unwrap();
+    assert_eq!(
+        settings["enabledPlugins"]["unpicked@tommystandards"], false,
+        "{settings}"
+    );
 }
 
 #[test]

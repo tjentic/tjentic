@@ -37,7 +37,7 @@ impl Handler for Requests<'_> {
     fn drain_limit(&self) -> Option<std::time::Duration> {
         Some(std::time::Duration::from_secs(10))
     }
-    fn ready(&mut self) -> Result<Option<Value>> {
+    fn ready(&mut self) -> Result<Option<Delivery>> {
         use std::sync::mpsc::TryRecvError;
         let (mut job, result) = match self.ready.try_recv() {
             Ok(pair) => pair,
@@ -48,7 +48,7 @@ impl Handler for Requests<'_> {
         };
         self.preparing.remove(&job.request);
         match result.and_then(|opening| self.open(&mut job, opening)) {
-            Ok(()) => Ok(Some(job.message)),
+            Ok(()) => Ok(Some(Delivery::Replace(job.message))),
             Err(error) => {
                 refuse(&job.request, &error.to_string())?;
                 Ok(None)
@@ -308,7 +308,7 @@ impl<'a> Requests<'a> {
                 threads: Threads::default(),
                 pending: HashMap::new(),
             };
-            stream::run(command, requests)
+            stream::run(relay, command, requests)
         })
     }
 
@@ -342,6 +342,10 @@ impl<'a> Requests<'a> {
                     .any(threads::offers_handoff)
                 {
                     return Err("send the handoff as the first turn of its chat".into());
+                }
+                // Codex starts a queued message by itself, and has no field in one for these.
+                if self.threads.awaits_standards(queued.thread_id) {
+                    return Err("this chat's project standards have changed. Send a message without queueing it first, so that Codex gets them".into());
                 }
                 parameters::check_paths(params, &self.relay.trust)?;
                 Ok(Delivery::Pass)

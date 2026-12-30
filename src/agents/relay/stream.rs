@@ -1,7 +1,7 @@
 //! Runs the shared relay loop between an app and its agent, passing messages in both directions
 //! through the client's protocol handler.
 
-use super::Result;
+use super::{Relay, Result};
 use crate::{
     development::CommandExt as _,
     processes::{
@@ -21,8 +21,9 @@ use std::{
 };
 
 pub(in crate::agents) trait Handler {
-    /// Only a protocol with independently prepared requests needs these.
-    fn ready(&mut self) -> Result<Option<Value>> {
+    /// Only a protocol that holds an app's messages back needs these: the next one to send, and
+    /// whether any is still held.
+    fn ready(&mut self) -> Result<Option<Delivery>> {
         Ok(None)
     }
     fn preparing(&self) -> bool {
@@ -62,12 +63,19 @@ impl Delivery {
     }
 }
 
-pub(in crate::agents) fn run(command: Command, mut handler: impl Handler) -> Result<ExitCode> {
+pub(in crate::agents) fn run(
+    relay: &Relay,
+    command: Command,
+    mut handler: impl Handler,
+) -> Result<ExitCode> {
     let mut pipes = Pipes::start(command)?;
+    let _ = relay.ended.set(pipes.endings.shared_flag());
     loop {
-        if let Some(message) = handler.ready()? {
+        if let Some(delivery) = handler.ready()? {
             let input = pipes.input.as_mut().ok_or("agent input is closed")?;
-            Delivery::Replace(message).write(&[], input)?;
+            if let Some(code) = delivery.write(&[], input)? {
+                return Ok(code);
+            }
         }
         let stop = match pipes.receive(handler.drain_limit(), handler.preparing())? {
             Event::Tick => continue,

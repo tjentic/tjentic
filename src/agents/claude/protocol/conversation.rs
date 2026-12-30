@@ -14,7 +14,7 @@ use crate::{
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
-use std::{path::Path, process::ExitCode};
+use std::{collections::VecDeque, path::Path, process::ExitCode};
 use strum::EnumString;
 use uuid::Uuid;
 
@@ -25,6 +25,8 @@ pub(super) struct Conversation<'a> {
     init: Option<(Vec<String>, String)>,
     own: Option<String>,
     pending: Option<Update>,
+    /// What the user sent while Claude had yet to start on a handoff.
+    waiting: VecDeque<Value>,
 }
 
 impl<'a> Conversation<'a> {
@@ -42,7 +44,21 @@ impl<'a> Conversation<'a> {
             init: Some((init, instructions)),
             own: None,
             pending: None,
+            waiting: VecDeque::new(),
         }
+    }
+
+    /// Prepare for the user message `msg`. A refusal ends the chat with the code returned.
+    fn user(&mut self, msg: &Value) -> Result<Option<ExitCode>> {
+        let text = Block::first_text(&msg["message"]["content"]);
+        match self.threads.turn(self.id, None, text.into_iter()) {
+            Ok(Some(turn)) if turn.has_handoff() => self.pending = Some(turn),
+            // Ordinary stream input has no request ID or start reply.
+            Ok(Some(turn)) => self.threads.confirm(turn, Ok(()))?,
+            Ok(None) => {}
+            Err(error) => return refusal(self.id, &error.to_string()).map(Some),
+        }
+        Ok(None)
     }
 }
 
@@ -217,6 +233,21 @@ impl<'a> Block<'a> {
 }
 
 impl Handler for Conversation<'_> {
+    fn preparing(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    fn ready(&mut self) -> Result<Option<Delivery>> {
+        if self.pending.is_some() {
+            return Ok(None);
+        }
+        let Some(msg) = self.waiting.pop_front() else {
+            return Ok(None);
+        };
+        let ended = self.user(&msg)?;
+        Ok(Some(ended.map_or(Delivery::Replace(msg), Delivery::Stop)))
+    }
+
     fn agent(&mut self, msg: &Value) -> Result<Delivery> {
         if self.own.is_none() && self.pending.is_none() {
             return Ok(Delivery::Pass);
@@ -255,7 +286,13 @@ impl Handler for Conversation<'_> {
 
     fn app(&mut self, message: serde_json::Result<Value>) -> Result<Delivery> {
         let mut msg = message?;
-        let input = Input::read(&msg)?;
+        let Ok(input) = Input::read(&msg) else {
+            relay::reply(&super::refused_control(
+                &msg["request_id"],
+                super::UNREADABLE,
+            ))?;
+            return Ok(Delivery::Consumed);
+        };
         if let Input::ControlRequest {
             request_id,
             request,
@@ -278,9 +315,7 @@ impl Handler for Conversation<'_> {
                 _ => None,
             };
             if let Some(why) = refused {
-                relay::reply(&json!({"type":"control_response","response":{
-                    "subtype":"error","request_id":request_id,"error":why
-                }}))?;
+                relay::reply(&super::refused_control(&json!(request_id), &why))?;
                 return Ok(Delivery::Consumed);
             }
             if matches!(request, Control::ApplyFlagSettings {}) {
@@ -318,17 +353,13 @@ impl Handler for Conversation<'_> {
             self.threads.listen(self.id, app::access(servers))?;
         }
         if matches!(input, Input::User) {
-            if self.pending.is_some() {
-                return refusal(self.id, "wait for Claude to start the handoff")
-                    .map(Delivery::Stop);
+            // Until Claude starts on a handoff, it isn't known whose work the next message is about.
+            if self.preparing() || self.pending.is_some() {
+                self.waiting.push_back(msg);
+                return Ok(Delivery::Consumed);
             }
-            let text = Block::first_text(&msg["message"]["content"]);
-            match self.threads.turn(self.id, None, text.into_iter()) {
-                Ok(Some(turn)) if turn.has_handoff() => self.pending = Some(turn),
-                // Ordinary stream input has no request ID or start reply.
-                Ok(Some(turn)) => self.threads.confirm(turn, Ok(()))?,
-                Ok(None) => {}
-                Err(error) => return refusal(self.id, &error.to_string()).map(Delivery::Stop),
+            if let Some(code) = self.user(&msg)? {
+                return Ok(Delivery::Stop(code));
             }
         }
         Ok(delivery)

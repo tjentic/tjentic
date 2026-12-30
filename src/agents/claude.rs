@@ -182,20 +182,8 @@ impl Driver {
     /// default where none does, which the skills TJ doesn't read keep, as without TJ.
     /// And it gives Claude the memory notes, as [`memory::add`] says.
     fn settings(&self, start: &Start, listing: usize) -> Result<Value, StartError> {
-        // The folder's own, and those of each folder above it up to its repository's root.
-        let project = start
-            .folder
-            .ancestors()
-            .position(|folder| folder.join(".git").exists())
-            .map_or(1, |root| root + 1);
         let mut files = vec![SettingsFile(self.profile.join("settings.json"))];
-        for folder in start.folder.ancestors().take(project) {
-            files.extend(
-                PROJECT_SETTINGS
-                    .iter()
-                    .map(|name| SettingsFile(folder.join(".claude").join(name))),
-            );
-        }
+        files.extend(SettingsFile::of_project(&start.folder));
         let mut off = BTreeMap::new();
         for plugin in &start.plugins {
             off.insert(
@@ -206,12 +194,7 @@ impl Driver {
         let mut own: Option<f64> = None;
         for file in files {
             let settings = file.read()?;
-            let enabled = settings.get("enabledPlugins").and_then(Value::as_object);
-            for identity in enabled.into_iter().flat_map(serde_json::Map::keys) {
-                if Marketplace::covers(identity) {
-                    off.insert(identity.clone(), false);
-                }
-            }
+            off.extend(ours(&settings).map(|identity| (identity.clone(), false)));
             // `--settings` outranks the files, so the largest share one of them sets is kept.
             if let Some(theirs) = settings.get(LISTING_SHARE).and_then(Value::as_f64) {
                 own = Some(own.map_or(theirs, |own| own.max(theirs)));
@@ -429,10 +412,32 @@ fn listing_fraction(listing: usize) -> f64 {
     f64::from(listing) / f64::from(SMALLEST_WINDOW * CHARACTERS_PER_TOKEN)
 }
 
+/// The plugins that `settings` turns on or off and TJ loads at a pin.
+fn ours(settings: &Value) -> impl Iterator<Item = &String> {
+    let named = settings.get("enabledPlugins").and_then(Value::as_object);
+    named
+        .into_iter()
+        .flat_map(serde_json::Map::keys)
+        .filter(|identity| Marketplace::covers(identity))
+}
+
 /// A Claude settings file, which may enable plugins.
 pub(crate) struct SettingsFile(pub(crate) PathBuf);
 
 impl SettingsFile {
+    /// The settings files of `folder`, and of each folder above it up to its repository's root.
+    fn of_project(folder: &Path) -> impl Iterator<Item = Self> {
+        let project = folder
+            .ancestors()
+            .position(|folder| folder.join(".git").exists())
+            .map_or(1, |root| root + 1);
+        folder.ancestors().take(project).flat_map(|folder| {
+            PROJECT_SETTINGS
+                .iter()
+                .map(|name| Self(folder.join(".claude").join(name)))
+        })
+    }
+
     /// Its settings; `null` when there is no such file, or it isn't settings Claude would read.
     fn read(&self) -> Result<Value, StartError> {
         self.value().map_err(|source| StartError::Settings {

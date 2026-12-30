@@ -187,6 +187,41 @@ fn a_claude_chat_takes_a_handoff_it_already_has_with_its_next_turn() {
     }
 }
 
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_message_sent_before_claude_starts_on_a_handoff_waits_for_it() {
+    for refused in [false, true] {
+        let model = Model::start();
+        let host = Host::new(&model);
+        let sender = Uuid::new_v4();
+        let (mut app, opened) = host.chat("--session-id", sender, "sender");
+        assert_eq!(turn(&mut app, sender, "sender ready")["is_error"], false);
+        let transfer = host.handoff(sender, None);
+        let launch = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+        let assignment = launch["message"].as_str().unwrap();
+        let id = Uuid::new_v4();
+        let (mut chat, _) = host.chat("--session-id", id, "new-thread");
+        if refused {
+            model.refuse(Some(assignment));
+        }
+
+        for prompt in [assignment, "and one remark"] {
+            chat.send(
+                &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
+                "message":{"role":"user","content":prompt}}),
+            );
+        }
+
+        let first = chat.until(|message| message["type"] == "result");
+        assert_eq!(first["is_error"], refused, "{first}");
+        chat.until(|message| message["type"] == "result");
+        assert!(model.request_with("and one remark").is_some());
+        if !refused {
+            assert_eq!(host.receiver(transfer), Some(id));
+        }
+    }
+}
+
 /// Who has the work of a handoff once the chat it was opened for couldn't answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Since {

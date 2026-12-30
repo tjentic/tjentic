@@ -59,7 +59,7 @@ Setup checks for T3 Code's launcher or local server data and edits its [server s
 - If setup reports legacy settings, save the provider in T3 Code and rerun setup. Repair a malformed settings file first. For linked or read-only files, change the provider command at its source.
 - To stop using TJ in T3 Code, set the command back to `claude` or `codex` and open a new chat.
 
-T3 Code keeps its instructions, model, effort and permission mode. A [handoff](../workflows/README.md#hand-off-a-task) opens in the sender's environment. Resuming a chat keeps its items. A fork starts a separate conversation. A chat can move between folders of one checkout. To move it to another project or worktree, resume it there, so TJ can load the standards selected in that folder.
+T3 Code keeps its instructions, model, effort and permission mode. A [handoff](../workflows/README.md#hand-off-a-task) opens in the sender's environment. Resuming a chat keeps its items. A fork starts a separate conversation. An open Codex chat can move to another folder you trust. TJ's tools then work there, and the chat keeps the plugins and standards it started with until you resume it. To move a Claude chat, resume it in the other folder.
 
 Another app can use the same paths if it opens Claude with stream-json input and a session or resume ID, or Codex with `app-server` over standard input and output. A one-off question, a title or a Claude call with `--no-session-persistence` gets no standards. In a repository you haven't trusted, those calls start in an empty temporary folder, so the client loads none of the project's files or settings by itself. That is no sandbox: a path in the request can still reach the project.
 

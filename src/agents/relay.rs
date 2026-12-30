@@ -33,8 +33,11 @@ use std::{
     mem,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
-    sync::{Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
-    thread::JoinHandle,
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
     time::Duration,
 };
 use strum::VariantArray;
@@ -245,12 +248,15 @@ fn put(source: &Path, target: &Path) -> io::Result<()> {
     if cfg!(windows) {
         fs::rename(target, &old)?;
     }
+    let staged = staging.to_path_buf();
     if let Err(error) = staging.persist(target) {
         if cfg!(windows) {
             let _ = fs::rename(&old, target);
         }
         return Err(error.into());
     }
+    // Another install may have made both names the same file, and Unix then keeps the two.
+    let _ = fs::remove_file(staged);
     if cfg!(windows) {
         let _ = fs::remove_file(old);
     }
@@ -320,6 +326,7 @@ pub fn run() -> Result<ExitCode> {
         folder: env::current_dir()?,
         unclosed: Mutex::default(),
         finishing: Mutex::default(),
+        ended: OnceLock::new(),
     };
     let ended = super::protocol(agent).run(&relay, env::args().skip(1).collect());
     relay.finish();
@@ -349,6 +356,8 @@ pub(super) struct Relay {
     unclosed: Mutex<Vec<Uuid>>,
     /// The threads of closed chats whose last handoff waits for the app.
     finishing: Mutex<Vec<JoinHandle<()>>>,
+    /// Set when this process is asked to end, from the start of its client on.
+    ended: OnceLock<Arc<AtomicBool>>,
 }
 
 /// The installed command, which alone opens the store. A chat's listener asks it from a thread
@@ -434,11 +443,17 @@ impl Relay {
         finishing.push(handoff);
     }
 
-    /// Wait for the app to answer every handoff the closed chats sent.
+    /// Wait for the app to answer every handoff the closed chats sent, or until this process is
+    /// asked to end.
     fn finish(&self) {
         let finishing = mem::take(&mut *self.finishing());
-        for handoff in finishing {
-            let _ = handoff.join();
+        let ended = || {
+            self.ended
+                .get()
+                .is_some_and(|ended| ended.load(Ordering::SeqCst))
+        };
+        while finishing.iter().any(|handoff| !handoff.is_finished()) && !ended() {
+            thread::sleep(Duration::from_millis(50));
         }
     }
 

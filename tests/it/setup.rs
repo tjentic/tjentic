@@ -520,6 +520,21 @@ fn a_personal_plugin_needs_a_local_install_even_with_no_pins() {
 }
 
 #[test]
+fn a_development_build_beside_an_installed_tj_reports_no_path_problem() {
+    let machine = Machine::new();
+    // Cargo leaves this folder beside the programs it builds.
+    fs::create_dir(machine.programs.join("examples")).unwrap();
+    let git = which::which("git").unwrap();
+
+    let result = output_of_a_copy(machine.command().env("PATH", git.parent().unwrap()));
+
+    assert!(result.status.success(), "{result:?}");
+    let said = String::from_utf8_lossy(&result.stdout);
+    assert!(said.contains("Development build"), "{said}");
+    assert!(!said.contains("first on PATH"), "{said}");
+}
+
+#[test]
 fn untrusted_setup_runs_neither_git_nor_any_probe() {
     let machine = Machine::new();
     machine.clients();

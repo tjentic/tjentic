@@ -26,6 +26,9 @@ use crate::{
     worktree::{CommandExt as _, Worktree},
 };
 
+/// What setup says of a `tj` that runs from the folder Cargo built it in.
+const DEVELOPMENT: &str = "Development build. Run the installed tj setup to configure apps";
+
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 /// Results for the machine and the project, including independent failures.
@@ -67,6 +70,11 @@ impl Report {
             .and_then(|path| file_id::get_file_id(&path).ok())
             != Some(installed)
         {
+            // PATH leads to the installed one, as it should.
+            if crate::development::is_running()? {
+                self.note(DEVELOPMENT);
+                return Ok(Vec::new());
+            }
             self.problem(format!(
                 "Put {} first on PATH and reopen your terminal",
                 tj.parent()
@@ -105,7 +113,7 @@ impl Report {
         if programs.is_empty() {
             self.problem("No usable native CLI found. Install at least one and rerun tj setup");
         } else if crate::development::is_running()? {
-            self.note("Development build. Run the installed tj setup to configure apps");
+            self.note(DEVELOPMENT);
         } else {
             app::setup(home, &programs, self);
         }

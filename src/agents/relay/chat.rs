@@ -143,14 +143,16 @@ impl<'a> Chat<'a> {
         Ok(())
     }
 
+    /// The standards selected for this chat, when the client hasn't confirmed them.
+    pub(super) fn undelivered(&self) -> Option<&str> {
+        let text = self.settings.standards.as_deref()?;
+        (self.seen.as_ref() != Some(&digest(text))).then_some(text)
+    }
+
     pub(super) fn begin_delivery(&mut self) -> Result<Option<String>> {
-        let Some(text) = &self.settings.standards else {
+        let Some(replacement) = self.undelivered().map(str::to_owned) else {
             return Ok(None);
         };
-        if self.seen.as_ref() == Some(&digest(text)) {
-            return Ok(None);
-        }
-        let replacement = text.clone();
         // The client may write the new instructions to history even if its reply
         // never arrives. A later resume must then send whichever selection is current.
         if self.seen.is_some() {
@@ -223,6 +225,11 @@ impl<'a> Chat<'a> {
         !matches!(self.progress, Progress::Started)
     }
 
+    /// Whether the conversation holds a handoff's assignment that the client hasn't worked on.
+    pub(super) fn is_assigned(&self) -> bool {
+        self.assigned.is_some()
+    }
+
     /// Keep the claim with the request. Dropping a refused request leaves the
     /// first turn available for a retry.
     pub(super) fn first_turn(&mut self, text: Option<&str>) -> Result<Option<FirstTurn>> {
@@ -246,6 +253,7 @@ impl<'a> Chat<'a> {
         .ok_or("another recipient is opening this handoff")?;
         let reservation = Reservation {
             transfer,
+            folder: self.cwd.clone(),
             new_chat: matches!(self.progress, Progress::New),
             _claim: claim,
         };
@@ -303,6 +311,8 @@ impl FirstTurn {
 /// this on a refused request or a broken pipe leaves the original offer intact.
 pub(super) struct Reservation {
     transfer: Uuid,
+    /// Where the chat was when it took the handoff, the only folder it can be recorded in.
+    pub(super) folder: PathBuf,
     new_chat: bool,
     _claim: RecipientClaim,
 }

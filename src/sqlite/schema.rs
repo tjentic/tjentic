@@ -276,6 +276,7 @@ diesel::table! {
         detail -> Nullable<Text>,
         action_message -> Nullable<Text>,
         action_error -> Nullable<Text>,
+        assigned_thread -> Nullable<Text>,
     }
 }
 

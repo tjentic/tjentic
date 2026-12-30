@@ -82,11 +82,15 @@ impl App {
         errors: Stdio,
     ) -> Self {
         let mut command: Command = profile.command(profile.folder(&format!("program/tj-{client}")));
-        let mut child = command
+        command
             .current_dir(folder)
             .env("TJ_TEST_GITHUB_API", github.api().as_str())
             .args(args)
-            .stderr(errors)
+            .stderr(errors);
+        Self::run(command)
+    }
+    fn run(mut command: Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

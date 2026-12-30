@@ -58,6 +58,7 @@ pub(super) fn restricted() -> impl Iterator<Item = &'static str> {
 }
 
 /// Never serialised or logged. A chat's bearer header is valid only on its own local endpoint.
+#[derive(Clone)]
 pub(super) struct Access {
     url: url::Url,
     authorization: String,

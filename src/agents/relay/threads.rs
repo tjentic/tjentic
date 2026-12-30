@@ -286,16 +286,10 @@ impl<'a> Threads<'a> {
         self.live.remove(&id);
     }
 
-    /// Release live launches first, then discard unanswered requests before joining workers.
+    /// Release live launches first, then discard unanswered requests.
     pub(in crate::agents) fn shutdown(&mut self, discard: impl FnOnce()) {
-        let listeners: Vec<_> = self
-            .live
-            .values_mut()
-            .filter_map(|running| running.chat.stop_listening())
-            .collect();
         self.live.clear();
         discard();
-        drop(listeners);
     }
 }
 

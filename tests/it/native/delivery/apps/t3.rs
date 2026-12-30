@@ -1,6 +1,8 @@
 //! Simulates T3 Code's tool servers to exercise handoffs and concurrent thread changes through
 //! the pinned Codex client.
 
+mod claude;
+
 use super::{App, Model, Profile, install, launch, project};
 use newtype_uuid::GenericUuid as _;
 use serde_json::{Value, json};
@@ -54,6 +56,14 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>, release: Option<&Receiver
         }
     }
     assert!(authenticated);
+    // Claude also asks for a stream of server messages, which this server doesn't offer.
+    if length == 0 {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
     let mut bytes = vec![0; length];
     input.read_exact(&mut bytes).unwrap();
     let msg: Value = serde_json::from_slice(&bytes).unwrap();
@@ -73,6 +83,9 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>, release: Option<&Receiver
             let value = match msg["params"]["name"].as_str().unwrap() {
                 "orchestrator_capabilities" => {
                     json!({"inheritedProviderInstanceId":"my-codex","providers":[
+                    {"driverKind":"claudeAgent","providerInstanceId":"my-claude","models":[
+                        {"id":"claude-fable-5-2","options":[{"id":"effort","values":["high","xhigh"]}]}
+                    ]},
                     {"driverKind":"codex","providerInstanceId":"other-codex","models":[]},
                     {"driverKind":"codex","providerInstanceId":"my-codex","models":[
                         {"id":"gpt-6.3-astra","options":[{"id":"reasoningEffort","values":["high","xhigh"]}]},
@@ -200,6 +213,35 @@ fn every_chat_can_resume_while_its_last_handoff_waits_for_t3() {
         for request in pending {
             assert_eq!(request.join().unwrap()["threadId"], "new-thread");
         }
+    });
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_that_ends_during_its_handoff_holds_up_no_other_chat() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let (release, wait) = mpsc::channel();
+    let (config, opened) = server(Some(wait));
+    let sender =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&sender, "sender ready");
+    let other = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    thread::scope(|scope| {
+        let pending = scope.spawn(|| handoff(&profile, &folder, &sender, &["Check the sender"]));
+        opened.recv_timeout(Duration::from_secs(15)).unwrap();
+
+        // T3 Code answers only after the other chat has had a turn.
+        app.call("thread/unsubscribe", &json!({"threadId":sender}));
+        app.turn(&other, "work beside the handoff");
+        release.send(()).unwrap();
+
+        assert_eq!(pending.join().unwrap()["threadId"], "new-thread");
     });
 }
 
@@ -1019,7 +1061,7 @@ fn a_chat_resumed_by_another_host_thread_never_uses_the_first_one_s_access() {
         .unwrap();
     assert!(!refused.status.success(), "{refused:?}");
     let said = String::from_utf8_lossy(&refused.stderr);
-    assert!(said.contains("cannot reach this chat"), "{said}");
+    assert!(said.contains("no access"), "{said}");
     assert!(opened.try_recv().is_err());
 }
 

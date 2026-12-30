@@ -1,25 +1,36 @@
 //! Carries local handoff requests from TJ to the relay that holds the sending thread's app
 //! access.
 
-use super::{Access, Open, OpenError, Result};
-use crate::{
-    folders::Folders,
-    ipc::{endpoint::SocketPath, listener, runtime::Runtime},
+use super::{Access, Failure, Open, OpenError, Result};
+use crate::ipc::{
+    endpoint::SocketPath,
+    link::Connector,
+    listener,
+    runtime::{Runtime, tokio},
 };
-use interprocess::local_socket::{
-    GenericFilePath, ListenerNonblockingMode, Stream, ToFsName, prelude::*,
-};
+use interprocess::local_socket::tokio::{Listener as Socket, Stream, prelude::*};
 use std::{
-    io::{BufRead, BufReader, Write},
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
+    sync::{Arc, Mutex, PoisonError},
+    thread::{self, JoinHandle},
     time::Duration,
 };
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    sync::oneshot,
+    task::{JoinSet, spawn_blocking},
+    time::{sleep, timeout},
+};
 use uuid::Uuid;
+
+/// How long a program that connected has to name a transfer, or to read the answer.
+const ASK: Duration = Duration::from_secs(10);
+/// How long the relay has to open a handoff, which takes several calls to the app.
+const ANSWER: Duration = Duration::from_secs(120);
+/// More than a quoted transfer ID takes.
+const LONGEST: u64 = 1024;
+
+type Offer = dyn Fn(Uuid) -> Result<Open> + Send + Sync;
 
 fn address(state: &Path, launch: Uuid) -> Result<SocketPath> {
     let endpoint = Runtime::of(state).endpoint()?;
@@ -28,73 +39,104 @@ fn address(state: &Path, launch: Uuid) -> Result<SocketPath> {
 
 /// A private socket for one open chat. Only the relay holds its access.
 pub(crate) struct Listener {
-    stop: Arc<AtomicBool>,
-    worker: Option<thread::JoinHandle<()>>,
+    access: Arc<Mutex<Option<Access>>>,
+    /// Dropping it ends the wait for the next handoff.
+    _stop: oneshot::Sender<()>,
+    worker: JoinHandle<()>,
 }
+
 impl Listener {
-    /// Stop taking new handoffs without waiting for a pending app reply.
-    pub(crate) fn stop(&self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = &self.worker {
-            worker.thread().unpark();
-        }
+    /// Open each handoff a session of this user names, once `offer` finds that this chat offered
+    /// it. Any program of the user can connect, so nothing it says but the transfer's ID is used.
+    pub(crate) fn start(
+        state: &Path,
+        launch: Uuid,
+        access: Access,
+        offer: impl Fn(Uuid) -> Result<Open> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let endpoint = Runtime::of(state).endpoint()?;
+        let address = address(state, launch)?;
+        let runtime = tokio()?;
+        let socket = {
+            let _inside = runtime.enter();
+            listener::Listener::options(&endpoint, &address)?.create_tokio()?
+        };
+        let access = Arc::new(Mutex::new(Some(access)));
+        let (stop, stopped) = oneshot::channel();
+        let shared = Arc::clone(&access);
+        let worker = thread::Builder::new().spawn(move || {
+            runtime.block_on(serve(
+                socket,
+                stopped,
+                &shared,
+                &(Arc::new(offer) as Arc<Offer>),
+            ));
+        })?;
+        Ok(Self {
+            access,
+            _stop: stop,
+            worker,
+        })
+    }
+
+    /// Open later handoffs with `access`, or refuse them without any. One already on its way
+    /// keeps what it started with.
+    pub(crate) fn replace(&self, access: Option<Access>) {
+        *self.access.lock().unwrap_or_else(PoisonError::into_inner) = access;
+    }
+
+    /// Take no more handoffs. The thread ends once each one already taken has its answer, which
+    /// can take the app minutes, so only a relay with no chats left waits for it.
+    pub(crate) fn stop(self) -> JoinHandle<()> {
+        self.worker
     }
 }
 
-impl Drop for Listener {
-    fn drop(&mut self) {
-        self.stop();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+async fn serve(
+    socket: Socket,
+    mut stopped: oneshot::Receiver<()>,
+    access: &Mutex<Option<Access>>,
+    offer: &Arc<Offer>,
+) {
+    let mut handoffs = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut stopped => break,
+            Some(_) = handoffs.join_next() => {}
+            accepted = socket.accept() => match accepted {
+                Ok(stream) => {
+                    let access = access.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    handoffs.spawn(answer(stream, access, Arc::clone(offer)));
+                }
+                // As when the process is out of file handles, which another handoff can free.
+                Err(_) => sleep(Duration::from_millis(100)).await,
+            },
         }
     }
+    drop(socket);
+    while handoffs.join_next().await.is_some() {}
 }
 
-/// Open each handoff a session of this user names, once `offer` finds that this chat offered it.
-/// Any program of the user can connect, so nothing it says but the transfer's ID is used.
-pub(crate) fn listen(
-    launch: Uuid,
-    access: Option<Access>,
-    offer: impl Fn(Uuid) -> Result<Open> + Send + 'static,
-) -> Result<Option<Listener>> {
-    let Some(Access(mut access)) = access else {
-        return Ok(None);
-    };
-    let folders = Folders::from_environment()?;
-    let state = folders.state()?;
-    let endpoint = Runtime::of(state).endpoint()?;
-    let address = address(state, launch)?;
-    let socket = listener::Listener::options(&endpoint, &address)?.create_sync()?;
-    socket.set_nonblocking(ListenerNonblockingMode::Accept)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopping = Arc::clone(&stop);
-    let worker = thread::Builder::new().spawn(move || {
-        while !stopping.load(Ordering::Acquire) {
-            match socket.accept() {
-                Ok(mut stream) => {
-                    if stopping.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let result = (|| -> Result<String> {
-                        stream.set_recv_timeout(Some(Duration::from_secs(10)))?;
-                        let mut line = String::new();
-                        BufReader::new(&stream).read_line(&mut line)?;
-                        access.open(&offer(serde_json::from_str(&line)?)?)
-                    })()
-                    .map_err(|e| e.to_string());
-                    let _ = writeln!(stream, "{}", serde_json::json!(result));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::park_timeout(Duration::from_millis(100));
-                }
-                Err(_) => break,
-            }
-        }
-    })?;
-    Ok(Some(Listener {
-        stop,
-        worker: Some(worker),
-    }))
+/// Answer one connection. Each has a task of its own, so a program that says nothing holds up no
+/// handoff.
+async fn answer(stream: Stream, access: Option<Access>, offer: Arc<Offer>) {
+    let mut stream = BufReader::new(stream);
+    let opened = async {
+        let mut line = String::new();
+        timeout(ASK, (&mut stream).take(LONGEST).read_line(&mut line)).await??;
+        let transfer = serde_json::from_str(&line)?;
+        let mut access = access.ok_or("this chat's app gave TJ no access to open another chat")?;
+        spawn_blocking(move || access.0.open(&offer(transfer)?)).await?
+    }
+    .await
+    .map_err(|error: Failure| error.to_string());
+    let reply = format!("{}\n", serde_json::json!(opened));
+    let _ = timeout(ASK, async {
+        stream.write_all(reply.as_bytes()).await?;
+        stream.flush().await
+    })
+    .await;
 }
 
 pub(super) fn send(
@@ -106,14 +148,98 @@ pub(super) fn send(
     let endpoint = Runtime::of(state)
         .endpoint()
         .map_err(|error| OpenError::Locate(error.into()))?;
-    let mut stream = Stream::connect(address.as_path().to_fs_name::<GenericFilePath>()?)?;
-    if !stream.peer_creds().is_ok_and(|peer| endpoint.serves(peer)) {
-        return Err(OpenError::Stranger);
+    let runtime = tokio().map_err(|error| OpenError::Locate(error.into()))?;
+    runtime.block_on(async {
+        let stream = Connector::open(&address).await?;
+        if !stream.peer_creds().is_ok_and(|peer| endpoint.serves(peer)) {
+            return Err(OpenError::Stranger);
+        }
+        let mut stream = BufReader::new(stream);
+        let request = format!("{}\n", serde_json::to_string(&transfer)?);
+        stream.write_all(request.as_bytes()).await?;
+        let mut response = String::new();
+        timeout(ANSWER, stream.read_line(&mut response))
+            .await
+            .map_err(std::io::Error::from)??;
+        let result: std::result::Result<String, String> = serde_json::from_str(&response)?;
+        result.map_err(OpenError::Refused)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn access() -> Access {
+        // Nothing listens there, and no case below gets as far as the app.
+        let server =
+            serde_json::json!({"url":"http://127.0.0.1:9/","headers":{"Authorization":"fixture"}});
+        Access::read(&server).unwrap()
     }
-    stream.set_recv_timeout(Some(Duration::from_secs(120)))?;
-    writeln!(stream, "{}", serde_json::to_string(&transfer)?)?;
-    let mut response = String::new();
-    BufReader::new(stream).read_line(&mut response)?;
-    let result: std::result::Result<String, String> = serde_json::from_str(&response)?;
-    result.map_err(OpenError::Refused)
+
+    fn refused(answer: std::result::Result<String, OpenError>) -> String {
+        match answer {
+            Err(OpenError::Refused(why)) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_silent_program_holds_up_no_handoff() {
+        let state = tempfile::tempdir().unwrap();
+        let (launch, transfer) = (Uuid::new_v4(), Uuid::new_v4());
+        let _listener = Listener::start(state.path(), launch, access(), move |asked| {
+            assert_eq!(asked, transfer);
+            Err("read the offer".into())
+        })
+        .unwrap();
+        let address = address(state.path(), launch).unwrap();
+        let runtime = tokio().unwrap();
+        let _silent = runtime.block_on(Connector::open(&address)).unwrap();
+
+        assert_eq!(
+            refused(send(state.path(), launch, transfer)),
+            "read the offer"
+        );
+    }
+
+    #[test]
+    fn a_stopped_chat_finishes_the_handoff_it_took_without_anyone_waiting() {
+        let state = tempfile::tempdir().unwrap();
+        let launch = Uuid::new_v4();
+        let (taken, take) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let listener = Listener::start(state.path(), launch, access(), move |_| {
+            taken.send(()).unwrap();
+            wait.lock().unwrap().recv().unwrap();
+            Err("the app answered".into())
+        })
+        .unwrap();
+        thread::scope(|scope| {
+            let sent = scope.spawn(|| send(state.path(), launch, Uuid::new_v4()));
+            take.recv_timeout(ASK).unwrap();
+
+            let worker = listener.stop();
+            assert!(!worker.is_finished());
+            release.send(()).unwrap();
+
+            assert_eq!(refused(sent.join().unwrap()), "the app answered");
+            worker.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_chat_that_lost_its_access_asks_for_no_offer() {
+        let state = tempfile::tempdir().unwrap();
+        let launch = Uuid::new_v4();
+        let listener =
+            Listener::start(state.path(), launch, access(), |_| panic!("read an offer")).unwrap();
+        listener.replace(None);
+
+        let why = refused(send(state.path(), launch, Uuid::new_v4()));
+
+        assert!(why.contains("no access"), "{why}");
+    }
 }

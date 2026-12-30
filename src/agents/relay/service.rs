@@ -6,7 +6,7 @@ use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde_json::Value;
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -96,6 +96,13 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             if let Some(helper) = Wrapper::running(std::process::id(), &Table)? {
                 store.release_holds(helper)?;
             }
+            let assigned = match resume {
+                Some(thread) => store
+                    .assigned_to(Handle::new(client, thread))?
+                    .filter(|offer| offer_folder(offer).is_ok_and(|folder| folder == cwd))
+                    .map(|offer| offer.transfer.id().into_untyped_uuid()),
+                None => None,
+            };
             let seen = match history {
                 Some(thread) => store.standards_seen(Handle::new(client, thread))?,
                 None => settings.standards.as_deref().map(super::digest),
@@ -105,6 +112,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 settings,
                 locks,
                 cwd,
+                assigned,
             })?);
         }
         Action::Standards { digest } => {
@@ -185,13 +193,14 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             {
                 return Err("a sender cannot take its own handoff".into());
             }
-            let target = offer
-                .directory
-                .as_deref()
-                .unwrap_or_else(|| offer.item.worktree());
             let intended = match offer.transfer.requested() {
                 Some(requested) => requested == recipient,
-                None => new_chat,
+                None => {
+                    new_chat
+                        || store
+                            .assigned_to(recipient)?
+                            .is_some_and(|assigned| assigned.transfer.id() == transfer)
+                }
             };
             // An earlier commit may have reached the store though its answer was lost.
             if commit && offer.transfer.receiver() == Some(recipient) {
@@ -200,14 +209,20 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             if !intended
                 || offer.client != recipient.client()
                 || offer.transfer.state() != State::Offered
-                || dunce::canonicalize(target)? != launch.placement().cwd
+                || offer_folder(&offer)? != launch.placement().cwd
             {
                 return Err("this handoff is not waiting for a chat here".into());
             }
             if commit {
                 let tracked = items::offered(&offer.transfer, &offer.item);
                 let kept = store.accept_transfer(transfer, recipient, &tracked, Utc::now())?;
-                report_conflicts(&kept, items::tracker(target).as_ref());
+                report_conflicts(&kept, items::tracker(&launch.placement().cwd).as_ref());
+            } else {
+                let kept = agents::protocol(client).keeps_unanswered();
+                if kept {
+                    store.assign_transfer(transfer, recipient)?;
+                }
+                return Ok(Value::Bool(kept));
             }
         }
         Action::Offer { transfer } => {
@@ -218,7 +233,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 .ok_or("this chat is no longer open")?;
             let transfer = TypedUuid::from_untyped_uuid(transfer);
             let handoff = store.handoff(transfer)?.ok_or("no such handoff")?;
-            if !handoff.transfer.sent_by(Some(sender)) || handoff.client != client {
+            if !handoff.transfer.sent_by(Some(sender)) {
                 return Err("only the chat that offered a handoff can open it".into());
             }
             if handoff.transfer.state() != State::Offered {
@@ -249,6 +264,16 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
         }
     }
     Ok(Value::Null)
+}
+
+/// The folder a handoff's recipient works in, as a chat there records it.
+fn offer_folder(handoff: &Handoff) -> std::io::Result<PathBuf> {
+    dunce::canonicalize(
+        handoff
+            .directory
+            .as_deref()
+            .unwrap_or_else(|| handoff.item.worktree()),
+    )
 }
 
 /// What the host opens for `handoff`, unless a session has its item or its recipient open.

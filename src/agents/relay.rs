@@ -34,6 +34,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     sync::{Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
+    thread::JoinHandle,
     time::Duration,
 };
 use strum::VariantArray;
@@ -44,7 +45,8 @@ pub(super) type Failure = Box<dyn Error + Send + Sync>;
 pub(super) type Result<T> = std::result::Result<T, Failure>;
 // A relay must clear the previous standards record before sending a replacement.
 // The installed command reads a handoff's offer for the relay, and answers only its own parent.
-const VERSION: u32 = 4;
+// It says whether a conversation keeps an assignment its client couldn't answer.
+const VERSION: u32 = 5;
 const PROTOCOL_QUERY: &str = "--tj-relay-protocol";
 
 /// The agent side of a launch. The host can run either protocol.
@@ -62,6 +64,11 @@ pub(super) trait Protocol {
         _pinned: &Skills,
     ) -> Result<bool> {
         Ok(false)
+    }
+    /// Whether a message the client couldn't answer stays in the conversation, so that its next
+    /// turn can act on it.
+    fn keeps_unanswered(&self) -> bool {
+        false
     }
     fn run(&self, relay: &Relay, args: Vec<String>) -> Result<ExitCode>;
     fn place(&self, folders: &Folders) -> Result<Place>;
@@ -138,6 +145,7 @@ struct Prepared {
     settings: Settings,
     locks: Vec<PathBuf>,
     cwd: PathBuf,
+    assigned: Option<Uuid>,
 }
 
 /// Text that only TJ's own programs hold, so an install replaces no program of the user's that
@@ -311,8 +319,11 @@ pub fn run() -> Result<ExitCode> {
         },
         folder: env::current_dir()?,
         unclosed: Mutex::default(),
+        finishing: Mutex::default(),
     };
-    super::protocol(agent).run(&relay, env::args().skip(1).collect())
+    let ended = super::protocol(agent).run(&relay, env::args().skip(1).collect());
+    relay.finish();
+    ended
 }
 
 /// Serve one versioned request from a relay on the command's private pipes.
@@ -336,6 +347,8 @@ pub(super) struct Relay {
     /// Chats that ended while TJ couldn't record it, as when the store was locked. This process
     /// runs on, so only it can say they ended.
     unclosed: Mutex<Vec<Uuid>>,
+    /// The threads of closed chats whose last handoff waits for the app.
+    finishing: Mutex<Vec<JoinHandle<()>>>,
 }
 
 /// The installed command, which alone opens the store. A chat's listener asks it from a thread
@@ -413,6 +426,26 @@ impl Relay {
 
     fn unclosed(&self) -> MutexGuard<'_, Vec<Uuid>> {
         self.unclosed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn finish_later(&self, handoff: JoinHandle<()>) {
+        let mut finishing = self.finishing();
+        finishing.retain(|handoff| !handoff.is_finished());
+        finishing.push(handoff);
+    }
+
+    /// Wait for the app to answer every handoff the closed chats sent.
+    fn finish(&self) {
+        let finishing = mem::take(&mut *self.finishing());
+        for handoff in finishing {
+            let _ = handoff.join();
+        }
+    }
+
+    fn finishing(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
+        self.finishing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn empty(&self) -> Result<tempfile::TempDir> {

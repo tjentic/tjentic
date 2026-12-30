@@ -236,10 +236,14 @@ impl Handler for Conversation<'_> {
         if self.pending.is_some()
             && let Some(accepted) = output.acknowledged(self.id)
         {
-            // A refusal releases the reservation and permits another first turn.
+            // A refusal releases the reservation. The assignment stays in the conversation, so
+            // the next turn reserves it again.
             let turn = self.pending.take();
-            if accepted && let Some(turn) = turn {
-                self.threads.confirm(turn, Ok(()))?;
+            if accepted
+                && let Some(turn) = turn
+                && let Err(error) = self.threads.confirm(turn, Ok(()))
+            {
+                return refusal(self.id, &error.to_string()).map(Delivery::Stop);
             }
         }
         Ok(Delivery::Pass)

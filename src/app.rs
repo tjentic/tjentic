@@ -41,6 +41,7 @@ pub const SESSION_VARIABLES: [&str; 2] = t3code::SESSION_VARIABLES;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Failure>;
 
+#[derive(Clone)]
 pub(crate) struct Access(t3code::Access);
 
 pub(crate) fn host(id: &str) -> Option<Host> {

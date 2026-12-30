@@ -116,6 +116,10 @@ impl Protocol for StreamJson {
         line.strip_suffix(" (Claude Code)")
     }
 
+    fn keeps_unanswered(&self) -> bool {
+        true
+    }
+
     fn login(&self) -> &'static str {
         "claude auth login"
     }

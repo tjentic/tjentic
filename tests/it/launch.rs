@@ -518,7 +518,7 @@ fn a_program_cannot_speak_for_another_process_s_relay() {
     fs::write(&file, request.to_string()).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
     let refused = scratch(&mut command, rig.root.path())
-        .args(["relay", "--protocol", "4"])
+        .args(["relay", "--protocol", "5"])
         .stdin(File::open(file).unwrap())
         .output()
         .unwrap();

@@ -566,6 +566,40 @@ impl Store {
         })
     }
 
+    /// Record that `recipient` has the assignment of the waiting transfer `id`, though it hasn't
+    /// accepted it yet.
+    pub(crate) fn assign_transfer(
+        &mut self,
+        id: TypedUuid<Transfer>,
+        recipient: Handle,
+    ) -> Result<(), StorageError> {
+        self.connection.write(StorageError::from, |tx| {
+            diesel::update(transfers::table.find(id.to_string()))
+                .set(transfers::assigned_thread.eq(recipient.native_id().to_string()))
+                .execute(tx)?;
+            Ok(())
+        })
+    }
+
+    /// The waiting transfer whose assignment `recipient` has, if no other conversation got it
+    /// since.
+    pub(crate) fn assigned_to(&mut self, recipient: Handle) -> Result<Option<Handoff>, ReadError> {
+        let id = self.connection.read(ReadError::from, |tx| {
+            transfers::table
+                .filter(transfers::state.eq(State::Offered.to_string()))
+                .filter(transfers::assigned_thread.eq(recipient.native_id().to_string()))
+                .select(transfers::id)
+                .first::<String>(tx)
+                .optional()
+                .map_err(|error| StorageError::from(error).into())
+        })?;
+        let Some(id) = id.and_then(|id| id.parse().ok()) else {
+            return Ok(None);
+        };
+        let handoff = self.handoff(id)?;
+        Ok(handoff.filter(|handoff| handoff.client == recipient.client()))
+    }
+
     /// The recipient `receiver` took the transfer `id` at `now`: the item becomes its work, and it
     /// owns each of `tracked`, the tracker items the item names, in one write. Returns those
     /// another session came to own first, which stay its own.

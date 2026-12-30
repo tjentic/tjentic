@@ -24,6 +24,8 @@ pub(super) struct Chat<'a> {
     listener: Option<app::socket::Listener>,
     /// The host's own ID for this chat, whose access the listener holds.
     host: Option<String>,
+    /// A handoff whose assignment is in the conversation, though the client hasn't worked on it.
+    assigned: Option<Uuid>,
     progress: Progress,
 }
 
@@ -52,6 +54,7 @@ impl<'a> Chat<'a> {
             seen: None,
             listener: None,
             host: None,
+            assigned: None,
             progress: if resume.is_some() || history.is_some() {
                 Progress::WithHistory
             } else {
@@ -71,10 +74,12 @@ impl<'a> Chat<'a> {
             settings,
             locks,
             cwd,
+            assigned,
         } = serde_json::from_value(reply)?;
         chat.seen = seen;
         chat.settings = settings;
         chat.cwd = cwd;
+        chat.assigned = assigned;
         for path in locks {
             let file = copies::lease(&relay.installed.state, &path)?;
             file.lock_shared()?;
@@ -120,19 +125,22 @@ impl<'a> Chat<'a> {
     }
 
     pub(super) fn listen(&mut self, access: Option<app::Access>) -> Result<()> {
-        // Release the previous socket before binding the replacement.
-        self.listener.take();
-        let (installed, id) = (self.relay.installed.clone(), self.id);
-        self.listener = app::socket::listen(id, access, move |transfer| {
-            let offer = installed.request(id, Action::Offer { transfer })?;
-            Ok(serde_json::from_value(offer)?)
-        })?;
+        if let Some(listener) = &self.listener {
+            listener.replace(access);
+        } else if let Some(access) = access {
+            let (installed, id) = (self.relay.installed.clone(), self.id);
+            let listener = app::socket::Listener::start(
+                &installed.state.clone(),
+                id,
+                access,
+                move |transfer| {
+                    let offer = installed.request(id, Action::Offer { transfer })?;
+                    Ok(serde_json::from_value(offer)?)
+                },
+            )?;
+            self.listener = Some(listener);
+        }
         Ok(())
-    }
-
-    /// Dropping the returned listener waits for a handoff already in flight.
-    pub(super) fn stop_listening(&mut self) -> Option<app::socket::Listener> {
-        self.listener.take().inspect(app::socket::Listener::stop)
     }
 
     pub(super) fn begin_delivery(&mut self) -> Result<Option<String>> {
@@ -217,7 +225,7 @@ impl<'a> Chat<'a> {
 
     /// Keep the claim with the request. Dropping a refused request leaves the
     /// first turn available for a retry.
-    pub(super) fn first_turn(&self, text: Option<&str>) -> Result<Option<FirstTurn>> {
+    pub(super) fn first_turn(&mut self, text: Option<&str>) -> Result<Option<FirstTurn>> {
         if !self.is_first() {
             return Ok(None);
         }
@@ -225,8 +233,9 @@ impl<'a> Chat<'a> {
         Ok(Some(FirstTurn { reservation }))
     }
 
-    fn reserve(&self, text: Option<&str>) -> Result<Option<Reservation>> {
-        let Some(transfer) = text.and_then(handoff) else {
+    fn reserve(&mut self, text: Option<&str>) -> Result<Option<Reservation>> {
+        // After an error the user may only ask the client to go on with what it already has.
+        let Some(transfer) = text.and_then(handoff).or(self.assigned) else {
             return Ok(None);
         };
 
@@ -240,7 +249,10 @@ impl<'a> Chat<'a> {
             new_chat: matches!(self.progress, Progress::New),
             _claim: claim,
         };
-        self.relay.request(self.id, reservation.action(false))?;
+        let kept = self.relay.request(self.id, reservation.action(false))?;
+        if serde_json::from_value(kept)? {
+            self.assigned = Some(transfer);
+        }
         Ok(Some(reservation))
     }
 
@@ -306,10 +318,11 @@ impl Reservation {
 }
 impl Drop for Chat<'_> {
     fn drop(&mut self) {
-        // A pending handoff can outlast the next relay's resume deadline.
-        // Record the close before dropping the listener joins its worker.
-        let listener = self.stop_listening();
+        // The app can take minutes to answer a handoff this chat sent, and may need another chat
+        // of this relay first.
+        if let Some(listener) = self.listener.take() {
+            self.relay.finish_later(listener.stop());
+        }
         self.relay.close(self.id);
-        drop(listener);
     }
 }

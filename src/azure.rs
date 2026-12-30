@@ -213,22 +213,21 @@ impl Settings {
         &self.selection
     }
 
-    /// The organization's base address. A server other than Azure DevOps Services must be
-    /// `approved`, which is read only then.
-    fn collection(
+    /// Refuse a server other than Azure DevOps Services unless it is `approved`, which is read
+    /// only then.
+    fn check_server(
         &self,
         approved: impl FnOnce() -> Result<Vec<Server>, servers::ReadError>,
-    ) -> Result<Collection, ServerError> {
-        let collection = self.collection.clone();
-        if collection.is_cloud(&self.organization) {
-            return Ok(collection);
+    ) -> Result<(), ServerError> {
+        if self.collection.is_cloud(&self.organization) {
+            return Ok(());
         }
-        let server = Server::new(collection).map_err(ServerError::Unapprovable)?;
+        let server = Server::new(self.collection.clone()).map_err(ServerError::Unapprovable)?;
         if approved()
             .map_err(ServerError::Approvals)?
             .contains(&server)
         {
-            Ok(server.into_collection())
+            Ok(())
         } else {
             Err(ServerError::Unapproved(server))
         }
@@ -308,12 +307,7 @@ pub enum ServerError {
 /// to.
 pub struct Boards {
     destination: Destination,
-    base: Url,
-    project: String,
-    types: BTreeMap<Kind, String>,
-    priority: PriorityPlace,
-    area_path: Option<String>,
-    fields: Vec<Field>,
+    settings: Settings,
     credential: Credential,
     /// The Azure CLI's last token.
     token: Mutex<Option<Token>>,
@@ -324,7 +318,7 @@ impl fmt::Debug for Boards {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Boards")
             .field("destination", &self.destination)
-            .field("base", &self.base.as_str())
+            .field("base", &self.settings.collection.url().as_str())
             .finish_non_exhaustive()
     }
 }
@@ -337,17 +331,8 @@ impl Boards {
         credential: Credential,
         approved: impl FnOnce() -> Result<Vec<Server>, servers::ReadError>,
     ) -> Result<Self, ServerError> {
-        let base = settings.collection(approved)?.url().clone();
-        let Settings {
-            project,
-            types,
-            priority,
-            area_path,
-            fields,
-            selection,
-            ..
-        } = settings;
-        let loopback = base.scheme() == "http";
+        settings.check_server(approved)?;
+        let loopback = settings.collection.url().scheme() == "http";
         let mut config = Config::builder()
             .tls_config(
                 TlsConfig::builder()
@@ -362,13 +347,8 @@ impl Boards {
             config = config.proxy(None);
         }
         Ok(Self {
-            destination: Destination::new(selection, &project),
-            base,
-            project,
-            types,
-            priority,
-            area_path,
-            fields,
+            destination: Destination::new(settings.selection.clone(), &settings.project),
+            settings,
             credential,
             token: Mutex::new(None),
             agent: Agent::new_with_config(config.build()),
@@ -385,7 +365,7 @@ impl Boards {
 
     /// The states of `work_item_type` in which a work item is finished: those in the
     /// `Completed` or `Removed` category, whatever a custom process names them.
-    fn closed_states(&self, work_item_type: &str) -> Result<Vec<String>, ReadError> {
+    fn closed_states(&self, work_item_type: &str) -> Result<BTreeSet<String>, ReadError> {
         let url = self.endpoint(
             true,
             &["_apis", "wit", "workitemtypes", work_item_type, "states"],
@@ -393,8 +373,7 @@ impl Boards {
         );
         let reply = self.get(&url).map_err(ReadError::Exchange)?;
         Ok(reply
-            .read::<States>()
-            .map_err(ReadError::Reply)?
+            .read::<States>()?
             .value
             .into_iter()
             .filter(|state| matches!(state.category.as_str(), "Completed" | "Removed"))
@@ -405,37 +384,41 @@ impl Boards {
     /// Each work item type TJ creates, with its closed states, which may be open states of
     /// another type.
     fn types_with_closed_states(&self) -> Result<Vec<(String, BTreeSet<String>)>, ReadError> {
-        self.types
+        self.settings
+            .types
             .values()
-            .map(|name| {
-                Ok((
-                    name.clone(),
-                    self.closed_states(name)?.into_iter().collect(),
-                ))
-            })
+            .map(|name| Ok((name.clone(), self.closed_states(name)?)))
             .collect()
     }
 
-    /// The work items `ids` names, at most [`BATCH`] of them, with their titles.
+    /// The work items `ids` names, with their titles.
     fn titled(&self, ids: &[u64]) -> Result<Vec<Work>, ReadError> {
-        let list: Vec<String> = ids.iter().map(ToString::to_string).collect();
-        let url = self.endpoint(
-            false,
-            &["_apis", "wit", "workitems"],
-            &format!("ids={}&fields=System.Title&{API_VERSION}", list.join(",")),
-        );
-        let reply = self.get(&url).map_err(ReadError::Exchange)?;
-        Ok(reply.read::<Fetched>().map_err(ReadError::Reply)?.value)
+        let mut titled = Vec::new();
+        for chunk in ids.chunks(BATCH) {
+            let list: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+            let url = self.endpoint(
+                false,
+                &["_apis", "wit", "workitems"],
+                &format!("ids={}&fields=System.Title&{API_VERSION}", list.join(",")),
+            );
+            let reply = self.get(&url).map_err(ReadError::Exchange)?;
+            titled.extend(reply.read::<Fetched>()?.value);
+        }
+        Ok(titled)
     }
 
-    /// The ids of the work items `wiql` selects, posted to `url`.
-    fn query(&self, url: &Url, wiql: &Wiql) -> Result<Vec<u64>, ReadError> {
+    /// The ids of the work items `wiql` selects, with any time in it read to the second.
+    fn query(&self, wiql: &Wiql) -> Result<Vec<u64>, ReadError> {
+        let url = self.endpoint(
+            true,
+            &["_apis", "wit", "wiql"],
+            &format!("{API_VERSION}&timePrecision=true"),
+        );
         let reply = self
-            .call(Method::POST, url, Some((JSON, wiql)))
+            .call(Method::POST, &url, Some((JSON, wiql)))
             .map_err(ReadError::Exchange)?;
         Ok(reply
-            .read::<WorkItemQueryResult>()
-            .map_err(ReadError::Reply)?
+            .read::<WorkItemQueryResult>()?
             .work_items
             .into_iter()
             .map(|entry| entry.id)
@@ -444,14 +427,14 @@ impl Boards {
 
     /// `{base}[/{project}]/{tail}?{query}`, with each segment percent-encoded.
     fn endpoint(&self, project: bool, tail: &[&str], query: &str) -> Url {
-        let mut url = self.base.clone();
+        let mut url = self.settings.collection.url().clone();
         {
             let mut path = url
                 .path_segments_mut()
                 .expect("the base URL was checked to be hierarchical");
             path.pop_if_empty();
             if project {
-                path.push(&self.project);
+                path.push(&self.settings.project);
             }
             path.extend(tail);
         }
@@ -506,7 +489,7 @@ impl Boards {
         {
             url.set_path(path);
             if let Ok(candidate) = Collection::parse(url.as_str())
-                && (candidate.url() == &self.base
+                && (candidate.url() == self.settings.collection.url()
                     || self
                         .destination
                         .tracker()
@@ -533,7 +516,7 @@ impl Boards {
                     Some(token) => token,
                     None => Token::issue()?,
                 };
-                Ok(format!("Bearer {}", cached.insert(token).as_str()))
+                Ok(format!("Bearer {}", cached.insert(token).secret))
             }
         }
     }
@@ -583,28 +566,20 @@ impl Boards {
 
     /// The type `kind` is created as, or the check's refusal naming the kinds this project maps.
     fn work_item_type(&self, kind: Kind) -> Result<&str, CheckError> {
-        self.types
+        self.settings
+            .types
             .get(&kind)
             .map(String::as_str)
             .ok_or_else(|| CheckError::Kind {
                 tracker: TRACKER,
                 kind,
                 offered: self
+                    .settings
                     .types
                     .keys()
                     .map(|kind| kind.as_str().to_owned())
                     .collect(),
             })
-    }
-
-    /// The tags `item` carries here: its marks, and its priority where work items keep it as a
-    /// tag.
-    fn tags(&self, item: &Item) -> Vec<String> {
-        let mut marks = item.marks();
-        if self.priority.is_label() {
-            marks.push(Mark::Priority(item.priority()));
-        }
-        marks.iter().map(ToString::to_string).collect()
     }
 
     /// The operations that write each of `item`'s fields TJ owns but its tags.
@@ -619,7 +594,7 @@ impl Boards {
                 value: "Markdown".into(),
             }),
         ];
-        if self.priority == PriorityPlace::Field {
+        if self.settings.priority == PriorityPlace::Field {
             operations.push(set(PRIORITY, item.priority().number().into()));
         }
         operations
@@ -628,7 +603,7 @@ impl Boards {
     /// The `System.Tags` value that carries `item`'s tags after the `kept` ones.
     fn tag_list(&self, item: &Item, kept: Vec<String>) -> serde_json::Value {
         let mut tags = kept;
-        tags.extend(self.tags(item));
+        tags.extend(item.labels(self.settings.priority));
         tags.join("; ").into()
     }
 
@@ -637,10 +612,10 @@ impl Boards {
     fn creation(&self, item: &Item, placement: &Placement) -> Patch {
         let mut operations = self.fields(item);
         operations.push(set("System.Tags", self.tag_list(item, Vec::new())));
-        if let Some(area) = &self.area_path {
+        if let Some(area) = &self.settings.area_path {
             operations.push(set("System.AreaPath", area.as_str().into()));
         }
-        for field in &self.fields {
+        for field in &self.settings.fields {
             if let Some(value) = placement.fields().get(&field.name) {
                 operations.push(set(&field.path, value.as_str().into()));
             }
@@ -651,7 +626,7 @@ impl Boards {
     /// Whether `project`, as a work item names it, is this tracker's project: project names
     /// match in any case.
     fn holds(&self, project: &str) -> bool {
-        project.to_lowercase() == self.project.trim().to_lowercase()
+        project.to_lowercase() == self.settings.project.trim().to_lowercase()
     }
 
     /// The work item `id`'s fields TJ reads.
@@ -682,7 +657,12 @@ impl Tracker for Boards {
         let names: Vec<String> = placement
             .fields()
             .keys()
-            .filter(|name| self.fields.iter().all(|field| field.name != **name))
+            .filter(|name| {
+                self.settings
+                    .fields
+                    .iter()
+                    .all(|field| field.name != **name)
+            })
             .map(|name| name.as_str().to_owned())
             .collect();
         if !names.is_empty() {
@@ -692,6 +672,7 @@ impl Tracker for Boards {
             });
         }
         let usage: Vec<String> = self
+            .settings
             .fields
             .iter()
             .filter(|field| {
@@ -791,29 +772,20 @@ impl Tracker for Boards {
             tracker: TRACKER,
             source,
         };
-        let url = self.endpoint(
-            true,
-            &["_apis", "wit", "wiql"],
-            &format!("{API_VERSION}&timePrecision=true"),
-        );
-        let wiql = Wiql::created(self.types.values(), item.title().as_str(), since);
-        let ids = self
-            .query(&url, &wiql)
-            .map_err(|error| failed(error.into()))?;
+        let wiql = Wiql::created(self.settings.types.values(), item.title().as_str(), since);
+        let ids = self.query(&wiql).map_err(|error| failed(error.into()))?;
         let mut found = Vec::new();
-        for chunk in ids.chunks(BATCH) {
-            for work in self.titled(chunk).map_err(|error| failed(error.into()))? {
-                let same = work
-                    .fields
-                    .as_ref()
-                    .and_then(|fields| fields.title.as_deref())
-                    == Some(item.title().as_str());
-                if same {
-                    found.push(
-                        self.item(work.id, work.links.as_ref())
-                            .map_err(|error| failed(error.into()))?,
-                    );
-                }
+        for work in self.titled(&ids).map_err(|error| failed(error.into()))? {
+            let same = work
+                .fields
+                .as_ref()
+                .and_then(|fields| fields.title.as_deref())
+                == Some(item.title().as_str());
+            if same {
+                found.push(
+                    self.item(work.id, work.links.as_ref())
+                        .map_err(|error| failed(error.into()))?,
+                );
             }
         }
         Ok(found)
@@ -827,9 +799,8 @@ impl Tracker for Boards {
         let types = self
             .types_with_closed_states()
             .map_err(|error| failed(error.into()))?;
-        let url = self.endpoint(true, &["_apis", "wit", "wiql"], API_VERSION);
         let ids = self
-            .query(&url, &Wiql::marked(&types, marker))
+            .query(&Wiql::marked(&types, marker))
             .map_err(|error| failed(error.into()))?;
         ids.iter()
             .map(|&id| self.item(id, None).map_err(|error| failed(error.into())))
@@ -844,23 +815,20 @@ impl Tracker for Boards {
         let types = self
             .types_with_closed_states()
             .map_err(|error| failed(error.into()))?;
-        let url = self.endpoint(true, &["_apis", "wit", "wiql"], API_VERSION);
         let ids = self
-            .query(&url, &Wiql::open(&types))
+            .query(&Wiql::open(&types))
             .map_err(|error| failed(error.into()))?;
         let mut open = Vec::new();
-        for chunk in ids.chunks(BATCH) {
-            for work in self.titled(chunk).map_err(|error| failed(error.into()))? {
-                open.push(Listed {
-                    item: self
-                        .item(work.id, work.links.as_ref())
-                        .map_err(|error| failed(error.into()))?,
-                    title: work
-                        .fields
-                        .and_then(|fields| fields.title)
-                        .unwrap_or_default(),
-                });
-            }
+        for work in self.titled(&ids).map_err(|error| failed(error.into()))? {
+            open.push(Listed {
+                item: self
+                    .item(work.id, work.links.as_ref())
+                    .map_err(|error| failed(error.into()))?,
+                title: work
+                    .fields
+                    .and_then(|fields| fields.title)
+                    .unwrap_or_default(),
+            });
         }
         Ok(open)
     }
@@ -901,7 +869,12 @@ impl Tracker for Boards {
         let created = self
             .item(read.id, None)
             .map_err(|error| unreachable(error.into()))?;
-        Ok(read.saved(created, &closed, &self.types, self.priority))
+        Ok(read.saved(
+            created,
+            &closed,
+            &self.settings.types,
+            self.settings.priority,
+        ))
     }
 
     fn edit(
@@ -945,7 +918,7 @@ impl Tracker for Boards {
         let tagged = !had.is_empty();
         let kept: Vec<String> = had
             .into_iter()
-            .filter(|tag| !Mark::claims(tag, self.priority.is_label(), parts))
+            .filter(|tag| !Mark::claims(tag, self.settings.priority.is_label(), parts))
             .collect();
         let list = self.tag_list(to, kept);
         operations.push(if tagged {
@@ -1013,7 +986,11 @@ impl Tracker for Boards {
             rel: CHILD_TO_PARENT.to_owned(),
             url: format!(
                 "{}/_apis/wit/workItems/{wanted}",
-                self.base.as_str().trim_end_matches('/')
+                self.settings
+                    .collection
+                    .url()
+                    .as_str()
+                    .trim_end_matches('/')
             ),
         };
         // The test makes Azure DevOps refuse the patch if the item changed since it was read.
@@ -1068,18 +1045,10 @@ enum CliError {
     Empty,
 }
 
-/// A bearer token the Azure CLI issued for the signed-in user. It is a secret, so its `Debug`
-/// output omits it.
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// A bearer token the Azure CLI issued for the signed-in user.
 struct Token {
     secret: String,
     issued: Instant,
-}
-
-impl fmt::Debug for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Token(..)")
-    }
 }
 
 impl Token {
@@ -1132,10 +1101,6 @@ impl Token {
             });
         }
         Err(CliError::Missing)
-    }
-
-    fn as_str(&self) -> &str {
-        &self.secret
     }
 }
 
@@ -1245,11 +1210,11 @@ impl Reply {
     }
 
     /// What the request asked to read.
-    fn read<T: DeserializeOwned>(&self) -> Result<T, ReplyError> {
+    fn read<T: DeserializeOwned>(&self) -> Result<T, ReadError> {
         if self.succeeded() {
-            self.json().map_err(ReplyError::Malformed)
+            self.json().map_err(ReadError::Malformed)
         } else {
-            Err(ReplyError::Rejected(self.rejection()))
+            Err(ReadError::Rejected(self.rejection()))
         }
     }
 }
@@ -1260,14 +1225,6 @@ enum ReadError {
     /// The exchange brought back no reply.
     #[error(transparent)]
     Exchange(Failure),
-    /// The reply did not hold what was asked for.
-    #[error(transparent)]
-    Reply(ReplyError),
-}
-
-/// A reply did not hold what was asked for.
-#[derive(Debug, Error)]
-enum ReplyError {
     /// Azure DevOps did not do what was asked.
     #[error(transparent)]
     Rejected(Rejection),
@@ -1399,11 +1356,9 @@ impl Wiql {
                 if closed.is_empty() {
                     format!("[System.WorkItemType] = {name}")
                 } else {
-                    let states: Vec<String> =
-                        closed.iter().map(|state| Self::literal(state)).collect();
                     format!(
                         "([System.WorkItemType] = {name} AND [System.State] NOT IN ({}))",
-                        states.join(", ")
+                        Self::list(closed)
                     )
                 }
             })
@@ -1543,7 +1498,7 @@ impl ReadBack {
     fn saved(
         self,
         created: Created,
-        closed: &[String],
+        closed: &BTreeSet<String>,
         types: &BTreeMap<Kind, String>,
         priority: PriorityPlace,
     ) -> Saved {
@@ -1723,7 +1678,7 @@ mod tests {
             }
             .saved(
                 boards().item(7, None).unwrap(),
-                &["Done".to_owned()],
+                &BTreeSet::from(["Done".to_owned()]),
                 &types(),
                 PriorityPlace::Field,
             )
@@ -1861,7 +1816,10 @@ mod tests {
 
     #[test]
     fn urls_default_to_the_organization_and_must_be_secure() {
-        assert_eq!(boards().base.as_str(), "https://dev.azure.com/Contoso");
+        assert_eq!(
+            boards().settings.collection.url().as_str(),
+            "https://dev.azure.com/Contoso"
+        );
         let with = |url: &str, approved: &[&str]| {
             let servers: Vec<_> = approved
                 .iter()

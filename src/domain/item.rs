@@ -312,6 +312,16 @@ impl Item {
         }
         marks
     }
+
+    /// The labels or tags the item carries in a tracker that keeps its priority in `priority`:
+    /// its marks, and its priority where that is a label.
+    pub fn labels(&self, priority: PriorityPlace) -> Vec<String> {
+        let mut marks = self.marks();
+        if priority.is_label() {
+            marks.push(Mark::Priority(self.priority()));
+        }
+        marks.iter().map(ToString::to_string).collect()
+    }
 }
 
 /// Where a tracker keeps a work item's priority, as a project's tracker selection says.

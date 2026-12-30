@@ -74,7 +74,7 @@ jobs:
             echo "$gate=false" >> "$GITHUB_OUTPUT"
           done
 
-  # Beside the tests rather than before them, since the tests on Windows end every run.
+  # A job of its own, so that it runs while the tests do. The Windows tests take longest in a run.
   lint:
     name: Lint and standards (${{ matrix.os }})
     strategy:
@@ -99,17 +99,52 @@ jobs:
           git grep -q '^## Current checkpoint$' HEAD -- plans/migration/PLAN.md
           git grep -Fq '(SOURCES.md)' HEAD -- plans/migration/PLAN.md
           git grep -q '^# ' HEAD -- plans/migration/SOURCES.md
+      # The two checkers later steps run, built from source with the toolchain the crate pins.
+      # `cargo install` builds one only when Cargo's restored record lacks it at the version the
+      # command names. The key changes with those commands, the toolchain and the runner's system.
+      # They are saved before any of this repository's code runs, since a build script or a test
+      # could replace them, and Cargo trusts its record without checking the program.
+      - name: Name the checkers' cache
+        id: checkers
+        run: |
+          set -euo pipefail
+          versions=$({ grep '^ *cargo install ' .github/workflows/ci.yml; cat rust-toolchain.toml; } | git hash-object --stdin)
+          echo "key=clean-checkers-$ImageOS-$RUNNER_ARCH-$versions" >> "$GITHUB_OUTPUT"
+      - name: Restore the checkers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        with:
+          path: |
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+            ~/.cargo/bin/check-rust-standards*
+            ~/.cargo/bin/diesel*
+          key: ${{ steps.checkers.outputs.key }}
+      - name: Install the Rust standards checker
+        run: |
+          cargo install --locked --git https://github.com/tommystandards/rust.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
+      - name: Install Diesel's command
+        if: runner.os == 'Linux'
+        run: |
+          cargo install diesel_cli --version 2.4.1 --no-default-features --features sqlite-bundled --locked
+      - name: Save the checkers
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          # As restored above. The version of a cache includes these paths.
+          path: |
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+            ~/.cargo/bin/check-rust-standards*
+            ~/.cargo/bin/diesel*
+          key: ${{ steps.checkers.outputs.key }}
       - name: Check the Rust crate
         run: |
           set -euo pipefail
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
-      # Installed from the checkout, so it builds with the toolchain the crate pins.
       - name: Check the Rust crate against the Rust standards
-        run: |
-          set -euo pipefail
-          cargo install --locked --git https://github.com/tommystandards/rust.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
-          check-rust-standards --root .
+        run: check-rust-standards --root .
       # A store never runs a changed migration again, and runs one dated before its last out of the
       # order a new store does. This compares with the base this run merged, so it misses one that
       # merged since.
@@ -136,7 +171,6 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          cargo install diesel_cli --version 2.4.1 --no-default-features --features sqlite-bundled --locked
           diesel migration run --database-url "$(mktemp -d)/store.sqlite3"
           git diff --exit-code -- src/sqlite/schema.rs
       # The documentation standards publish their checker only as a Python package, run here by
@@ -149,8 +183,8 @@ jobs:
         if: runner.os == 'Linux'
         run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@807393c442b0629184b8799b009b5e86c390535c#subdirectory=packages/check-docs" check-docs --root .
 
-  checks:
-    name: checks (${{ matrix.os }})
+  tests:
+    name: Tests (${{ matrix.os }})
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -340,7 +374,7 @@ jobs:
     needs:
       - changes
       - lint
-      - checks
+      - tests
       - workflows
       - item-cases
       - native-delivery

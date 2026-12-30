@@ -252,7 +252,7 @@ fn a_watch_is_for_the_calling_session_and_a_shell_names_one() {
 #[test]
 fn an_old_relay_is_told_to_restart_before_its_request_is_read() {
     let root = TempDir::new().unwrap();
-    for version in ["1", "2"] {
+    for version in ["1", "2", "3"] {
         for extra in [vec!["--prepare"], Vec::new()] {
             let output = super::tj(root.path())
                 .args(["relay", "--protocol", version])

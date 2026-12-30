@@ -208,10 +208,11 @@ impl Protocol for StreamJson {
             Err(error) => return refused_start(id, &error.to_string()),
         };
         overlay(&mut settings, &selected.config);
+        // Other programs can read a process's arguments, and settings can hold credentials.
         command
             .args(&selected.arguments)
             .arg("--settings")
-            .arg(settings.to_string());
+            .arg(opening.keep("settings.json", &settings.to_string())?);
         command.args(denied_tools());
         let instructions = selected.instructions.clone();
         let mut threads = Threads::default();

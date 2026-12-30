@@ -15,23 +15,25 @@ use url::Url;
 use super::{Action, Prepared, Request, Result};
 use crate::{
     agents::{self, trust::Trust},
+    app,
     domain::{
         client::Client,
-        item::handoff::State,
+        item::handoff::{State, TabTitle},
         session::{EndReason, Handle, Launch, Placement, Wrapper},
+        tab::Items,
     },
     folders::Folders,
     ipc::runtime::{Runtime, tokio},
     processes::{
-        Table,
+        self, Table,
         signals::{Endings, Work},
     },
     project::items,
     session::{
         context::Context,
-        startup::{Preparation, report_conflicts},
+        startup::{Preparation, RecipientClaim, report_conflicts},
     },
-    sqlite::{Store, worker::Worker},
+    sqlite::{Store, handoffs::Handoff, worker::Worker},
     worktree::Worktree,
 };
 
@@ -40,6 +42,10 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
     let client = Client::parse(&request.agent)?;
     let id = TypedUuid::<Launch>::from_untyped_uuid(request.launch);
     let trust = Trust::new(state, folders.home(), agents::files());
+    // Any program of the user can run this command, so a process speaks only for itself.
+    if !processes::started_by(request.pid) {
+        return Err("only the relay that started this command can use it".into());
+    }
     let owner = Wrapper::running(request.pid, &Table)?.ok_or("the app's relay has stopped")?;
     let mut store = Runtime::of(state).store()?;
     match request.action {
@@ -123,7 +129,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 worktree,
                 host: host
                     .as_deref()
-                    .and_then(crate::app::host)
+                    .and_then(app::host)
                     .or_else(|| Context::current().host().cloned()),
                 title: None,
                 item: None,
@@ -144,7 +150,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
         } => {
             let cwd = trust.require(&folder)?;
             let worktree = Worktree::discover_if_in_git(&cwd)?;
-            let host = host.as_deref().and_then(crate::app::host);
+            let host = host.as_deref().and_then(app::host);
             store.move_chat(
                 id,
                 owner,
@@ -167,6 +173,10 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 .session()
                 .ok_or("the receiving conversation isn't known")?;
             let transfer = TypedUuid::from_untyped_uuid(transfer);
+            // The relay holds the claim from before this check until the client's answer.
+            if RecipientClaim::take(state, transfer)?.is_some() {
+                return Err("the relay hasn't reserved this handoff".into());
+            }
             let offer = store.handoff(transfer)?.ok_or("no such handoff")?;
             if offer
                 .transfer
@@ -183,6 +193,10 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 Some(requested) => requested == recipient,
                 None => new_chat,
             };
+            // An earlier commit may have reached the store though its answer was lost.
+            if commit && offer.transfer.receiver() == Some(recipient) {
+                return Ok(Value::Null);
+            }
             if !intended
                 || offer.client != recipient.client()
                 || offer.transfer.state() != State::Offered
@@ -195,6 +209,27 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 let kept = store.accept_transfer(transfer, recipient, &tracked, Utc::now())?;
                 report_conflicts(&kept, items::tracker(target).as_ref());
             }
+        }
+        Action::Offer { transfer } => {
+            let sender = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .and_then(|l| l.session())
+                .ok_or("this chat is no longer open")?;
+            let transfer = TypedUuid::from_untyped_uuid(transfer);
+            let handoff = store.handoff(transfer)?.ok_or("no such handoff")?;
+            if !handoff.transfer.sent_by(Some(sender)) || handoff.client != client {
+                return Err("only the chat that offered a handoff can open it".into());
+            }
+            if handoff.transfer.state() != State::Offered {
+                return Err(format!(
+                    "transfer {transfer} is {}, not waiting for a recipient",
+                    handoff.transfer.state()
+                )
+                .into());
+            }
+            let offer = offer(&mut store, &handoff)?;
+            return Ok(serde_json::to_value(offer)?);
         }
         Action::Close => {
             if let Some(launch) = store.launch(id)? {
@@ -211,6 +246,41 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
         }
     }
     Ok(Value::Null)
+}
+
+/// What the host opens for `handoff`, unless a session has its item or its recipient open.
+fn offer(store: &mut Store, handoff: &Handoff) -> Result<app::Open> {
+    let item = &handoff.item;
+    let tracked = items::offered(&handoff.transfer, item);
+    let tracker = items::tracker(item.worktree());
+    for reference in &tracked {
+        if let Some(owner) = store.item_owner(reference)? {
+            let name = reference.short(tracker.as_ref());
+            return Err(format!("session {} already owns {name}", owner.native_id()).into());
+        }
+    }
+    let recipient = match handoff.transfer.requested() {
+        Some(requested) => {
+            let session = store.session(requested)?;
+            // A live chat has already had its chance to accept a first-turn offer.
+            if let Some(session) = &session
+                && matches!(session.state(), crate::domain::session::State::Active)
+                && let Some(wrapper) = session.wrapper()
+                && wrapper.is_running(&Table)?
+            {
+                return Err(
+                    format!("session {} is already open. Close it first", session.id()).into(),
+                );
+            }
+            let host = session.and_then(|session| session.host().cloned());
+            Some(host.ok_or("the recipient has no recorded app thread")?)
+        }
+        None => None,
+    };
+    let named = Items::new(&tracked, tracker.as_ref());
+    let title = item.title().map_or(item.name(), TabTitle::as_str);
+    let title = named.name(title, &named, &Items::default());
+    Ok(app::Open::new(handoff, title, recipient.as_ref())?)
 }
 
 fn wait(store: &mut Store, thread: Handle, owner: Wrapper) -> Result<()> {

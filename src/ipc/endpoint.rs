@@ -288,14 +288,14 @@ impl Endpoint {
     /// Whether `peer`, the process at the other end of a socket, runs as this endpoint's user:
     /// another user could make the pipe name first on Windows.
     #[cfg(unix)]
-    pub(super) fn serves(&self, peer: interprocess::local_socket::PeerCreds) -> bool {
+    pub(crate) fn serves(&self, peer: interprocess::local_socket::PeerCreds) -> bool {
         peer.euid() == Some(self.user)
     }
 
     /// Whether `peer`, the process at the other end of a socket, runs as this endpoint's user:
     /// another user could make the pipe name first on Windows.
     #[cfg(windows)]
-    pub(super) fn serves(&self, peer: interprocess::local_socket::PeerCreds) -> bool {
+    pub(crate) fn serves(&self, peer: interprocess::local_socket::PeerCreds) -> bool {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
         let Some(pid) = peer.pid().map(Pid::from_u32) else {

@@ -141,6 +141,7 @@ struct Pipes {
 }
 impl Pipes {
     fn start(mut command: Command) -> Result<Self> {
+        super::isolate(&mut command);
         command
             .without_repository()
             .on_own_profiles()

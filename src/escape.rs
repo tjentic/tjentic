@@ -31,6 +31,11 @@ pub trait StrExt: sealed::Sealed {
     /// The text as one word of a command for a person to run, quoted when it holds anything but
     /// plain characters: for PowerShell and cmd.exe on Windows, and a POSIX shell elsewhere.
     fn command_word(&self) -> String;
+
+    /// The text as [`StrExt::command_word`] gives it, or `None` when it holds a character that
+    /// PowerShell or cmd.exe expands or ends the word at even inside double quotes, the only
+    /// quotes both read, or a control character, which a terminal may act on.
+    fn shared_word(&self) -> Option<String>;
 }
 
 impl StrExt for str {
@@ -75,14 +80,41 @@ impl StrExt for str {
                     .all(|c| c.is_ascii_alphanumeric() || "-_+.:/\\=".contains(c));
             if plain {
                 self.to_owned()
-            } else {
+            } else if !self.contains(expands) {
                 format!("\"{self}\"")
+            } else {
+                // PowerShell reads nothing in single quotes but the quotes themselves, which it
+                // takes in four more forms. cmd.exe has no quoting for these.
+                let mut word = String::from("'");
+                for character in self.chars() {
+                    word.push(character);
+                    if matches!(character, '\'' | '\u{2018}'..='\u{201b}') {
+                        word.push(character);
+                    }
+                }
+                word.push('\'');
+                word
             }
         } else {
             // Only a NUL can't be quoted, and no path, name or argument holds one.
             shlex::try_quote(self).map_or_else(|_| self.to_owned(), Cow::into_owned)
         }
     }
+
+    fn shared_word(&self) -> Option<String> {
+        let shared =
+            !(self.chars().any(char::is_control) || cfg!(windows) && self.contains(expands));
+        shared.then(|| self.command_word())
+    }
+}
+
+/// Whether PowerShell or cmd.exe gives `character` a meaning inside double quotes. PowerShell
+/// takes the typographic double quotes as double quotes too.
+fn expands(character: char) -> bool {
+    matches!(
+        character,
+        '$' | '`' | '%' | '!' | '"' | '\u{201c}'..='\u{201e}'
+    )
 }
 
 mod sealed {
@@ -121,6 +153,27 @@ mod tests {
             ("/my work", "'/my work'")
         };
         assert_eq!(folder.command_word(), quoted);
+    }
+
+    #[test]
+    fn a_word_every_shell_reads_alike_is_only_given_when_there_is_one() {
+        assert_eq!("plain".shared_word().as_deref(), Some("plain"));
+        assert!("/my work".shared_word().is_some());
+        assert_eq!("a\u{1b}[2Jb".shared_word(), None);
+        assert_eq!("a\nb".shared_word(), None);
+        for expanded in ["$(calc)", "`n", "%PATH%", "a!b", "\u{201d}; calc"] {
+            assert_eq!(
+                expanded.shared_word().is_none(),
+                cfg!(windows),
+                "{expanded}"
+            );
+            if cfg!(windows) {
+                assert_eq!(expanded.command_word(), format!("'{expanded}'"));
+            }
+        }
+        if cfg!(windows) {
+            assert_eq!("it's $x".command_word(), "'it''s $x'");
+        }
     }
 
     #[test]

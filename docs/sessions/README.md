@@ -25,9 +25,9 @@ To resume a **known session ID**, run `tj recover SESSION_UUID` from any directo
 4. In your own terminal, run `tj trust` in each repository you trust. [One answer covers both clients](#trust-a-folder). Give a new answer even if you previously trusted a folder for Codex.
 5. Start or resume a chat. The first request includes the [selected standards](../project-standards/README.md#how-standards-reach-agents). A missing required plugin stops the request and TJ names it. Correct the selection or restore access to the plugin, then try again.
 
-T3 Code keeps its instructions, model, effort and permission mode. A [handoff](../workflows/README.md#hand-off-a-task) opens in the sender's environment. Resuming a chat keeps its items. A fork starts a separate conversation.
+T3 Code keeps its instructions, model, effort and permission mode. A [handoff](../workflows/README.md#hand-off-a-task) opens in the sender's environment. Resuming a chat keeps its items. A fork starts a separate conversation. A chat can move between folders of one checkout. To move it to another project or worktree, resume it there, so TJ can load the standards selected in that folder.
 
-Another app can use the same paths if it opens Claude with stream-json input and a session or resume ID, or Codex with `app-server` over standard input and output. A one-off question, a title or a Claude call with `--no-session-persistence` gets no standards. In a repository you haven't trusted, those calls run in an empty temporary folder and cannot use relative paths into the project.
+Another app can use the same paths if it opens Claude with stream-json input and a session or resume ID, or Codex with `app-server` over standard input and output. A one-off question, a title or a Claude call with `--no-session-persistence` gets no standards. In a repository you haven't trusted, those calls start in an empty temporary folder, so the client loads none of the project's files or settings by itself. That is no sandbox: a path in the request can still reach the project.
 
 If TJ asks you to restart the app after an update, reopen the chat. An open chat's program can keep running across updates, but a change to the protocol between it and `tj` needs the new program.
 
@@ -83,10 +83,10 @@ TJ asks for a power assertion on macOS, an execution state on Windows, and on Li
 TJ starts no agent in a repository you haven't trusted, because the files, hooks and plugins there can run commands as you.
 
 - **When TJ asks.** `tj claude`, `tj codex`, `tj recover` and a handoff's new tab ask before they start anything. One yes covers the repository, its worktrees and the folders inside it, for every agent. A repository inside it needs its own.
-- **Outside Git,** TJ asks only about a folder that holds an agent's files, such as `.claude/`, `.codex/`, `.mcp.json`, `CLAUDE.md` or `AGENTS.md`. The yes is for that folder alone.
+- **Outside Git,** TJ asks only about a folder that holds an agent's files, such as `.claude/`, `.codex/`, `.mcp.json`, `CLAUDE.md` or `AGENTS.md`. The yes is for that folder alone. A folder whose `.git` leads to no repository that names it counts the same way: each folder inside needs its own.
 - **Folders above** the one you start in are asked about too when they hold such files, because agents load them. Your home folder is never asked about.
 - **After "no",** or where no one can answer, nothing starts, and TJ says which folder it was about.
-- **To answer ahead, or take a yes back,** run `tj trust` in the folder, or `tj trust <folder>`, in a terminal of your own. It refuses to run inside an agent's session. Conversations already open go on until they next start.
+- **To answer ahead, or take a yes back,** run `tj trust` in the folder, or `tj trust <folder>`, in a terminal of your own. It refuses to run inside an agent's session, and `tj claude` or `tj codex` run by an agent refuses instead of asking. Conversations already open go on until they next start.
 
 Your answers are in `trust.json` in TJ's state folder, so a store that starts again keeps them. An agent's own record of trust doesn't count. Claude Code still asks its own question once in a folder new to it. TJ tells Codex the folder is trusted, for that session only.
 

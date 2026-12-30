@@ -2,7 +2,7 @@
 
 use crate::{
     app,
-    domain::session::Host,
+    domain::session::{Caller, Host},
     processes::Ancestor,
     terminal::{self, Renames},
 };
@@ -26,6 +26,13 @@ impl Context {
     pub fn host(&self) -> Option<&Host> {
         self.0.as_ref()
     }
+
+    /// Whether a person ran this command, so TJ may ask them a question. An agent can have a
+    /// terminal too, and would answer for them.
+    pub fn is_person(&self, caller: &Caller) -> bool {
+        caller.client().is_none() && self.0.is_none()
+    }
+
     pub(super) fn names_tabs(&self) -> bool {
         self.0.is_none()
     }

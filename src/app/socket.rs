@@ -50,7 +50,13 @@ impl Drop for Listener {
     }
 }
 
-pub(crate) fn listen(launch: Uuid, access: Option<Access>) -> Result<Option<Listener>> {
+/// Open each handoff a session of this user names, once `offer` finds that this chat offered it.
+/// Any program of the user can connect, so nothing it says but the transfer's ID is used.
+pub(crate) fn listen(
+    launch: Uuid,
+    access: Option<Access>,
+    offer: impl Fn(Uuid) -> Result<Open> + Send + 'static,
+) -> Result<Option<Listener>> {
     let Some(Access(mut access)) = access else {
         return Ok(None);
     };
@@ -73,7 +79,7 @@ pub(crate) fn listen(launch: Uuid, access: Option<Access>) -> Result<Option<List
                         stream.set_recv_timeout(Some(Duration::from_secs(10)))?;
                         let mut line = String::new();
                         BufReader::new(&stream).read_line(&mut line)?;
-                        access.open(&serde_json::from_str(&line)?)
+                        access.open(&offer(serde_json::from_str(&line)?)?)
                     })()
                     .map_err(|e| e.to_string());
                     let _ = writeln!(stream, "{}", serde_json::json!(result));
@@ -94,12 +100,18 @@ pub(crate) fn listen(launch: Uuid, access: Option<Access>) -> Result<Option<List
 pub(super) fn send(
     state: &Path,
     launch: Uuid,
-    request: &Open,
+    transfer: Uuid,
 ) -> std::result::Result<String, OpenError> {
     let address = address(state, launch).map_err(OpenError::Locate)?;
+    let endpoint = Runtime::of(state)
+        .endpoint()
+        .map_err(|error| OpenError::Locate(error.into()))?;
     let mut stream = Stream::connect(address.as_path().to_fs_name::<GenericFilePath>()?)?;
+    if !stream.peer_creds().is_ok_and(|peer| endpoint.serves(peer)) {
+        return Err(OpenError::Stranger);
+    }
     stream.set_recv_timeout(Some(Duration::from_secs(120)))?;
-    writeln!(stream, "{}", serde_json::to_string(request)?)?;
+    writeln!(stream, "{}", serde_json::to_string(&transfer)?)?;
     let mut response = String::new();
     BufReader::new(stream).read_line(&mut response)?;
     let result: std::result::Result<String, String> = serde_json::from_str(&response)?;

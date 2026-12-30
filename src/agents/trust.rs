@@ -43,6 +43,9 @@ pub enum CheckError {
     /// Your answers couldn't be read.
     #[error(transparent)]
     Answers(#[from] ReadError),
+    /// The folder leads elsewhere, or needs another yes, than when it was checked.
+    #[error("{} changed while TJ was checking it, so nothing was started. Run the command again", .0.display())]
+    Changed(PathBuf),
 }
 
 /// No agent may start in a folder.
@@ -62,15 +65,27 @@ pub enum AdmitError {
 /// You haven't trusted what an agent would load in a folder.
 #[derive(Debug, Error)]
 #[error(
-    "TJ hasn't started this conversation: you haven't trusted {}.\nIts plugins can run commands as you. To trust it, run in a terminal: tj trust {}",
+    "TJ hasn't started this conversation: you haven't trusted {}.\nIts plugins can run commands as you. To trust it, run in a terminal{}",
     .untrusted.display(),
-    .folder.to_string_lossy().command_word()
+    advice(.folder)
 )]
 pub struct UntrustedError {
     /// The folder the agent would start in.
     folder: PathBuf,
     /// The first folder it needs a yes for: that one, its repository's or one above it.
     untrusted: PathBuf,
+}
+
+/// How to trust `folder`, to follow "run in a terminal". Its name may be anyone's, so where no
+/// quoting makes it plain text to every shell of the system, the person goes there instead.
+pub(super) fn advice(folder: &Path) -> String {
+    folder
+        .to_str()
+        .and_then(crate::escape::StrExt::shared_word)
+        .map_or_else(
+            || " opened in that folder: tj trust".to_owned(),
+            |word| format!(": tj trust {word}"),
+        )
 }
 
 /// Something an agent would load from, which needs your yes first.
@@ -132,7 +147,8 @@ struct Needed {
 }
 
 /// Every path that contributes to a trust decision, even parents with no agent files yet.
-pub(super) struct ResolvedFolder {
+#[derive(Debug)]
+pub struct ResolvedFolder {
     pub(super) given: PathBuf,
     pub(super) destination: PathBuf,
     parents: Vec<PathBuf>,
@@ -188,26 +204,45 @@ impl Trust {
 
     /// Let an agent start in `folder`: ask on the terminal for each yes it still needs, and
     /// record it. Refused after any other answer, where no one can be asked, and once `stop` is
-    /// set.
-    pub fn admit(&self, folder: &Path, stop: &AtomicBool) -> Result<(), AdmitError> {
-        for subject in self.missing(&ResolvedFolder::new(folder)?)? {
-            if subject.ask(stop) == Some(true) {
-                self.record(&subject)?;
-            } else {
+    /// set. Check the folder returned again with [`Trust::still_admits`] before starting there.
+    pub fn admit(&self, folder: &Path, stop: &AtomicBool) -> Result<ResolvedFolder, AdmitError> {
+        let resolved = ResolvedFolder::new(folder)?;
+        for subject in self.missing(&resolved)? {
+            if subject.ask(stop) != Some(true) {
                 return Err(AdmitError::Untrusted(UntrustedError {
                     folder: folder.to_path_buf(),
                     untrusted: subject.folder,
                 }));
             }
+            // The answer is about what the question named, not what the path leads to by now.
+            if !resolved.still_current()? {
+                return Err(CheckError::Changed(folder.to_path_buf()).into());
+            }
+            self.record(&subject)?;
         }
-        Ok(())
+        self.still_admits(&resolved)?;
+        Ok(resolved)
+    }
+
+    /// Refuse a folder that no longer leads where it did when it was admitted, or that has come
+    /// to need another yes since.
+    pub fn still_admits(&self, folder: &ResolvedFolder) -> Result<(), AdmitError> {
+        if !folder.still_current()? {
+            return Err(CheckError::Changed(folder.given.clone()).into());
+        }
+        self.require_resolved(folder)
+    }
+
+    /// Refuse a folder that needs a yes without asking for it, as where an agent would answer.
+    pub fn admit_unasked(&self, folder: &Path) -> Result<ResolvedFolder, AdmitError> {
+        let resolved = ResolvedFolder::new(folder)?;
+        self.require_resolved(&resolved)?;
+        Ok(resolved)
     }
 
     /// Refuse instead of asking through an application's protocol pipes.
     pub(crate) fn require(&self, folder: &Path) -> Result<PathBuf, AdmitError> {
-        let resolved = ResolvedFolder::new(folder)?;
-        self.require_resolved(&resolved)?;
-        Ok(resolved.destination)
+        Ok(self.admit_unasked(folder)?.destination)
     }
 
     /// Check the same paths the app will remember for the conversation.
@@ -297,8 +332,15 @@ impl Trust {
     fn needed(&self, folder: &ResolvedFolder) -> Needed {
         let own = self.subject(&folder.destination);
         let mut above: Vec<Subject> = Vec::new();
+        // Git reads the settings and hooks of a checkout from its top folder, and a yes for a
+        // folder inside an unclaimed one says nothing of that.
+        let unclaimed = self
+            .checkout(&folder.destination)
+            .and_then(|(root, checkout)| {
+                (checkout == Checkout::Unclaimed).then(|| root.to_path_buf())
+            });
         for parent in &folder.parents {
-            if self.held(parent).is_empty() {
+            if self.held(parent).is_empty() && unclaimed.as_ref() != Some(parent) {
                 continue;
             }
             if let Some(subject) = self.subject(parent)
@@ -335,10 +377,22 @@ impl Trust {
         })
     }
 
-    /// Where the yes of the repository that `folder` is in is recorded, and its checkout's
-    /// folder. `None` outside Git, and below a repository that holds your home folder, which
+    /// Where the yes of the repository that `folder` is in is recorded, and the folder it
+    /// covers. `None` outside Git, and below a repository that holds your home folder, which
     /// would otherwise answer for everything of yours.
+    ///
+    /// No repository vouches for an unclaimed checkout, and a `.git` can be put in a folder
+    /// after your yes for that folder alone, so each folder in one needs a yes of its own.
     fn repository(&self, folder: &Path) -> Option<(Place, PathBuf)> {
+        let (root, checkout) = self.checkout(folder)?;
+        Some(match checkout {
+            Checkout::Repository(git) => (Place::Repository(git), root.to_path_buf()),
+            Checkout::Unclaimed => (Place::Folder(folder.to_path_buf()), folder.to_path_buf()),
+        })
+    }
+
+    /// The checkout `folder` is in, with its top folder, as [`Trust::repository`] counts one.
+    fn checkout<'a>(&self, folder: &'a Path) -> Option<(&'a Path, Checkout)> {
         let (root, checkout) = folder
             .ancestors()
             .find_map(|root| Checkout::read(root).map(|checkout| (root, checkout)))?;
@@ -346,14 +400,7 @@ impl Trust {
             .home
             .as_deref()
             .is_some_and(|home| home.starts_with(root));
-        if root != folder && holds_home {
-            return None;
-        }
-        let place = match checkout {
-            Checkout::Repository(git) => Place::Repository(git),
-            Checkout::Unclaimed => Place::Folder(root.to_path_buf()),
-        };
-        Some((place, root.to_path_buf()))
+        (root == folder || !holds_home).then_some((root, checkout))
     }
 
     /// The agents' files that `folder` holds.
@@ -651,6 +698,49 @@ mod tests {
             assert!(matches!(refused, CheckError::Path(_)), "{refused}");
         }
         assert!(machine.trust.covers(&project).unwrap());
+    }
+
+    #[test]
+    fn a_yes_for_a_folder_never_grows_when_a_git_folder_appears_in_it() {
+        let machine = Machine::new();
+        let tools = machine.load("tools");
+        let inner = machine.load("tools/inner");
+        machine.say_yes(&tools);
+        // Nothing vouches for this checkout: its Git folder names no folder as its own.
+        let git = machine.repository("elsewhere").join(".git");
+        fs::write(tools.join(".git"), format!("gitdir: {}", git.display())).unwrap();
+
+        assert_eq!(machine.missing(&tools), NOTHING);
+        assert_eq!(machine.missing(&inner), from_ref(&inner));
+
+        machine.say_yes(&inner);
+        assert_eq!(machine.missing(&inner), NOTHING);
+        // The checkout's own settings and hooks still need theirs.
+        machine.say_no(&tools);
+        assert_eq!(machine.missing(&inner), [tools]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_leads_elsewhere_after_its_check_is_refused() {
+        let machine = Machine::new();
+        let first = machine.repository("first");
+        let second = machine.repository("second");
+        machine.say_yes(&first);
+        machine.say_yes(&second);
+        let link = machine.root.join("link");
+        std::os::unix::fs::symlink(&first, &link).unwrap();
+        let admitted = machine.trust.admit_unasked(&link).unwrap();
+        machine.trust.still_admits(&admitted).unwrap();
+
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&second, &link).unwrap();
+
+        let refused = machine.trust.still_admits(&admitted).unwrap_err();
+        assert!(
+            matches!(refused, AdmitError::Check(CheckError::Changed(_))),
+            "{refused}"
+        );
     }
 
     #[test]

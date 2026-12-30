@@ -750,7 +750,8 @@ fn an_unrecorded_move_stops_only_that_chat_until_reopened() {
     install(&profile);
     delay_requests(&profile);
     let folder = project(&profile, "notes");
-    let other = project(&profile, "unpicked");
+    let other = folder.join("other");
+    std::fs::create_dir(&other).unwrap();
     let (config, opened) = endpoint();
     let mut app = App::start(
         &profile,
@@ -768,6 +769,7 @@ fn an_unrecorded_move_stops_only_that_chat_until_reopened() {
     let message = args["message"].as_str().unwrap();
     let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
     lose_move(&mut app, &profile, &id, &other, message);
+    launch::say_yes(&profile, &folder);
     app.turn(&sender, "the sender can continue");
     assert!(model.request_with(message).is_none());
     let state = crate::state(&profile.folder(""));
@@ -804,9 +806,8 @@ fn an_unrecorded_move_stops_only_that_chat_until_reopened() {
         fresh
     );
 
-    launch::say_yes(&profile, &other);
     lose_move(&mut app, &profile, &fresh, &other, "stale follow-up");
-    launch::say_yes(&profile, &other);
+    launch::say_yes(&profile, &folder);
     app.call("thread/resume", &json!({"threadId":fresh, "cwd":other}));
     app.turn(&fresh, "the reopened chat can continue");
     assert!(model.request_with("stale follow-up").is_none());
@@ -817,11 +818,121 @@ fn an_unrecorded_move_stops_only_that_chat_until_reopened() {
     );
 }
 
+/// Put a script in front of the installed command that fails to record a handoff while the file
+/// it returns exists. It replaces itself with the command, so the relay is still its parent.
+fn fail_commits(profile: &Profile) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tj = profile.folder("program/tj");
+    let failing = profile.folder("failing");
+    let real = profile.folder("program/real");
+    // The folder marks a development build, which keeps to the same store as the others here.
+    std::fs::create_dir_all(real.join("examples")).unwrap();
+    std::fs::rename(&tj, real.join("tj")).unwrap();
+    std::fs::write(
+        &tj,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" != relay ]; then exec '{0}' "$@"; fi
+request='{1}'.$$
+cat > "$request"
+if [ -e '{1}' ] && grep -q '"commit":true' "$request"; then echo 'store is locked' >&2; exit 1; fi
+exec '{0}' "$@" < "$request"
+"#,
+            real.join("tj").display(),
+            failing.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tj, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&failing, "").unwrap();
+    failing
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_handoff_codex_started_stays_with_its_chat_until_tj_can_record_it() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let (config, opened) = endpoint();
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let sender =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&sender, "sender ready");
+    let receipt = handoff(&profile, &folder, &sender, &["Check the sender"]);
+    let args = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+    let message = args["message"].as_str().unwrap();
+    let [taker, other] = ["taker", "other"]
+        .map(|_| app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone());
+    let failing = fail_commits(&profile);
+    let turn = |app: &mut App, thread: &Value| {
+        app.send(&json!({"id":"take","method":"turn/start","params":{"threadId":thread,"input":[{"type":"text","text":message}]}}));
+        app.until(|m| m["id"] == "take")["error"]["message"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let failed = turn(&mut app, &taker);
+    assert!(failed.as_ref().is_some_and(|s| s.contains("couldn't record")), "{failed:?}");
+    app.until(|m| m["method"] == "turn/completed");
+    std::fs::remove_file(failing).unwrap();
+
+    // Codex is on the assignment already, so nobody else gets it, and that chat can't go on.
+    let second = turn(&mut app, &other);
+    assert!(second.is_some_and(|s| s.contains("another recipient")));
+    let stale = turn(&mut app, &taker);
+    assert!(stale.is_some_and(|s| s.contains("open this thread")));
+
+    app.call("thread/resume", &json!({"threadId":taker,"cwd":folder}));
+    let state = crate::state(&profile.folder(""));
+    let transfer = receipt["transfer"].as_str().unwrap().parse().unwrap();
+    let taken = Store::open(&state).unwrap().handoff(transfer).unwrap();
+    let receiver = taken.unwrap().transfer.receiver().unwrap();
+    assert_eq!(receiver.native_id().to_string(), taker);
+    app.turn(&taker, "work continues");
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_resumed_by_another_host_thread_never_uses_the_first_one_s_access() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let (config, opened) = endpoint();
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&id, "sender ready");
+    app.call(
+        "thread/resume",
+        &json!({"threadId":id,"cwd":folder,
+            "config":{"shell_environment_policy.set.T3CODE_THREAD_ID":"second"}}),
+    );
+    let refused = profile
+        .command(profile.folder("program/tj"))
+        .current_dir(&folder)
+        .env("CODEX_THREAD_ID", id.as_str().unwrap())
+        .env("T3CODE_THREAD_ID", "second")
+        .args(["handoff", "Check the host", "--title", "Check host"])
+        .args(["--lane", "L1", "--reason", "Shared session behaviour"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("cannot reach this chat"), "{said}");
+    assert!(opened.try_recv().is_err());
+}
+
 fn lose_move(app: &mut App, profile: &Profile, id: &Value, other: &std::path::Path, message: &str) {
     app.send(&json!({"id":"defer","method":"thread/settings/update","params":{"threadId":id,"cwd":other}}));
     // Wait until the relay has checked the move and handed it to the wrapper.
     app.call("thread/loaded/list", &json!({}));
-    super::withdraw(profile, other);
+    super::withdraw(profile, other.parent().unwrap());
     app.send(&json!({"method":"test/release"}));
     let refused = app.until(|m| m["id"] == "defer");
     assert!(

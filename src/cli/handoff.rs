@@ -323,35 +323,10 @@ impl Handoff {
         let title = items.name(title, &items, &Items::default());
         eprintln!("TJ transfer {id}");
         let thread = if let Some(launch) = app_launch {
-            let recipient = handoff
-                .transfer
-                .requested()
-                .map(|r| store.session(r))
-                .transpose()?
-                .flatten();
-            // A multiplexed app-server has no session ID on its command line.
-            // A live chat has already had its chance to accept a first-turn offer.
-            if let Some(session) = &recipient
-                && matches!(session.state(), tj::domain::session::State::Active)
-                && let Some(wrapper) = session.wrapper()
-                && wrapper.is_running(&Table)?
-            {
-                bail!(
-                    "session {} is already open. Close it and retry with tj handoff --retry {id}",
-                    session.id()
-                );
-            }
-            let host = recipient.as_ref().and_then(|r| r.host());
-            if handoff.transfer.requested().is_some() && host.is_none() {
-                bail!("the recipient has no recorded app thread");
-            }
             Some(
-                tj::app::open(invocation.folders.state()?, launch, &handoff, &title, host)
-                    .with_context(|| {
-                        format!(
-                            "cannot open the recipient chat. Retry with tj handoff --retry {id}"
-                        )
-                    })?,
+                tj::app::open(invocation.folders.state()?, launch, id).with_context(|| {
+                    format!("cannot open the recipient chat. Retry with tj handoff --retry {id}")
+                })?,
             )
         } else {
             let (sender, terminals) = terminal.context("no terminal for this handoff")?;

@@ -420,6 +420,20 @@ fn two_projects_in_one_server() {
             "{error}"
         );
     }
+    // Codex can't swap a chat's plugins mid-chat, so another project's folder is refused even
+    // though it is trusted.
+    for method in ["turn/start", "thread/settings/update"] {
+        app.send(&json!({"id":11,"method":method,
+            "params":{"threadId":threads[0],"cwd":second,"input":[]}}));
+        let error = app.until(|msg| msg["id"] == 11);
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("another project's standards")),
+            "{error}"
+        );
+    }
+    app.turn(&threads[0], "Still in its own project");
     let missing = project(&profile, "absent");
     app.send(&json!({"method":"thread/start","id":9,"params":{"cwd":missing}}));
     let refusal = app.until(|m| m["id"] == 9);

@@ -5,16 +5,17 @@ mod service;
 pub(super) mod stream;
 pub(super) mod threads;
 
-use super::trust::Trust;
+use super::trust::{Trust, advice};
 use crate::{
     development::{self, CommandExt as _},
     domain::{
         client::Client,
         plugin::{Marketplace, replica::Place},
-        session::Start,
+        session::{Caller, Start},
     },
     folders::{Folders, PathExt as _},
     plugins::revisions::copies,
+    terminal,
     update::program,
     worktree::CommandExt as _,
 };
@@ -35,7 +36,8 @@ use uuid::Uuid;
 pub(super) type Failure = Box<dyn Error + Send + Sync>;
 pub(super) type Result<T> = std::result::Result<T, Failure>;
 // A relay must clear the previous standards record before sending a replacement.
-const VERSION: u32 = 3;
+// The installed command reads a handoff's offer for the relay, and answers only its own parent.
+const VERSION: u32 = 4;
 
 /// The agent side of a launch. The host can run either protocol.
 pub(super) trait Protocol {
@@ -92,6 +94,10 @@ enum Action {
         commit: bool,
         transfer: Uuid,
         new_chat: bool,
+    },
+    /// What to send the host for a handoff this chat offered.
+    Offer {
+        transfer: Uuid,
     },
     Close,
 }
@@ -176,10 +182,12 @@ pub fn run() -> Result<ExitCode> {
     let state = folders.state()?.to_path_buf();
     state.create_private()?;
     let relay = Relay {
-        tj: program.with_file_name(format!("tj{}", env::consts::EXE_SUFFIX)),
         trust: Trust::new(&state, folders.home(), super::files()),
-        state,
-        agent,
+        installed: Installed {
+            tj: program.with_file_name(format!("tj{}", env::consts::EXE_SUFFIX)),
+            state,
+            agent,
+        },
         folder: env::current_dir()?,
     };
     super::protocol(agent).run(&relay, env::args().skip(1).collect())
@@ -202,12 +210,19 @@ pub fn serve(protocol: u32, prepare: bool, folders: &Folders, api: Option<&Url>)
 pub(super) struct Relay {
     pub(super) trust: Trust,
     pub(super) folder: PathBuf,
+    installed: Installed,
+}
+
+/// The installed command, which alone opens the store. A chat's listener asks it from a thread
+/// of its own.
+#[derive(Clone)]
+struct Installed {
     state: PathBuf,
     tj: PathBuf,
     agent: Client,
 }
 
-impl Relay {
+impl Installed {
     fn request(&self, launch: Uuid, action: Action) -> Result<Value> {
         let mut command = Command::new(&self.tj);
         command
@@ -244,16 +259,31 @@ impl Relay {
         io::stderr().write_all(&output.stderr)?;
         Ok(serde_json::from_slice(&output.stdout)?)
     }
+}
+
+/// Take a parent session's markers and terminal address from a client the app starts, as a
+/// terminal launch does, so its tools see only its own session.
+pub(super) fn isolate(command: &mut Command) {
+    for name in Caller::MARKERS.into_iter().chain(terminal::ADDRESS) {
+        command.env_remove(name);
+    }
+}
+
+impl Relay {
+    fn request(&self, launch: Uuid, action: Action) -> Result<Value> {
+        self.installed.request(launch, action)
+    }
 
     pub(super) fn empty(&self) -> Result<tempfile::TempDir> {
         let dir = tempfile::Builder::new()
             .prefix("empty-")
-            .tempdir_in(&self.state)?;
+            .tempdir_in(&self.installed.state)?;
         self.trust.require(dir.path())?;
         Ok(dir)
     }
 
     pub(super) fn pass(mut command: Command, folder: &Path) -> Result<ExitCode> {
+        isolate(&mut command);
         let status = command
             .without_repository()
             .on_own_profiles()
@@ -270,8 +300,8 @@ impl Relay {
             return Ok(None);
         }
         eprintln!(
-            "tj: using an empty folder for this request. To trust the project run tj trust {}",
-            folder.display()
+            "tj: using an empty folder for this request. To trust the project, run in a terminal{}",
+            advice(folder)
         );
         Ok(Some(self.empty()?))
     }

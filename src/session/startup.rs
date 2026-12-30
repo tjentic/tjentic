@@ -891,11 +891,15 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     }
     // A Git command could repair a borrowed worktree record. Check before discovery.
     let trust = Trust::new(state, folders.home(), agents::files());
-    let admitted = trust.admit(&opening.folder, endings.flag());
+    let admitted = if context.is_person(caller) {
+        trust.admit(&opening.folder, endings.flag())
+    } else {
+        trust.admit_unasked(&opening.folder)
+    };
     if endings.asked() {
         return Ok(ExitCode::from(ENDED));
     }
-    admitted?;
+    let admitted = admitted?;
     // Resolving a short tracker reference discovers the recipient's Git worktree.
     if let Some(handoff) = offer {
         opening.handed = items::offered(&handoff.transfer, &handoff.item);
@@ -968,10 +972,14 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             })
             .transpose()?,
     };
-    let ran = opened.run(&runtime, &mut driver, &start, worktree, &endings);
+    // Preparing can take minutes, and the client loads whatever the folder leads to now.
+    let ran = trust
+        .still_admits(&admitted)
+        .map_err(OpenError::from)
+        .and_then(|()| Ok(opened.run(&runtime, &mut driver, &start, worktree, &endings)?));
     drop(link);
     opened.settle_held(&runtime, false);
-    Ok(ran?)
+    ran
 }
 
 /// Every conversation reads the same selection, pins, skills and memory, regardless of

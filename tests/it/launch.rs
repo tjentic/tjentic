@@ -482,6 +482,53 @@ fn one_yes_starts_every_client_and_a_no_takes_it_back() {
 }
 
 #[test]
+fn an_agent_with_a_terminal_cannot_trust_a_folder_by_starting_a_client() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let session = Uuid::new_v4().to_string();
+    for (name, value) in [
+        ("CLAUDECODE", "1"),
+        ("CODEX_THREAD_ID", session.as_str()),
+        ("T3CODE_THREAD_ID", "thread"),
+    ] {
+        for mut start in [
+            rig.command(&rig.project, None),
+            rig.codex_command(&rig.project),
+        ] {
+            let refused = on_terminal(start.env(name, value), "y\n");
+
+            assert!(!refused.status.success(), "{name}");
+            let said = stderr(&refused);
+            assert!(said.contains("you haven't trusted"), "{name}: {said}");
+            assert!(!said.contains("Do you trust"), "{name}: {said}");
+        }
+    }
+    assert!(!state(rig.root.path()).join("trust.json").exists());
+}
+
+#[test]
+fn a_program_cannot_speak_for_another_process_s_relay() {
+    let rig = Rig::new();
+    let request = json!({
+        "agent":"codex", "pid":std::os::unix::process::parent_id(),
+        "launch":Uuid::new_v4(), "action":"Close"
+    });
+    let file = rig.path("request");
+    fs::write(&file, request.to_string()).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    let refused = scratch(&mut command, rig.root.path())
+        .args(["relay", "--protocol", "4"])
+        .stdin(File::open(file).unwrap())
+        .output()
+        .unwrap();
+
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(said.contains("only the relay"), "{said}");
+}
+
+#[test]
 fn tj_trust_takes_no_answer_from_an_agent_or_without_a_terminal() {
     let rig = Rig::untrusted();
     let session = Uuid::new_v4().to_string();
@@ -1623,6 +1670,49 @@ printf '{"type":"control_response","response":{"request_id":"%s"%s}}\n' "$id" "$
             assert_eq!(error["is_error"], true);
         }
     }
+}
+
+#[test]
+fn claude_gets_no_parent_markers_and_its_settings_stay_out_of_its_arguments() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let seen = rig.path("seen");
+    let script = format!(
+        r#"#!/bin/sh
+cat >/dev/null
+while [ "$1" != --settings ]; do printf '%s\n' "$1"; shift; done > '{0}'
+cat "$2" > '{0}.settings'
+shift 2
+printf '%s\n' "$@" >> '{0}'
+env > '{0}.env'
+"#,
+        seen.display()
+    );
+    let input = "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n";
+    let mut command = relay_fixture(&rig, "claude", &script, input);
+    let settings = rig.path("app-settings.json");
+    fs::write(&settings, r#"{"env":{"TOKEN":"private value"}}"#).unwrap();
+    let output = output_of_a_copy(
+        command
+            .env("CODEX_THREAD_ID", Uuid::new_v4().to_string())
+            .env("TMUX", "/tmp/parent,1,0")
+            .env("T3CODE_THREAD_ID", "thread")
+            .args(["--input-format", "stream-json", "--session-id"])
+            .arg(Uuid::new_v4().to_string())
+            .arg("--settings")
+            .arg(&settings),
+    );
+    assert!(output.status.success(), "{output:?}");
+
+    let arguments = fs::read_to_string(&seen).unwrap();
+    assert!(!arguments.contains("private value"), "{arguments}");
+    let given: Value =
+        serde_json::from_slice(&fs::read(seen.with_extension("settings")).unwrap()).unwrap();
+    assert_eq!(given["env"]["TOKEN"], "private value");
+    let environment = fs::read_to_string(seen.with_extension("env")).unwrap();
+    let has = |name: &str| environment.lines().any(|line| line.starts_with(name));
+    assert!(!has("CODEX_THREAD_ID=") && !has("TMUX="), "{environment}");
+    assert!(has("T3CODE_THREAD_ID="), "{environment}");
 }
 
 #[test]

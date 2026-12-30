@@ -1,11 +1,13 @@
 //! Keeps a conversation's plugin leases and handoff claim tied to its session as the app opens
 //! or moves it.
 
-use super::{Action, Prepared, Relay, Result, Settings, digest};
-use crate::{app, plugins::revisions::copies, session::startup::RecipientClaim};
+use super::{Action, Failure, Prepared, Relay, Result, Settings, digest};
+use crate::{
+    app, folders::PathExt as _, plugins::revisions::copies, session::startup::RecipientClaim,
+};
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use std::{
-    fs::File,
+    fs::{self, File},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -18,6 +20,8 @@ pub(super) struct Chat<'a> {
     locks: Vec<File>,
     seen: Option<Vec<u8>>,
     listener: Option<app::socket::Listener>,
+    /// The host's own ID for this chat, whose access the listener holds.
+    host: Option<String>,
     progress: Progress,
 }
 
@@ -45,6 +49,7 @@ impl<'a> Chat<'a> {
             locks: Vec::new(),
             seen: None,
             listener: None,
+            host: None,
             progress: if resume.is_some() || history.is_some() {
                 Progress::WithHistory
             } else {
@@ -69,7 +74,7 @@ impl<'a> Chat<'a> {
         chat.settings = settings;
         chat.cwd = cwd;
         for path in locks {
-            let file = copies::lease(&relay.state, &path)?;
+            let file = copies::lease(&relay.installed.state, &path)?;
             file.lock_shared()?;
             if !path.is_dir() {
                 return Err("plugin copy disappeared during startup".into());
@@ -91,16 +96,35 @@ impl<'a> Chat<'a> {
                 seen: self.seen.clone(),
                 thread,
                 folder: self.cwd.clone(),
-                host,
+                host: host.clone(),
             },
         )?;
+        self.host = host;
         self.listen(access)
+    }
+
+    /// Save `contents` as `name` where only this user can read it, until the chat closes.
+    pub(super) fn keep(&self, name: &str, contents: &str) -> Result<PathBuf> {
+        let folder = self
+            .relay
+            .installed
+            .state
+            .join("launches")
+            .join(self.id.to_string());
+        folder.create_private()?;
+        let file = folder.join(name);
+        fs::write(&file, contents)?;
+        Ok(file)
     }
 
     pub(super) fn listen(&mut self, access: Option<app::Access>) -> Result<()> {
         // Release the previous socket before binding the replacement.
         self.listener.take();
-        self.listener = app::socket::listen(self.id, access)?;
+        let (installed, id) = (self.relay.installed.clone(), self.id);
+        self.listener = app::socket::listen(id, access, move |transfer| {
+            let offer = installed.request(id, Action::Offer { transfer })?;
+            Ok(serde_json::from_value(offer)?)
+        })?;
         Ok(())
     }
 
@@ -165,13 +189,19 @@ impl<'a> Chat<'a> {
             Action::Move {
                 folder: prepared.cwd.clone(),
                 resume: Some(prepared.id),
-                host,
+                host: host.clone(),
             },
         )?;
         self.cwd.clone_from(&prepared.cwd);
         std::mem::swap(&mut self.locks, &mut prepared.locks);
         std::mem::swap(&mut self.settings, &mut prepared.settings);
-        if access.is_some() {
+        let rehosted = host.is_some() && host != self.host;
+        if rehosted {
+            self.host = host;
+        }
+        // Another host chat's access would send this one's handoffs to that chat's project, so
+        // it goes even when the new host gave none.
+        if access.is_some() || rehosted {
             self.listen(access)?;
         }
         Ok(())
@@ -196,9 +226,11 @@ impl<'a> Chat<'a> {
             return Ok(None);
         };
 
-        let claim =
-            RecipientClaim::take(&self.relay.state, TypedUuid::from_untyped_uuid(transfer))?
-                .ok_or("another recipient is opening this handoff")?;
+        let claim = RecipientClaim::take(
+            &self.relay.installed.state,
+            TypedUuid::from_untyped_uuid(transfer),
+        )?
+        .ok_or("another recipient is opening this handoff")?;
         let reservation = Reservation {
             transfer,
             new_chat: matches!(self.progress, Progress::New),
@@ -208,10 +240,25 @@ impl<'a> Chat<'a> {
         Ok(Some(reservation))
     }
 
-    pub(super) fn started(&mut self, turn: FirstTurn) -> Result<()> {
-        if let Some(reservation) = turn.reservation {
-            self.relay.request(self.id, reservation.action(true))?;
+    /// Record that the client took the first turn. The client works on a handoff from then on, so
+    /// when TJ can't record it, the reservation comes back with the reason: dropping it would
+    /// offer the same work to another recipient.
+    pub(super) fn started(
+        &mut self,
+        turn: FirstTurn,
+    ) -> std::result::Result<(), (Failure, Reservation)> {
+        if let Some(reservation) = turn.reservation
+            && let Err(error) = self.relay.request(self.id, reservation.action(true))
+        {
+            return Err((error, reservation));
         }
+        self.progress = Progress::Started;
+        Ok(())
+    }
+
+    /// Settle a handoff the client took under this chat's previous launch.
+    pub(super) fn settle(&mut self, reservation: &Reservation) -> Result<()> {
+        self.relay.request(self.id, reservation.action(true))?;
         self.progress = Progress::Started;
         Ok(())
     }
@@ -238,7 +285,7 @@ impl FirstTurn {
 
 /// Keep other recipients and cancellation out until the client answers. Dropping
 /// this on a refused request or a broken pipe leaves the original offer intact.
-struct Reservation {
+pub(super) struct Reservation {
     transfer: Uuid,
     new_chat: bool,
     _claim: RecipientClaim,

@@ -4,7 +4,10 @@ pub(crate) mod socket;
 mod t3code;
 
 use crate::{
-    domain::session::{Host, Launch},
+    domain::{
+        item::handoff::Transfer,
+        session::{Host, Launch},
+    },
     session::presence::Presence,
     sqlite::handoffs::Handoff,
 };
@@ -62,8 +65,9 @@ pub(crate) fn message(text: &str) -> &str {
     t3code::message(text).unwrap_or(text)
 }
 
+/// A recorded handoff as its sender's app opens it.
 #[derive(Serialize, Deserialize)]
-struct Open {
+pub(crate) struct Open {
     title: String,
     folder: std::path::PathBuf,
     id: Uuid,
@@ -72,6 +76,38 @@ struct Open {
     effort: String,
     prompt: String,
     recipient: Option<String>,
+}
+
+impl Open {
+    /// What to open for `handoff` under `title`: a new chat, or the one `recipient` names.
+    pub(crate) fn new(
+        handoff: &Handoff,
+        title: String,
+        recipient: Option<&Host>,
+    ) -> std::result::Result<Self, OpenError> {
+        let decision = handoff.decision.as_ref().ok_or(OpenError::Incomplete)?;
+        let recipient = recipient
+            .map(|host| {
+                t3code::thread(host)
+                    .ok_or(OpenError::NoThread)
+                    .map(str::to_owned)
+            })
+            .transpose()?;
+        Ok(Self {
+            title,
+            folder: handoff
+                .directory
+                .as_deref()
+                .unwrap_or_else(|| handoff.item.worktree())
+                .to_path_buf(),
+            id: handoff.transfer.id().into_untyped_uuid(),
+            agent: handoff.client.to_string(),
+            model: decision.setting.family().to_string(),
+            effort: decision.setting.effort().as_str().to_owned(),
+            prompt: handoff.prompt.clone().ok_or(OpenError::Incomplete)?,
+            recipient,
+        })
+    }
 }
 
 /// Why a handoff could not open in the sender's app.
@@ -89,6 +125,9 @@ pub enum OpenError {
     /// The relay stopped or was unreachable.
     #[error("cannot reach this chat. Reopen it through TJ and retry the handoff")]
     Connect(#[from] std::io::Error),
+    /// Another user's program answers where the relay should.
+    #[error("the program at this chat's address isn't yours, so TJ sent it nothing")]
+    Stranger,
     /// The two programs disagree on what to send or receive.
     #[error("invalid chat reply. Restart the app after updating TJ")]
     Protocol(#[from] serde_json::Error),
@@ -97,36 +136,16 @@ pub enum OpenError {
     Refused(String),
 }
 
-/// Ask the sender's live relay to open a handoff, keeping app credentials out of the store.
+/// Ask the sender's live relay to open the handoff `transfer`. It reads the offer from the store
+/// itself, so this names one and can't ask for anything else, and app credentials stay there.
 pub fn open(
     state: &Path,
     launch: TypedUuid<Launch>,
-    handoff: &Handoff,
-    title: &str,
-    recipient: Option<&Host>,
+    transfer: TypedUuid<Transfer>,
 ) -> std::result::Result<String, OpenError> {
-    let decision = handoff.decision.as_ref().ok_or(OpenError::Incomplete)?;
-    let id = handoff.transfer.id().into_untyped_uuid();
-    let recipient = recipient
-        .map(|host| {
-            t3code::thread(host)
-                .ok_or(OpenError::NoThread)
-                .map(str::to_owned)
-        })
-        .transpose()?;
-    let request = Open {
-        title: title.to_owned(),
-        folder: handoff
-            .directory
-            .as_deref()
-            .unwrap_or_else(|| handoff.item.worktree())
-            .to_path_buf(),
-        id,
-        agent: handoff.client.to_string(),
-        model: decision.setting.family().to_string(),
-        effort: decision.setting.effort().as_str().to_owned(),
-        prompt: handoff.prompt.clone().ok_or(OpenError::Incomplete)?,
-        recipient,
-    };
-    socket::send(state, launch.into_untyped_uuid(), &request)
+    socket::send(
+        state,
+        launch.into_untyped_uuid(),
+        transfer.into_untyped_uuid(),
+    )
 }

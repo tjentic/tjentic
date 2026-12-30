@@ -55,6 +55,17 @@ impl WriteError {
     }
 }
 
+/// A conversation could not be registered in its current host.
+#[derive(Debug, Error)]
+pub enum RegisterError {
+    /// The existing conversation could not be restored.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// The conversation or its claims could not be saved.
+    #[error(transparent)]
+    Write(#[from] WriteError),
+}
+
 /// A launch could not be recorded.
 #[derive(Debug, Error)]
 pub enum OpenError {
@@ -104,6 +115,17 @@ pub enum LinkError {
     /// The link could not be recorded.
     #[error("cannot record the link")]
     Write(#[source] WriteError),
+}
+
+/// A session's link to an item could not be changed from what the caller read.
+#[derive(Debug, Error)]
+pub enum RelinkError {
+    /// The item has another owner than the caller read.
+    #[error("{0} changed owner meanwhile: run this again")]
+    OwnerChanged(Reference),
+    /// The link could not be changed.
+    #[error(transparent)]
+    Link(LinkError),
 }
 
 /// An item could not be given to a session.
@@ -405,17 +427,22 @@ impl Tables<'_> {
         Ok(())
     }
 
-    /// Move the session's claims from the launch that held it to the one that took it over.
-    fn transfer_claims(&mut self, resume: &Resume) -> Result<(), StorageError> {
-        let (host, native_id) = Some(resume.session).columns();
+    /// Move only the claims belonging to the previous binding, including unmanaged sessions.
+    fn transfer_claims(
+        &mut self,
+        session: Handle,
+        source: Option<TypedUuid<Launch>>,
+        destination: Option<TypedUuid<Launch>>,
+    ) -> Result<(), StorageError> {
+        let (host, native_id) = Some(session).columns();
         diesel::update(worktree_claims::table)
             .filter(
                 worktree_claims::session
                     .nullable()
                     .eq(session_row(host, native_id)),
             )
-            .filter(worktree_claims::launch_id.eq(resume.source.to_string()))
-            .set(worktree_claims::launch_id.eq(resume.destination.to_string()))
+            .filter(worktree_claims::launch_id.is(source.map(|id| id.to_string())))
+            .set(worktree_claims::launch_id.eq(destination.map(|id| id.to_string())))
             .execute(self.0)?;
         Ok(())
     }
@@ -529,6 +556,34 @@ impl Tables<'_> {
         Ok(kept)
     }
 
+    /// Link the recorded session `handle` to `item`, or change its role on it.
+    fn link(
+        &mut self,
+        handle: Handle,
+        item: Reference,
+        role: Role,
+        now: DateTime<Utc>,
+    ) -> Result<Session, LinkError> {
+        let former = self.owner(&item).map_err(LinkError::Read)?;
+        if let Some(former) = former
+            && (former == handle) != (role == Role::owner())
+        {
+            self.withdraw_assignment(&item, former)
+                .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
+        }
+        if role == Role::owner() {
+            self.disown(&item)
+                .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
+        }
+        let mut session = self
+            .session(handle)
+            .map_err(LinkError::Read)?
+            .ok_or(LinkError::NotRegistered(handle))?;
+        session.link(item, role, now);
+        self.save_session(&session).map_err(LinkError::Write)?;
+        Ok(session)
+    }
+
     /// The session that owns `item`.
     fn owner(&mut self, item: &Reference) -> Result<Option<Handle>, ReadError> {
         Ok(self
@@ -585,6 +640,22 @@ impl Tables<'_> {
             self.owner(&item)
                 .is_ok_and(|owner| owner != Some(message.recipient()))
         }))
+    }
+
+    /// The latest launch not recorded as ended whose client the `tj` with the process ID `tj`
+    /// runs.
+    pub(super) fn running_launch(&mut self, tj: u32) -> Result<Option<Launch>, ReadError> {
+        launches::table
+            .left_join(tracker_references::table)
+            .left_join(sessions::table)
+            .filter(launches::wrapper_pid.eq(i64::from(tj)))
+            .filter(launches::ended_at.is_null())
+            .order_by(launches::id.desc())
+            .select(rows::Launch::as_select())
+            .first(self.0)
+            .optional()?
+            .map(Launch::try_from)
+            .transpose()
     }
 
     /// The running launches whose conversation isn't known yet, oldest first.
@@ -646,6 +717,30 @@ impl Tables<'_> {
     }
 }
 
+impl session::ports::Ownership for Store {
+    type ReadError = ReadError;
+    type WriteError = RelinkError;
+
+    fn item_owner(&mut self, item: &Reference) -> Result<Option<Handle>, ReadError> {
+        Store::item_owner(self, item)
+    }
+
+    fn session(&mut self, handle: Handle) -> Result<Option<Session>, ReadError> {
+        Store::session(self, handle)
+    }
+
+    fn record_role(
+        &mut self,
+        handle: Handle,
+        item: Reference,
+        role: Role,
+        expected: Option<Handle>,
+        now: DateTime<Utc>,
+    ) -> Result<(), RelinkError> {
+        self.relink(handle, item, role, expected, now).map(|_| ())
+    }
+}
+
 impl Store {
     /// Record a TJ launch and, for a known native session, bind it in one write transaction.
     ///
@@ -695,16 +790,17 @@ impl Store {
                 };
                 tables.save_session(&session).map_err(OpenError::Write)?;
                 tables.insert_launch(&launch).map_err(OpenError::Write)?;
-                if let Some(resume) = resume {
-                    let write = |e| OpenError::Write(WriteError::Storage(e));
-                    tables.transfer_claims(&resume).map_err(write)?;
-                    if let Some(mut previous) =
+                let write = |e| OpenError::Write(WriteError::Storage(e));
+                tables
+                    .transfer_claims(handle, resume.as_ref().map(|r| r.source), Some(launch.id()))
+                    .map_err(write)?;
+                if let Some(resume) = resume
+                    && let Some(mut previous) =
                         tables.launch(resume.source).map_err(OpenError::Read)?
-                    {
-                        previous.detach();
-                        tables.save_launch(&previous).map_err(write)?;
-                        tables.record_resume(&resume).map_err(write)?;
-                    }
+                {
+                    previous.detach();
+                    tables.save_launch(&previous).map_err(write)?;
+                    tables.record_resume(&resume).map_err(write)?;
                 }
                 Ok(Opened {
                     launch,
@@ -740,6 +836,9 @@ impl Store {
                 let session = match tables.session(handle).map_err(BindError::Read)? {
                     Some(mut current) => {
                         current.adopt(&launch, processes)?;
+                        tables
+                            .transfer_claims(handle, None, Some(id))
+                            .map_err(|e| BindError::Write(WriteError::Storage(e)))?;
                         current
                     }
                     None => Session::started_by(handle, &launch),
@@ -786,38 +885,29 @@ impl Store {
         )
     }
 
-    /// Link a recorded session to a tracker item, or change its role on that item.
-    pub fn link(
+    /// Link a recorded session to a tracker item, or change its role on that item, only while
+    /// `owner`, or no session, still owns the item.
+    pub fn relink(
         &mut self,
         handle: Handle,
         item: Reference,
         role: Role,
+        owner: Option<Handle>,
         now: DateTime<Utc>,
-    ) -> Result<Session, LinkError> {
+    ) -> Result<Session, RelinkError> {
         self.connection.write(
-            |e| LinkError::Write(WriteError::storage(e)),
+            |e| RelinkError::Link(LinkError::Write(WriteError::storage(e))),
             |tx| {
                 let mut tables = Tables(tx);
-                let former = tables.owner(&item).map_err(LinkError::Read)?;
-                if let Some(former) = former
-                    && (former == handle) != (role == Role::owner())
-                {
-                    tables
-                        .withdraw_assignment(&item, former)
-                        .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
+                let found = tables
+                    .owner(&item)
+                    .map_err(|e| RelinkError::Link(LinkError::Read(e)))?;
+                if found != owner {
+                    return Err(RelinkError::OwnerChanged(item));
                 }
-                if role == Role::owner() {
-                    tables
-                        .disown(&item)
-                        .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
-                }
-                let mut session = tables
-                    .session(handle)
-                    .map_err(LinkError::Read)?
-                    .ok_or(LinkError::NotRegistered(handle))?;
-                session.link(item, role, now);
-                tables.save_session(&session).map_err(LinkError::Write)?;
-                Ok(session)
+                tables
+                    .link(handle, item, role, now)
+                    .map_err(RelinkError::Link)
             },
         )
     }
@@ -876,6 +966,39 @@ impl Store {
         Tables(&mut self.connection)
             .insert_session(&Session::discover(handle, cwd.to_path_buf(), now))
             .map(|_| ())
+    }
+
+    /// Discover a conversation or fill in its missing host when it identifies itself.
+    /// A conversation resumed in an app keeps its links and title. The previous launch
+    /// stays ended and no longer owns the conversation.
+    pub fn register_in_host(
+        &mut self,
+        handle: Handle,
+        cwd: &Path,
+        host: Option<&session::Terminal>,
+        now: DateTime<Utc>,
+    ) -> Result<(), RegisterError> {
+        self.connection.write(
+            |e| RegisterError::Write(WriteError::storage(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                let inserted = tables.insert_session(
+                    &Session::discover(handle, cwd.to_path_buf(), now).in_host(host.cloned()),
+                )?;
+                if !inserted
+                    && let Some(host) = host
+                    && let Some(mut current) = tables.session(handle)?
+                {
+                    if let Some(previous) = current.resume_in_host(cwd, host) {
+                        tables
+                            .transfer_claims(handle, Some(previous), None)
+                            .map_err(WriteError::Storage)?;
+                    }
+                    tables.save_session(&current)?;
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Claim an existing worktree for an active session and its exact launch binding.
@@ -993,6 +1116,12 @@ impl Store {
     /// Every tracker item that has linked sessions.
     pub fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
         Tables(&mut self.connection).items()
+    }
+
+    /// Every launch not recorded as ended, oldest first. One whose `tj` was killed stays among
+    /// them.
+    pub fn open_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        Tables(&mut self.connection).open_launches()
     }
 
     /// The launches not recorded as ended whose conversation isn't known yet, such as a new Codex

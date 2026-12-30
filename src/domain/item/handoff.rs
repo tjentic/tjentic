@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use newtype_uuid::{TypedUuid, TypedUuidKind, TypedUuidTag};
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::domain::{
     client::Client,
@@ -115,20 +116,6 @@ impl Work {
         }
     }
 
-    /// The item as a session of `client` offers it: an item nobody owns is anyone's to offer,
-    /// whichever client had it last.
-    #[must_use]
-    pub fn offered_from(self, client: Client) -> Self {
-        if self.is_owned() || self.client == client {
-            return self;
-        }
-        Self {
-            client,
-            owner: None,
-            ..self
-        }
-    }
-
     /// Whether `caller` owns this item's work.
     pub fn is_owned_by(&self, caller: Handle) -> bool {
         self.is_owned() && self.owner == Some(caller)
@@ -192,7 +179,7 @@ pub struct Decision {
 pub struct Transfer {
     id: TypedUuid<Transfer>,
     item: String,
-    sender: Option<Handle>,
+    sender: Option<Uuid>,
     requested: Option<Handle>,
     receiver: Option<Handle>,
     next_action: String,
@@ -215,7 +202,7 @@ pub enum OfferError {
         /// The item.
         name: String,
         /// Its owner's conversation ID.
-        owner: uuid::Uuid,
+        owner: Uuid,
     },
     /// The item's work is finished.
     #[error("{0} is closed")]
@@ -290,7 +277,7 @@ impl Transfer {
         Ok(Self {
             id: TypedUuid::new_v4(),
             item: item.key().to_owned(),
-            sender: caller,
+            sender: caller.map(Handle::native_id),
             requested: to,
             receiver: None,
             next_action: next_action.to_owned(),
@@ -302,7 +289,7 @@ impl Transfer {
     pub fn restore(
         id: TypedUuid<Transfer>,
         item: String,
-        sender: Option<Handle>,
+        sender: Option<Uuid>,
         requested: Option<Handle>,
         receiver: Option<Handle>,
         next_action: String,
@@ -323,7 +310,7 @@ impl Transfer {
     /// rerun repeats rather than offering again.
     pub fn repeats(&self, caller: Option<Handle>, next_action: &str, to: Option<Handle>) -> bool {
         self.state == State::Offered
-            && self.sender == caller
+            && self.sent_by(caller)
             && self.next_action == next_action
             && self.requested == to
     }
@@ -374,9 +361,14 @@ impl Transfer {
         &self.item
     }
 
-    /// Who offered it, or `None` from a shell.
-    pub fn sender(&self) -> Option<Handle> {
+    /// The conversation that offered it, on whichever client, or `None` from a shell.
+    pub fn sender(&self) -> Option<Uuid> {
         self.sender
+    }
+
+    /// Whether `caller` offered it, or a shell did when that is `None`.
+    pub fn sent_by(&self, caller: Option<Handle>) -> bool {
+        self.sender == caller.map(Handle::native_id)
     }
 
     /// The session it was offered to, when one was named.
@@ -470,8 +462,6 @@ impl TabTitle {
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
-
     use super::*;
 
     fn handle(client: Client) -> Handle {
@@ -558,13 +548,11 @@ mod tests {
     #[test]
     fn either_client_offers_an_item_nobody_owns_and_neither_one_a_session_owns() {
         let codex = handle(Client::Codex);
-        let free = item(None, true).offered_from(Client::Codex);
-        assert_eq!(free.client(), Client::Codex);
+        let free = item(None, true);
         Transfer::offer(&free, Some(codex), "go", None, None).unwrap();
 
         let owner = handle(Client::Claude);
-        let owned = item(Some(owner), false).offered_from(Client::Codex);
-        assert_eq!(owned.client(), Client::Claude);
+        let owned = item(Some(owner), false);
         assert_eq!(
             Transfer::offer(&owned, Some(codex), "go", None, None).unwrap_err(),
             OfferError::Owned {

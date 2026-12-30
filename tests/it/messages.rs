@@ -1,14 +1,20 @@
 use std::path::Path;
 
+use chrono::DateTime;
 use diesel::{RunQueryDsl, sql_query, sql_types::Text};
 use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
     domain::{
+        client::Client,
         message::{
             Body, Message,
             ports::{Messages, PendingError, RecordReceiptError, SendError},
         },
-        session::Handle,
+        session::{Handle, Launch, Placement, Title, Wrapper},
+    },
+    processes::{
+        Table,
+        asker::{Agent, Kept, Refusal},
     },
     sqlite::{Store, worker::Worker},
 };
@@ -249,4 +255,94 @@ fn a_damaged_message_is_an_error_naming_its_column_not_a_panic() {
     // Sending under a damaged row's ID can't tell whether it is the same message.
     let error = store.send(&message(0xbad, session(), "first")).unwrap_err();
     assert!(matches!(error, SendError::Unavailable(_)), "{error:?}");
+}
+
+#[test]
+fn an_agent_is_told_once_a_minute_which_session_it_may_not_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    let [other, unopened] = neighbours();
+    let at = |second: i64| DateTime::from_timestamp(1_800_000_000 + second, 0).unwrap();
+    // The `tj` 10 runs `session`, 20 another, "Fix it", and 30 a Codex thread not known yet.
+    for (tj, conversation, title) in [
+        (10, Some(session()), None),
+        (20, Some(other), Some("Fix it")),
+        (30, None, Some("New")),
+    ] {
+        let placement = Placement {
+            client: conversation.map_or(Client::Codex, Handle::client),
+            cwd: tmp.path().to_path_buf(),
+            worktree: None,
+            terminal: None,
+            title: title.map(|title| Title::parse(title).unwrap()),
+            item: None,
+            parent: None,
+        };
+        let wrapper = Wrapper::new(tj, at(0));
+        let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, at(0));
+        store
+            .open_launch(launch, conversation, &Table, at(0))
+            .unwrap();
+    }
+    let by_tj = |tj| Agent {
+        session: None,
+        tj: Some(tj),
+    };
+    let of = |agent| Kept::Session {
+        agent,
+        starter: None,
+    };
+    let mut refuse = |asker, kept, second| {
+        let refusal = Refusal { asker, kept };
+        store.refuse(refusal, at(second)).unwrap()
+    };
+
+    // Known only by the `tj` that runs its client.
+    assert!(!refuse(by_tj(10), of(by_tj(20)), 0));
+    assert!(!refuse(by_tj(10), of(by_tj(20)), 1));
+    assert!(!refuse(by_tj(10), of(by_tj(30)), 2));
+    assert!(!refuse(by_tj(10), Kept::Runtime, 3));
+    // Its own session's, and one whose conversation nothing names.
+    let own = Agent {
+        session: Some(session()),
+        tj: None,
+    };
+    assert!(refuse(by_tj(10), of(own), 4));
+    assert!(!refuse(by_tj(30), of(own), 5));
+    assert!(!refuse(by_tj(99), Kept::Command, 6));
+    // A `tj` that its command started and that runs another client.
+    let nested = Kept::Session {
+        agent: by_tj(20),
+        starter: Some(own),
+    };
+    assert!(refuse(by_tj(10), nested, 7));
+    // After `/clear`, which gave its commands another ID: what it started before is its own, and
+    // it is told where its `tj watch` listens.
+    let cleared = Agent {
+        session: Some(unopened),
+        tj: Some(10),
+    };
+    assert!(refuse(cleared, of(own), 8));
+    assert!(!refuse(cleared, Kept::Command, 9));
+    // Not again while the first still waits, however long that is.
+    assert!(!refuse(by_tj(10), of(by_tj(20)), 600));
+
+    let told: Vec<_> = pending(tmp.path(), session())
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    let named = [
+        format!("session {other} (\"Fix it\")"),
+        "the session \"New\"".to_owned(),
+        "its background runtime, which every session uses,".to_owned(),
+        "a command the user runs outside any session".to_owned(),
+    ];
+    assert_eq!(told.len(), named.len(), "{told:#?}");
+    for (text, name) in told.iter().zip(named) {
+        assert!(
+            text.starts_with(&format!("TJ kept {name} running.")),
+            "{text}"
+        );
+    }
+    assert_eq!(pending(tmp.path(), unopened), []);
 }

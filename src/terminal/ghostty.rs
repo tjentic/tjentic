@@ -22,7 +22,10 @@ const SCRIPT: &str = r#"on run argv
 		else
 			set opened to new tab in ours with configuration settings
 		end if
-		set name override of opened to item 3 of argv
+		-- The tab is open by now, so a failure here must not read as a refusal to open it.
+		try
+			set name override of opened to item 3 of argv
+		end try
 	end tell
 end run
 "#;

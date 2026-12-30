@@ -25,6 +25,7 @@ use crate::{
         delivery::{self, Failure, Notice, Submission},
         forge::IssueRef,
         id::Id,
+        item::handoff,
         message::{Message, ports::PendingError},
         owner::Owner,
         session::Handle,
@@ -53,6 +54,9 @@ pub enum BindError {
     /// This name already belongs to another owner in the checkout.
     #[error("this item belongs to a different owner or worktree")]
     Owner,
+    /// The item waits for the recipient of an offer, whose work it becomes.
+    #[error("this item has an offer waiting, transfer {0}: cancel that first")]
+    Offered(String),
     /// The directory identity no longer matches the binding.
     #[error("the registered Git worktree has been replaced")]
     Worktree,
@@ -205,6 +209,16 @@ impl Store {
                     .ok_or(BindError::Owner)?;
                 if Path::new(&bound_git_dir) != b.worktree.git_dir() {
                     return Err(BindError::Worktree);
+                }
+                let offered: Option<String> = schema::transfers::table
+                    .filter(schema::transfers::item.eq(&key))
+                    .filter(schema::transfers::state.eq(handoff::State::Offered.to_string()))
+                    .select(schema::transfers::id)
+                    .first(tx)
+                    .optional()
+                    .map_err(StorageError::from)?;
+                if let Some(transfer) = offered {
+                    return Err(BindError::Offered(transfer));
                 }
                 let device = b.worktree.device().to_string();
                 let inode = b.worktree.inode().to_string();

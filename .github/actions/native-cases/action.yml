@@ -1,7 +1,8 @@
 name: Native cases
 description: >-
   Installs the clients clients.toml pins, hides Python and uv behind programs that fail, and runs
-  one area of the native cases in tests/it/native, failing when the area holds no case.
+  one area of the native cases in tests/it/native, failing when the area holds no case. Delivery
+  also checks what the pinned Codex reviewer sends to a loopback model.
 inputs:
   area:
     description: The module under tests/it/native to run, such as delivery.
@@ -88,6 +89,15 @@ runs:
         if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
           echo "::error file=tests/it/native.rs::No native case ran for native::$AREA"
           exit 1
+        fi
+        # The loopback provider is private to the adapter's tests. No production setting
+        # can redirect a review to a different provider.
+        if [[ $AREA == delivery ]]; then
+          cargo test --locked --lib -- --ignored 'review::codex::' 2>&1 | tee "$log"
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
+            echo "::error file=src/review/codex.rs::No native Codex review case ran"
+            exit 1
+          fi
         fi
         if [[ -e $refuse/used ]]; then
           echo "::error file=.github/actions/native-cases/refuse.rs::The native cases ran Python or uv: $(tr '\n' ' ' < "$refuse/used")"

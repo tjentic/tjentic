@@ -21,6 +21,7 @@ use process_wrap::std::{CommandWrap, KillOnDrop};
 use tempfile::TempDir;
 
 use super::model::Model;
+use crate::CommandExt as _;
 
 /// How long one command may run: a print-mode turn takes seconds.
 const DEADLINE: Duration = Duration::from_mins(2);
@@ -113,6 +114,7 @@ impl Profile {
     /// profiles in it, and `bin` and this build's `tj` first on `PATH`.
     pub(super) fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
+        command.without_terminal();
         for (name, _) in env::vars_os() {
             let text = name.to_string_lossy().to_ascii_uppercase();
             if INHERITED.iter().any(|prefix| text.starts_with(prefix)) {

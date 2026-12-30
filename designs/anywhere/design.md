@@ -272,10 +272,14 @@ src/
   bin/tj-agent.rs    the small program an app starts; only calls agents/relay.rs
   domain/            the rules, with no files or network: agents, items, lanes, sessions, reviews, plugins
 
+  session.rs         lists the shared session modules
+  session/
+    startup.rs       works out the plugins, standards, tools and lane a chat gets
+    context.rs       selects the host once per invocation
+    presence.rs      checks whether the owning session is open
   agents.rs          only lists the files in agents/
   agents/
     trust.rs         shared: whether you trust this repository
-    prepare.rs       shared: works out the plugins, standards, tools and lane a chat gets
     relay.rs         shared: passes messages between the app and the agent
     notices.rs       shared: gives a running chat its messages and notices
     claude/          starts Claude Code and speaks its protocol
@@ -288,8 +292,9 @@ src/
     script.rs, system.rs, template.rs    any terminal, on each system, or your own command
     tmux.rs, kitty.rs, ghostty.rs        only how each opens a tab beside yours
     recover.rs       tj recover, in any terminal
+  app.rs             selects the app and exposes its thread status and session variables
   app/
-    t3code.rs        only how T3 Code opens or messages a chat, and its tools to switch off
+    t3code.rs        thread identity and activity, opening or messaging a chat and tools to switch off
 
   history/           saved chats: shared, claude.rs, codex.rs
   notes/             memory notes: shared, claude.rs
@@ -314,7 +319,7 @@ src/
 | `headless` | `review/` |
 | What `cli/plugins.rs`, `notes.rs`, `update.rs` and `selection.rs` do beyond their arguments | `plugins/`, `notes/`, `update/` and `project/` |
 | What `cli/recover.rs` does beyond its arguments | `terminal/recover.rs` |
-| What `cli/launch.rs` and `presence.rs` do beyond their arguments, and `cli/handoff.rs`'s claim on a transfer | `agents/prepare.rs` |
+| What `cli/launch.rs` and `presence.rs` do beyond their arguments, and `cli/handoff.rs`'s claim on a transfer | `session/startup.rs` |
 
 These leave `cli/` for the library, so what they take from `cli` today, such as `Invocation` and `Service`, moves first: what a command was started with becomes plain values it passes.
 
@@ -327,7 +332,7 @@ These leave `cli/` for the library, so what they take from `cli` today, such as 
 | Today | Becomes |
 | --- | --- |
 | `Client`'s and `Family`'s variants, their default lanes, and the variables that name a caller | Each agent's own folder |
-| The Claude and Codex branches in `cli.rs` and in `cli/`'s `mcp.rs`, `sessions.rs`, `items.rs`, `review.rs` and `launch.rs`, `terminal/recover.rs` and `agents/prepare.rs` | Methods of each agent's `Driver` |
+| The Claude and Codex branches in `cli.rs` and in `cli/`'s `mcp.rs`, `sessions.rs`, `items.rs`, `review.rs` and `launch.rs`, `terminal/recover.rs` and `session/startup.rs` | Methods of each agent's `Driver` |
 | `config.rs`'s `[claude]` table, `folders.rs`'s two profiles, and the profile variables and `--host claude` in `cli/handoff.rs` | Each agent's own folder |
 | Codex's trust question in `cli/codex.rs`, and its record in `codex/driver.rs` and `sqlite/trust.rs` | `agents/trust.rs`, for every agent |
 | `project/selection.rs`'s reading of each agent's settings files, `Selection::from_settings` in `domain/plugin.rs`, and `Place::Codex` in `domain/plugin/replica.rs`, `revisions/copies.rs`, `ipc/` and `cli/runtime.rs` | `plugins/claude.rs` and `plugins/codex.rs`. The lists in a repository's files must still agree, and a difference is still refused, with a message made from the list of agents. A copy's place becomes TJ's own folder or a named agent's profile. |
@@ -389,7 +394,7 @@ These leave `cli/` for the library, so what they take from `cli` today, such as 
 | Native: a fake model, the pinned Claude and Codex, and OpenCode for ACP | Done-when 1 to 4 and 6, read from the requests each agent sends, through a terminal, a stand-in for T3 Code and a plain test app. The stand-in offers both of T3 Code's Codex servers and, for ACP, its `tool_call`, its shell command and its wrapped first message. A resume after the standards changed carries only the new ones. A Claude subagent's request carries them. A moved pin leaves one copy of the plugin. |
 | Trust: integration, with the hook and server cases native | Done-when 9: no agent starts in an untrusted repository, also when its own record trusts it, and after "No" in a terminal. A title, a sign-in, `exec --cd` and an ACP program started there run in a new folder of TJ's, gone afterwards, and none of the repository's hooks or servers runs. A folder outside Git with an agent's files is asked about, one without isn't, and one that gains them is asked about at the next start. An agent's files in a folder above are asked about, above a repository, a worktree or the home folder too, but not in the home folder itself. A yes covers no folder below one outside Git, nor below a repository that holds the home folder. A linked project and a linked home work, and are checked where they lead and where they are. A submodule and a separate Git folder start after a yes. A `.git` file or `core.worktree` that names a trusted repository gets no yes, also when the worktree record it names is over a day old, and a bare repository gives none to its parent. A relative path or one with `..` is refused. TJ's folder is inside its state folder, and "No" to `tj trust` takes back a yes. A start in a repository's subfolder asks nothing more, and a title is refused when a folder above it holds an agent's files and has no yes. A request TJ doesn't know is checked when it names a folder, and a new one in a pinned version fails the test. A moved Codex chat is refused in an untrusted folder. A Codex chat resumed with no folder named opens in its saved one, and a message that names the chat's own folder runs no `tj`. A work item, a wait and a note from a chat go to its own project when its program started in another folder, or the chat moved. |
 | Integration | Done-when 5 and 7: `tj trust` refuses inside a session. Each refused start in 4.1 says why, one that fits two columns takes the first, and one that fits none is refused. Sending again after a refusal starts. Other messages pass byte for byte. Nothing but the agent writes to standard output. Stopping and resuming at once works, and so does resuming in the same program. Neither a moved pin nor a new store deletes a copy an open chat uses. A chat the agent refuses to open leaves no record. An app that sends no `initialize` still gets the standards. An app's own instructions stay, sent either way. The `handoff` tool works in a program that holds two chats. Nothing outlives the program. A handoff's ID gives the new chat the item, once. A notice wakes a closed chat, or waits for its next message. An ACP pull request wait belongs to its conversation. An ID with `/`, `..` or `:` stays inside TJ's folders. The names are refreshed after an update. The Windows refusal names chats in apps. |
-| A check in the suite | Done-when 10: an agent is named only in its own folder under `agents/` and in files named after it, and only `terminal/` and `app/` name a terminal or app. It allows the one list of agents in `agents.rs`, the lines that declare a module, and `.claude-plugin`, the plugin format's folder. |
+| A check in the suite | Done-when 10: an agent is named only in its own folder under `agents/` and in files named after it, and only the `terminal` and `app` modules and their children name a specific terminal or app. Session startup uses those modules through their shared interfaces. It allows the one list of agents in `agents.rs`, the lines that declare a module, and `.claude-plugin`, the plugin format's folder. |
 | By hand, before merging | Done-when 1 to 9 in T3 Code on two linked machines, with Claude, Codex and Antigravity on Gemini, and done-when 1 for Claude in VS Code |
 
 ---

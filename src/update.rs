@@ -28,6 +28,7 @@ use crate::{
     awake::{self, Awake},
     command::Group,
     domain::forge::Oid,
+    escape::StrExt as _,
     folders::PathExt,
     sqlite::{CopyError, Store},
 };
@@ -183,7 +184,7 @@ pub enum CheckError {
     /// Windows can't replace a running program.
     #[error(
         "this build ({}) is behind {}, and Windows can't replace tj while it runs. Close every \
-         tj, then run: {command}",
+         tj, including chats in apps, then run {command} and then tj agents",
         build.short(), head.short()
     )]
     Windows {
@@ -595,29 +596,8 @@ impl Install {
         words.push("cargo".into());
         let arguments = source.install_arguments(&self.root, commit);
         words.extend(arguments.into_iter().map(OsStr::to_string_lossy));
-        if cfg!(windows) {
-            // PowerShell and cmd.exe both read double quotes, and neither reads POSIX quoting.
-            let plain = |word: &str| {
-                !word.is_empty()
-                    && word
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "-_+.:/\\=".contains(c))
-            };
-            words
-                .iter()
-                .map(|word| {
-                    if plain(word) {
-                        word.to_string()
-                    } else {
-                        format!("\"{word}\"")
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            shlex::try_join(words.iter().map(AsRef::as_ref))
-                .expect("a path, a Git name or a program's argument has no NUL byte")
-        }
+        let words: Vec<String> = words.iter().map(|word| word.command_word()).collect();
+        words.join(" ")
     }
 
     /// The `cargo install --force` that builds `source` again over this root's program.

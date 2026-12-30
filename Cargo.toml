@@ -1,5 +1,6 @@
 [package]
 name = "tj"
+default-run = "tj"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.101"
@@ -37,6 +38,7 @@ petgraph = { version = "0.8", default-features = false, features = ["std", "grap
 process-wrap = { version = "11", default-features = false, features = ["std", "process-group", "process-session", "job-object", "creation-flags", "kill-on-drop", "propagate-thread-death"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -58,6 +60,8 @@ wait-timeout = "0.2"
 which = "8"
 
 [target.'cfg(windows)'.dependencies]
+# Check a settings file's hard links without unstable Windows metadata APIs.
+winapi-util = "0.1.11"
 # Standard handles that children don't inherit (#391).
 filedescriptor = "0.8.3"
 # What `interprocess` takes a security descriptor's string in.

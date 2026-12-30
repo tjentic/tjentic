@@ -87,9 +87,9 @@ moves = [
 
 ## Get started
 
-[Install TJentic](docs/sessions/README.md) and your preferred client. In a terminal, run `tj claude` or `tj codex` from your project. The usual client opens with TJ's workflow tools.
+[Install TJentic](docs/sessions/README.md#install-tjentic) and your preferred client. Run [`tj setup`](docs/sessions/README.md#set-up-a-new-computer) in your project to check the client and the project's plugins and prepare local T3 Code providers.
 
-[Support for conversations started by apps and editors](designs/anywhere/requirements.md) is planned. The app, such as T3 Code, would still handle the conversation while TJ managed the workflow.
+Start a session with `tj claude`, `tj codex` or a [new chat in T3 Code](docs/sessions/README.md#start-a-chat-in-t3-code).
 
 ## What needs judgement?
 

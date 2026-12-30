@@ -182,4 +182,11 @@ if command -v uv >/dev/null && uv tool list 2>/dev/null | grep -q '^tjentic '; t
 fi
 found=$(PATH=$shell_path; command -v tj) || fail "tj isn't on PATH"
 [ "$found" = "$tj" ] || fail "$found comes before $tj on PATH; remove it"
+# An earlier build, as when you roll back, has no programs for chats in apps.
+if "$tj" agents --help >/dev/null 2>&1; then
+    "$tj" agents || echo "install.sh: tj works in a terminal, but chats in apps need the step above" >&2
+elif [ -e "$bin/tj-claude" ] || [ -e "$bin/tj-codex" ]; then
+    echo "install.sh: this build doesn't run chats in apps; point your app back at claude and codex" >&2
+fi
 echo "install.sh: installed $built at $tj"
+echo "Open a new terminal in your project and run tj setup."

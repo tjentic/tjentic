@@ -1,3 +1,5 @@
+//! Turns a configured terminal command into a launch command for a handoff recipient.
+
 use std::ffi::OsString;
 
 use thiserror::Error;

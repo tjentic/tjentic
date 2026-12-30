@@ -176,11 +176,18 @@ impl Listener {
     }
 
     /// Bind the socket `path`, which only `endpoint`'s user can open.
+    fn listen_at(endpoint: &Endpoint, path: &SocketPath) -> io::Result<Socket> {
+        Self::options(endpoint, path)?.create_tokio()
+    }
+
     #[cfg_attr(
         unix,
         allow(unused_variables, reason = "a Unix socket's folder is private")
     )]
-    fn listen_at(endpoint: &Endpoint, path: &SocketPath) -> io::Result<Socket> {
+    pub(crate) fn options<'a>(
+        endpoint: &Endpoint,
+        path: &'a SocketPath,
+    ) -> io::Result<ListenerOptions<'a>> {
         let name = path.as_path().to_fs_name::<GenericFilePath>()?;
         let options = ListenerOptions::new().name(name).try_overwrite(true);
         // The pipe admits its user alone; a Unix socket's folder already does.
@@ -194,7 +201,7 @@ impl Listener {
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             options.security_descriptor(SecurityDescriptor::deserialize(&text)?)
         };
-        options.create_tokio()
+        Ok(options)
     }
 
     /// Write the socket's `path` into the held lock file, where a session whose environment names

@@ -1,6 +1,5 @@
-//! Opening a client's own screen, the session service every launcher runs: `tj claude`,
-//! `tj codex`, `tj recover <id>` and a handoff's recipient through the same [`Driver`] port,
-//! and the claim that recipient holds on its transfer.
+//! Starts or resumes a client through the session driver and manages its launch, handoff claim
+//! and terminal title.
 
 #[cfg(unix)]
 use std::io::IsTerminal as _;
@@ -32,6 +31,10 @@ use uuid::Uuid;
 
 use super::context::Context;
 use crate::agents::codex::{self, Program, binding, server::Server};
+use crate::agents::{
+    self,
+    trust::{AdmitError, Trust},
+};
 use crate::{
     awake::{self, Sleeps, turns::Turns},
     development::CommandExt as _,
@@ -151,7 +154,10 @@ pub enum OpenError {
         /// Why.
         source: DiscoverError,
     },
-    /// The client's driver couldn't be made, or couldn't tell whether the folder is trusted.
+    /// The project needs the user's consent.
+    #[error(transparent)]
+    Trust(#[from] AdmitError),
+    /// The client's driver couldn't be made.
     #[error(transparent)]
     Driver(Cause),
     /// What the project selects couldn't be read.
@@ -419,11 +425,11 @@ impl Opening {
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
         client: Client,
-    ) -> Result<Self, ResolveError> {
+    ) -> Result<(Self, Option<sqlite::handoffs::Handoff>), ResolveError> {
         let Some(id) = self.transfer else {
-            return self.recorded(runtime, worker);
+            return Ok((self, None));
         };
-        let handoff = runtime
+        let mut handoff = runtime
             .block_on(worker.run(move |store| store.handoff(id)))??
             .ok_or(ResolveError::Unknown(id))?;
         if handoff.transfer.state() != State::Offered {
@@ -445,31 +451,26 @@ impl Opening {
             None => None,
         };
         let session = session.as_ref();
-        let mut items: Vec<_> = session.map_or_default(|s| s.owned().cloned().collect());
-        let mut had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
-        // A task's text that mentions an item is no item's name.
-        let handed = items::offered(&handoff.transfer, &handoff.item);
-        for item in &handed {
-            for list in [&mut items, &mut had] {
-                if !list.contains(item) {
-                    list.push(item.clone());
-                }
-            }
-        }
-        Ok(Self {
-            conversation: requested.map_or(Conversation::New, Conversation::Resume),
-            folder: handoff
-                .directory
-                .unwrap_or_else(|| handoff.item.worktree().to_path_buf()),
-            title: handoff.item.title().map(TabTitle::to_session_title),
-            items,
-            handed,
-            had,
-            saved: None,
-            setting: handoff.decision.map(|decision| decision.setting),
-            prompt: handoff.prompt,
-            transfer: Some(id),
-        })
+        let items: Vec<_> = session.map_or_default(|s| s.owned().cloned().collect());
+        let had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
+        Ok((
+            Self {
+                conversation: requested.map_or(Conversation::New, Conversation::Resume),
+                folder: handoff
+                    .directory
+                    .take()
+                    .unwrap_or_else(|| handoff.item.worktree().to_path_buf()),
+                title: handoff.item.title().map(TabTitle::to_session_title),
+                items,
+                handed: Vec::new(),
+                had,
+                saved: None,
+                setting: handoff.decision.take().map(|decision| decision.setting),
+                prompt: handoff.prompt.take(),
+                transfer: Some(id),
+            },
+            Some(handoff),
+        ))
     }
 
     /// This opening of a saved conversation with the items its session owns, and named when TJ
@@ -480,7 +481,7 @@ impl Opening {
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
     ) -> Result<Self, ResolveError> {
-        let Conversation::Resume(handle) = self.conversation else {
+        let (None, Conversation::Resume(handle)) = (self.transfer, self.conversation) else {
             return Ok(self);
         };
         let session = runtime.block_on(worker.run(move |store| store.session(handle)))??;
@@ -843,7 +844,7 @@ impl Naming {
 /// in the foreground until it exits, ending everything it started. Returns the client's exit
 /// code, or 128 plus the signal that ended it.
 pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
-    make: impl FnOnce(Arc<Worker>, Arc<AtomicBool>) -> Result<D, E>,
+    make: impl FnOnce(Arc<Worker>) -> Result<D, E>,
     opening: Opening,
     context: &Context,
     command: &str,
@@ -881,13 +882,36 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .transfer
         .map(|id| RecipientClaim::take(state, id)?.ok_or(OpenError::Claimed(id)))
         .transpose()?;
-    let opening = opening.resolve(&runtime, &worker, D::CLIENT)?;
+    let (mut opening, offer) = opening.resolve(&runtime, &worker, D::CLIENT)?;
     if !opening.folder.is_dir() {
         return Err(OpenError::NotFolder {
             client: D::CLIENT,
             folder: opening.folder,
         });
     }
+    // A Git command could repair a borrowed worktree record. Check before discovery.
+    let trust = Trust::new(state, folders.home(), agents::files());
+    let admitted = if context.is_person(caller) {
+        trust.admit(&opening.folder, endings.flag())
+    } else {
+        trust.admit_unasked(&opening.folder)
+    };
+    if endings.asked() {
+        return Ok(ExitCode::from(ENDED));
+    }
+    let admitted = admitted?;
+    // Resolving a short tracker reference discovers the recipient's Git worktree.
+    if let Some(handoff) = offer {
+        opening.handed = items::offered(&handoff.transfer, &handoff.item);
+        for item in &opening.handed {
+            for list in [&mut opening.items, &mut opening.had] {
+                if !list.contains(item) {
+                    list.push(item.clone());
+                }
+            }
+        }
+    }
+    let opening = opening.recorded(&runtime, &worker)?;
     let launch = TypedUuid::<Launch>::new_v4();
     // Which launch and folder hold the claim, so only the client's first conversation takes the
     // item before the launch binds it.
@@ -898,95 +922,18 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             opening.folder.clone(),
         ))?;
     }
-    // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
-    // metadata, may hold a repository's rules the session would skip.
-    let worktree =
-        Worktree::discover_if_in_git(&opening.folder).map_err(|source| OpenError::Worktree {
-            folder: opening.folder.clone(),
-            source,
-        })?;
-    let mut driver = make(Arc::clone(&worker), endings.shared_flag())
-        .map_err(|error| OpenError::Driver(error.into()))?;
-    let admitted = runtime
-        .block_on(driver.admits(&opening.folder))
-        .map_err(|error| OpenError::Driver(Box::new(error)))?;
-    // Asked to end while starting: nothing has started that needs ending.
-    if endings.asked() {
-        return Ok(ExitCode::from(ENDED));
-    }
-    let selection = match &worktree {
-        Some(tree) if admitted => Checkout::new(tree.clone()).selection()?,
-        // Outside Git, or where the client won't load the repository's own selection, a session
-        // loads no plugin of TJ's selection.
-        _ => Selection::default(),
-    };
-    print_notes(&selection)?;
-    let personal = selection
-        .personal()
-        .map(|(identity, _)| identity.clone())
-        .collect();
-    let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
-    let copies = Copies::new(background.connector()?, upstream.archives());
-    let pins = Followed::new(upstream.remote(), &worker);
-    // Raced against the ending, so a slow download, which may take minutes, stops at once when
-    // this process is asked to end, which is no failure.
-    let place = driver.place();
-    let prepared: Option<Result<Prepared, _>> = runtime.block_on(async {
-        tokio::select! {
-            prepared = prepare(
-                selection,
-                &place,
-                Ports {
-                    pins: &pins,
-                    revisions: &copies,
-                    reports: &*worker,
-                },
-                Utc::now,
-                env!("CARGO_PKG_VERSION"),
-            ) => Some(prepared),
-            () = endings.flag().until_set() => None,
-        }
-    });
-    let Some(prepared) = prepared else {
-        return Ok(ExitCode::from(ENDED));
-    };
-    if endings.asked() {
-        return Ok(ExitCode::from(ENDED));
-    }
-    let prepared = prepared?;
-    if let Some(stale) = &prepared.stale {
-        writeln!(
-            io::stderr().lock(),
-            "tj: used the tommystandards marketplace at {}, as last read, because GitHub \
-             couldn't be asked: {}",
-            stale.commit.as_str(),
-            stale.reason
-        )
-        .map_err(OpenError::Stale)?;
-    }
-    let skills = prepared
-        .replicas
-        .iter()
-        .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
-        .collect::<Result<Vec<_>, _>>()?;
-    let listing = skills.iter().map(|skills| skills.listing).sum();
-    let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
-    let notes = notes::brief(
-        worktree.as_ref(),
-        &opening.folder,
+    let mut driver = make(Arc::clone(&worker)).map_err(|error| OpenError::Driver(error.into()))?;
+    let Some((mut start, worktree)) = (Preparation {
+        runtime: &runtime,
+        worker: &worker,
         folders,
-        admitted,
-        &runtime,
-        &endings,
-    )?;
-    let scratch = state.join("launches").join(launch.to_string());
-    fs::create_dir_all(&scratch).map_err(|source| OpenError::Scratch {
-        folder: scratch.clone(),
-        source,
-    })?;
-    if endings.asked() {
+        api,
+        endings: &endings,
+    })
+    .project(&opening.folder, launch, &driver.place())?
+    else {
         return Ok(ExitCode::from(ENDED));
-    }
+    };
     let mut opening = opening;
     let held = opening.hold_notices(&runtime, &worker, folders, D::CLIENT)?;
     let naming = Naming {
@@ -1001,13 +948,18 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     // On Windows only `tj handoff`, whose script does it, names a tab.
     let tab_named =
         context.names_tabs() && title.is_some() && (cfg!(unix) || opening.transfer.is_some());
+    start.conversation = opening.conversation;
+    start.prompt = opening.prompt;
+    start.setting = opening.setting;
+    start.title = title;
+    start.tab_named = tab_named;
     let opened = Opened {
         context: context.clone(),
         launch,
         #[cfg(unix)]
         state: state.to_path_buf(),
         naming,
-        scratch,
+        scratch: start.scratch.clone(),
         worker,
         transfer: opening.transfer,
         held: Mutex::new(held),
@@ -1020,30 +972,133 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             })
             .transpose()?,
     };
-    let ran = opened.run(
-        &runtime,
-        &mut driver,
-        &Start {
-            launch,
-            conversation: opening.conversation,
-            folder: opening.folder,
-            plugins: prepared.replicas,
-            always_on,
-            listing,
-            personal,
-            notes,
-            setting: opening.setting,
-            title,
-            tab_named,
-            prompt: opening.prompt,
-            scratch: opened.scratch.clone(),
-        },
-        worktree.map(|tree| tree.root().to_path_buf()),
-        &endings,
-    );
+    // Preparing can take minutes, and the client loads whatever the folder leads to now.
+    let ran = trust
+        .still_admits(&admitted)
+        .map_err(OpenError::from)
+        .and_then(|()| Ok(opened.run(&runtime, &mut driver, &start, worktree, &endings)?));
     drop(link);
     opened.settle_held(&runtime, false);
-    Ok(ran?)
+    ran
+}
+
+/// Every conversation reads the same selection, pins, skills and memory, regardless of
+/// who owns its screen. The caller must have checked trust before any Git discovery.
+pub(crate) struct Preparation<'a> {
+    pub(crate) runtime: &'a tokio::runtime::Runtime,
+    pub(crate) worker: &'a Worker,
+    pub(crate) folders: &'a Folders,
+    pub(crate) api: Option<&'a Url>,
+    pub(crate) endings: &'a Endings,
+}
+
+impl Preparation<'_> {
+    pub(crate) fn project(
+        &self,
+        folder: &Path,
+        launch: TypedUuid<Launch>,
+        place: &crate::domain::plugin::replica::Place,
+    ) -> Result<Option<(Start, Option<PathBuf>)>, OpenError> {
+        let Self {
+            runtime,
+            worker,
+            folders,
+            api,
+            endings,
+        } = *self;
+        let background = Runtime::of(folders.state()?);
+        // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
+        // metadata, may hold a repository's rules the session would skip.
+        let worktree =
+            Worktree::discover_if_in_git(folder).map_err(|source| OpenError::Worktree {
+                folder: folder.to_path_buf(),
+                source,
+            })?;
+        let selection = match &worktree {
+            Some(tree) => Checkout::new(tree.clone()).selection()?,
+            None => Selection::default(),
+        };
+        print_notes(&selection)?;
+        let personal = selection
+            .personal()
+            .map(|(identity, _)| identity.clone())
+            .collect();
+        let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
+        let copies = Copies::new(background.connector()?, upstream.archives());
+        let pins = Followed::new(upstream.remote(), worker);
+        // Raced against the ending, so a slow download, which may take minutes, stops at once when
+        // this process is asked to end, which is no failure.
+
+        let prepared: Option<Result<Prepared, _>> = runtime.block_on(async {
+            tokio::select! {
+                prepared = prepare(
+                    selection,
+                    place,
+                    Ports {
+                        pins: &pins,
+                        revisions: &copies,
+                        reports: worker,
+                    },
+                    Utc::now,
+                    env!("CARGO_PKG_VERSION"),
+                ) => Some(prepared),
+                () = endings.flag().until_set() => None,
+            }
+        });
+        let Some(prepared) = prepared else {
+            return Ok(None);
+        };
+        if endings.asked() {
+            return Ok(None);
+        }
+        let prepared = prepared?;
+        if let Some(stale) = &prepared.stale {
+            writeln!(
+                io::stderr().lock(),
+                "tj: used the tommystandards marketplace at {}, as last read, because GitHub \
+             couldn't be asked: {}",
+                stale.commit.as_str(),
+                stale.reason
+            )
+            .map_err(OpenError::Stale)?;
+        }
+        let skills = prepared
+            .replicas
+            .iter()
+            .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
+            .collect::<Result<Vec<_>, _>>()?;
+        let listing = skills.iter().map(|skills| skills.listing).sum();
+        let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
+        let notes = notes::brief(worktree.as_ref(), folder, folders, runtime, endings)?;
+        let scratch = folders.state()?.join("launches").join(launch.to_string());
+        scratch
+            .create_private()
+            .map_err(|source| OpenError::Scratch {
+                folder: scratch.clone(),
+                source,
+            })?;
+        if endings.asked() {
+            return Ok(None);
+        }
+        Ok(Some((
+            Start {
+                launch,
+                conversation: Conversation::New,
+                folder: folder.to_path_buf(),
+                plugins: prepared.replicas,
+                always_on,
+                listing,
+                personal,
+                notes,
+                setting: None,
+                title: None,
+                tab_named: false,
+                prompt: None,
+                scratch,
+            },
+            worktree.map(|tree| tree.root().to_path_buf()),
+        )))
+    }
 }
 
 /// What a resumed Codex session's first prompt holds beside your own words, claimed until TJ
@@ -1183,7 +1238,7 @@ impl Opened {
             client: D::CLIENT,
             cwd: start.folder.clone(),
             worktree,
-            terminal: self.context.host().cloned(),
+            host: self.context.host().cloned(),
             title: self.naming.words.clone(),
             item: None,
             parent: None,
@@ -1309,14 +1364,7 @@ impl Opened {
         );
         self.naming.tried.store(true, Ordering::Release);
         match settled(accepted) {
-            Ok(kept) => {
-                for item in kept {
-                    let item = item.short(self.naming.tracker.as_ref());
-                    report(&format!(
-                        "another session came to own {item} while this offer waited, so this session doesn't own it"
-                    ));
-                }
-            }
+            Ok(kept) => report_conflicts(&kept, self.naming.tracker.as_ref()),
             Err(error) => {
                 report(&format!(
                     "the recipient couldn't take transfer {id}: {}",
@@ -1628,6 +1676,15 @@ where
     W: StdError + Send + Sync + 'static,
 {
     worked?.map_err(Into::into)
+}
+
+pub(crate) fn report_conflicts(kept: &[Reference], selected: Option<&tracker::Selection>) {
+    for item in kept {
+        let item = item.short(selected);
+        report(&format!(
+            "another session came to own {item} while this offer waited, so this session doesn't own it"
+        ));
+    }
 }
 
 /// Tell the developer about a failure that doesn't change how the session ended.

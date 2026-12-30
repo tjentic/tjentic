@@ -25,6 +25,12 @@ const EXAMPLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// The prompt the wrapper gives Claude.
 const PROMPT: &str = "Check what the first request of this launch carries.";
 
+/// Say yes, as `profile`'s user, to an agent's start in `folder`.
+pub(super) fn say_yes(profile: &Profile, folder: &Path) {
+    let state = crate::state(&profile.folder(""));
+    crate::say_yes(&profile.folder(""), &state, folder);
+}
+
 /// `tj claude` in `folder` for `profile`, with plugins from `github`, through a wrapper that
 /// starts the real `claude` in print mode with TJ's arguments, and the init event it printed.
 fn launch(profile: &Profile, github: &GitHub, folder: &Path) -> Value {
@@ -44,6 +50,7 @@ fn launch_with(profile: &Profile, github: &GitHub, folder: &Path, more: &str) ->
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    say_yes(profile, folder);
     let mut command = profile.command(env!("CARGO_BIN_EXE_tj"));
     command
         .args(["claude", "--github-api", github.api().as_str()])
@@ -183,17 +190,17 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skil
 const NOTES: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const UNPICKED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 /// The text of `notes`' always-on skill.
-const ALWAYS: &str = "Marker one: answer in plain words.";
+pub(super) const ALWAYS: &str = "Marker one: answer in plain words.";
 /// The description of `notes`' ordinary skill, which only the client's skill list carries.
-const LISTED: &str = "Marker two: use when pacing work.";
+pub(super) const LISTED: &str = "Marker two: use when pacing work.";
 /// The text of `notes`' ordinary skill, which no request carries until the skill is used.
-const UNUSED: &str = "Marker three: the pace skill's own text.";
+pub(super) const UNUSED: &str = "Marker three: the pace skill's own text.";
 /// What the main conversation asks a subagent.
 const ASSIGNMENT: &str = "Marker four: list the skills you can use.";
 
 /// A local GitHub whose marketplace pins `notes`, with the always-on skill `voice` and the
 /// ordinary skill `pace`, and `unpicked`, with an always-on skill of its own.
-fn skills_github() -> GitHub {
+pub(super) fn skills_github() -> GitHub {
     let github = GitHub::start();
     github.marketplace(MARKETPLACE, &[("notes", NOTES), ("unpicked", UNPICKED)]);
     for (plugin, pin) in [("notes", NOTES), ("unpicked", UNPICKED)] {
@@ -367,14 +374,7 @@ fn launch_codex(profile: &Profile, github: &GitHub, folder: &Path) {
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    // Codex loads a project's plugins only in a folder it trusts.
-    let config = profile.folder("codex").join("config.toml");
-    let settings = format!(
-        "{}[projects.'{}']\ntrust_level = \"trusted\"\n",
-        fs::read_to_string(&config).unwrap(),
-        fs::canonicalize(folder).unwrap().display()
-    );
-    fs::write(&config, settings).unwrap();
+    say_yes(profile, folder);
     let mut command = profile.command(env!("CARGO_BIN_EXE_tj"));
     command
         .args(["codex", "--github-api", github.api().as_str()])

@@ -17,7 +17,7 @@ use crate::domain::{
 /// command's two forms and what each lane is for.
 pub fn hint() -> String {
     format!(
-        "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
+        "tj handoff opens a separate chat or terminal tab. Use tj handoff 'TASK' --title 'TAB NAME' \
          --lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM \
          --next ACTION --title 'TAB NAME' --lane LANE --reason 'WHY', with several as '#1 #2'. TAB \
          NAME says what the work is in at most {} words and {} characters; TJ puts the items \

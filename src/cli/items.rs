@@ -1073,7 +1073,7 @@ impl Items {
                 request_id,
                 given: Given::try_from(fields)?,
                 spelling: Spelling::Command,
-                declared: declared.into_iter().collect(),
+                declared,
                 parent,
                 owner,
                 filer: invocation.caller.conversation(),

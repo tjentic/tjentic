@@ -77,7 +77,7 @@ impl<'a> Conversation<'a> {
             // Ordinary stream input has no request ID or start reply.
             Ok(Some(turn)) => self.threads.confirm(turn, Ok(()))?,
             Ok(None) => {}
-            Err(error) => return refusal(self.id, &error.to_string()).map(Some),
+            Err(error) => return self.ended(&error.to_string()).map(Some),
         }
         Ok(None)
     }
@@ -262,11 +262,15 @@ impl Handler for Conversation<'_> {
         if self.holds() {
             return Ok(None);
         }
-        let Some(msg) = self.waiting.pop_front() else {
+        let Some(msg) = self.waiting.front().cloned() else {
             return Ok(None);
         };
-        let ended = self.user(&msg)?;
-        Ok(Some(ended.map_or(Delivery::Replace(msg), Delivery::Stop)))
+        // It waits until it can go, so that a refusal counts it among what Claude never got.
+        if let Some(code) = self.user(&msg)? {
+            return Ok(Some(Delivery::Stop(code)));
+        }
+        self.waiting.pop_front();
+        Ok(Some(Delivery::Replace(msg)))
     }
 
     fn agent(&mut self, msg: &Value) -> Result<Delivery> {
@@ -287,7 +291,9 @@ impl Handler for Conversation<'_> {
             {
                 return Ok(Delivery::Consumed);
             }
-            return refusal(self.id, "Claude refused TJ's initialization").map(Delivery::Stop);
+            return self
+                .ended("Claude refused TJ's initialization")
+                .map(Delivery::Stop);
         }
         if self.failing {
             self.failing = !matches!(

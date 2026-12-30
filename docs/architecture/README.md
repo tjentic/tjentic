@@ -120,7 +120,7 @@ A handoff asks that conversation's relay to open a chat over a private socket:
 - The request names a recorded transfer and nothing else. The relay asks the installed `tj` for the offer, which answers only when that chat made it and it still waits for a recipient. Only the relay keeps T3 Code's tool access, in memory.
 - The recipient claims the transfer from its first message using the same store transaction as a terminal recipient. When the client has started but TJ can't record that, the transfer stays reserved to that chat, which must reopen before it can go on.
 - Claude keeps a first message it couldn't answer, as after an API error, so TJ records which conversation has the assignment, and that conversation's next turn takes the transfer. If the transfer was cancelled or went to another chat meanwhile, TJ refuses one turn and says so, and the user can then go on without that work.
-- TJ holds what the user sends next until Claude has started on the handoff.
+- TJ holds what the user sends next until Claude has started on the handoff, or has ended the turn that failed to. The first message it then sends takes the transfer. If TJ has to end the chat first, it says that Claude never got those messages.
 
 An open chat keeps the plugins and standards it started with until it is resumed:
 

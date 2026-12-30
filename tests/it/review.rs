@@ -48,6 +48,9 @@ fn git(directory: &Path, args: &[&str]) -> String {
         ])
         .args(["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
         .args(["-c", "core.longpaths=true"])
+        // Whatever the developer's own settings say, Git leaves nothing at work in a repository
+        // that is about to be copied.
+        .args(["-c", "core.fsmonitor=false", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(directory)
         .output()
@@ -142,6 +145,8 @@ impl Repositories {
         let bare = path.join("github.git");
         fs::create_dir(&bare).unwrap();
         git(&bare, &["init", "--quiet", "--bare"]);
+        // What a push starts here doesn't see the settings `git` gives on the command line.
+        git(&bare, &["config", "maintenance.auto", "false"]);
         let author = path.join("author");
         fs::create_dir(&author).unwrap();
         git(&author, &["init", "--quiet"]);

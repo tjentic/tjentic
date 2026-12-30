@@ -1038,7 +1038,9 @@ fn a_chat_resumed_in_place_keeps_the_copies_it_loaded_first_until_it_closes() {
 }
 
 /// Put a script in front of the installed command that fails to record a handoff or a close while
-/// the file it returns exists. It replaces itself with the command, so the relay is still its parent.
+/// the file it returns exists. That file holds the patterns of the requests to fail, and one with the
+/// extension `next` takes its place once a chat has taken a handoff. The script replaces itself with
+/// the command, so the relay is still its parent.
 fn fail_commits(profile: &Profile) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let tj = profile.folder("program/tj");
@@ -1054,7 +1056,8 @@ fn fail_commits(profile: &Profile) -> std::path::PathBuf {
 if [ "$1" != relay ]; then exec '{0}' "$@"; fi
 request='{1}'.$$
 cat > "$request"
-if [ -e '{1}' ] && grep -q -e '"commit":true' -e '"action":"Close"' -e '"Standards":{{"digest":\[' "$request"; then echo 'store is locked' >&2; exit 1; fi
+if [ -e '{1}' ] && grep -q -f '{1}' "$request"; then echo 'store is locked' >&2; exit 1; fi
+if [ -e '{1}.next' ] && grep -q '"Handoff"' "$request"; then mv '{1}.next' '{1}'; fi
 exec '{0}' "$@" < "$request"
 "#,
             real.join("tj").display(),
@@ -1063,7 +1066,11 @@ exec '{0}' "$@" < "$request"
     )
     .unwrap();
     std::fs::set_permissions(&tj, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(&failing, "").unwrap();
+    std::fs::write(
+        &failing,
+        "\"commit\":true\n\"action\":\"Close\"\n\"Standards\":{\"digest\":\\[\n",
+    )
+    .unwrap();
     failing
 }
 

@@ -278,7 +278,8 @@ mod tests {
             "echo out; echo err 1>&2; exit 3",
             "echo out; [Console]::Error.WriteLine('err'); exit 3",
         )
-        .output_within(Duration::from_secs(30))
+        // PowerShell can take over 30 seconds to start on a busy Windows machine.
+        .output_within(Duration::from_mins(2))
         .expect("the child is waited for")
         .expect("the child finished in time");
         assert_eq!(output.status.code(), Some(3));

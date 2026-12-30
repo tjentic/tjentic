@@ -650,6 +650,11 @@ pub enum AdoptError {
     TakeOver(#[from] TakeOverError),
 }
 
+/// A saved session links the same tracker item more than once.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("tracker item {0} is linked more than once")]
+pub struct LinkedTwice(pub Reference);
+
 /// A session's saved values, unchecked until [`Session::restore`] rebuilds the session from them.
 pub(crate) struct Saved {
     pub(crate) handle: Handle,
@@ -728,9 +733,9 @@ impl Session {
         session
     }
 
-    /// Rebuild a saved session. The store keeps each item linked once, as [`Session::link`] does.
-    pub(crate) fn restore(saved: Saved) -> Self {
-        Self {
+    /// Rebuild a saved session. Each item may be linked once, as [`Session::link`] keeps it.
+    pub(crate) fn restore(saved: Saved) -> Result<Self, LinkedTwice> {
+        let mut session = Self {
             handle: saved.handle,
             cwd: saved.cwd,
             worktree: saved.worktree,
@@ -741,8 +746,15 @@ impl Session {
             launch: saved.launch,
             started_at: saved.started_at,
             state: saved.state,
-            links: saved.links,
+            links: Vec::with_capacity(saved.links.len()),
+        };
+        for link in saved.links {
+            let item = link.item.clone();
+            if !session.link_if_absent(link.item, link.role, link.linked_at) {
+                return Err(LinkedTwice(item));
+            }
         }
+        Ok(session)
     }
 
     /// Whether `launch` already owns this session with the same wrapper: an exact retry.
@@ -1291,6 +1303,31 @@ mod tests {
 
     fn item(id: &str) -> Reference {
         Reference::new("github", "github.com/a/b", id).unwrap()
+    }
+
+    #[test]
+    fn a_saved_session_that_links_an_item_twice_is_refused() {
+        let restored = |ids: &[&str]| {
+            Session::restore(Saved {
+                handle: handle(),
+                cwd: "/work".into(),
+                worktree: None,
+                host: None,
+                wrapper: None,
+                title: None,
+                parent: None,
+                launch: None,
+                started_at: at(0),
+                state: State::Active,
+                links: ids
+                    .iter()
+                    .map(|id| Link::restore(item(id), Role::owner(), at(0)))
+                    .collect(),
+            })
+            .map(|session| session.links().len())
+        };
+        assert_eq!(restored(&["1", "2"]), Ok(2));
+        assert_eq!(restored(&["1", "2", "1"]), Err(LinkedTwice(item("1"))));
     }
 
     /// The launch id a test calls `label`.

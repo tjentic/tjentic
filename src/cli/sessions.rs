@@ -8,7 +8,6 @@ use clap::{Args, Subcommand};
 use comfy_table::Table;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
-    agents::prepare::{Presence, Snapshot},
     domain::{
         client::Client,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
@@ -16,10 +15,12 @@ use tj::{
     },
     escape::StrExt,
     folders::Folders,
+    gates::items::ownership::Change,
     history::Profiles,
     ipc::runtime::Runtime,
     processes::Table as ProcessTable,
     project::items::reference,
+    session::presence::{Presence, Snapshot},
     sqlite::{Store, sessions::LinkedItem},
     update::outdated::Outdated,
     worktree::Worktree,
@@ -115,18 +116,39 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             item: text,
             role,
         } => {
+            let caller = invocation.identified("tj sessions link")?;
             let handle = Handle::parse(&session)?;
-            if store.session(handle)?.is_none() {
+            let host = invocation.context.host().filter(|_| caller == Some(handle));
+            if let Some(known) = store.session(handle)? {
+                if host.is_some() {
+                    let directory = invocation.directory().unwrap_or(known.cwd());
+                    store.register_in_host(handle, directory, host, now)?;
+                }
+            } else {
                 let conversation = Profiles::new(&invocation.folders)
                     .find(handle)?
                     .with_context(|| {
                         format!("session {handle} is neither recorded nor saved by its client")
                     })?;
-                store.register_discovered(handle, conversation.directory(), now)?;
+                let directory = host
+                    .and_then(|_| invocation.directory().ok())
+                    .unwrap_or_else(|| conversation.directory());
+                store.register_in_host(handle, directory, host, now)?;
             }
             let item = reference(&text, invocation.directory().ok())?;
             let role = Role::parse(&role)?;
-            store.link(handle, item.clone(), role.clone(), now)?;
+            let change = Change::check(
+                &mut store,
+                &invocation.folders,
+                handle,
+                item.clone(),
+                role.clone(),
+                caller,
+            )?;
+            if let Some(warning) = change.warning() {
+                eprintln!("tj: {}", warning.to_string().for_terminal());
+            }
+            change.record(&mut store, now)?;
             format!("linked {handle} to {item} as {}", role.as_str())
         }
         Command::Show { session } => {

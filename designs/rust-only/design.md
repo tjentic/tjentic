@@ -214,7 +214,6 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
 - **The rules.** `domain::item::handoff` holds an `Item`: its name in a worktree, its client, its owner and whether it is a new task no recipient has accepted. It also holds a `Transfer` with three states, offered, accepted and cancelled. `Transfer::offer` refuses:
   - an item the caller owns, whose work stays in its tab;
   - from a shell, an item a session owns, naming the session and `tj recover <id>`;
-  - an item of the other client;
   - a closed item;
   - a second offer while one waits;
   - `--to` the owner.
@@ -244,7 +243,7 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
   - the check starts a Codex app-server in the `tj mcp` process, so Codex passes `tj mcp` the user's `CODEX_SQLITE_HOME` and `CODEX_CA_CERTIFICATE` as it does `CODEX_HOME`, and the app-server reads the history the screen writes;
   - a thread that fails any of these, such as another session's, a subagent's, a fork's or one a later `/new` starts, takes nothing, and neither does one for an offer that names its recipient;
   - the launch accepts the same transfer again for the thread it binds, which changes nothing.
-- **Who may offer and cancel.** The offering client must be the item's own, from a shell too. `--to` must name a saved session of that client, recorded in this worktree and not in one nested in it, that no Claude process has open. The recipient resumes in the folder the session was recorded in, which the offer keeps in `recipient_launches.directory`. Only the sender may cancel.
+- **Who may offer and cancel.** Either client may offer an item no session owns, whichever had it last. `--to` must name a saved session of the client the offer is made from, recorded in this worktree and not in one nested in it, that no Claude process has open. The recipient resumes in the folder the session was recorded in, which the offer keeps in `recipient_launches.directory`. Only the sender may cancel.
 - **`tj item status ITEM`** prints the owner, each transfer with its state, recipient, lane, model and effort, each wait and each notice's receipt. With `--json`, it prints one object.
 - **`tj recover <id>`** finds the session in Claude's history, then Codex's. It refuses a folder that is gone, and a Claude session a live process has open. A Codex thread named on the command line of a running Codex process, as a plain `codex resume <id>` names it, is refused too, naming the process. A resume of a Codex thread that another process writes is refused by the driver's own check, and a session whose TJ wrapper still runs is refused by the store. It reopens through the same `launch::open` as `tj claude` and `tj codex`. `tj recover --all` lists every project's sessions (Tommy, 5 Dec 2026).
 - **A handoff with a task or `--retry`** first runs the update check, as a launch does.

@@ -9,16 +9,22 @@ use std::{
 use strum::Display;
 use thiserror::Error;
 
+use crate::{development, update::program};
+
 /// TJ's own folders and the clients' profiles, as this process's environment names them. `main`
 /// resolves them once, from the variables a scratch profile sets, so no command takes a folder
-/// as a flag.
+/// as a flag. A [development build](development) names its own folders `tjentic-development` where
+/// an installed `tj` names them `tjentic`, and its clients' profiles are in its state folder.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Folders {
     state: Option<PathBuf>,
     config: Option<PathBuf>,
     cache: Option<PathBuf>,
     claude: Option<PathBuf>,
+    claude_answers: Option<PathBuf>,
     codex: Option<PathBuf>,
+    development_profiles: Vec<(&'static str, PathBuf)>,
+    usual_claude: Option<PathBuf>,
 }
 
 /// One of the folders [`Folders`] resolves.
@@ -67,9 +73,13 @@ impl Folders {
     ];
 
     /// The folders this process's environment names.
-    #[must_use]
-    pub fn from_environment() -> Self {
-        Environment::current().folders()
+    ///
+    /// # Errors
+    ///
+    /// [`program::UnknownError`] when this can't be told to be a development build or not, since
+    /// one must never use the installed `tj`'s folders.
+    pub fn from_environment() -> Result<Self, program::UnknownError> {
+        Ok(Environment::current()?.folders())
     }
 
     /// TJ's state folder: `$XDG_STATE_HOME/tjentic`, or `~/.local/state/tjentic` when that is
@@ -95,9 +105,29 @@ impl Folders {
         Self::known(self.claude.as_deref(), Folder::Claude)
     }
 
+    /// The file where Claude Code records the user's answers, such as the folders they trust:
+    /// `.claude.json` in `$CLAUDE_CONFIG_DIR`, or in the home folder, beside `~/.claude`, when
+    /// that is unset.
+    pub fn claude_answers(&self) -> Result<&Path, UnknownError> {
+        Self::known(self.claude_answers.as_deref(), Folder::Claude)
+    }
+
     /// Codex's profile: `$CODEX_HOME`, or `~/.codex`.
     pub fn codex(&self) -> Result<&Path, UnknownError> {
         Self::known(self.codex.as_deref(), Folder::Codex)
+    }
+
+    /// The Claude profile the installed `tj` uses, which holds the notes Claude itself kept: in a
+    /// development build that runs on its own profile, the user's.
+    pub fn usual_claude(&self) -> Result<&Path, UnknownError> {
+        Self::known(self.usual_claude.as_deref(), Folder::Claude)
+    }
+
+    /// The profiles that stand in for the user's own in a development build, each by the variable
+    /// that names it, or its database: those the environment names no other
+    /// profile for. Always empty in an installed `tj`.
+    pub fn development_profiles(&self) -> &[(&'static str, PathBuf)] {
+        &self.development_profiles
     }
 
     fn known(folder: Option<&Path>, which: Folder) -> Result<&Path, UnknownError> {
@@ -123,21 +153,24 @@ impl Folder {
     }
 }
 
-/// What decides the folders: the platform, the environment's variables and the home folder.
+/// What decides the folders: the platform, whether this is a development build, the environment's
+/// variables and the home folder.
 struct Environment<F> {
     windows: bool,
+    development: bool,
     variable: F,
     home: Option<PathBuf>,
 }
 
 impl Environment<fn(&str) -> Option<OsString>> {
     /// This process's.
-    fn current() -> Self {
-        Self {
+    fn current() -> Result<Self, program::UnknownError> {
+        Ok(Self {
             windows: cfg!(windows),
+            development: development::is_running()?,
             variable: |name| env::var_os(name),
             home: env::home_dir(),
-        }
+        })
     }
 }
 
@@ -148,7 +181,53 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             config: self.config(),
             cache: self.cache(),
             claude: self.profile("CLAUDE_CONFIG_DIR", ".claude"),
+            claude_answers: self
+                .profile(
+                    "CLAUDE_CONFIG_DIR",
+                    if self.development { ".claude" } else { "" },
+                )
+                .map(|folder| folder.join(".claude.json")),
             codex: self.profile("CODEX_HOME", ".codex"),
+            usual_claude: self.usual_claude(),
+            development_profiles: [
+                ("CLAUDE_CONFIG_DIR", ".claude", "CLAUDE_CONFIG_DIR"),
+                ("CODEX_HOME", ".codex", "CODEX_HOME"),
+                // Codex keeps its database in this folder rather than its profile when it is set.
+                ("CODEX_HOME", ".codex", "CODEX_SQLITE_HOME"),
+            ]
+            .into_iter()
+            .filter(|(profile, default, _)| {
+                // A session this build started names the stand-in, and its shell may name the
+                // user's own database.
+                self.development && self.profile(profile, default) == self.stand_in(default)
+            })
+            .filter_map(|(_, default, variable)| Some((variable, self.stand_in(default)?)))
+            .collect(),
+        }
+    }
+
+    /// The user's own Claude profile where a development build uses the one that stands in for it,
+    /// which its variable names in a session that build started.
+    fn usual_claude(&self) -> Option<PathBuf> {
+        let used = self.profile("CLAUDE_CONFIG_DIR", ".claude");
+        if self.development && used == self.stand_in(".claude") {
+            return Some(self.home()?.join(".claude"));
+        }
+        used
+    }
+
+    /// The profile a development build uses in place of the user's `default` one.
+    fn stand_in(&self, default: &str) -> Option<PathBuf> {
+        Some(self.state()?.join("profiles").join(default))
+    }
+
+    /// What TJ names each of its own folders. A session of the installed `tj` hands its variables
+    /// to every program run in it, so a development build can't rely on them to keep it apart.
+    fn name(&self) -> &'static str {
+        if self.development {
+            "tjentic-development"
+        } else {
+            "tjentic"
         }
     }
 
@@ -159,7 +238,7 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             self.folder("XDG_STATE_HOME")
                 .or_else(|| Some(self.home()?.join(".local").join("state")))
         };
-        Some(base?.join("tjentic"))
+        Some(base?.join(self.name()))
     }
 
     fn config(&self) -> Option<PathBuf> {
@@ -170,17 +249,17 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             self.folder("XDG_CONFIG_HOME")
                 .or_else(|| Some(self.home()?.join(".config")))
         };
-        Some(base?.join("tjentic"))
+        Some(base?.join(self.name()))
     }
 
     fn cache(&self) -> Option<PathBuf> {
         if self.windows {
-            Some(self.local()?.join("tjentic").join("cache"))
+            Some(self.local()?.join(self.name()).join("cache"))
         } else {
             let base = self
                 .folder("XDG_CACHE_HOME")
                 .or_else(|| Some(self.home()?.join(".cache")))?;
-            Some(base.join("tjentic"))
+            Some(base.join(self.name()))
         }
     }
 
@@ -190,12 +269,13 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             .or_else(|| Some(self.home()?.join("AppData").join("Local")))
     }
 
-    /// A client's profile: the folder `variable` names, or `default` under the home folder. A
+    /// A client's profile: the folder `variable` names, or `default` under the home folder, and
+    /// for a development build under its state folder. A
     /// leading `~/` is the home folder, as a shell would expand it. A relative one names none:
     /// the client resolved it against the folder it started in, which TJ can't know, and two
     /// commands run from different folders would each find another profile.
     fn profile(&self, variable: &str, default: &str) -> Option<PathBuf> {
-        match (self.variable)(variable).filter(|value| !value.is_empty()) {
+        match self.named(variable) {
             Some(value) => {
                 let value = PathBuf::from(value);
                 match value.strip_prefix("~") {
@@ -203,8 +283,14 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
                     Err(_) => Some(value).filter(|path| path.is_absolute()),
                 }
             }
+            None if self.development => self.stand_in(default),
             None => Some(self.home()?.join(default)),
         }
+    }
+
+    /// What the variable `name` holds, ignoring an empty one.
+    fn named(&self, name: &str) -> Option<OsString> {
+        (self.variable)(name).filter(|value| !value.is_empty())
     }
 
     /// The absolute folder the variable `name` names, ignoring an empty or relative one as the
@@ -279,6 +365,7 @@ mod tests {
             .collect();
         Environment {
             windows,
+            development: false,
             variable: move |name: &str| {
                 variables
                     .iter()
@@ -312,6 +399,7 @@ mod tests {
         assert_eq!(set.config(), Ok(path("/config/tjentic")));
         assert_eq!(set.cache(), Ok(path("/cache/tjentic")));
         assert_eq!(set.claude(), Ok(path("/claude")));
+        assert_eq!(set.claude_answers(), Ok(path("/claude/.claude.json")));
         assert_eq!(set.codex(), Ok(path("/codex")));
         // Relative or empty variables count as unset.
         let unset = environment(
@@ -329,6 +417,7 @@ mod tests {
         assert_eq!(unset.config(), Ok(path("/home/me/.config/tjentic")));
         assert_eq!(unset.cache(), Ok(path("/home/me/.cache/tjentic")));
         assert_eq!(unset.claude(), Ok(path("/home/me/.claude")));
+        assert_eq!(unset.claude_answers(), Ok(path("/home/me/.claude.json")));
         assert_eq!(unset.codex(), Ok(path("/home/me/.codex")));
         let tilde = environment(
             false,
@@ -403,6 +492,92 @@ mod tests {
     }
 
     #[test]
+    fn a_development_build_shares_no_folder_with_an_installed_tj() {
+        let home = if cfg!(windows) {
+            r"C:\Users\me"
+        } else {
+            "/home/me"
+        };
+        let folder = |name: &str| Path::new(home).join(name);
+        let (base, claude) = (folder("base"), folder("work"));
+        let (base, claude) = (base.to_str().unwrap(), claude.to_str().unwrap());
+        // An installed `tj` and a build started in one of its sessions see the same variables.
+        for variables in [
+            &[][..],
+            &[
+                ("XDG_STATE_HOME", base),
+                ("XDG_CONFIG_HOME", base),
+                ("XDG_CACHE_HOME", base),
+                ("LOCALAPPDATA", base),
+                ("APPDATA", base),
+            ],
+        ] {
+            let mut environment = environment(cfg!(windows), variables, home);
+            let installed = environment.folders();
+            environment.development = true;
+            let development = environment.folders();
+
+            for own in [Folders::state, Folders::config, Folders::cache] {
+                let (theirs, own) = (own(&installed).unwrap(), own(&development).unwrap());
+                assert!(
+                    !own.starts_with(theirs),
+                    "{} is in {}",
+                    own.display(),
+                    theirs.display()
+                );
+            }
+            let profiles = development.state().unwrap().join("profiles");
+            assert_eq!(development.claude(), Ok(&*profiles.join(".claude")));
+            assert_eq!(
+                development.claude_answers(),
+                Ok(&*profiles.join(".claude").join(".claude.json"))
+            );
+            assert_eq!(development.codex(), Ok(&*profiles.join(".codex")));
+            assert_eq!(installed.development_profiles(), []);
+            assert_eq!(
+                development.development_profiles(),
+                [
+                    ("CLAUDE_CONFIG_DIR", profiles.join(".claude")),
+                    ("CODEX_HOME", profiles.join(".codex")),
+                    ("CODEX_SQLITE_HOME", profiles.join(".codex")),
+                ]
+            );
+            // The notes Claude kept for the user are still found, in the session it starts too.
+            assert_eq!(development.usual_claude(), installed.claude());
+            let (stand_in, codex) = (profiles.join(".claude"), profiles.join(".codex"));
+            let started = [
+                variables,
+                &[
+                    ("CLAUDE_CONFIG_DIR", stand_in.to_str().unwrap()),
+                    ("CODEX_HOME", codex.to_str().unwrap()),
+                ],
+            ]
+            .concat();
+            let mut environment = self::environment(cfg!(windows), &started, home);
+            environment.development = true;
+            let session = environment.folders();
+            assert_eq!(session.usual_claude(), installed.claude());
+            assert_eq!(
+                session.development_profiles(),
+                development.development_profiles()
+            );
+        }
+
+        let variables = [("CLAUDE_CONFIG_DIR", claude)];
+        let mut named = environment(cfg!(windows), &variables, home);
+        named.development = true;
+        let named = named.folders();
+        assert_eq!(named.claude(), Ok(Path::new(claude)));
+        let made: Vec<_> = named
+            .development_profiles()
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(made, ["CODEX_HOME", "CODEX_SQLITE_HOME"]);
+        assert_eq!(named.usual_claude(), named.claude());
+    }
+
+    #[test]
     fn a_relative_home_folder_gives_no_folder_and_names_the_variable_that_would() {
         let relative = environment(cfg!(windows), &[], "project").folders();
         for (found, folder) in [
@@ -427,10 +602,11 @@ mod tests {
 
     #[test]
     fn the_folders_are_decided_by_the_listed_variables_alone() {
-        for windows in [false, true] {
+        for (windows, development) in [(false, false), (false, true), (true, false), (true, true)] {
             let read = std::cell::RefCell::new(Vec::new());
             Environment {
                 windows,
+                development,
                 variable: |name: &str| {
                     read.borrow_mut().push(name.to_owned());
                     None

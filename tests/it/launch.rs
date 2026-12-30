@@ -4,7 +4,7 @@
 
 use std::{
     fs::{self, File},
-    io::{BufRead as _, BufReader, ErrorKind},
+    io::{BufRead as _, BufReader},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -13,6 +13,7 @@ use std::{
 };
 
 use diesel::connection::SimpleConnection as _;
+use nix::sys::signal::Signal;
 use serde_json::{Value, json};
 use tj::{
     domain::{client::Client, session::Handle},
@@ -24,7 +25,7 @@ use uuid::Uuid;
 use super::{
     Reaper,
     claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
-    limits, scratch, state, stores,
+    copy_of_tj, limits, output_of_a_copy, scratch, signal, state, stores,
 };
 
 /// What `tj` printed to standard error.
@@ -367,10 +368,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_the_marketplace_without_waiting_for_it_or_
         rig.github.state().stalled > 0
     });
 
-    Command::new("kill")
-        .args(["-INT", &launch.id().to_string()])
-        .status()
-        .unwrap();
+    signal(launch.id(), Signal::SIGINT);
     let ended = exit_within(&mut launch, ENDS_WITHIN);
     rig.github.state().stall = false;
     let _ = launch.kill();
@@ -400,10 +398,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_the_trust_question() {
         fs::read_to_string(&asked).is_ok_and(|text| text.contains("Do you trust"))
     });
 
-    Command::new("kill")
-        .args(["-INT", &launch.id().to_string()])
-        .status()
-        .unwrap();
+    signal(launch.id(), Signal::SIGINT);
     let ended = exit_within(&mut launch, ENDS_WITHIN);
     let _ = launch.kill();
     drop(terminal.master);
@@ -512,22 +507,6 @@ fn every_command_runs_while_an_older_build_holds_its_store() {
     }
 }
 
-/// Runs `command`, a program this test has just copied, to completion. Linux refuses to run a
-/// file that a process still has open for writing ("text file busy"), and another test thread
-/// that forks while the copy is being written holds that descriptor until it runs its own
-/// program, so the run is tried again for a moment.
-fn output_of_a_copy(command: &mut Command) -> Output {
-    for _ in 0..50 {
-        match command.output() {
-            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
-                thread::sleep(Duration::from_millis(100));
-            }
-            output => return output.unwrap(),
-        }
-    }
-    command.output().unwrap()
-}
-
 #[test]
 fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_still_polled() {
     let rig = Rig::new();
@@ -535,7 +514,7 @@ fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_sti
     let state = state(rig.root.path());
     fs::create_dir(rig.path("installed")).unwrap();
     let program = rig.path("installed/tj");
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+    copy_of_tj(&program);
     forge(&rig, "https://github.com/paper/widget/pull/17");
     let thread = Uuid::new_v4().to_string();
     let registered = output_of_a_copy(&mut registration(&rig, &program, &thread, "Task", 7));
@@ -553,7 +532,7 @@ fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_sti
     // `tj` updates itself, to a build whose store has another name.
     stores::outdate(&state);
     let next = rig.path("installed/tj.next");
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &next).unwrap();
+    copy_of_tj(&next);
     fs::rename(next, &program).unwrap();
     merge(&rig);
     let mut items = items_with_the_forge(&rig, &program);
@@ -828,7 +807,7 @@ fn a_watch_of_this_build_prints_why_it_ends_once_its_store_is_replaced() {
 
 /// A repository for a wait to be registered in: the rig's project, whose issue is closed by a
 /// pull request at its head, as the `gh` stand-in answers.
-fn forge(rig: &Rig, issue_closed_by: &str) {
+pub(super) fn forge(rig: &Rig, issue_closed_by: &str) {
     fs::copy(compiled("gh"), rig.path("bin/gh")).unwrap();
     let head = Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -848,7 +827,7 @@ fn forge(rig: &Rig, issue_closed_by: &str) {
 }
 
 /// `tj register` for the Codex thread `thread`, on the item `item`.
-fn register(rig: &Rig, thread: &str, item: &str) -> Output {
+pub(super) fn register(rig: &Rig, thread: &str, item: &str) -> Output {
     register_issue(rig, thread, item, 7)
 }
 
@@ -1237,7 +1216,7 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     // Stopping `tj` for longer than any pause is what it sees of a sleep.
     record("busy");
     thread::sleep(Duration::from_secs(2));
-    signal(session.id(), "-STOP");
+    signal(session.id(), Signal::SIGSTOP);
     let error = json!({
         "type": "assistant", "sessionId": cleared, "isApiErrorMessage": true,
         "message": {"content": [{"type": "text", "text": "API Error"}]},
@@ -1246,19 +1225,12 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     fs::write(transcript, format!("{error}\n")).unwrap();
     record("shell");
     thread::sleep(Duration::from_secs(12));
-    signal(session.id(), "-CONT");
+    signal(session.id(), Signal::SIGCONT);
     after_waking(&rig, watched);
 
-    signal(session.id(), "-TERM");
+    signal(session.id(), Signal::SIGTERM);
     session.wait().unwrap();
     told(&rig, watched)
-}
-
-fn signal(process: u32, name: &str) {
-    let sent = Command::new("kill")
-        .args([name, &process.to_string()])
-        .status();
-    assert!(sent.unwrap().success());
 }
 
 /// The messages waiting for the conversation `id`.

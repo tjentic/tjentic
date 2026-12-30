@@ -3,6 +3,7 @@ use thiserror::Error;
 
 use crate::{
     agents::notices::Transport,
+    development::CommandExt as _,
     domain::{
         client::Client,
         delivery::{Failure, Notice, Receipt, Submission},
@@ -78,6 +79,7 @@ impl Queue {
     /// Queue `text` for `thread` in the Codex profile `profile`, or this process's own.
     fn queue(thread: &str, text: &str, profile: Option<&Path>) -> Submission<SendError> {
         let mut command = std::process::Command::new("codex");
+        command.on_own_profiles();
         if let Some(profile) = profile {
             command.env("CODEX_HOME", profile);
         }

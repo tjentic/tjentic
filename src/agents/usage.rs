@@ -14,7 +14,6 @@ use crate::{
     },
     folders::Folders,
     project::selection::Checkout,
-    sqlite::Store,
     worktree::Worktree,
 };
 
@@ -47,15 +46,21 @@ impl Accounts<'_> {
         .stop(selection.personal().map(|(plugin, _)| plugin))?)
     }
 
-    /// What stops a Codex session from opening in the folder, if anything.
-    fn codex_stop(&self) -> Result<Option<OpenError>, Failure> {
-        let mut store = Store::open(self.folders.state()?)?;
+    /// Check before examining any of the repository's own settings.
+    fn stop(&self, client: Client) -> Result<Option<OpenError>, Failure> {
         let trusted =
-            codex::driver::Driver::trusts(self.folders.codex()?, &mut store, self.folder)?;
-        Ok((!trusted).then(|| OpenError::Untrusted {
-            client: Client::Codex,
-            folder: self.folder.to_path_buf(),
-        }))
+            super::trust::Trust::new(self.folders.state()?, self.folders.home(), super::files())
+                .covers(self.folder)?;
+        if !trusted {
+            return Ok(Some(OpenError::Untrusted {
+                client,
+                folder: self.folder.to_path_buf(),
+            }));
+        }
+        match client {
+            Client::Claude => self.claude_stop(),
+            Client::Codex => Ok(None),
+        }
     }
 
     fn claude_limits(&self) -> Result<Limits, Failure> {
@@ -73,11 +78,8 @@ impl Meter for Accounts<'_> {
     }
 
     fn check_opens(&self, client: Client) -> Result<(), OpenError> {
-        match client {
-            Client::Claude => self.claude_stop(),
-            Client::Codex => self.codex_stop(),
-        }
-        .map_err(|source| OpenError::Unknown { client, source })?
-        .map_or(Ok(()), Err)
+        self.stop(client)
+            .map_err(|source| OpenError::Unknown { client, source })?
+            .map_or(Ok(()), Err)
     }
 }

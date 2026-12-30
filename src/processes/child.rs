@@ -282,15 +282,22 @@ impl Child {
         }
     }
 
-    /// Wait until it exits, returning how, or until this process is asked to end, returning
-    /// `None`. Either way, then end it with [`super::ending::end`], which also ends what it left
+    /// Wait until it exits, returning how, or until this process is asked to end or the
+    /// terminal the child was given has gone, returning `None`. Either way, then end it with [`super::ending::end`], which also ends what it left
     /// running.
     pub fn wait_unless(&mut self, endings: &Endings) -> Result<Option<ExitStatus>, WaitError> {
         loop {
             if let Some(status) = self.try_wait()? {
                 return Ok(Some(status));
             }
-            if endings.wait(POLL) {
+            #[cfg(unix)]
+            let ends = match &self.foreground {
+                Some(terminal) => terminal.is_gone_within(POLL) || endings.asked(),
+                None => endings.wait(POLL),
+            };
+            #[cfg(windows)]
+            let ends = endings.wait(POLL);
+            if ends {
                 return Ok(None);
             }
         }

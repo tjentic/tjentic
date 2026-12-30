@@ -84,7 +84,10 @@ impl Session<'_> {
         Ok(personal
             .into_iter()
             .find(|plugin| installs.find(plugin, self.folder).is_none())
-            .map(|plugin| OpenError::NotInstalled(plugin.clone())))
+            .map(|plugin| OpenError::NotInstalled {
+                plugin: plugin.clone(),
+                profile: self.profile.to_path_buf(),
+            }))
     }
 
     /// Whether the user trusted the folder before, as Claude 2.1.332 takes their answers: in a

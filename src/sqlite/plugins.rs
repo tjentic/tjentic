@@ -317,6 +317,16 @@ impl Store {
         holder: Wrapper,
         at: DateTime<Utc>,
     ) -> Result<(), StorageError> {
+        self.hold_for(generations, holder, "", at)
+    }
+
+    pub(crate) fn hold_for(
+        &mut self,
+        generations: &[Generation],
+        holder: Wrapper,
+        launch: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
         let started = holder.started_at().timestamp();
         self.connection.write(StorageError::from, |tx| {
             for generation in generations {
@@ -326,12 +336,22 @@ impl Store {
                         loaded::process.eq(i64::from(holder.pid())),
                         loaded::started.eq(started),
                         loaded::held_at.eq(at.stamp()),
+                        loaded::launch.eq(launch),
                     ))
                     .on_conflict_do_nothing()
                     .execute(tx)?;
             }
             Ok(())
         })
+    }
+
+    pub(crate) fn release_launch(
+        &mut self,
+        launch: newtype_uuid::TypedUuid<crate::domain::session::Launch>,
+    ) -> Result<(), StorageError> {
+        diesel::delete(loaded::table.filter(loaded::launch.eq(launch.to_string())))
+            .execute(&mut self.connection)?;
+        Ok(())
     }
 
     /// Every hold.

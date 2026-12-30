@@ -204,6 +204,16 @@ impl Endpoint {
         format!("D:P(A;;GA;;;{})", self.user)
     }
 
+    /// One relay's private chat socket, sharing the runtime's protected directory or pipe prefix.
+    pub fn chat(&self, launch: Uuid) -> Result<SocketPath, PathTooLong> {
+        let key = Self::key(Path::new(&launch.to_string()));
+        #[cfg(unix)]
+        let address = self.socket.0.with_file_name(format!("chat-{key}.sock"));
+        #[cfg(windows)]
+        let address = PathBuf::from(format!(r"\\.\pipe\tjentic-{}-chat-{key}", self.user));
+        SocketPath::new(address)
+    }
+
     /// Where the runtime listens.
     pub fn socket(&self) -> &SocketPath {
         &self.socket
@@ -278,14 +288,14 @@ impl Endpoint {
     /// Whether `peer`, the process at the other end of a socket, runs as this endpoint's user:
     /// another user could make the pipe name first on Windows.
     #[cfg(unix)]
-    pub(super) fn serves(&self, peer: interprocess::local_socket::PeerCreds) -> bool {
+    pub(crate) fn serves(&self, peer: interprocess::local_socket::PeerCreds) -> bool {
         peer.euid() == Some(self.user)
     }
 
     /// Whether `peer`, the process at the other end of a socket, runs as this endpoint's user:
     /// another user could make the pipe name first on Windows.
     #[cfg(windows)]
-    pub(super) fn serves(&self, peer: interprocess::local_socket::PeerCreds) -> bool {
+    pub(crate) fn serves(&self, peer: interprocess::local_socket::PeerCreds) -> bool {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
         let Some(pid) = peer.pid().map(Pid::from_u32) else {

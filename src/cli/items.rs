@@ -13,7 +13,6 @@ use newtype_uuid::TypedUuid;
 use serde::Serialize;
 use thiserror::Error;
 use tj::{
-    agents::prepare::{Presence, Snapshot},
     azure::{
         self, Boards,
         servers::{Approvals, Server},
@@ -39,6 +38,7 @@ use tj::{
     github::issues::Issues,
     ipc::runtime::Runtime,
     project::{self, Purpose, design, parts::Settings},
+    session::presence::{Presence, Snapshot},
     sqlite::Store,
     worktree::Worktree,
 };
@@ -771,8 +771,9 @@ impl Recipient {
         spelling: Spelling,
         store: &mut Store,
         worktree: &Worktree,
-        folders: &Folders,
+        invocation: &Invocation,
     ) -> Result<Option<Self>> {
+        let folders = &invocation.folders;
         let field = match spelling {
             Spelling::Command => "--owner",
             Spelling::Tool => "`owner`",
@@ -794,7 +795,12 @@ impl Recipient {
         };
         if filer == Some(handle) {
             // A new Codex thread is recorded only once it exits, so it may have no record yet.
-            store.register_discovered(handle, worktree.root(), Utc::now())?;
+            store.register_in_host(
+                handle,
+                worktree.root(),
+                invocation.context.host(),
+                Utc::now(),
+            )?;
             return Ok(Some(Self { handle, told: None }));
         }
         let Some(session) = store.session(handle)? else {
@@ -920,7 +926,7 @@ impl Creation {
             spelling,
             &mut store,
             &place.worktree,
-            &invocation.folders,
+            invocation,
         )?;
         let now = clock();
         let submitted = item.submit(

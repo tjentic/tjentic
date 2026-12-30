@@ -57,7 +57,7 @@ fn broken_codex(rig: &Rig) {
 
 /// Have Codex know no folder, so that it would ask about the project's first.
 fn untrusted_codex(rig: &Rig) {
-    fs::remove_file(rig.path("codex/config.toml")).unwrap();
+    fs::remove_file(state(rig.root.path()).join("trust.json")).unwrap();
 }
 
 /// Have Codex's account be offered every model but Astra.
@@ -144,6 +144,8 @@ fn a_tab_opens_on_the_next_lane_down_when_the_other_client_has_no_room() {
         let (receipt, script) = opened(&rig, &output);
         assert!(script.contains(" claude --handoff "), "{script}");
         assert_eq!(receipt["lane"]["model"], "opus");
+        // Both clients now require the same consent before the recipient starts.
+        rig.trust(&rig.project);
         let transfer = receipt["transfer"].as_str().unwrap();
         rig.command(&rig.project, None)
             .args(["--handoff", transfer])

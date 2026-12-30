@@ -75,7 +75,7 @@ impl Client {
             (Self::Claude, Lane::L5) => (Family::Sonnet, "medium"),
             (Self::Claude, Lane::L6) => (Family::Sonnet, "low"),
             (Self::Codex, Lane::L1) => (Family::Astra, "xhigh"),
-            (Self::Codex, Lane::L2) => (Family::Sol, "xhigh"),
+            (Self::Codex, Lane::L2) => (Family::Astra, "high"),
             (Self::Codex, Lane::L3) => (Family::Sol, "high"),
             (Self::Codex, Lane::L4) => (Family::Terra, "high"),
             (Self::Codex, Lane::L5) => (Family::Luna, "high"),
@@ -186,7 +186,7 @@ pub enum EffortError {
 
 impl Effort {
     /// Accept any lowercase word, because each model advertises its own efforts.
-    pub(crate) fn new(effort: String) -> Result<Self, EffortError> {
+    pub fn new(effort: String) -> Result<Self, EffortError> {
         if effort.is_empty() {
             Err(EffortError::Empty)
         } else if effort.bytes().all(|byte| byte.is_ascii_lowercase()) {

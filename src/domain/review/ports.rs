@@ -5,8 +5,9 @@ use thiserror::Error;
 use crate::domain::forge::Oid;
 
 use super::{
-    Candidate, Change, Filed, Finding, Findings, Report, Reviewer, Standards,
+    Base, Candidate, Change, Filed, Finding, Findings, Report, Reviewer, Standards,
     record::{Comment, Posted, Record, RoundError, Settlement, Tracked},
+    unposted::{Unposted, Written},
 };
 
 /// Where a checkout holds a text rendering of each changed file Git shows as binary, relative
@@ -179,23 +180,23 @@ pub trait Backlog {
     ) -> Result<Filed, FileError>;
 }
 
-/// The two passes of one client.
+/// TJ's two passes with one prepared reviewer.
 pub trait Passes {
-    /// Who reviews: the client, its lane, model and effort.
+    /// The agent, lane, model and effort of this attempt.
     fn reviewer(&self) -> &Reviewer;
 
     /// These passes on the next model that stands in for the lane's, now that theirs reached a
     /// usage or spend limit, if one is left.
-    fn stand_in(&self) -> Option<Self>
+    fn stand_in(&self) -> Result<Option<Self>, PassError>
     where
         Self: Sized;
 
-    /// The client's built-in review of the range `candidate`'s round reads: the whole pull
-    /// request, or the change since the last review, as the text it ends with.
-    fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
+    /// The verified output of the agent's native review of this round's range.
+    /// If that review is unavailable or unconfirmed, stop before [`Self::judge`].
+    fn review(&self, candidate: &Candidate) -> Result<String, PassError>;
 
     /// The second pass: `candidate`, which touches `change`, checked against `standards` after
-    /// the built-in reviewer said `native`, as findings in TJ's schema, each naming one of the
+    /// the native review returned `native`, as findings in TJ's schema, each naming one of the
     /// conventions applied or none, with a verdict on each finding `record` holds open.
     fn judge(
         &self,
@@ -210,7 +211,7 @@ pub trait Passes {
 /// The review's stage at which the checkout is checked: after its first pass or its last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage {
-    /// The built-in reviewer's: a stop may end the check, since the review ends anyway.
+    /// The first pass: a stop may end the check, since the review ends anyway.
     First,
     /// The second pass: a stop then only stops the filing, so the findings still need the
     /// whole check.
@@ -238,6 +239,8 @@ pub struct ForgeError {
     unposted: Option<String>,
     /// Whether GitHub may have posted that report all the same, as after a timeout.
     maybe_posted: bool,
+    /// Whether GitHub refused it in a way it would again.
+    refused: bool,
 }
 
 impl fmt::Display for ForgeError {
@@ -258,7 +261,20 @@ impl ForgeError {
             source,
             unposted: None,
             maybe_posted: false,
+            refused: false,
         }
+    }
+
+    /// The error, for a request GitHub refused and would refuse again.
+    #[must_use]
+    pub(crate) fn refused(mut self) -> Self {
+        self.refused = true;
+        self
+    }
+
+    /// Whether GitHub refused it in a way it would again, so trying later is no use.
+    pub(crate) fn is_refused(&self) -> bool {
+        self.refused
     }
 
     /// The error, keeping `report`, the text GitHub never got, for the terminal.
@@ -291,18 +307,33 @@ impl ForgeError {
 
 /// The pull request on GitHub: its `review` status and TJ's comment.
 pub trait Forge {
+    /// The base branch and its tip, as read when the run began.
+    fn base(&self) -> &Base;
+
+    /// The head, and the base branch at its tip, as GitHub has them now.
+    fn now(&self) -> Result<(Oid, Base), ForgeError>;
+
     /// Set `pending` on the head, saying who is reviewing.
     fn start(&self, candidate: &Candidate, reviewer: &Reviewer) -> Result<(), ForgeError>;
 
-    /// Post the report as one comment, or as many as its findings need with the record in the
-    /// last, then set its status on the head, linked to the first, so a verdict is never set
+    /// The report as its comment and status, posting nothing: one comment, or as many as its
+    /// findings need with the record in the last.
+    fn write(&self, report: &Report<'_>) -> Result<Written, ForgeError>;
+
+    /// Post the comment `written` holds, then set its status on `head`, linked to the first
+    /// part, so a verdict is never set
     /// without its findings: if a call fails, `pending` stays until [`Forge::abandon`] replaces
     /// it. Returns the comment: the last part's ID, which holds the record, and the first
     /// part's address. An error for a comment that wasn't posted, or that GitHub may have
     /// posted without saying so, keeps the whole comment, every part, as
     /// [`ForgeError::report`], after a line naming any part TJ posted and left on the pull
-    /// request; [`ForgeError::maybe_posted`] says which.
-    fn finish(&self, report: &Report<'_>) -> Result<Comment, ForgeError>;
+    /// request; [`ForgeError::maybe_posted`] says which. An error with no report came after
+    /// the comment was posted.
+    fn finish(&self, head: &Oid, written: &Written) -> Result<Comment, ForgeError>;
+
+    /// [`Forge::finish`] for a review an earlier run failed to post, after deleting any part of
+    /// it that run left on the pull request, so none is there twice.
+    fn finish_again(&self, head: &Oid, written: &Written) -> Result<Comment, ForgeError>;
 
     /// Bring `comment`, which [`Forge::finish`] just posted, up to `report`, once TJ filed
     /// findings from the record it holds, editing each part in place. It refuses when `report`
@@ -328,6 +359,20 @@ pub trait Forge {
     /// it, continued in more as [`Forge::finish`] does, then set the status on its head.
     /// Returns the first comment's address, which is the earlier one when it posts none.
     fn settle(&self, settlement: &Settlement<'_>) -> Result<String, ForgeError>;
+}
+
+/// A finished review couldn't be kept.
+#[derive(Debug, Error)]
+#[error("could not keep the finished review")]
+pub struct KeepError(#[source] pub Cause);
+
+/// Where a pull request's finished review is kept until GitHub has it.
+pub trait Keep {
+    /// Keep `unposted` in place of any kept before.
+    fn keep(&self, unposted: &Unposted) -> Result<(), KeepError>;
+
+    /// Drop the review kept, if one is.
+    fn discard(&self);
 }
 
 /// The computer offered no way to hold off idle sleep, or refused.

@@ -1,7 +1,6 @@
 //! The update check, which each command it gates runs before anything else.
 
 use std::{
-    error::Error as StdError,
     io::{self, Write},
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -11,8 +10,8 @@ use std::{
 use display_full_error::DisplayFullErrorExt as _;
 use thiserror::Error;
 
-use super::{Audience, Check, Next, program};
-use crate::{domain::session::Caller, folders::Folders};
+use super::{Audience, Check, Install, Next, program};
+use crate::{agents::relay, domain::session::Caller, folders::Folders};
 
 /// The new build couldn't be run.
 #[derive(Debug, Error)]
@@ -38,36 +37,58 @@ pub fn require_current(
     } else {
         Audience::Person
     };
-    let mut messages = std::io::stderr().lock();
-    let refuse = |error: &dyn StdError, advice: &str| {
+    let next = check(folders, command, audience);
+    let refuse = |why: &str| {
         // A failed write is ignored, because nothing is left to report it to.
-        let _ = writeln!(std::io::stderr(), "tj: {}\n{advice}", error.display_full());
+        let _ = writeln!(std::io::stderr(), "tj: {why}");
         ControlFlow::Break(refused)
     };
-    let program = match program::installed() {
-        Ok(program) => program,
-        Err(error) => return refuse(&error, audience.advice()),
-    };
-    let check = Check {
+    match next {
+        Ok(Next::Start) => ControlFlow::Continue(()),
+        Ok(Next::Restart(program)) => match restart(&program) {
+            Ok(code) => ControlFlow::Break(code),
+            Err(error) => refuse(&format!("{}\n{}", error.display_full(), audience.advice())),
+        },
+        Err(error) => refuse(&error),
+    }
+}
+
+/// Check each invocation on an existing MCP connection. Replacing the server
+/// here would discard the pending tool request and its conversation.
+pub fn require_for_tool(folders: &Folders, command: &str) -> Result<(), String> {
+    match check(folders, command, Audience::Agent)? {
+        Next::Start => Ok(()),
+        Next::Restart(_) => Err(format!(
+            "TJ was updated. Please restart the TJ tool server and retry {command}."
+        )),
+    }
+}
+
+fn check(folders: &Folders, command: &str, audience: Audience) -> Result<Next, String> {
+    let program = program::installed()
+        .map_err(|error| format!("{}\n{}", error.display_full(), audience.advice()))?;
+    let next = Check {
         program: &program,
         cache: folders.cache().ok(),
         state: folders.state().ok(),
         command,
         at: chrono::Utc::now(),
-    };
-    let next = check.require_current(&mut messages);
-    drop(messages);
-    match next {
-        Ok(Next::Start) => ControlFlow::Continue(()),
-        Ok(Next::Restart(program)) => match restart(&program) {
-            Ok(code) => ControlFlow::Break(code),
-            Err(error) => refuse(&error, audience.advice()),
-        },
-        Err(error) => {
-            let advice = error.advice(audience);
-            refuse(&error, &advice)
-        }
     }
+    .require_current(&mut std::io::stderr().lock())
+    .map_err(|error| format!("{}\n{}", error.display_full(), error.advice(audience)))?;
+    // An update that stopped early leaves the programs apps start on the old build. A terminal
+    // session doesn't need them, so it starts all the same.
+    if matches!(next, Next::Start)
+        && Install::find(&program).is_some()
+        && let Err(error) = relay::refresh(&program)
+    {
+        let _ = writeln!(
+            std::io::stderr(),
+            "tj: chats in apps can't use this build yet: {}",
+            error.display_full()
+        );
+    }
+    Ok(next)
 }
 
 /// Run `program`, the new build, with this command's arguments in place of this process, or

@@ -17,6 +17,7 @@ use super::{
     revisions::copies::Archives,
 };
 use crate::{
+    development,
     domain::plugin::{
         Selection,
         ports::{Pins as _, PinsError, Reading},
@@ -103,7 +104,7 @@ impl Upstream {
     ) -> Result<Self, AddressError> {
         let api = match api {
             None => Url::parse(github::API).expect("GitHub's address is a URL"),
-            Some(api) if cfg!(debug_assertions) => api.clone(),
+            Some(api) if development::is_running().unwrap_or(false) => api.clone(),
             Some(_) => return Err(AddressError),
         };
         Ok(Self {

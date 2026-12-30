@@ -164,6 +164,14 @@ pub enum SweepError {
     /// A folder that may hold copies couldn't be looked at.
     #[error(transparent)]
     Read(ReadFolderError),
+    /// TJ can't rule out another chat still using this copy.
+    #[error("cannot check whether a chat holds {}", .folder.display())]
+    Lease {
+        /// The copy or marketplace.
+        folder: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
     /// A folder stays on disk.
     #[error(transparent)]
     Remove(RemoveError),
@@ -238,6 +246,24 @@ impl Key {
     }
 }
 
+/// A private marketplace for a TJ copy, including one from another state
+/// folder that shares this Codex profile.
+pub(crate) fn is_copy(marketplace: &str) -> bool {
+    let Some((key, number)) = marketplace
+        .strip_prefix("tj-")
+        .and_then(|s| s.split_once('-'))
+    else {
+        return false;
+    };
+    key.len() == 16
+        && key.bytes().all(|b| b.is_ascii_hexdigit())
+        && number
+            .parse()
+            .ok()
+            .and_then(|n| Generation::new(n).ok())
+            .is_some_and(|generation| Key(key.to_owned()).marketplace(generation) == marketplace)
+}
+
 /// A Codex copy's folder, at `<marketplace>/<plugin>/<short commit>` where Codex looks for it in
 /// its cache. The marketplace folder is the copy's own.
 struct CodexFolder(PathBuf);
@@ -287,6 +313,23 @@ impl CodexFolder {
         found.sort();
         Ok(found)
     }
+}
+
+/// Lock the directory a sweep removes, outside the immutable plugin itself.
+pub(crate) fn lease(state: &Path, folder: &Path) -> io::Result<fs::File> {
+    let locks = state.join("revision-locks");
+    fs::create_dir_all(&locks)?;
+    let path = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let key = uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_OID,
+        path.as_os_str().as_encoded_bytes(),
+    );
+    fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(locks.join(key.to_string()))
 }
 
 /// The plugin copies the runtime writes for one state folder, and the process that holds the
@@ -421,10 +464,25 @@ impl<'a> Copies<'a> {
                 problems.push(error);
             }
         };
-        let remove = |folder: &Path| folder.remove_folder().map_err(SweepError::Remove);
-        note(remove(&self.own_staging()));
+        let state = self.state.clone();
+        let remove = |folder: &Path| {
+            // A relay may still be using a copy from a store this runtime never opened.
+            let failed = |source| SweepError::Lease {
+                folder: folder.to_path_buf(),
+                source,
+            };
+            let lock = lease(&state, folder).map_err(failed)?;
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => return Ok(false),
+                Err(fs::TryLockError::Error(error)) => return Err(failed(error)),
+            }
+            folder.remove_folder().map_err(SweepError::Remove)?;
+            Ok(true)
+        };
+        note(remove(&self.own_staging()).map(drop));
         for home in &codex {
-            note(remove(&self.codex_staging(home)));
+            note(remove(&self.codex_staging(home)).map(drop));
         }
         // Rows whose folder is gone.
         let mut kept = Vec::new();
@@ -471,7 +529,7 @@ impl<'a> Copies<'a> {
                     match plugin.child_folders() {
                         Ok(folders) => {
                             for folder in folders.iter().filter(|each| unknown(each, &known)) {
-                                note(remove(folder));
+                                note(remove(folder).map(drop));
                             }
                         }
                         Err(error) => note(Err(SweepError::Read(error))),
@@ -490,7 +548,7 @@ impl<'a> Copies<'a> {
                             .and_then(|name| name.to_str())
                             .is_some_and(|name| name.starts_with(&prefix));
                         if ours && unknown(&marketplace, &known_marketplaces) {
-                            note(remove(&marketplace));
+                            note(remove(&marketplace).map(drop));
                         }
                     }
                 }
@@ -533,7 +591,13 @@ impl<'a> Copies<'a> {
                 None => copy.folder,
             };
             // A row goes only with its folder, so a folder left behind stays vouched for.
-            note(remove(&folder).and_then(|()| self.forget(copy.generation)));
+            note(remove(&folder).and_then(|removed| {
+                if removed {
+                    self.forget(copy.generation)
+                } else {
+                    Ok(())
+                }
+            }));
         }
         problems
     }
@@ -908,6 +972,35 @@ mod tests {
         forge::Repository,
         plugin::{Name, Pin},
     };
+
+    #[test]
+    fn a_new_store_sweeps_a_copy_only_after_its_last_relay_releases_it() {
+        let state = tempfile::tempdir().unwrap();
+        let folder = state.path().join("revisions/example/old");
+        fs::create_dir_all(&folder).unwrap();
+        let first = lease(state.path(), &folder).unwrap();
+        let second = lease(state.path(), &folder).unwrap();
+        first.lock_shared().unwrap();
+        second.lock_shared().unwrap();
+        let mut store = Store::open(state.path()).unwrap();
+        let archives = Archives::new(github::API.parse().unwrap(), None);
+        let holder = Wrapper::new(std::process::id(), Utc::now());
+        let mut copies = Copies::new(
+            &mut store,
+            state.path(),
+            "current",
+            &archives,
+            holder,
+            Utc::now,
+        );
+        for lock in [first, second] {
+            assert_eq!(copies.sweep(&[]).len(), 0);
+            assert!(folder.is_dir());
+            drop(lock);
+        }
+        assert_eq!(copies.sweep(&[]).len(), 0);
+        assert!(!folder.exists());
+    }
 
     #[test]
     fn only_a_plain_name_on_every_system_is_unpacked() {

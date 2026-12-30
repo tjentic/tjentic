@@ -1,7 +1,5 @@
-//! The terminal a handoff opens its recipient's tab in. Any terminal works: TJ writes a script
-//! that runs the recipient, and the system opens it in the user's default terminal. A terminal
-//! that takes a command to open a tab gets that instead, so the tab is beside the sender's, and
-//! the user's `config.toml` can give a command of its own.
+//! Selects a terminal for a handoff, opens the recipient's tab and manages tab titles where
+//! supported.
 
 /// Ghostty, through `AppleScript` on macOS and its own command on Linux.
 pub mod ghostty;
@@ -34,6 +32,12 @@ use crate::{
 };
 
 use self::{ghostty::Ghostty, kitty::Kitty, script::Script, system::System, tmux::Tmux};
+
+/// The variables by which a program finds the terminal it runs in and can control its tabs: Kitty's
+/// socket and the key to it, and tmux's server and pane. TJ removes them from each client it
+/// starts, so an agent can't reach another session's tab, and keeps them itself, to open and name
+/// tabs. `KITTY_PID` and `KITTY_WINDOW_ID` give no way in, and clients read them.
+pub(crate) const ADDRESS: [&str; 4] = ["KITTY_LISTEN_ON", "KITTY_PUBLIC_KEY", "TMUX", "TMUX_PANE"];
 
 /// How long a terminal has to confirm a new tab.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -216,6 +220,7 @@ pub fn open(
             !Caller::MARKERS
                 .iter()
                 .chain(&LOCATION_VARIABLES)
+                .chain(&crate::app::SESSION_VARIABLES)
                 .any(|dropped| name == dropped)
         })
         .cloned()
@@ -355,14 +360,15 @@ mod tests {
         let command = [
             "sh".into(),
             "-c".into(),
-            r#"printf %s "$PROBE" > "$0"; sleep 4; : > "$0.end""#.into(),
+            r#"printf %s "$PROBE$T3CODE_THREAD_ID$T3CODE_CLI_PATH" > "$0"; sleep 4; : > "$0.end""#
+                .into(),
             said.clone().into_os_string(),
         ];
         let script = Script::write(
             root.path(),
             "T",
             &command,
-            &[("PROBE".into(), "a 'b' $c".into())],
+            &[("PROBE".into(), Some("a 'b' $c".into()))],
         )
         .unwrap();
         let tab = Tab {
@@ -370,7 +376,9 @@ mod tests {
             script: &script,
         };
 
-        let environment: Vec<_> = std::env::vars_os().collect();
+        let environment: Vec<_> = std::env::vars_os()
+            .chain(crate::app::SESSION_VARIABLES.map(|name| (name.into(), "sender".into())))
+            .collect();
 
         open(&Direct("env"), tab, &environment, &AtomicBool::new(false)).unwrap();
 

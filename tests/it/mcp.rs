@@ -10,10 +10,8 @@ use std::{
     time::Duration,
 };
 
-use chrono::Utc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tj::{sqlite::Store, worktree::Worktree};
 
 use super::{ISSUE, THREAD};
 
@@ -24,7 +22,7 @@ const CLAUDE: &[(&str, &str)] = &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID"
 const REPLY: Duration = Duration::from_mins(1);
 
 /// A running `tj mcp`, past MCP's handshake.
-struct Server {
+pub(super) struct Server {
     child: Child,
     input: ChildStdin,
     replies: mpsc::Receiver<Value>,
@@ -33,7 +31,7 @@ struct Server {
 
 impl Server {
     /// Start `command` as a client starts its server, and initialize the session.
-    fn start(command: &mut Command) -> Self {
+    pub(super) fn start(command: &mut Command) -> Self {
         // Its errors go to the test's own output, so a full pipe never stops it.
         let mut child = command
             .stdin(Stdio::piped())
@@ -93,7 +91,12 @@ impl Server {
     }
 
     /// Call `tool`: whether it failed, and its text.
-    fn call(&mut self, tool: &str, arguments: &Value, meta: Option<Value>) -> (bool, String) {
+    pub(super) fn call(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        meta: Option<Value>,
+    ) -> (bool, String) {
         let mut params = json!({"name": tool, "arguments": arguments});
         if let Some(meta) = meta {
             params["_meta"] = meta;
@@ -169,6 +172,33 @@ fn repository(path: &Path) -> String {
     git(&["rev-parse", "HEAD"]).trim().to_owned()
 }
 
+/// The `PATH` with a `gh` first that answers any issue's closing links with one open pull request
+/// at `head`.
+#[cfg(unix)]
+fn forge(root: &Path, head: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixtures = root.join("bin");
+    std::fs::create_dir_all(&fixtures).unwrap();
+    let links = json!({"totalCount": 1, "nodes": [
+        {"url": super::PR, "headRefOid": head, "state": "OPEN", "mergeCommit": null}
+    ]});
+    let forge =
+        json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": links}}}});
+    std::fs::write(fixtures.join("forge.json"), forge.to_string()).unwrap();
+    let gh = fixtures.join("gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\ncat '{}'\n",
+            fixtures.join("forge.json").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{}", fixtures.display(), std::env::var("PATH").unwrap())
+}
+
 #[test]
 fn both_clients_are_offered_the_same_tools() {
     let root = TempDir::new().unwrap();
@@ -185,7 +215,7 @@ fn both_clients_are_offered_the_same_tools() {
             .collect();
         assert_eq!(
             names,
-            ["watch_pull_request", "create_item", "write_note"],
+            ["watch_pull_request", "create_item", "write_note", "handoff"],
             "{arguments:?}"
         );
         assert_eq!(tools[0]["inputSchema"]["required"], json!(["issue"]));
@@ -291,6 +321,20 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
             .unwrap();
         assert!(status.success(), "{arguments:?}");
     }
+    // A server reused by an app must not freeze this project's enums
+    // into the schema for future projects.
+    {
+        let mut server = Server::start(&mut mcp(
+            root.path(),
+            &project,
+            &["--app", "--host", "codex"],
+        ));
+        let listed = server.request("tools/list", &json!({}));
+        let properties = &listed["result"]["tools"][1]["inputSchema"]["properties"];
+        for field in ["affects", "needs"] {
+            assert_eq!(properties[field]["items"], json!({"type":"string"}));
+        }
+    }
     // The GitHub CLI stand-in, holding issue 7 to be the parent.
     let fixtures = root.path().join("bin");
     std::fs::create_dir_all(fixtures.join("issues")).unwrap();
@@ -380,20 +424,6 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     assert!(text.contains("nothing was created"), "{text}");
 }
 
-/// Record in Codex's scratch settings under `root` that it trusts `folder`.
-fn codex_trusts(root: &Path, folder: &Path) {
-    let folder = std::fs::canonicalize(folder).unwrap();
-    std::fs::create_dir_all(root.join("codex")).unwrap();
-    std::fs::write(
-        root.join("codex/config.toml"),
-        format!(
-            "[projects.'{}']\ntrust_level = \"trusted\"\n",
-            folder.display()
-        ),
-    )
-    .unwrap();
-}
-
 /// A note's file and line are written only when what replaces it is open, whichever client asks,
 /// in a repository that selects no plugin and no tracker.
 #[test]
@@ -436,20 +466,26 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         }
         note
     };
-    // Where Codex doesn't trust the folder, nothing there is made or written.
-    let mut server =
-        Server::start(mcp(root.path(), &project, &["--host", "codex"]).env("PATH", &path));
-    let tabs = note("tabs", Some("https://github.com/other/place/issues/1"));
-    let (failed, text) = server.call("write_note", &tabs, None);
-    assert!(failed, "{text}");
-    assert!(text.contains("Codex doesn't trust"), "{text}");
-    assert!(!project.join(".git/tjentic").exists());
-    codex_trusts(root.path(), &project);
-
-    for (client, arguments, markers) in [
+    let clients = [
         ("claude", &[][..], CLAUDE),
         ("codex", &["--host", "codex"][..], &[][..]),
-    ] {
+    ];
+    // Where you haven't trusted the folder, nothing there is made or written.
+    let tabs = note("tabs", Some("https://github.com/other/place/issues/1"));
+    for (_, arguments, markers) in clients {
+        let mut server = Server::start(
+            mcp(root.path(), &project, arguments)
+                .envs(markers.iter().copied())
+                .env("PATH", &path),
+        );
+        let (failed, text) = server.call("write_note", &tabs, None);
+        assert!(failed, "{text}");
+        assert!(text.contains("you haven't trusted this folder"), "{text}");
+        assert!(!project.join(".git/tjentic").exists());
+    }
+    super::say_yes(root.path(), &super::state(root.path()), &project);
+
+    for (client, arguments, markers) in clients {
         let mut server = Server::start(
             mcp(root.path(), &project, arguments)
                 .envs(markers.iter().copied())
@@ -495,19 +531,7 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         );
     }
 
-    // GitHub can't be asked: the note is kept, and the answer says it is unchecked. The yes you
-    // gave TJ trusts the folder too.
-    std::fs::remove_file(root.path().join("codex/config.toml")).unwrap();
-    let worktree = Worktree::discover(&project).unwrap();
-    Store::open(&super::state(root.path()))
-        .unwrap()
-        .record_trust(
-            root.path().join("codex").to_str().unwrap(),
-            worktree.root().to_str().unwrap(),
-            true,
-            Utc::now(),
-        )
-        .unwrap();
+    // GitHub can't be asked: the note is kept, and the answer says it is unchecked.
     std::fs::write(fixtures.join("signed-out"), "").unwrap();
     let mut server =
         Server::start(mcp(root.path(), &project, &["--host", "codex"]).env("PATH", &path));
@@ -555,27 +579,7 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
     let root = TempDir::new().unwrap();
     let _reaper = super::Reaper(root.path());
     let project = root.path().join("project");
-    let head = repository(&project);
-    // A `gh` that answers the issue's closing links with one open pull request at the head.
-    let fixtures = root.path().join("bin");
-    std::fs::create_dir(&fixtures).unwrap();
-    let links = json!({"totalCount": 1, "nodes": [
-        {"url": super::PR, "headRefOid": head, "state": "OPEN", "mergeCommit": null}
-    ]});
-    let forge =
-        json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": links}}}});
-    std::fs::write(fixtures.join("forge.json"), forge.to_string()).unwrap();
-    let gh = fixtures.join("gh");
-    std::fs::write(
-        &gh,
-        format!(
-            "#!/bin/sh\ncat '{}'\n",
-            fixtures.join("forge.json").display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", fixtures.display(), std::env::var("PATH").unwrap());
+    let path = forge(root.path(), &repository(&project));
     let run = root.path().join("run");
     std::fs::create_dir(&run).unwrap();
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -596,7 +600,7 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
         assert!(
             value.is_none()
                 || Folders::VARIABLES.contains(&name)
-                || ["PATH", "XDG_RUNTIME_DIR"].contains(&name),
+                || ["PATH", "XDG_RUNTIME_DIR", "SSH_CONNECTION", "TMUX_TMPDIR"].contains(&name),
             "{name}"
         );
     }
@@ -657,4 +661,66 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
         "{hosts:?}"
     );
     assert_eq!(hosts.len(), 2, "{hosts:?}");
+}
+
+/// The gate is the one on the main branch: an edited copy of the settings doesn't loosen it.
+#[cfg(unix)]
+#[test]
+fn a_session_can_not_wait_for_an_issue_another_open_session_owns() {
+    use tj::domain::{
+        client::Client,
+        session::{Handle, Role},
+        tracker::Reference,
+    };
+    use tj::sqlite::Store;
+
+    let root = TempDir::new().unwrap();
+    let _reaper = super::Reaper(root.path());
+    let project = root.path().join("project");
+    repository(&project);
+    let settings = project.join(".tjentic/config.toml");
+    std::fs::create_dir(project.join(".tjentic")).unwrap();
+    std::fs::write(&settings, "[gates.items.ownership]\nmode = \"refuse\"\n").unwrap();
+    let git = |arguments: &[&str]| {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(arguments)
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "Set the gate"]);
+    std::fs::write(&settings, "[gates.items.ownership]\nmode = \"off\"\n").unwrap();
+    let path = forge(root.path(), git(&["rev-parse", "HEAD"]).trim());
+    let state = super::state(root.path());
+    let owner = super::owners::running(&state, Client::Claude, super::NEXT, &project, "Keys");
+    let item = Reference::parse(ISSUE, None).unwrap();
+    let mut store = Store::open(&state).unwrap();
+    super::link(&mut store, owner, item.clone(), Role::owner());
+    let mut claude = Server::start(
+        mcp(root.path(), &project, &[])
+            .envs(CLAUDE.iter().copied())
+            .env("PATH", &path),
+    );
+
+    let (failed, text) = claude.call("watch_pull_request", &json!({"issue": ISSUE}), None);
+
+    assert!(failed, "{text}");
+    assert!(text.contains(super::NEXT), "{text}");
+    assert_eq!(store.item_owner(&item).unwrap(), Some(owner));
+    assert!(store.waits().unwrap().is_empty());
+
+    std::fs::write(&settings, "[gates.items.ownership]\nmode = \"warn\"\n").unwrap();
+    git(&["commit", "-q", "-a", "-m", "Only warn"]);
+    forge(root.path(), git(&["rev-parse", "HEAD"]).trim());
+    let (failed, text) = claude.call("watch_pull_request", &json!({"issue": ISSUE}), None);
+
+    assert!(!failed, "{text}");
+    assert!(text.contains("has taken the issue"), "{text}");
+    assert!(text.contains(super::NEXT), "{text}");
+    let caller = Handle::new(Client::Claude, THREAD.parse().unwrap());
+    assert_eq!(store.item_owner(&item).unwrap(), Some(caller));
 }

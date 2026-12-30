@@ -29,6 +29,8 @@ struct State {
     /// A prompt the reply to the scripted call's result waits for, as [`Model::hold_until_asked`]
     /// says.
     awaited: Option<String>,
+    /// The prompt of the turn to refuse, as [`Model::refuse`] says.
+    refused: Option<String>,
 }
 
 /// A call that the next turn asks the client to make, once.
@@ -140,6 +142,13 @@ impl Model {
         self.state().awaited = Some(prompt.to_owned());
     }
 
+    /// Refuses each request that asks `prompt`, as the API does one it can't answer, until this
+    /// is given `None`. A client can send one again before it gives up.
+    #[cfg(unix)]
+    pub(super) fn refuse(&self, prompt: Option<&str>) {
+        self.state().refused = prompt.map(str::to_owned);
+    }
+
     fn script(&self, claude: String, codex: (String, Option<String>), arguments: Value) -> String {
         let call = format!("call_{}", serial());
         self.state().call = Some(Call {
@@ -199,7 +208,18 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let (kind, payload) = if path.ends_with("/messages") {
+    let refused = {
+        let state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .refused
+            .as_ref()
+            .is_some_and(|prompt| asks(&request, prompt))
+    };
+    let status = if refused { "400 Bad Request" } else { "200 OK" };
+    let (kind, payload) = if refused {
+        let error = json!({"type":"error","error":{"type":"invalid_request_error","message":"Refused by the test"}});
+        ("application/json", error.to_string())
+    } else if path.ends_with("/messages") {
         // Only a streamed request is a turn of the conversation; one that isn't, such as a
         // title, never takes the scripted call.
         let streamed = request["stream"] == true;
@@ -218,7 +238,7 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
     let mut stream = stream;
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
     );
 }

@@ -35,9 +35,15 @@ pub enum OpenError {
     Bypass,
     /// Claude would refuse to start without a plugin the clone's personal layer selects.
     #[error(
-        "claude would refuse to start: {0}, which this clone's personal layer selects, isn't installed in it for this repository: run `claude plugin install {0} --scope local` there"
+        "claude would refuse to start: {plugin}, which this clone's personal layer selects, isn't installed for this repository in the Claude profile {}: run `claude plugin install {plugin} --scope local` in the repository with CLAUDE_CONFIG_DIR naming that profile",
+        .profile.display()
     )]
-    NotInstalled(Identity),
+    NotInstalled {
+        /// The plugin.
+        plugin: Identity,
+        /// The profile.
+        profile: PathBuf,
+    },
     /// Whether it would couldn't be told.
     #[error("can't tell whether {client} would open without asking you anything")]
     Unknown {
@@ -53,7 +59,7 @@ impl OpenError {
     fn client(&self) -> Client {
         match self {
             Self::Untrusted { client, .. } | Self::Unknown { client, .. } => *client,
-            Self::Bypass | Self::NotInstalled(_) => Client::Claude,
+            Self::Bypass | Self::NotInstalled { .. } => Client::Claude,
         }
     }
 }

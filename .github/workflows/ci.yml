@@ -103,7 +103,8 @@ jobs:
       # `cargo install` builds one only when Cargo's restored record lacks it at the version the
       # command names. The key changes with those commands, the toolchain and the runner's system.
       # They are saved before any of this repository's code runs, since a build script or a test
-      # could replace them, and Cargo trusts its record without checking the program.
+      # could replace them, and Cargo trusts its record without checking the program. Only a push
+      # to `main` saves them, or a pull request could bring its own checkers to its later runs.
       - name: Name the checkers' cache
         id: checkers
         run: |
@@ -129,7 +130,7 @@ jobs:
           cargo install diesel_cli --version 2.4.1 --no-default-features --features sqlite-bundled --locked
       - name: Save the checkers
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.built.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
         with:
           # As restored above. The version of a cache includes these paths.
           path: |
@@ -198,8 +199,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore the crates tj depends on
+        id: cargo
+        uses: ./.github/actions/cargo-cache
+        with:
+          build: tests
       - name: Test the Rust crate
         run: cargo test --locked --all-features
+      - name: Save the crates tj depends on
+        if: steps.cargo.outputs.save == 'true'
+        uses: ./.github/actions/cargo-cache/save
+        with:
+          key: ${{ steps.cargo.outputs.key }}
 
   workflows:
     name: Workflows

@@ -61,6 +61,11 @@ runs:
           cp "$refuse/python$suffix" "$refuse/$name$suffix"
         done
         echo "$refuse" >> "$RUNNER_TEMP/native-path"
+    - name: Restore the crates tj depends on
+      id: cargo
+      uses: ./.github/actions/cargo-cache
+      with:
+        build: native
     - name: Run the area's native cases
       shell: bash
       env:
@@ -100,3 +105,8 @@ runs:
           echo "::error file=.github/actions/native-cases/refuse.rs::The native cases ran Python or uv: $(tr '\n' ' ' < "$refuse/used")"
           exit 1
         fi
+    - name: Save the crates tj depends on
+      if: steps.cargo.outputs.save == 'true'
+      uses: ./.github/actions/cargo-cache/save
+      with:
+        key: ${{ steps.cargo.outputs.key }}

@@ -65,13 +65,14 @@ impl Report {
         home: Option<&Path>,
     ) -> Result<Vec<Client>, Failure> {
         let installed = file_id::get_file_id(tj)?;
-        if which::which("tj")
+        let found = which::which("tj")
             .ok()
-            .and_then(|path| file_id::get_file_id(&path).ok())
-            != Some(installed)
-        {
-            // PATH leads to the installed one, as it should.
+            .and_then(|path| file_id::get_file_id(&path).ok());
+        if found != Some(installed) {
             if crate::development::is_running()? {
+                if found.is_none() {
+                    self.problem("No installed tj on PATH. Install TJ to configure apps");
+                }
                 self.note(DEVELOPMENT);
                 return Ok(Vec::new());
             }

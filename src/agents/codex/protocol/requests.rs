@@ -345,7 +345,9 @@ impl<'a> Requests<'a> {
                 }
                 // Codex starts a queued message by itself, and has no field in one for these.
                 if self.threads.awaits_standards(queued.thread_id) {
-                    return Err("this chat's project standards have changed. Send a message without queueing it first, so that Codex gets them".into());
+                    // The turn on its way may be bringing them.
+                    self.available(queued.thread_id, Operation::Transition)?;
+                    return Err("Codex doesn't have this chat's current project standards yet. Send a message without queueing it first, so that Codex gets them".into());
                 }
                 parameters::check_paths(params, &self.relay.trust)?;
                 Ok(Delivery::Pass)

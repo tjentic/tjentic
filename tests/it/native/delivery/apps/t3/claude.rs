@@ -202,23 +202,30 @@ fn a_message_sent_before_claude_starts_on_a_handoff_waits_for_it() {
         let id = Uuid::new_v4();
         let (mut chat, _) = host.chat("--session-id", id, "new-thread");
         if refused {
-            model.refuse(Some(assignment));
+            model.refuse_until(assignment, "and one remark");
         }
 
-        for prompt in [assignment, "and one remark"] {
+        let withdrawn = Uuid::new_v4();
+        for (prompt, uuid) in [
+            (assignment, Uuid::new_v4()),
+            ("and one mistake", withdrawn),
+            ("and one remark", Uuid::new_v4()),
+        ] {
             chat.send(
-                &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
+                &json!({"type":"user","session_id":id,"parent_tool_use_id":null,"uuid":uuid,
                 "message":{"role":"user","content":prompt}}),
             );
         }
+        chat.send(&json!({"type":"control_request","request_id":"withdraw",
+            "request":{"subtype":"cancel_async_message","message_uuid":withdrawn}}));
 
         let first = chat.until(|message| message["type"] == "result");
         assert_eq!(first["is_error"], refused, "{first}");
-        chat.until(|message| message["type"] == "result");
+        let next = chat.until(|message| message["type"] == "result");
+        assert_eq!(next["is_error"], false, "{next}");
         assert!(model.request_with("and one remark").is_some());
-        if !refused {
-            assert_eq!(host.receiver(transfer), Some(id));
-        }
+        assert!(model.request_with("and one mistake").is_none());
+        assert_eq!(host.receiver(transfer), Some(id), "refused: {refused}");
     }
 }
 

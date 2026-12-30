@@ -13,12 +13,9 @@ use serde_json::Value;
 use super::wire::{
     Call, Capabilities, ClientInfo, Failure, Incoming, Initialize, Initialized, Request,
 };
-use crate::{
-    domain::session::Group,
-    processes::{
-        child::{Child, Seat, StartError},
-        ending,
-    },
+use crate::processes::{
+    child::{Child, Seat, StartError},
+    ending,
 };
 
 /// How long Codex has to answer one request.
@@ -122,11 +119,6 @@ impl Server {
         })?;
         server.write(Initialize::METHOD, &Initialized::NOTIFICATION)?;
         Ok(server)
-    }
-
-    /// Its process group, to record under the session process while it runs.
-    pub fn group(&self) -> Option<Group> {
-        self.child.as_ref().map(Child::group)
     }
 
     /// Send `call` and read its answer, skipping notifications. A request of the server's own

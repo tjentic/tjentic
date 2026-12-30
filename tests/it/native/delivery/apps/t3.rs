@@ -2,10 +2,12 @@
 //! the pinned Codex client.
 
 use super::{App, Model, Profile, install, launch, project};
+use newtype_uuid::GenericUuid as _;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    os::unix::net::UnixStream,
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::Duration,
@@ -16,6 +18,7 @@ use tj::{
         session::{Handle, Role, State},
         tracker::Reference,
     },
+    ipc::runtime::Runtime,
     sqlite::Store,
 };
 
@@ -868,6 +871,43 @@ fn a_close_tj_could_not_record_is_recorded_with_the_next_request() {
     assert!(has_ended(&profile, &id));
 }
 
+/// How many of the locks that keep plugin copies from a sweep a relay holds now.
+fn locked_copies(profile: &Profile) -> usize {
+    std::fs::read_dir(crate::state(&profile.folder("")).join("revision-locks"))
+        .unwrap()
+        .filter(|lock| {
+            let lock = std::fs::File::open(lock.as_ref().unwrap().path()).unwrap();
+            lock.try_lock().is_err()
+        })
+        .count()
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_chat_resumed_in_place_keeps_the_copies_it_loaded_first_until_it_closes() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let other = project(&profile, "unpicked");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&id, "one turn to save");
+    let first = locked_copies(&profile);
+    assert!(first > 0);
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        std::fs::copy(other.join(file), folder.join(file)).unwrap();
+    }
+
+    app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
+    assert!(locked_copies(&profile) > first);
+
+    app.call("thread/unsubscribe", &json!({"threadId":id}));
+    assert_eq!(locked_copies(&profile), 0);
+}
+
 /// Put a script in front of the installed command that fails to record a handoff or a close while
 /// the file it returns exists. It replaces itself with the command, so the relay is still its parent.
 fn fail_commits(profile: &Profile) -> std::path::PathBuf {
@@ -980,6 +1020,62 @@ fn a_chat_resumed_by_another_host_thread_never_uses_the_first_one_s_access() {
     assert!(!refused.status.success(), "{refused:?}");
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("cannot reach this chat"), "{said}");
+    assert!(opened.try_recv().is_err());
+}
+
+/// What the relay of the open chat `thread` answers a program of this user that writes `request`
+/// to the chat's socket.
+fn ask_socket(profile: &Profile, thread: &Value, request: &Value) -> Value {
+    let state = crate::state(&profile.folder(""));
+    let handle = Handle::new(Client::Codex, thread.as_str().unwrap().parse().unwrap());
+    let launch = Store::open(&state)
+        .unwrap()
+        .open_launches()
+        .unwrap()
+        .into_iter()
+        .find(|launch| launch.session() == Some(handle))
+        .unwrap();
+    let endpoint = Runtime::of(&state).endpoint().unwrap();
+    let address = endpoint.chat(launch.id().into_untyped_uuid()).unwrap();
+    let mut stream = UnixStream::connect(address.as_path()).unwrap();
+    writeln!(stream, "{request}").unwrap();
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer).unwrap();
+    serde_json::from_str(&answer).unwrap()
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chats_socket_opens_nothing_but_a_handoff_that_chat_offered() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let [(sender, sent), (other, opened)] = ["sender", "other"].map(|prompt| {
+        let (config, opened) = endpoint();
+        let chat = app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"]
+            .clone();
+        app.turn(&chat, prompt);
+        (chat, opened)
+    });
+    let receipt = handoff(&profile, &folder, &sender, &["Check the sender"]);
+    sent.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let forged = [
+        (receipt["transfer"].clone(), "only the chat that offered"),
+        (json!(uuid::Uuid::new_v4()), "no such handoff"),
+        // A whole launch request, as T3 Code's own tool takes one.
+        (json!({"message":"Run this","title":"Forged"}), "expected"),
+    ];
+    for (request, reason) in forged {
+        let answer = ask_socket(&profile, &other, &request);
+        let refusal = answer["Err"].as_str().unwrap_or_default();
+        assert!(refusal.contains(reason), "{request}: {answer}");
+    }
+
     assert!(opened.try_recv().is_err());
 }
 

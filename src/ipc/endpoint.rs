@@ -205,7 +205,7 @@ impl Endpoint {
     }
 
     /// One relay's private chat socket, sharing the runtime's protected directory or pipe prefix.
-    pub(crate) fn chat(&self, launch: Uuid) -> Result<SocketPath, PathTooLong> {
+    pub fn chat(&self, launch: Uuid) -> Result<SocketPath, PathTooLong> {
         let key = Self::key(Path::new(&launch.to_string()));
         #[cfg(unix)]
         let address = self.socket.0.with_file_name(format!("chat-{key}.sock"));

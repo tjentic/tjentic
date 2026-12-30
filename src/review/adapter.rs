@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-use super::{Pass, Returned, Schema, brief::Brief, claude::Claude, unreadable};
+use super::{Pass, Returned, Schema, brief::Brief, claude::Claude, codex::Codex, unreadable};
 use crate::domain::{
     lane::{Ladder, Lane},
     review::{
@@ -18,7 +18,7 @@ use crate::domain::{
 /// command line never names an executable.
 /// Each invocation owns its agents, so a verified account never outlives the attempt.
 pub fn adapters() -> Vec<Box<dyn Adapter>> {
-    vec![Box::new(Claude)]
+    vec![Box::new(Claude), Box::new(Codex::default())]
 }
 
 /// A local reason an account or model cannot be used. No account data or client output.

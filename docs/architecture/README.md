@@ -40,7 +40,7 @@ flowchart TB
 | 4 | `ensure`, and `register` and the `watch_pull_request` tool after they record a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). Every other command that opens the store reaches a runtime that is already running, and starts one when it updated the store or finds waits that none polls. When none can be reached they go on with a warning, but `tj watch`, which ensures the runtime first, fails, since it waits for notices only a runtime sends. The runtime inherits none of the starting `tj`'s output, so whatever reads `tj register`'s, `tj watch`'s or `tj mcp`'s output to its end needn't wait for the runtime, on Windows too ([#391](https://github.com/tjentic/tjentic/issues/391)). |
 | 5 | The runtime reads each waited issue's closing pull requests through `gh`, when a session connects, then after 15 seconds and at doubling intervals up to two minutes while waits remain. |
 | 6 | For Claude, `tj watch` prints each notice as a line of JSON. A Codex notice is held until the session is next opened through TJ, which adds it to the session's first prompt. A message telling a session that an item was filed for it goes the same two ways. While another process holds the store locked, `tj watch` keeps trying. |
-| 7 | `tj review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
+| 7 | `tj review` runs the session's agent or the one named in a shell. The agent's native reviewer goes first, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob in the detached repository. Codex receives the change as text without an execution environment. |
 | 8 | Each session `tj claude` or `tj codex` opens runs `tj mcp` as its `tj` MCP server. Its `create_item` and `watch_pull_request` tools run `tj item create`'s and `tj register`'s use cases for the calling conversation, from the session's folder. Its `write_note` tool saves a [memory note](../sessions/README.md#memory-notes) once GitHub says that what replaces it is open. Before the client starts, the launch itself asks GitHub about every note's replacement and archives the notes whose replacement shipped. |
 
 ---
@@ -176,6 +176,12 @@ Start with the [review gate's boundary](../../designs/review-gate/design.md#22-t
 5. For the second pass use TJ's brief and schema and unwrap just the original JSON document. Parsing and re-encoding it can hide duplicate keys. TJ checks the findings, conventions, earlier verdicts and unread files, checks the checkout and publishes against the reviewed head. The adapter receives no forge or status port.
 6. Exercise the [review fixtures](../../tests/it/review.rs) for unavailable and unconfirmed native reviews as well as clean, blocking, malformed, failed, interrupted and stale reviews and a saved publication. The synthetic agent uses its own comparison API with both client programs and profiles absent. Register a production adapter in `review::adapter::adapters` only once confinement and the selection path are verified.
 
+### Selecting Codex for review
+
+[TJ selects the adapter](../../src/review/selection.rs) without starting a client. A saved publication needs no probe. For a new Codex review, the same adapter instance checks the [managed login and workspace](../../src/review/codex/account.rs) and both passes. A Codex caller also needs its thread in the current account's index and a matching [open turn and tool call](../../src/review/selection/codex.rs). TJ ignores the thread's next model setting and reads no model from T3 Code's display.
+
+TJ sends `notify=[]` before each Codex process starts and requires the effective list to be empty. It leaves the profile file alone. The client owns the login. Probes and passes start without inherited credentials or caller markers. Account checks confirm the binding at the time of each probe. They cannot establish historical billing identity. The automated tests use synthetic sign-ins and a signed-out client with a local service.
+
 ### Large Codex review inputs
 
 The [Codex adapter](../../src/review/codex.rs) verifies two complete inputs.
@@ -183,7 +189,6 @@ The [Codex adapter](../../src/review/codex.rs) verifies two complete inputs.
 - The native reviewer receives one request.
 - Codex 0.172.0 accepts 1,048,576 Unicode characters in a standards turn. TJ sends any earlier text as [ordered messages](../../src/review/codex/server/history.rs) in a private thread. TJ verifies the earlier messages and acknowledgment, compares the instructions with a separate local thread, then checks the final input before accepting the answer.
 - Each prompt has a 4 MiB UTF-8 limit. A smaller model context can still force compaction. If either limit prevents complete delivery, split the change and retry.
-- The adapter remains unregistered pending caller and account verification.
 
 ---
 

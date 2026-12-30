@@ -31,9 +31,15 @@ impl<'a> StandardsPrompt<'a> {
 impl Server<'_> {
     /// Capture the pinned client's own instructions in an independent, empty
     /// thread. Inject a marker locally without starting a model turn.
-    pub(super) fn instructions(mut self) -> Result<Vec<Content>, PassError> {
+    pub(in crate::review::codex) fn instructions(mut self) -> Result<Vec<Content>, PassError> {
         let thread = self.thread_id()?.to_owned();
-        self.inject(&thread, &["TJ review input check"])
+        self.inject(&thread, &["TJ review input check"], |server| {
+            if server.routing_update {
+                return Err(unreadable("response")(super::INVALID));
+            }
+            server.limits_update = false;
+            Ok(())
+        })
     }
 
     /// Only this operation expects input before a turn. Require both the RPC
@@ -43,8 +49,9 @@ impl Server<'_> {
         thread: &str,
         parts: &[&str],
         expected: &[Content],
+        authorize: impl FnMut(&mut Self) -> Result<(), PassError>,
     ) -> Result<(), PassError> {
-        if self.inject(thread, parts)? != expected {
+        if self.inject(thread, parts, authorize)? != expected {
             return Err(unreadable("standards input")(
                 "Codex changed the review instructions. Retry in a fresh session",
             ));
@@ -52,7 +59,12 @@ impl Server<'_> {
         Ok(())
     }
 
-    fn inject(&mut self, thread: &str, parts: &[&str]) -> Result<Vec<Content>, PassError> {
+    fn inject(
+        &mut self,
+        thread: &str,
+        parts: &[&str],
+        authorize: impl FnMut(&mut Self) -> Result<(), PassError>,
+    ) -> Result<Vec<Content>, PassError> {
         let mut instructions = Vec::new();
         let items: Vec<_> = parts
             .iter()
@@ -71,9 +83,10 @@ impl Server<'_> {
             PassError::Timeout { .. } => failed(),
             other => other,
         };
-        self.request(
+        self.dispatch(
             "thread/inject_items",
             &json!({"threadId":thread,"items":items}),
+            authorize,
         )
         .map_err(confirmation)?;
         let mut confirmed = false;

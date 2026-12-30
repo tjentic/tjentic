@@ -9,8 +9,8 @@
 //! Only the completed native review and judgment leave the connection.
 //!
 //! The ignored loopback case uses the real local client without a login. Managed
-//! account transitions are simulated separately. The adapter stays unregistered
-//! until caller verification and signed-in confinement are established.
+//! account transitions are simulated separately. A session must also match
+//! the active tool call in the indexed rollout before review can begin.
 
 mod account;
 mod input;
@@ -99,6 +99,33 @@ impl Adapter for Codex {
         ladder.explicit_model(lane, Client::Codex).is_some()
     }
 
+    fn current(
+        &self,
+        pass: &Pass,
+        caller: &crate::domain::session::Caller,
+    ) -> Result<Option<String>, Cause> {
+        let missing = "cannot verify the current Codex tool call. Retry from an active Codex turn";
+        let thread = caller.conversation().ok_or(missing)?.native_id();
+        let session = std::env::var("CODEX_SESSION_ID")
+            .ok()
+            .and_then(|id| Uuid::parse_str(&id).ok())
+            .ok_or(missing)?;
+        let call = std::env::var("CODEX_TOOL_CALL_ID")
+            .ok()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or(missing)?;
+        self.current_model(
+            pass,
+            thread,
+            session,
+            &call,
+            |input, thread, session, call, provider| {
+                super::selection::codex::model(input, thread, session, call, provider)
+                    .map_err(Into::into)
+            },
+        )
+    }
+
     fn readiness(&self, pass: &Pass, model: &Model) -> Result<Model, Unavailable> {
         let profile = Profile::find(pass)?;
         let environment =
@@ -147,7 +174,7 @@ fn startup_error(source: Cause) -> PassError {
         Ok(error) => *error,
         Err(source) => PassError::Start {
             program: "codex".into(),
-            source,
+            source: super::selection::explain("codex", source),
         },
     }
 }
@@ -197,7 +224,20 @@ impl Prepared {
             })
         };
         open()?
-            .run(prompt, schema, open, |server| self.binding.check(server))
+            .run(
+                prompt,
+                schema,
+                || open()?.instructions(),
+                |server| {
+                    self.binding
+                        .allowance(server, &self.model)
+                        .map_err(|reason| {
+                            self.stopped(started)
+                                .unwrap_or_else(|| startup_error(reason.into()))
+                        })
+                },
+                |server| self.binding.check(server),
+            )
             .map_err(|error| match error {
                 PassError::Unreadable { source, .. } => {
                     let what = if schema.is_some() {

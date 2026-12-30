@@ -24,6 +24,7 @@ use tj::{
             service::{self, Ports},
             subject::Paths,
         },
+        session::Caller,
         standards::Skills,
     },
     github::pull::{Named, Pull, filing::Target, patience::Patience},
@@ -170,15 +171,7 @@ fn a_new_agent_uses_the_same_gate_without_either_client_or_profile() {
     fs::create_dir_all(&skill).unwrap();
     fs::write(skill.join("SKILL.md"), RULE).unwrap();
 
-    // Leave Git and its helpers on PATH, removing even real clients that may be installed.
-    let path = env::var_os("PATH").unwrap();
-    let dirs = env::split_paths(&path).filter(|dir| {
-        dir.is_absolute()
-            && ["claude", "codex"]
-                .iter()
-                .all(|name| !dir.join(executable(name)).exists())
-    });
-    let path = env::join_paths([bin].into_iter().chain(dirs)).unwrap();
+    let path = super::fixture_path(bin);
     let run = |answer: &str| {
         let mut command = Command::new(env::current_exe().unwrap());
         command.env_clear();
@@ -322,7 +315,10 @@ fn worker() {
         diff: fs::read_to_string(checkout.join(DIFF)).unwrap(),
         answer: answer.clone(),
     }));
-    let selected = selection::select(&agents, Some(AGENT), None, lane, &Ladder::default(), &pass);
+    let caller = Caller::new(|_| None, None).unwrap();
+    let selected = selection::Request::new(&agents, Some(AGENT), &caller)
+        .unwrap()
+        .prepare(lane, &Ladder::default(), &pass);
     if answer == "unconfined" {
         assert!(selected.is_err_and(|e| e.downcast_ref() == Some(&Unavailable::NoConfinement)));
         return;

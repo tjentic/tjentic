@@ -110,7 +110,8 @@ jobs:
           set -euo pipefail
           versions=$({ grep '^ *cargo install ' .github/workflows/ci.yml; cat rust-toolchain.toml; } | git hash-object --stdin)
           echo "key=clean-checkers-$ImageOS-$RUNNER_ARCH-$versions" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the checkers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: built
         with:
           path: |
@@ -126,7 +127,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo install diesel_cli --version 2.4.1 --no-default-features --features sqlite-bundled --locked
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Save the checkers
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.built.outputs.cache-hit != 'true'
         with:
           # As restored above. The version of a cache includes these paths.

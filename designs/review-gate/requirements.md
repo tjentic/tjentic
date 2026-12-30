@@ -30,6 +30,8 @@
 
 Requirement 2's conventions aren't yet resolved at the head: until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions), they are those of the `tommystandards` marketplace that a session in your clone loads ([D14](design.md#3-decisions)); the comment names a selected plugin of another marketplace as not reviewed against, and the [plan](../../plans/migration/PLAN.md) records that gap. Requirement 2's Codex case isn't met yet. Codex's read-only sandbox reads every file, so `tj review` refuses Codex until Codex can be confined; [the design's reviewer section](design.md#22-the-reviewer) records why.
 
+Tommy clarified requirement 2 on 27 December 2026 ([#870](https://github.com/tjentic/tjentic/issues/870)). Every agent must run its native reviewer first. The review procedure and conventions apply on top of that review. TJ must verify the native result before the second pass can start. Tommy also asked TJ to use a model the user provides or, by default, the one active in T3 Code or the terminal. [Section 2.2](design.md#reviewing-with-another-agent) records the proposed selection details.
+
 ---
 
 ## 2. Acceptance

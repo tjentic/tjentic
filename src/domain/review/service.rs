@@ -101,8 +101,8 @@ fn follows_up(backlog: &impl Backlog, ledger: &Ledger) -> bool {
     ledger.record().open().next().is_some() && backlog.files()
 }
 
-/// Review `candidate` as the next round of `ledger`'s record: set `pending`, run the built-in
-/// pass and the second pass in the checkout, checking it after each, merge the answer into the
+/// Review `candidate` as the next round of `ledger`'s record: set `pending`, review the change
+/// and apply the standards in the checkout, checking it after each, merge the answer into the
 /// record, file the findings outside the change, then post the comment, with the record at its
 /// end, and the final status. Then file the findings that can wait, from the record posted, so
 /// a later run finds the same item, and say so in that comment: a failure there leaves the
@@ -151,9 +151,21 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog, K: Keep>(
     let mut passed = attempt(passes);
     // A failed pass leaves the record as it was, so the whole review can run again.
     let mut stand_in: Option<P> = None;
-    while let Err(Unfinished::Pass(PassError::Failed { limited: true, .. })) = &passed
-        && let Some(next) = stand_in.as_ref().unwrap_or(passes).stand_in()
-    {
+    while let Err(Unfinished::Pass(PassError::Failed { limited: true, .. })) = &passed {
+        // A failed pass returned before its checkout check. No substitute may inherit
+        // changes made by the previous reviewer.
+        if let Err(error) = checkout.require_unchanged(Stage::First) {
+            passed = Err(Unfinished::Checkout(error));
+            break;
+        }
+        let next = match stand_in.as_ref().unwrap_or(passes).stand_in() {
+            Ok(Some(next)) => next,
+            Ok(None) => break,
+            Err(error) => {
+                passed = Err(Unfinished::Pass(error));
+                break;
+            }
+        };
         passed = attempt(&next);
         stand_in = Some(next);
     }
@@ -444,7 +456,7 @@ fn run(
     standards: &Standards,
     record: &mut Record,
 ) -> Result<(String, Findings, Option<Progress>), Unfinished> {
-    let native = passes.native(candidate).map_err(Unfinished::Pass)?;
+    let native = passes.review(candidate).map_err(Unfinished::Pass)?;
     checkout
         .require_unchanged(Stage::First)
         .map_err(Unfinished::Checkout)?;
@@ -482,15 +494,16 @@ mod tests {
     use crate::domain::review::ports::{CheckoutError, FileError, Stage};
     use crate::domain::review::unposted::Written;
     use crate::domain::{
-        client::{Client, Effort, Family},
+        client::Effort,
         forge::Oid,
         lane::Lane,
         review::{
-            Base, Filed, Finding, Findings, Kind, Location, Reviewer, Scope, Severity,
+            Base, Filed, Finding, Findings, Kind, Location, Model, Reviewer, Scope, Severity,
             record::{
                 Action, Cap, Comment, Decisions, FindingId, Next, Recommendation, Tracked, Verdict,
             },
         },
+        slug::Slug,
         standards::Skills,
     };
 
@@ -626,10 +639,10 @@ mod tests {
                 verdicts: Vec::new(),
                 unread: Vec::new(),
                 reviewer: Reviewer::new(
-                    Client::Claude,
+                    Slug::parse("claude").unwrap(),
                     Lane::L4,
-                    Family::Sonnet,
-                    Effort::new("high".to_owned()).unwrap(),
+                    Model::new("sonnet".to_owned(), Effort::new("high".to_owned()).unwrap())
+                        .unwrap(),
                 ),
             }
         }
@@ -640,11 +653,11 @@ mod tests {
             &self.reviewer
         }
 
-        fn stand_in(&self) -> Option<Self> {
-            None
+        fn stand_in(&self) -> Result<Option<Self>, PassError> {
+            Ok(None)
         }
 
-        fn native(&self, _: &Candidate) -> Result<String, PassError> {
+        fn review(&self, _: &Candidate) -> Result<String, PassError> {
             if self.interrupted {
                 Err(PassError::Interrupted)
             } else {

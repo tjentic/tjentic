@@ -137,22 +137,31 @@ impl<'a> Comment<'a> {
                 candidate.range()
             ),
         };
+        // A model identifier can itself contain Markdown, including backticks.
+        let model = |name: &str| {
+            let name = self.1.path(name);
+            if name.contains('`') {
+                name.inline()
+            } else {
+                format!("`{name}`")
+            }
+        };
         let mut lines = vec![
             format!("## TJ review of `{}`", candidate.head().as_str()),
             String::new(),
             range,
             match report.standards().lead() {
                 Some(lead) => format!(
-                    "Reviewer: {}, `{}` at `{}` (lane {}, for its {lead}).",
-                    reviewer.client(),
-                    reviewer.model(),
+                    "Reviewer: {}, {} at `{}` (lane {}, for its {lead}).",
+                    reviewer.agent(),
+                    model(reviewer.model()),
                     reviewer.effort().as_str(),
                     reviewer.lane()
                 ),
                 None => format!(
-                    "Reviewer: {}, `{}` at `{}` (lane {}).",
-                    reviewer.client(),
-                    reviewer.model(),
+                    "Reviewer: {}, {} at `{}` (lane {}).",
+                    reviewer.agent(),
+                    model(reviewer.model()),
                     reviewer.effort().as_str(),
                     reviewer.lane()
                 ),
@@ -161,12 +170,14 @@ impl<'a> Comment<'a> {
         if let Some((lane, others)) = reviewer.limited().split_first() {
             let others: Vec<String> = others
                 .iter()
-                .map(|other| format!(" and `{other}`"))
+                .map(|other| format!(" and {}", model(other)))
                 .collect();
             lines.push(format!(
-                "`{}` did this review because `{lane}`, the lane's model,{others} reached a usage \
-                 or spend limit. The next review tries `{lane}` first.",
-                reviewer.model(),
+                "{} did this review because {}, the lane's model,{others} reached a usage \
+                 or spend limit. The next review tries {first} first.",
+                model(reviewer.model()),
+                model(lane),
+                first = model(lane),
                 others = others.concat()
             ));
         }
@@ -489,7 +500,7 @@ impl<'a> Comment<'a> {
         let native = self.1.apply(native);
         lines.extend(
             Details {
-                summary: "The built-in reviewer's output",
+                summary: "The first pass's output",
                 text: &native,
             }
             .lines(LIMIT - OPENING - ENDING),
@@ -977,7 +988,7 @@ pub(super) struct Pages(Vec<String>);
 impl Pages {
     /// `lines`, then `tail`, for the review of `head`, split where they pass [`LIMIT`]. Each
     /// line is far shorter than a comment: a finding's text is cut to `ITEM_LIMIT` characters
-    /// and the built-in reviewer's output to a comment's room.
+    /// and the first pass's output to a comment's room.
     fn new(head: &str, lines: Vec<String>, tail: Option<&Tail>) -> Self {
         const CLOSE: &str = "</details>";
         let mut done: Vec<Vec<String>> = Vec::new();
@@ -1081,16 +1092,17 @@ impl Pages {
 mod tests {
     use super::*;
     use crate::domain::{
-        client::{Client, Effort, Family},
+        client::Effort,
         forge::Oid,
         lane::Lane,
         plugin::{Name, Pin, Revision},
         review::{
-            Candidate, Dismissal, Filed, Findings, Kind, Location, Part, Procedure, Reviewer,
-            Scope, Severity, Skill, Standards,
+            Candidate, Dismissal, Filed, Findings, Kind, Location, Model, Part, Procedure,
+            Reviewer, Scope, Severity, Skill, Standards,
             ports::{CheckoutError, FileError, Unfinished},
             subject::Subject,
         },
+        slug::Slug,
         standards,
     };
 
@@ -1176,10 +1188,10 @@ mod tests {
             Self {
                 candidate: Candidate::new("main".to_owned(), oid('a'), oid('b')),
                 reviewer: Reviewer::new(
-                    Client::Claude,
+                    Slug::parse("claude").unwrap(),
                     Lane::L4,
-                    Family::Sonnet,
-                    Effort::new("high".to_owned()).unwrap(),
+                    Model::new("sonnet".to_owned(), Effort::new("high".to_owned()).unwrap())
+                        .unwrap(),
                 ),
                 standards: Standards::new(
                     vec![Revision::new(
@@ -1455,6 +1467,26 @@ mod tests {
         assert!(!text.contains("/home/al"), "{text}");
         assert!(text.contains("~/a.rs"), "{text}");
         assert!(text.contains("~/b.rs"), "{text}");
+    }
+
+    #[test]
+    fn a_review_models_name_is_inert_even_when_it_holds_markdown() {
+        let mut fixture = Fixture::new();
+        let model = Model::new(
+            "a` ![image](https://example.org/) `b".to_owned(),
+            Effort::new("deep".to_owned()).unwrap(),
+        )
+        .unwrap();
+        fixture.reviewer = Reviewer::new(Slug::parse("paper-kite").unwrap(), Lane::L4, model);
+        let text = fixture.comment(Outcome::Incomplete(&Unfinished::Checkout(
+            CheckoutError::Changed,
+        )));
+        assert!(
+            text.contains(
+                "Reviewer: paper-kite, `` a` ![image](https://example.org/) `b `` at `deep`"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

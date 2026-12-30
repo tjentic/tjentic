@@ -180,7 +180,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `gates`, `gates::items::ownership` | The `[gates]` table of `.tjentic/config.toml` on the main branch, which says whether TJ refuses, warns of or lets through what breaks each rule; and a rule to a file, such as a session taking an item another open session owns. Each gate has a table under its feature, such as `[gates.items.ownership]`, and a matching file such as `src/gates/items/ownership.rs` |
 | `plugins::marketplace` | The marketplace's manifest, and `plugins::marketplace::remote`, its pins read from GitHub at each start that has a plugin to load |
 | `plugins::revisions`, `plugins::upstream`, `plugins::claude` | A plugin revision's tree on disk, or a client's install of a plugin, and the conventions, task skills and always-on skills read from it; reading the pins and holding the copies for a command; and Claude's record of its installs, which holds the personal layer's plugins from other marketplaces |
-| `review`, `review::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `review::claude` the second pass's brief, its settled decisions and the diff's path |
+| `review`, `review::adapter`, `review::selection`, `review::brief`, `review::claude` | Running each pass under a deadline, the agents TJ ships, choosing one, the instructions and schema for the second pass, and Claude Code's confined headless protocol |
 | `config` | The user's `config.toml` and its `[lanes]`, `[claude]` and `[terminal]` tables |
 | `development` | Whether this `tj` is a development build, and starting a client on the profiles only such a build uses |
 | `folders` | `Folders`: TJ's state, settings and cache folders and both clients' profiles, from the platform's variables and the home folder, which `main` resolves once; and folders created for their user alone |
@@ -188,6 +188,26 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `processes`, `command`, `escape`, `excerpt` | The process table and the children a session starts, who asked a `tj` to end (`processes::asker`), commands run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
 
 The domain modules do no I/O. The adapters around them do. The binary wires both together, and `session::startup` does for each session it opens.
+
+### Adding a review agent
+
+Start with the [review gate's boundary](../../designs/review-gate/design.md#22-the-reviewer) and the [test agent](../../tests/it/review/adapter.rs). A name passed to `--host` selects an adapter that ships with TJ. It never names a program to run.
+
+1. Implement [`Adapter`](../../src/review/adapter.rs) in `src/review/<agent>.rs`. Give the agent a short lowercase name. Map TJ's [lane](../workflows/README.md#choose-a-lane) to a model and effort. Keep aliases, discovery and any permitted substitutes in the adapter. Distinguish an explicit model from a default, even when they name the same model.
+2. Verify the caller and the chosen account before sending the change. Resolve an alias once in `readiness`. Pass the resolved model to `prepare` and check that both passes run with that model and effort. Refuse an unsupported profile, unknown identity or unsafe settings. Keep sign-in details and diagnostics local.
+3. Return a [`Confined`](../../src/review/adapter.rs) only when both passes can see just the detached review inputs. Check the client's effective tools, settings, file mentions and instructions. Test hostile files outside the checkout and in the pull request. Respect the deadline and interruption, including child processes. Give an agent without file access the complete required material as text and set `in_prompt`.
+4. Require the agent's dedicated native review command or API. Reject a missing operation in `prepare`. In `Confined::review`, invoke it for `Candidate::reviewed_range()` and verify completion and the result against the agent's protocol. Return the native evidence as text. A failure, ordinary reply, wrong range or malformed result must stop the attempt before `judge`.
+5. For the second pass use TJ's brief and schema and unwrap just the original JSON document. Parsing and re-encoding it can hide duplicate keys. TJ checks the findings, conventions, earlier verdicts and unread files, checks the checkout and publishes against the reviewed head. The adapter receives no forge or status port.
+6. Exercise the [review fixtures](../../tests/it/review.rs) for unavailable and unconfirmed native reviews as well as clean, blocking, malformed, failed, interrupted and stale reviews and a saved publication. The synthetic agent uses its own comparison API with both client programs and profiles absent. Register a production adapter in `review::adapter::adapters` only once confinement and the selection path are verified.
+
+### Large Codex review inputs
+
+The [Codex adapter](../../src/review/codex.rs) verifies two complete inputs.
+
+- The native reviewer receives one request.
+- Codex 0.172.0 accepts 1,048,576 Unicode characters in a standards turn. TJ sends any earlier text as [ordered messages](../../src/review/codex/server/history.rs) in a private thread. TJ verifies the earlier messages and acknowledgment, compares the instructions with a separate local thread, then checks the final input before accepting the answer.
+- Each prompt has a 4 MiB UTF-8 limit. A smaller model context can still force compaction. If either limit prevents complete delivery, split the change and retry.
+- The adapter remains unregistered pending caller and account verification.
 
 ---
 

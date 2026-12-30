@@ -13,7 +13,7 @@ use std::{
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::{command::Group, domain::forge::Oid, excerpt::StrExt, worktree::REPOSITORY_VARIABLES};
+use crate::{command::Group, domain::forge::Oid, excerpt::StrExt, worktree::CommandExt as _};
 
 use super::{Reference, Source, remote::Url};
 
@@ -73,14 +73,8 @@ pub enum ToolchainError {
     #[error(transparent)]
     Git(CommandError),
     /// The commit's `rust-toolchain.toml` isn't one rustup reads.
-    #[error("rust-toolchain.toml at {commit} names no toolchain rustup reads")]
-    Parse {
-        /// The commit.
-        commit: String,
-        /// Why it couldn't be read.
-        #[source]
-        source: Box<toml::de::Error>,
-    },
+    #[error("rust-toolchain.toml names no toolchain rustup reads")]
+    Parse(#[source] Box<toml::de::Error>),
 }
 
 /// The variables that keep `git`, and Cargo's own fetch, from waiting for a person: no password
@@ -117,10 +111,7 @@ impl Environment {
     /// `git` run from `folder`, without the variables that would point it at a repository.
     fn git(folder: &Path) -> Command {
         let mut git = Command::new("git");
-        git.current_dir(folder);
-        for variable in REPOSITORY_VARIABLES {
-            git.env_remove(variable);
-        }
+        git.current_dir(folder).without_repository();
         git
     }
 
@@ -244,9 +235,6 @@ impl Source {
             ],
             FETCH,
         )?;
-        let commit = String::from_utf8_lossy(&git(&["rev-parse", "FETCH_HEAD"], LIST)?)
-            .trim()
-            .to_owned();
         let names = git(
             &[
                 "ls-tree",
@@ -260,13 +248,8 @@ impl Source {
             return Ok(None);
         }
         let text = git(&["show", "FETCH_HEAD:rust-toolchain.toml"], LIST)?;
-        let file: ToolchainFile =
-            toml::from_str(&String::from_utf8_lossy(&text)).map_err(|source| {
-                ToolchainError::Parse {
-                    commit,
-                    source: Box::new(source),
-                }
-            })?;
+        let file: ToolchainFile = toml::from_str(&String::from_utf8_lossy(&text))
+            .map_err(|source| ToolchainError::Parse(Box::new(source)))?;
         Ok(Some(file.toolchain.channel))
     }
 }

@@ -202,10 +202,10 @@ pub enum CheckError {
     #[error("can't copy TJ's store before updating, so it is as this build left it")]
     Copy(#[source] CopyError),
     /// The toolchain the source pins can't be read.
-    #[error("can't read the toolchain {} pins", head.short())]
+    #[error("can't read the toolchain {url} pins")]
     Toolchain {
-        /// The source's commit.
-        head: Oid,
+        /// The source's URL. The branch can move after TJ reads its commit, so none is named.
+        url: remote::Url,
         /// Why.
         #[source]
         source: ToolchainError,
@@ -365,8 +365,9 @@ impl Check<'_> {
                 // Another `tj` may just have updated this install: once it is done, start the
                 // program it installed if that names the commit.
                 let lock = install.lock(messages).map_err(CheckError::Lock)?;
-                let channel = cargo::Build::has_rustup(cache).then_some(TOOLCHAIN);
-                install.require_names(self.program, &head, &source, channel)?;
+                install.require_names(self.program, &head, &source, || {
+                    cargo::Build::has_rustup(cache).then_some(TOOLCHAIN)
+                })?;
                 drop(lock);
                 messages.say(&format!(
                     "tj: another tj updated this install to {}. Starting {}.",
@@ -425,9 +426,9 @@ impl Check<'_> {
         if let Some(state) = self.state {
             Store::keep_before_update(state, &build, self.at).map_err(CheckError::Copy)?;
         }
-        let channel = pinned().map_err(|source| CheckError::Toolchain {
-            head: head.clone(),
-            source,
+        let channel = pinned().map_err(|error| CheckError::Toolchain {
+            url: source.url.clone(),
+            source: error,
         })?;
         cargo::Build {
             root: &install.root,
@@ -449,7 +450,7 @@ impl Check<'_> {
             Origin::Tracking { commit, .. } if commit != build => commit,
             _ => return Err(CheckError::Unchanged { build, head }),
         };
-        install.require_names(self.program, &installed, &source, channel.as_deref())?;
+        install.require_names(self.program, &installed, &source, || channel.as_deref())?;
         drop(lock);
         messages.say(&format!(
             "tj: updated to {}. Starting {}.",
@@ -564,20 +565,20 @@ impl Install {
     }
 
     /// Refuse the program, shown as `program`, unless it names `commit`, saying how to build
-    /// `source` again over it with rustup's toolchain `channel`.
-    fn require_names(
+    /// `source` again over it with rustup's toolchain `channel`, asked for only then.
+    fn require_names<'c>(
         &self,
         program: &Path,
         commit: &Oid,
         source: &Source,
-        channel: Option<&str>,
+        channel: impl FnOnce() -> Option<&'c str>,
     ) -> Result<(), CheckError> {
         let named = self.names(commit);
         if matches!(named, Ok(true)) {
             return Ok(());
         }
         let program = program.to_owned();
-        let reinstall = format!("{} --force", self.command(source, None, channel));
+        let reinstall = format!("{} --force", self.command(source, None, channel()));
         Err(match named {
             Ok(_) => CheckError::Version {
                 program,

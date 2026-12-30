@@ -277,7 +277,7 @@ impl TryFrom<(Session, Vec<Link>)> for session::Session {
                 .map(session::Link::try_from)
                 .collect::<Result<_, _>>()?,
         };
-        Ok(session::Session::restore(saved))
+        session::Session::restore(saved).map_err(|e| ReadError::invalid("session_links", e))
     }
 }
 

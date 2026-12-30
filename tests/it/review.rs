@@ -48,6 +48,9 @@ fn git(directory: &Path, args: &[&str]) -> String {
         ])
         .args(["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
         .args(["-c", "core.longpaths=true"])
+        // Whatever the developer's own settings say, Git leaves nothing at work in a repository
+        // that is about to be copied.
+        .args(["-c", "core.fsmonitor=false", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(directory)
         .output()

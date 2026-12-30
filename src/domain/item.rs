@@ -278,8 +278,8 @@ impl Item {
     }
 
     /// The marks a tracker keeps as labels or tags: each part it affects and needs, and
-    /// whether it is broken. A tracker that keeps priority as a label adds
-    /// [`Mark::Priority`] itself.
+    /// whether it is broken. [`Self::labels`] adds the priority where a tracker
+    /// keeps that as a label.
     pub fn marks(&self) -> Vec<Mark> {
         let mut marks: Vec<Mark> = self
             .affects

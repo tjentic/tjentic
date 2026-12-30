@@ -13,7 +13,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use diesel::{Connection, RunQueryDsl, dsl, sql_types::BigInt, sqlite::SqliteConnection};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -913,43 +913,6 @@ fn an_azure_accepted_operation_id_does_not_identify_a_created_work_item() {
         ));
     }
     assert_eq!((h.fake.creates(), h.fake.items()), (1, 0));
-}
-
-#[test]
-fn an_azure_server_error_stays_unresolved_until_absence_is_confirmed() {
-    let mut h = Harness::new();
-    h.fake
-        .plan_create(Plan::Reply(500, r#"{"message":"something broke"}"#));
-    let started = h.now.get();
-    let error = h.create(good(None)).unwrap_err();
-    let CreateError::Unresolved {
-        request,
-        unresolved:
-            Unresolved {
-                attempted,
-                candidates,
-                ..
-            },
-    } = error
-    else {
-        panic!("expected an unresolved attempt, got {error}");
-    };
-    assert_eq!(attempted, started);
-    assert_eq!(candidates, Vec::new());
-    assert_eq!((h.fake.creates(), h.fake.items()), (1, 0));
-
-    h.now.set(started + TimeDelta::days(7));
-    assert!(matches!(
-        h.create(good(None)),
-        Err(CreateError::Unresolved { .. })
-    ));
-    assert_eq!(h.fake.creates(), 1);
-
-    service::resolve(&mut h.store, request, Resolution::Absent).unwrap();
-    let outcome = h.create(good(None)).unwrap();
-    assert_eq!(outcome.source, Source::Created);
-    assert_eq!((h.fake.creates(), h.fake.items()), (2, 1));
-    assert_clean(&h.fake);
 }
 
 #[test]

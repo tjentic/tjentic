@@ -7,11 +7,13 @@ pub(super) mod threads;
 
 use super::trust::{Trust, advice};
 use crate::{
+    command::Group,
     development::{self, CommandExt as _},
     domain::{
         client::Client,
-        plugin::{Marketplace, replica::Place},
+        plugin::{Identity, Marketplace, replica::Place},
         session::{Caller, Start},
+        standards::Skills,
     },
     folders::{Folders, PathExt as _},
     plugins::revisions::copies,
@@ -28,6 +30,8 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
+    sync::atomic::AtomicBool,
+    time::Duration,
 };
 use strum::VariantArray;
 use url::Url;
@@ -38,9 +42,24 @@ pub(super) type Result<T> = std::result::Result<T, Failure>;
 // A relay must clear the previous standards record before sending a replacement.
 // The installed command reads a handoff's offer for the relay, and answers only its own parent.
 const VERSION: u32 = 4;
+const PROTOCOL_QUERY: &str = "--tj-relay-protocol";
 
 /// The agent side of a launch. The host can run either protocol.
 pub(super) trait Protocol {
+    fn program(&self) -> Result<Option<PathBuf>>;
+    /// The version field of one native `--version` output line.
+    fn version<'a>(&self, line: &'a str) -> Option<&'a str>;
+    fn login(&self) -> &'static str;
+    /// False when only a running client can say which personal skills it loads.
+    fn check_personal(
+        &self,
+        _folders: &Folders,
+        _directory: &Path,
+        _personal: &[Identity],
+        _pinned: &Skills,
+    ) -> Result<bool> {
+        Ok(false)
+    }
     fn run(&self, relay: &Relay, args: Vec<String>) -> Result<ExitCode>;
     fn place(&self, folders: &Folders) -> Result<Place>;
     fn settings(&self, start: &Start, folders: &Folders) -> Result<Settings>;
@@ -120,7 +139,40 @@ struct Prepared {
 
 /// Refresh the executable names next to an installed tj, replacing each only once ready.
 pub fn install(tj: &Path) -> io::Result<Vec<PathBuf>> {
-    let source = tj.with_file_name(format!("tj-agent{}", env::consts::EXE_SUFFIX));
+    names(tj, Existing::Refresh)
+}
+
+#[derive(Clone, Copy)]
+enum Existing {
+    Refresh,
+    Verify,
+}
+
+pub(crate) fn source(tj: &Path) -> PathBuf {
+    tj.with_file_name(format!("tj-agent{}", env::consts::EXE_SUFFIX))
+}
+
+pub(crate) fn ensure(tj: &Path) -> Result<Vec<PathBuf>> {
+    // The per-client --version requests bypass the protocol used to start a chat.
+    let mut command = Command::new(source(tj));
+    command
+        .without_repository()
+        .arg(PROTOCOL_QUERY)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = Group::new(command)
+        .spawn()?
+        .output_until(Duration::from_secs(15), &AtomicBool::new(false))?
+        .ok_or("the tj-agent protocol check timed out")?;
+    if !output.status.success() || output.stdout != format!("{VERSION}\n").as_bytes() {
+        return Err("tj-agent is incompatible with this tj. Reinstall both together".into());
+    }
+    Ok(names(tj, Existing::Verify)?)
+}
+
+fn names(tj: &Path, existing: Existing) -> io::Result<Vec<PathBuf>> {
+    let source = source(tj);
     // A previous Windows update may have renamed a running copy that
     // couldn't be deleted until its last chat ended.
     #[cfg(windows)]
@@ -139,11 +191,41 @@ pub fn install(tj: &Path) -> io::Result<Vec<PathBuf>> {
     let mut names = vec![];
     for agent in Client::VARIANTS {
         let target = tj.with_file_name(format!("tj-{agent}{}", env::consts::EXE_SUFFIX));
+        if matches!(existing, Existing::Verify) {
+            match fs::symlink_metadata(&target) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+                Ok(meta) => {
+                    // An older installation and a user's own program can have the same name.
+                    if !meta.is_file()
+                        || (file_id::get_file_id(&target)? != file_id::get_file_id(&source)?
+                            && (meta.len() != source.metadata()?.len()
+                                || fs::read(&source)? != fs::read(&target)?))
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            format!(
+                                "kept {} because it differs from {}. Move it aside or run tj agents to replace the app programs",
+                                target.display(),
+                                source.display()
+                            ),
+                        ));
+                    }
+                    names.push(target);
+                    continue;
+                }
+            }
+        }
         let staging = tj.with_file_name(format!(".tj-agent-{}", Uuid::new_v4()));
         if cfg!(windows) {
             fs::copy(&source, &staging)?;
         } else {
             fs::hard_link(&source, &staging)?;
+        }
+        if matches!(existing, Existing::Verify) {
+            tempfile::TempPath::try_from_path(staging)?.persist_noclobber(&target)?;
+            names.push(target);
+            continue;
         }
         let old = tj.with_file_name(format!(".tj-old-{}", Uuid::new_v4()));
         let moved = cfg!(windows) && target.exists();
@@ -177,6 +259,10 @@ pub fn run() -> Result<ExitCode> {
         .and_then(|n| n.to_str())
         .and_then(|s| s.strip_prefix("tj-"))
         .ok_or("choose a program from tj agents")?;
+    if name == "agent" && env::args_os().skip(1).eq([PROTOCOL_QUERY]) {
+        println!("{VERSION}");
+        return Ok(ExitCode::SUCCESS);
+    }
     let agent = Client::parse(name)?;
     let folders = Folders::from_environment()?;
     let state = folders.state()?.to_path_buf();

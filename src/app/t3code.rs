@@ -4,6 +4,7 @@
 mod model;
 mod presence;
 mod rpc;
+pub(super) mod setup;
 mod tools;
 
 use self::tools::{Call, Tool, Workspace};

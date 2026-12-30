@@ -11,7 +11,31 @@ pub mod relay;
 pub mod trust;
 pub mod usage;
 
-use crate::domain::client::Client;
+use crate::{
+    domain::{client::Client, plugin::Identity, standards::Skills},
+    folders::Folders,
+};
+
+pub(crate) fn native(client: Client) -> relay::Result<Option<(std::path::PathBuf, &'static str)>> {
+    let protocol = protocol(client);
+    Ok(protocol.program()?.map(|path| (path, protocol.login())))
+}
+
+pub(crate) fn version_banner(client: Client, line: &str) -> bool {
+    protocol(client)
+        .version(line.trim())
+        .is_some_and(|number| semver::Version::parse(number).is_ok())
+}
+
+pub(crate) fn check_personal(
+    client: Client,
+    folders: &Folders,
+    directory: &std::path::Path,
+    personal: &[Identity],
+    pinned: &Skills,
+) -> relay::Result<bool> {
+    protocol(client).check_personal(folders, directory, personal, pinned)
+}
 
 fn protocol(client: Client) -> &'static dyn relay::Protocol {
     match client {

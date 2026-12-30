@@ -17,6 +17,14 @@ use serde_json::Value;
 use std::path::Path;
 use uuid::Uuid;
 
+pub(crate) fn setup(
+    home: Option<&Path>,
+    programs: &[(crate::domain::client::Client, std::path::PathBuf)],
+    report: &mut crate::setup::Report,
+) {
+    t3code::setup::configure(home, programs, report);
+}
+
 /// The app thread hosting this invocation, if any.
 pub(crate) fn current() -> Option<Host> {
     t3code::current()

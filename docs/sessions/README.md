@@ -2,7 +2,9 @@
 
 ## Install TJentic
 
-Install Git and the native CLI you intend to use (`claude` or `codex`). On Windows, also install the MSVC build tools; the installer names the `winget` command when they're missing. Then run the installer from a clone of this repository:
+Install Git and a C compiler. On Debian or Ubuntu, run `sudo apt install git build-essential curl`. On macOS, run `xcode-select --install` if you lack the command line tools. On Windows, install the MSVC build tools. The installer gives the `winget` command if they're missing.
+
+Run the installer from a clone of this repository.
 
 ```sh
 ./install.sh            # Linux and macOS
@@ -10,6 +12,33 @@ Install Git and the native CLI you intend to use (`claude` or `codex`). On Windo
 ```
 
 It builds `tj` from `main` with Cargo, using the toolchain `main` pins through rustup, or any Cargo at or above the crate's `rust-version`, and installs rustup's minimal profile when there is neither. The build uses `--locked`, so it gets the dependencies CI tested, and keeps its files under TJ's cache folder (`$XDG_CACHE_HOME/tjentic/build`, normally `~/.cache/tjentic/build`, or `%LOCALAPPDATA%\tjentic\cache\build` on Windows) rather than a small `/tmp`. It puts Cargo's `bin` folder on `PATH` for new shells, removes a Python `tj` that uv installed once the new one runs, and checks that `tj --version` names the commit it built. `--branch NAME` follows another branch, `--commit COMMIT` pins one commit, given in full, `--path FOLDER` builds a checkout as it is, and `--repository URL` installs from another clone; `.\install.ps1` takes `-Branch`, `-Commit`, `-Path` and `-Repository`. The URL can't hold a password or token, or a user name other than an SSH one, because Cargo would print it and keep it in its record. Keep the login in a [Git credential helper](https://git-scm.com/docs/gitcredentials) instead.
+
+## Set up a new computer
+
+1. Put [Claude Code](https://claude.com/product/claude-code), [Codex CLI](https://developers.openai.com/codex/cli) or both on `PATH`. If you use T3 Code, open it once or install its `t3` command on the machine that runs the clients. A terminal alone works too.
+2. Open a new terminal of your own in the project you want to work on. Run the same command on Linux, macOS and Windows.
+
+   ```sh
+   tj setup
+   ```
+
+3. Answer the [trust question](#trust-a-folder) for each unfamiliar location. A refusal stops setup before it runs Git or a client. For a headless server use an interactive SSH terminal the first time. Piped input cannot grant trust.
+4. Look for each available native command, its full path, its app program and the selected plugin revisions. If you need to sign in, run `claude auth login` or `codex login` yourself in the matching profile. Then [open a session](#open-a-session).
+
+Run `tj setup` again after installing another client or app, or in a different project. It leaves existing trust answers alone. Outside Git it prepares the machine and skips the plugin check.
+
+| What you see | What to do |
+| --- | --- |
+| A missing client | Install it only if you want to use it. One working CLI is enough. On Windows use the native program or the supported Codex npm package. |
+| A command cannot be verified | Check `git --version`, `tj --version` and your client's `--version` in that terminal. Put the intended programs first on `PATH`. Setup runs the client's version check through its app program. A wrapper must forward the native version output. |
+| An incompatible `tj-agent` | Rerun the TJ installer so `tj` and its app programs use the same protocol. Then reopen the app. |
+| A different program beside `tj` | Check the named file first. Move a custom command aside if you want to keep it. Use `tj agents` to replace the app programs from the installed `tj-agent`. |
+| A missing or unreadable plugin | Check `tj selection`, the project's [settings](../project-standards/README.md) and access to the named publisher. Setup downloads or repairs TJ's own pinned copies and reads their skills. It reports when it uses cached pins. |
+| A development build | Run the installed `tj setup` to change app settings. The checkout's build keeps separate folders. |
+
+For personal plugins from other marketplaces, setup checks the terminal's Claude Code profile when Claude Code is available. If an install is missing, follow the printed command in that profile. Codex reports the skills it loads only when it runs. Setup leaves those personal plugins and any separate app profiles unchecked.
+
+Setup exits unsuccessfully if a required check fails. It never installs clients, signs in or sends a model request. The checks cover the commands and the selected files. They cannot confirm which instructions reached a particular conversation.
 
 ## Open a session
 
@@ -19,11 +48,16 @@ To resume a **known session ID**, run `tj recover SESSION_UUID` from any directo
 
 ## Start a chat in T3 Code
 
-1. Install TJ, Claude Code or Codex, and Git on the machine that runs the chat. The native command (`claude` or `codex`) must be on the app's `PATH`.
-2. Run `tj agents` in a terminal. It refreshes the programs beside `tj` and prints their full paths.
-3. In T3 Code's provider settings, set **Command** to the printed `tj-claude` path for Claude Code or `tj-codex` for Codex. Keep the provider's other settings. Repeat on each linked machine where you work.
-4. In your own terminal, run `tj trust` in each repository you trust. [One answer covers both clients](#trust-a-folder). Give a new answer even if you previously trusted a folder for Codex.
-5. Start or resume a chat. The first request includes the [selected standards](../project-standards/README.md#how-standards-reach-agents). A missing required plugin stops the request and TJ names it. Correct the selection or restore access to the plugin, then try again.
+1. [Run setup](#set-up-a-new-computer) on each machine that runs chats, including each linked environment. For a WSL server, install and run it inside the selected distribution. When the server uses `--base-dir`, set `T3CODE_HOME` to that same absolute directory before setup.
+2. In **Settings → Providers**, select the environment. Confirm the provider's **Command** (also called **Binary path**) matches the printed `tj-claude` or `tj-codex` path. The server needs the native `claude` or `codex` on its own `PATH`. Restart the server after changing its environment.
+3. Start a new chat with that provider. A missing required plugin stops the first request and TJ names it. If you know the native session ID, replace `SESSION_UUID` in `tj sessions show codex:SESSION_UUID` or `tj sessions show claude:SESSION_UUID` on the same machine. The record confirms TJ registered the conversation.
+
+Setup checks for T3 Code's launcher or local server data and edits its [server settings](https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md) in `~/.t3/userdata/settings.json` or under `T3CODE_HOME`. Avoid editing settings at the same time. It reads back the saved file. Server policy and project overrides can still affect which providers run.
+
+- Each enabled native instance using the default command gets the full app path. Named profiles keep their own homes, environment, arguments and credentials. Other drivers stay as they were.
+- For a custom command, keep it or set **Command** to the printed path yourself. For a managed Codex connection, choose **Use existing CLI** if you want TJ. Enable any disabled provider you want and rerun setup.
+- If setup reports legacy settings, save the provider in T3 Code and rerun setup. Repair a malformed settings file first. For linked or read-only files, change the provider command at its source.
+- To stop using TJ in T3 Code, set the command back to `claude` or `codex` and open a new chat.
 
 T3 Code keeps its instructions, model, effort and permission mode. A [handoff](../workflows/README.md#hand-off-a-task) opens in the sender's environment. Resuming a chat keeps its items. A fork starts a separate conversation. A chat can move between folders of one checkout. To move it to another project or worktree, resume it there, so TJ can load the standards selected in that folder.
 

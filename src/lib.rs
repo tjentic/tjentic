@@ -37,6 +37,7 @@ pub mod project;
 /// The clients' headless modes, as a review runs them.
 pub mod review;
 pub mod session;
+pub mod setup;
 /// TJ's store, one `SQLite` file in its state folder.
 pub mod sqlite;
 pub mod terminal;

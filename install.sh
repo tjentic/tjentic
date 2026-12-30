@@ -184,3 +184,4 @@ found=$(PATH=$shell_path; command -v tj) || fail "tj isn't on PATH"
 [ "$found" = "$tj" ] || fail "$found comes before $tj on PATH; remove it"
 "$tj" agents
 echo "install.sh: installed $built at $tj"
+echo "Open a new terminal in your project and run tj setup."

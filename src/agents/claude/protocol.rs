@@ -13,7 +13,11 @@ use crate::{
         },
     },
     app,
-    domain::{plugin::replica::Place, session::Start},
+    domain::{
+        plugin::{Identity, replica::Place},
+        session::Start,
+        standards::Skills,
+    },
     folders::Folders,
     update::program,
 };
@@ -100,6 +104,33 @@ fn conversation(args: &[String]) -> std::result::Result<Option<(Uuid, bool)>, Re
 }
 
 impl Protocol for StreamJson {
+    fn program(&self) -> Result<Option<std::path::PathBuf>> {
+        match which::which("claude") {
+            Ok(path) => Ok(Some(path)),
+            Err(which::Error::CannotFindBinaryPath) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn version<'a>(&self, line: &'a str) -> Option<&'a str> {
+        line.strip_suffix(" (Claude Code)")
+    }
+
+    fn login(&self) -> &'static str {
+        "claude auth login"
+    }
+
+    fn check_personal(
+        &self,
+        folders: &Folders,
+        directory: &Path,
+        personal: &[Identity],
+        pinned: &Skills,
+    ) -> Result<bool> {
+        Driver::add_personal(folders.claude()?, directory, personal, &mut pinned.clone())?;
+        Ok(true)
+    }
+
     fn place(&self, _: &Folders) -> Result<Place> {
         Ok(Place::Own)
     }

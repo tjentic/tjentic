@@ -875,7 +875,12 @@ fn a_handoff_codex_started_stays_with_its_chat_until_tj_can_record_it() {
             .map(str::to_owned)
     };
     let failed = turn(&mut app, &taker);
-    assert!(failed.as_ref().is_some_and(|s| s.contains("couldn't record")), "{failed:?}");
+    assert!(
+        failed
+            .as_ref()
+            .is_some_and(|s| s.contains("couldn't record")),
+        "{failed:?}"
+    );
     app.until(|m| m["method"] == "turn/completed");
     std::fs::remove_file(failing).unwrap();
 

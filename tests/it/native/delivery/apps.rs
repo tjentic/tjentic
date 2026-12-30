@@ -507,7 +507,7 @@ fn a_resume_and_a_fork_get_changed_standards_on_their_next_turn() {
     changed.send(&queue);
     let refused = changed.until(|m| m["id"] == "queue");
     let why = refused["error"]["message"].as_str().unwrap();
-    assert!(why.contains("standards have changed"), "{refused}");
+    assert!(why.contains("current project standards"), "{refused}");
     changed.turn(&id, "Run with the new selection");
     let request = model.request_with("Run with the new selection").unwrap();
     assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 1);
@@ -694,6 +694,8 @@ fn an_open_claude_chat_cannot_be_given_another_folder() {
                 "Must never reach the model",
                 "--no-session-persistence",
             ])
+            // Claude takes these options more than once.
+            .args([flag, folder.to_str().unwrap()])
             .args([flag, unchecked.to_str().unwrap()])
             .output()
             .unwrap();
@@ -714,9 +716,14 @@ fn another_project_s_settings_never_turn_on_a_plugin_tj_loads_at_a_pin() {
     install(&profile);
     let folder = project(&profile, "notes");
     let other = project(&profile, "unpicked");
+    // Claude also reads the settings above where a link leads.
+    let part = other.join("part");
+    fs::create_dir(&part).unwrap();
+    let link = profile.folder("link");
+    std::os::unix::fs::symlink(&part, &link).unwrap();
     let id = Uuid::new_v4().to_string();
     let mut args = stream("--session-id", &id).to_vec();
-    args.extend(["--project-config-root", other.to_str().unwrap()]);
+    args.extend(["--project-config-root", link.to_str().unwrap()]);
     let mut app = App::start(&profile, &github, "claude", &folder, &args);
     app.send(&json!({"type":"user","session_id":id,"message":{"role":"user","content":"hello"}}));
     let result = app.until(|m| m["type"] == "result");

@@ -22,6 +22,7 @@ use crate::{
     folders::Folders,
     update::program,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -44,14 +45,19 @@ enum Refusal {
     Id(#[from] uuid::Error),
 }
 
-fn value<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
-    args.iter().enumerate().find_map(|(i, a)| {
+/// What each use of the option `key` gives it.
+fn values<'a>(args: &'a [String], key: &str) -> impl Iterator<Item = &'a str> {
+    args.iter().enumerate().filter_map(move |(i, a)| {
         if a == key {
             args.get(i + 1).map(String::as_str)
         } else {
             a.strip_prefix(key)?.strip_prefix('=')
         }
     })
+}
+
+fn value<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
+    values(args, key).next()
 }
 
 fn conversation(args: &[String]) -> std::result::Result<Option<(Uuid, bool)>, Refusal> {
@@ -179,7 +185,7 @@ impl Protocol for StreamJson {
         let mut command = Command::new(which::which("claude")?);
         let Some((id, resume)) = conversation(&args)? else {
             for flag in LOADS {
-                if let Some(path) = value(&args, flag) {
+                for path in values(&args, flag) {
                     require(&relay.trust, flag, path)?;
                 }
             }
@@ -224,7 +230,10 @@ impl Protocol for StreamJson {
                     }
                     command.args([flag, &path]);
                     if flag == CONFIG_ROOT {
-                        roots.push(std::path::absolute(path)?);
+                        let root = std::path::absolute(path)?;
+                        // Its settings are those above the path and above where its links lead.
+                        roots.extend(dunce::canonicalize(&root));
+                        roots.push(root);
                     }
                 }
                 "--append-system-prompt" => init.push(take()?),
@@ -262,7 +271,11 @@ impl Protocol for StreamJson {
         overlay(&mut settings, &selected.config);
         for root in roots {
             for file in SettingsFile::of_project(&root) {
-                for identity in ours(&file.value()?) {
+                let theirs = match file.read() {
+                    Ok(theirs) => theirs,
+                    Err(error) => return refused_start(id, &error.display_full().to_string()),
+                };
+                for identity in ours(&theirs) {
                     settings["enabledPlugins"][identity] = json!(false);
                 }
             }
@@ -377,6 +390,9 @@ enum Control {
         #[serde(default)]
         add_plugins: Value,
     },
+    CancelAsyncMessage {
+        message_uuid: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -395,6 +411,13 @@ impl Input {
         }
         Ok(input)
     }
+}
+
+/// The answer to the app's control request `id` that grants it.
+fn granted_control(id: &str, response: &Value) -> Value {
+    json!({"type":"control_response","response":{
+        "subtype":"success","request_id":id,"response":response
+    }})
 }
 
 /// Why TJ refuses a request that isn't in the form Claude gives it.
@@ -434,11 +457,10 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
             | Control::ClaimSession {}
             | Control::RegisterRepoRoot {}
             | Control::ReloadPlugins { .. }
+            | Control::CancelAsyncMessage { .. }
             | Control::Other => json!({}),
         };
-        relay::reply(&json!({"type":"control_response","response":{
-            "subtype":"success","request_id":request_id,"response":response
-        }}))?;
+        relay::reply(&granted_control(&request_id, &response))?;
     }
     conversation::refusal(id, why)
 }

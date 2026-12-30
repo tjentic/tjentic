@@ -376,9 +376,10 @@ fn a_denied_write_creates_nothing_and_a_later_retry_creates_one() {
         ),
         "{error}"
     );
-    let pending = open(state.path()).open_requests().unwrap();
+    let pending = super::pending_requests(state.path());
+    let pending = open(state.path()).request(pending[0]).unwrap().unwrap();
     assert!(matches!(
-        pending[0].progress(),
+        pending.progress(),
         Progress::Requested { refusal: Some(_) }
     ));
     assert_eq!(board.remote_count(), 0);
@@ -410,14 +411,14 @@ fn an_unknown_outcome_stays_pending_until_an_operator_confirms_absence() {
         assert_eq!(board.remote_count(), 0);
     }
     let mut store = open(state.path());
-    let request = store.open_requests().unwrap().pop().unwrap();
-    service::resolve(&mut store, request.id(), Resolution::Absent).unwrap();
+    let request = super::pending_requests(state.path()).pop().unwrap();
+    service::resolve(&mut store, request, Resolution::Absent).unwrap();
     let created = submit(&mut store, &fake, "Fix", None, None, || at(61)).unwrap();
     assert_eq!(created.source, Source::Created);
     assert_eq!(board.creates.load(Ordering::SeqCst), 2);
     assert_eq!(board.remote_count(), 1);
     // Only an attempt with an unknown outcome can be declared absent.
-    assert!(service::resolve(&mut store, request.id(), Resolution::Absent).is_err());
+    assert!(service::resolve(&mut store, request, Resolution::Absent).is_err());
 }
 
 /// Record a request as a stopped process left it at one boundary.
@@ -508,11 +509,7 @@ fn a_restart_after_each_boundary_ends_with_one_item_and_one_link() {
             matches!(outcome.request.progress(), Progress::Complete { .. }),
             "{step}"
         );
-        assert_eq!(
-            open(state.path()).open_requests().unwrap().len(),
-            0,
-            "{step}"
-        );
+        assert_eq!(super::pending_requests(state.path()), [], "{step}");
     }
 }
 

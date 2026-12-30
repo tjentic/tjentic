@@ -1707,6 +1707,14 @@ mod tests {
     }
 
     #[test]
+    fn a_review_model_must_have_a_name_that_fits_on_one_line() {
+        let effort = Effort::new("deep".to_owned()).unwrap();
+        for name in ["", "  ", "x\n## Second heading", "x\r", "x\0"] {
+            assert_eq!(Model::new(name.to_owned(), effort.clone()), Err(ModelError));
+        }
+    }
+
+    #[test]
     fn a_skill_is_a_plugin_and_a_skill_name() {
         let skill = Skill::parse("example:review").unwrap();
         assert_eq!(skill.plugin().as_str(), "example");

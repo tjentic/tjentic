@@ -1,0 +1,39 @@
+name: Cargo cache
+description: >-
+  Restores the crates tj depends on, already built. The key is everything their build reads, so any
+  change to it builds them all again. Only a run on `main` saves them, with the `save` action beside
+  this one: a pull request's tests could change what later runs then trust.
+inputs:
+  build:
+    description: What the job builds. Jobs that run the same Cargo command share a cache by giving the same name.
+    required: true
+outputs:
+  key:
+    description: The cache's key, for the `save` action.
+    value: ${{ steps.built.outputs.key }}
+  save:
+    description: Whether this run is to save the crates it builds, `true` or `false`.
+    value: ${{ github.event_name == 'push' && steps.restored.outputs.cache-hit != 'true' }}
+runs:
+  using: composite
+  steps:
+    - name: Name what the dependencies are built from
+      id: built
+      shell: bash
+      env:
+        BUILD: ${{ inputs.build }}
+      run: |
+        set -euo pipefail
+        from=$(cat Cargo.lock Cargo.toml rust-toolchain.toml | git hash-object --stdin)
+        echo "key=cargo-$BUILD-$ImageOS-$RUNNER_ARCH-$from" >> "$GITHUB_OUTPUT"
+        # An incremental build helps only a second build of tj itself.
+        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+    - name: Restore the built dependencies
+      id: restored
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          target
+        key: ${{ steps.built.outputs.key }}

@@ -313,6 +313,33 @@ fn a_profile_that_cannot_be_written_is_reported_and_the_install_goes_on() {
 }
 
 #[test]
+fn rolling_back_to_a_build_without_app_programs_says_so_and_succeeds() {
+    let machine = Machine::new();
+    let cargo = machine.path("stand-in/cargo");
+    // An earlier build knows no `agents` command.
+    let earlier = STAND_IN_CARGO.replace(
+        r"#!/bin/sh\necho",
+        r#"#!/bin/sh\n[ "$1" = agents ] && exit 2\necho"#,
+    );
+    assert_ne!(earlier, STAND_IN_CARGO);
+    fs::write(&cargo, earlier).unwrap();
+    let said = |output: Output| {
+        output.succeeded();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let bin = machine.cargo_bin();
+    let warning = "doesn't run chats in apps";
+
+    // A machine that never had the app programs has nothing to put back.
+    let fresh = said(machine.install(&[&bin], None));
+    assert!(!fresh.contains(warning), "{fresh}");
+
+    fs::write(bin.join("tj-codex"), "").unwrap();
+    let rolled_back = said(machine.install(&[&bin], None));
+    assert!(rolled_back.contains(warning), "{rolled_back}");
+}
+
+#[test]
 fn a_repository_url_holding_a_credential_is_refused_before_anything_runs() {
     let machine = Machine::new();
     let git = machine.path("stand-in/git");

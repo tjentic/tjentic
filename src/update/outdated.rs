@@ -5,9 +5,9 @@ use std::{fmt, io::Write as _};
 use display_full_error::DisplayFullErrorExt as _;
 
 use crate::{
-    agents::prepare::{Presence, Snapshot},
     domain::session::{Launch, Title},
     escape::StrExt as _,
+    session::presence::{Presence, Snapshot},
     sqlite::{ReadError, Store},
 };
 

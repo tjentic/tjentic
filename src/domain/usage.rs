@@ -311,7 +311,7 @@ mod tests {
                 Lane::L1,
                 Some(at_limit(&[Fable, Opus])),
                 Some(at_limit(&[Astra])),
-                (Lane::L2, Sol),
+                (Lane::L3, Sol),
             ),
             (
                 claude,
@@ -339,7 +339,28 @@ mod tests {
                 Lane::L1,
                 Some(at_limit(&[Fable])),
                 Some(at_limit(&[Astra])),
-                (Lane::L2, Sol),
+                (Lane::L2, Opus),
+            ),
+            (
+                codex,
+                Lane::L1,
+                Some(at_limit(&[Fable, Opus])),
+                Some(at_limit(&[Astra])),
+                (Lane::L3, Sol),
+            ),
+            (
+                codex,
+                Lane::L2,
+                Some(at_limit(&[])),
+                Some(at_limit(&[Astra])),
+                (Lane::L2, Opus),
+            ),
+            (
+                codex,
+                Lane::L2,
+                Some(at_limit(&[Opus])),
+                Some(at_limit(&[Astra])),
+                (Lane::L3, Sol),
             ),
             // A client that can't say is used as usual when it is the work's own.
             (

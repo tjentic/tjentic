@@ -315,7 +315,7 @@ fn worker() {
         diff: fs::read_to_string(checkout.join(DIFF)).unwrap(),
         answer: answer.clone(),
     }));
-    let caller = Caller::new(|_| None, None).unwrap();
+    let caller = Caller::new(|_| None).unwrap();
     let selected = selection::Request::new(&agents, Some(AGENT), &caller)
         .unwrap()
         .prepare(lane, &Ladder::default(), &pass);

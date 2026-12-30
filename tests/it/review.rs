@@ -145,6 +145,8 @@ impl Repositories {
         let bare = path.join("github.git");
         fs::create_dir(&bare).unwrap();
         git(&bare, &["init", "--quiet", "--bare"]);
+        // What a push starts here doesn't see the settings `git` gives on the command line.
+        git(&bare, &["config", "maintenance.auto", "false"]);
         let author = path.join("author");
         fs::create_dir(&author).unwrap();
         git(&author, &["init", "--quiet"]);

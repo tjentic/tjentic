@@ -262,11 +262,15 @@ impl Handler for Conversation<'_> {
         if self.holds() {
             return Ok(None);
         }
-        let Some(msg) = self.waiting.pop_front() else {
+        let Some(msg) = self.waiting.front().cloned() else {
             return Ok(None);
         };
-        let ended = self.user(&msg)?;
-        Ok(Some(ended.map_or(Delivery::Replace(msg), Delivery::Stop)))
+        // It waits until it can go, so that a refusal counts it among what Claude never got.
+        if let Some(code) = self.user(&msg)? {
+            return Ok(Some(Delivery::Stop(code)));
+        }
+        self.waiting.pop_front();
+        Ok(Some(Delivery::Replace(msg)))
     }
 
     fn agent(&mut self, msg: &Value) -> Result<Delivery> {

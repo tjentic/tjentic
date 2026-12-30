@@ -517,7 +517,8 @@ fn a_resume_and_a_fork_get_changed_standards_on_their_next_turn() {
     let early = changed.until(|m| m["id"] == "queue");
     let why = early["error"]["message"].as_str().unwrap();
     assert!(why.contains("wait for Codex"), "{early}");
-    changed.until(|m| m["method"] == "turn/completed");
+    let done = changed.until(|m| m["method"] == "turn/completed");
+    assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
     let request = model.request_with("Run with the new selection").unwrap();
     assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 1);
     assert_eq!(occurrences(&request, UNUSED), 0);

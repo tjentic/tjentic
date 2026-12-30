@@ -238,7 +238,11 @@ fn a_message_sent_before_claude_starts_on_a_handoff_waits_for_it() {
 #[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
 fn a_chat_that_ends_says_claude_never_got_the_messages_tj_held() {
     // TJ can't record that Claude started, or can't take the handoff again after a failed turn.
-    for refused in [false, true] {
+    for (refused, held) in [
+        (false, ["and one remark", "and one mistake"].as_slice()),
+        (true, &["and one remark", "and one mistake"]),
+        (true, &["and one remark"]),
+    ] {
         let model = Model::start();
         let host = Host::new(&model);
         let sender = Uuid::new_v4();
@@ -257,7 +261,7 @@ fn a_chat_that_ends_says_claude_never_got_the_messages_tj_held() {
             fs::remove_file(failing).unwrap();
         }
 
-        for prompt in [assignment, "and one remark", "and one mistake"] {
+        for prompt in [assignment].iter().chain(held) {
             chat.send(
                 &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
                 "message":{"role":"user","content":prompt}}),
@@ -275,8 +279,9 @@ fn a_chat_that_ends_says_claude_never_got_the_messages_tj_held() {
             why.contains("Claude never got what you sent since"),
             "{ended}"
         );
-        assert!(model.request_with("and one remark").is_none());
-        assert!(model.request_with("and one mistake").is_none());
+        for prompt in held {
+            assert!(model.request_with(prompt).is_none(), "{prompt}");
+        }
     }
 }
 

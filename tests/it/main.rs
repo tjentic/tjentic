@@ -314,7 +314,8 @@ fn stand_in(name: &'static str, program: &Path) {
 }
 
 /// The program `rustc` makes of `tests/it/fixtures/<name>.rs`, which stays for later runs. Its name
-/// changes with the fixtures, since runs from two checkouts can share the folder.
+/// changes with the fixtures and the system, since runs from two checkouts, or from a container, can
+/// share the folder.
 fn compiled(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures");
@@ -323,7 +324,9 @@ fn compiled(name: &str) -> PathBuf {
         fs::read(source.unwrap()).unwrap().hash(&mut sources);
     }
     let program = folder.join(format!(
-        "fixture-{name}-{:016x}{}",
+        "fixture-{name}-{}-{}-{:016x}{}",
+        env::consts::OS,
+        env::consts::ARCH,
         sources.finish(),
         env::consts::EXE_SUFFIX
     ));

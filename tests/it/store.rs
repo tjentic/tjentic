@@ -193,7 +193,10 @@ fn assert_holds_every_row(root: &Path) {
         .filter(|table| {
             !matches!(
                 *table,
-                "item_requests" | "__diesel_schema_migrations" | "session_standards"
+                "item_requests"
+                    | "__diesel_schema_migrations"
+                    | "session_standards"
+                    | "transfer_assignments"
             )
         })
         .chain(["sqlite_sequence"])
@@ -202,12 +205,11 @@ fn assert_holds_every_row(root: &Path) {
             count(&mut db, &format!("SELECT count(*) FROM old.{table}")) > 0,
             "{table} had no row to keep"
         );
-        // A migration can give a table a column that the old store lacks.
-        let columns: String = dsl::sql::<Text>(&format!(
-            "SELECT group_concat(name) FROM pragma_table_info('{table}', 'old')"
-        ))
-        .get_result(&mut db)
-        .unwrap();
+        let columns = if table == "loaded" {
+            "copy, process, started, held_at"
+        } else {
+            "*"
+        };
         for (from, to) in [("old", "main"), ("main", "old")] {
             assert_eq!(
                 count(

@@ -9,7 +9,7 @@ use crate::{
     app,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
 use std::path::{Path, PathBuf};
 use strum::EnumString;
@@ -132,17 +132,22 @@ pub(super) fn configure(
     }
     app_plugins(config);
     let (access, host) = servers(config)?;
-    for (k, v) in settings
+    let own = settings
         .config
         .as_object()
-        .ok_or("invalid TJ configuration")?
-    {
+        .ok_or("invalid TJ configuration")?;
+    let table = config.as_object_mut().ok_or("invalid Codex settings")?;
+    for server in own.keys().filter_map(|key| server_field(key)) {
+        remove_server(table, server.0);
+    }
+    for (k, v) in own {
         if k == "plugins" || k == "projects" || k == "hooks" {
             json_patch::merge(&mut config[k], v);
         } else {
             config[k] = v.clone();
         }
     }
+    one_form(config)?;
     let own = match &params["developerInstructions"] {
         Value::Null => "",
         Value::String(text) => text.as_str(),
@@ -156,6 +161,56 @@ pub(super) fn configure(
             .join("\n\n")
     );
     Ok((access, host))
+}
+
+/// The server and field that the dotted setting `key` names, if it names both.
+fn server_field(key: &str) -> Option<(&str, &str)> {
+    key.strip_prefix("mcp_servers.")?.split_once('.')
+}
+
+/// Remove the app's server `name`, however it is written.
+fn remove_server(table: &mut Map<String, Value>, name: &str) {
+    table.retain(|key, _| {
+        key.strip_prefix("mcp_servers.") != Some(name)
+            && server_field(key).is_none_or(|(server, _)| server != name)
+    });
+    if let Some(servers) = table.get_mut("mcp_servers").and_then(Value::as_object_mut) {
+        servers.remove(name);
+    }
+}
+
+/// Move each dotted setting into the table it is about, where `config` has that table too. Codex
+/// takes the settings in no fixed order, so a table can replace the fields named beside it.
+fn one_form(config: &mut Value) -> Result<()> {
+    let table = config.as_object_mut().ok_or("invalid Codex settings")?;
+    let dotted: Vec<_> = table
+        .keys()
+        .filter(|key| {
+            key.split_once('.')
+                .is_some_and(|(root, _)| table.get(root).is_some_and(Value::is_object))
+        })
+        .cloned()
+        .collect();
+    for key in dotted {
+        let value = table.remove(&key).ok_or("missing Codex setting")?;
+        let mut parts = key.split('.');
+        let mut slot = parts
+            .next()
+            .and_then(|root| table.get_mut(root))
+            .ok_or("missing Codex setting")?;
+        for part in parts {
+            if slot.is_null() {
+                *slot = json!({});
+            }
+            slot = slot
+                .as_object_mut()
+                .ok_or_else(|| format!("{key} is set twice"))?
+                .entry(part)
+                .or_insert(Value::Null);
+        }
+        json_patch::merge(slot, &value);
+    }
+    Ok(())
 }
 
 /// Fold Codex's per-field overrides into the server before inspecting access
@@ -333,22 +388,6 @@ fn without_managed_plugins(setting: String) -> Option<String> {
     table.get(key).map(|plugins| format!("{key}={plugins}"))
 }
 
-// Only a thread opening carries Codex overrides. In that table the
-// server name and environment keys are arbitrary, including "cwd".
-pub(super) fn check_overrides(config: &Value, trust: &Trust) -> Result<()> {
-    if let Some(fields) = config.as_object() {
-        for (name, value) in fields {
-            if let Some((_, field @ ("cwd" | "cwds"))) = name
-                .strip_prefix("mcp_servers.")
-                .and_then(|path| path.split_once('.'))
-            {
-                check_field(field, value, trust)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Fields whose contents belong to a tool, a server or the model, where a `cwd` is only a name.
 const OPAQUE: [&str; 10] = [
     "additionalContext",
@@ -364,6 +403,13 @@ const OPAQUE: [&str; 10] = [
 ];
 
 pub(super) fn check_field(key: &str, value: &Value, trust: &Trust) -> Result<()> {
+    // A server can have any name, such as "env" or "cwd".
+    if let Some(server) = key.strip_prefix("mcp_servers.") {
+        return match server.split_once('.') {
+            Some((_, field)) => check_field(field, value, trust),
+            None => check_paths(value, trust),
+        };
+    }
     // Codex also takes a setting's whole path as one dotted key.
     if value.is_null() || key.split('.').any(|part| OPAQUE.contains(&part)) {
         return Ok(());
@@ -380,6 +426,16 @@ pub(super) fn check_field(key: &str, value: &Value, trust: &Trust) -> Result<()>
                 .flat_map(|table| table.values())
             {
                 check_paths(server, trust)?;
+            }
+        }
+        // Codex loads the plugins and starts the servers in these folders.
+        "selectedCapabilityRoots" => {
+            if value.as_array().is_none_or(|roots| !roots.is_empty()) {
+                return Err(
+                    "TJ chooses a thread's plugins, so an app can't add folders of them \
+                            with selectedCapabilityRoots"
+                        .into(),
+                );
             }
         }
         "cwds" => {
@@ -523,17 +579,62 @@ mod tests {
             json!({"outputSchema":{"properties":{"cwd":{"type":"string"}}}}),
             json!({"config":{"mcp_servers":{"cwd":{"env":{"cwd":"anything"}}}}}),
             json!({"config":{"mcp_servers.tools.env":{"cwd":"anything"}}}),
+            json!({"config":{"mcp_servers.cwd.command":"anything"}}),
+            json!({"selectedCapabilityRoots":[]}),
             json!({"config":{"shell_environment_policy":{"set":{"cwd":"anything"}}}}),
         ] {
             assert!(check_paths(&named, &trust).is_ok(), "{named}");
         }
         for folder in [
             json!({"config":{"mcp_servers":{"tools":{"cwd":root.path()}}}}),
+            json!({"config":{"mcp_servers.env":{"cwd":root.path()}}}),
+            json!({"config":{"mcp_servers.env.cwd":root.path()}}),
+            json!({"selectedCapabilityRoots":[{"id":"x","location":{"type":"environment",
+                "environmentId":"local","path":root.path()}}]}),
             json!({"environments":[{"cwd":root.path()}]}),
             json!({"cwds":[root.path()]}),
         ] {
             assert!(check_paths(&folder, &trust).is_err(), "{folder}");
         }
+    }
+
+    #[test]
+    fn an_apps_tables_and_tjs_dotted_settings_reach_codex_as_one_table() {
+        let settings = Settings {
+            config: json!({
+                "features.plugins":true,
+                "plugins":{"notes@tj-0123456789abcdef-0000000007":{"enabled":true}},
+                "mcp_servers.tj.command":"/bin/tj",
+                "mcp_servers.tj.args":["mcp"]
+            }),
+            ..Settings::default()
+        };
+        let mut params = json!({"config":{
+            "features":{"plugins":false,"other":true},
+            "plugins.extra@elsewhere.enabled":true,
+            "mcp_servers":{"docs":{"command":"docs"},"tj":{"url":"http://localhost/other"}},
+            "mcp_servers.docs.args":["serve"],
+            "mcp_servers.tj.env":{"A":"1"},
+            "model_reasoning_effort":"high"
+        }});
+
+        configure(&mut params, &settings).unwrap();
+
+        assert_eq!(
+            params["config"],
+            json!({
+                "features":{"plugins":true,"other":true},
+                "plugins":{
+                    "notes@tj-0123456789abcdef-0000000007":{"enabled":true},
+                    "extra@elsewhere":{"enabled":true}
+                },
+                "mcp_servers":{
+                    "docs":{"command":"docs","args":["serve"]},
+                    "tj":{"command":"/bin/tj","args":["mcp"]}
+                },
+                "model_reasoning_effort":"high"
+            })
+        );
     }
 
     #[test]

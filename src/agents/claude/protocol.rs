@@ -210,6 +210,14 @@ impl Protocol for StreamJson {
                     .ok_or_else(|| format!("{flag} needs a value"))
             };
             match flag {
+                // Claude reads this folder's settings, hooks and servers in place of the chat's.
+                "--project-config-root" => {
+                    let root = take()?;
+                    if let Err(error) = relay.trust.require(Path::new(&root)) {
+                        return refused_start(id, &error.to_string());
+                    }
+                    command.args([flag, &root]);
+                }
                 "--append-system-prompt" => init.push(take()?),
                 "--append-system-prompt-file" => init.push(fs::read_to_string(take()?)?),
                 "--system-prompt-snapshot" => {
@@ -309,6 +317,11 @@ enum Control {
     McpSetServers {
         servers: Value,
     },
+    ApplyFlagSettings {},
+    // These give a running process another folder, whose files TJ hasn't checked and whose
+    // project can select other standards.
+    SetCwd {},
+    ClaimSession {},
     #[serde(other)]
     Other,
 }
@@ -349,7 +362,10 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
                 "models":[],"account":{},"pid":std::process::id()
             }),
             Control::McpSetServers { .. } => json!({"added":[],"removed":[],"errors":{}}),
-            Control::Other => json!({}),
+            Control::ApplyFlagSettings {}
+            | Control::SetCwd {}
+            | Control::ClaimSession {}
+            | Control::Other => json!({}),
         };
         relay::reply(&json!({"type":"control_response","response":{
             "subtype":"success","request_id":request_id,"response":response

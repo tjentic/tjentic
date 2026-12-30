@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{self, Read as _},
     iter::Peekable,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     str::Chars,
 };
 
@@ -22,38 +22,74 @@ pub(super) enum Checkout {
 }
 
 impl Checkout {
-    /// What `folder`, a path without links, is a checkout of, or `None` when it holds no `.git`.
+    /// What `folder`, a path without links, is a checkout of, or `None` when Git would look for
+    /// one above it.
     pub(super) fn read(folder: &Path) -> Option<Self> {
         let entry = folder.join(".git");
-        fs::symlink_metadata(&entry).ok()?;
-        Some(Self::claimed(folder, &entry).map_or(Self::Unclaimed, Self::Repository))
+        match fs::symlink_metadata(&entry) {
+            // Git passes over a `.git` folder that holds no repository.
+            Ok(found) if !found.is_dir() || holds_repository(&entry) => {
+                Some(Self::claimed(folder, &entry).map_or(Self::Unclaimed, Self::Repository))
+            }
+            // A folder can be a Git folder itself, whose settings can name any main folder.
+            _ => holds_repository(folder).then_some(Self::Unclaimed),
+        }
     }
 
     /// The Git folder that `folder`'s `.git`, `entry`, leads to, when that repository names
     /// `folder` as its main folder or as one of its worktrees.
     fn claimed(folder: &Path, entry: &Path) -> Option<PathBuf> {
+        if let Ok(link) = fs::read_link(entry) {
+            near(folder, link)?;
+        }
         let found = dunce::canonicalize(entry).ok()?;
         let git = if found.is_dir() {
             found
         } else {
             let text = text(&found).ok()?;
             let named = text.strip_prefix("gitdir: ")?;
-            dunce::canonicalize(folder.join(named.trim_end_matches(['\r', '\n']))).ok()?
+            dunce::canonicalize(near(folder, named.trim_end_matches(['\r', '\n']))?).ok()?
         };
         let Some(common) = line(&git.join("commondir")).ok()? else {
             return (main_folder(&git)? == folder).then_some(git);
         };
         // A linked worktree: only the repository's own record of it counts, inside its Git
         // folder, which must name this folder already.
-        let common = dunce::canonicalize(git.join(common)).ok()?;
+        let common = dunce::canonicalize(near(&git, common)?).ok()?;
         if git.parent()? != common.join("worktrees") {
             return None;
         }
-        let recorded = git.join(line(&git.join("gitdir")).ok()??);
+        let recorded = near(&git, line(&git.join("gitdir")).ok()??)?;
         let names_folder = recorded.file_name() == Some(OsStr::new(".git"))
             && dunce::canonicalize(recorded.parent()?).ok()? == folder;
         names_folder.then_some(common)
     }
+}
+
+/// Whether Git takes `folder` for a Git folder: it has a `HEAD`, and refs of its own or another
+/// Git folder's.
+fn holds_repository(folder: &Path) -> bool {
+    let has = |name| fs::symlink_metadata(folder.join(name)).is_ok();
+    has("HEAD") && (has("refs") || has("commondir"))
+}
+
+/// The drive or share that `path` starts at, which only Windows has.
+fn prefix(path: &Path) -> Option<Prefix<'_>> {
+    match path.components().next()? {
+        Component::Prefix(prefix) => Some(prefix.kind()),
+        _ => None,
+    }
+}
+
+/// The path that `named`, from one of the files in `folder`, leads to, unless it is on another
+/// computer. Windows signs in to one to open a path there, and nobody has trusted the folder yet.
+fn near(folder: &Path, named: impl AsRef<Path>) -> Option<PathBuf> {
+    let path = folder.join(named);
+    let local = matches!(
+        prefix(&path),
+        None | Some(Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
+    (local || prefix(&path) == prefix(folder)).then_some(path)
 }
 
 /// The main folder of the repository whose Git folder is `git`: the one its settings name, as a
@@ -65,7 +101,7 @@ fn main_folder(git: &Path) -> Option<PathBuf> {
         return None;
     }
     match settings.worktree {
-        Some(named) => dunce::canonicalize(git.join(named)).ok(),
+        Some(named) => dunce::canonicalize(near(git, named)?).ok(),
         None if git.file_name() == Some(OsStr::new(".git")) => git.parent().map(Path::to_path_buf),
         None => None,
     }
@@ -363,6 +399,48 @@ mod tests {
         let (_root, root) = scratch();
 
         assert_eq!(Checkout::read(&root), None);
+    }
+
+    #[test]
+    fn a_git_folder_that_names_itself_a_checkout_is_unclaimed() {
+        let (_root, root) = scratch();
+        let project = folder(&root, "project");
+        git(&project, &["init", "--quiet", "--bare", "."]);
+        git(&project, &["config", "core.bare", "false"]);
+        git(&project, &["config", "core.worktree", "."]);
+
+        assert_eq!(Checkout::read(&project), Some(Checkout::Unclaimed));
+    }
+
+    #[test]
+    fn a_git_folder_that_holds_no_repository_is_passed_over_as_git_does() {
+        let (_root, root) = scratch();
+        let outer = repository(&root, "outer");
+        let inner = folder(&outer, "inner");
+        folder(&inner, ".git");
+
+        assert_eq!(Checkout::read(&inner), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_on_another_computer_is_never_opened() {
+        let folder = Path::new(r"C:\project");
+        for named in [
+            r"\\host.invalid\share\x",
+            "//host.invalid/share/x",
+            r"\\?\UNC\host.invalid\share\x",
+            r"\\.\pipe\x",
+        ] {
+            assert_eq!(near(folder, named), None, "{named}");
+        }
+        for named in ["../kept.git", r"D:\kept.git", r"\kept.git"] {
+            assert!(near(folder, named).is_some(), "{named}");
+        }
+        // A checkout on a share can name its own share.
+        let shared = Path::new(r"\\host\share\project");
+        assert!(near(shared, r"\\host\share\kept.git").is_some());
+        assert_eq!(near(shared, r"\\other\share\kept.git"), None);
     }
 
     #[test]

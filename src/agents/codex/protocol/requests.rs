@@ -390,7 +390,6 @@ impl<'a> Requests<'a> {
             self.available(thread, Operation::Transition)?;
         }
         self.check_folders(&message["params"])?;
-        parameters::check_overrides(&message["params"]["config"], &self.relay.trust)?;
         let folder = cwd.or_else(|| match original {
             Some(id) => self.threads.folder(id).map(Path::to_path_buf),
             None => Some(self.folder.clone()),
@@ -412,7 +411,6 @@ impl<'a> Requests<'a> {
         let params = &mut job.message["params"];
         let (access, host) = parameters::configure(params, opening.settings()?)?;
         // The app can withdraw trust while this opening is queued.
-        parameters::check_overrides(&params["config"], &self.relay.trust)?;
         parameters::check_paths(params, &self.relay.trust)?;
         self.pending.insert(
             job.request.clone(),

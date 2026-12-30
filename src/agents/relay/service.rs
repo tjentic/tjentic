@@ -55,6 +55,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             history,
         } => {
             let cwd = trust.require(&folder)?;
+            sweep(&mut store, &state.join("launches"));
             if let Some(thread) = resume {
                 wait(&mut store, Handle::new(client, thread), owner)?;
             }
@@ -264,6 +265,35 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
         }
     }
     Ok(Value::Null)
+}
+
+/// How long the folder of a launch the store doesn't know stays, as it may still be starting.
+const STARTING: Duration = Duration::from_hours(24);
+
+/// Remove what the launches whose `tj` was killed left in `launches`, which can hold the settings
+/// an app gave its client, credentials included. One that can't be looked at waits for the next
+/// start.
+fn sweep(store: &mut Store, launches: &Path) {
+    for entry in fs::read_dir(launches).into_iter().flatten().flatten() {
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        let gone = match store.launch(id) {
+            Ok(Some(launch)) => launch.wrapper().is_running(&Table).is_ok_and(|runs| !runs),
+            Ok(None) => entry
+                .metadata()
+                .and_then(|folder| folder.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STARTING)),
+            Err(_) => false,
+        };
+        if gone {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The folder a handoff's recipient works in, as a chat there records it.

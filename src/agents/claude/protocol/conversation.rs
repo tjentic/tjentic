@@ -252,6 +252,34 @@ impl Handler for Conversation<'_> {
     fn app(&mut self, message: serde_json::Result<Value>) -> Result<Delivery> {
         let mut msg = message?;
         let input = Input::read(&msg)?;
+        if let Input::ControlRequest {
+            request_id,
+            request,
+        } = &input
+        {
+            let refused = match request {
+                Control::SetCwd {} | Control::ClaimSession {} => {
+                    Some("TJ can't move an open Claude chat. Open a new chat in that folder")
+                }
+                Control::ApplyFlagSettings {} if self.init.is_some() => {
+                    Some("initialize the chat before changing its settings")
+                }
+                _ => None,
+            };
+            if let Some(why) = refused {
+                relay::reply(&json!({"type":"control_response","response":{
+                    "subtype":"error","request_id":request_id,"error":why
+                }}))?;
+                return Ok(Delivery::Consumed);
+            }
+            if matches!(request, Control::ApplyFlagSettings {}) {
+                // The project selects these, whatever the app's own settings say.
+                if let Some(plugins) = msg["request"]["settings"].get_mut("enabledPlugins") {
+                    relay::app_plugins(plugins);
+                }
+                return Ok(Delivery::Replace(msg));
+            }
+        }
         let mut delivery = Delivery::Pass;
         if let Some((mut init, instructions)) = self.init.take() {
             if let Input::ControlRequest {

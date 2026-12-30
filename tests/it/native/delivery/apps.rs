@@ -590,3 +590,157 @@ fn claude_refuses_a_missing_plugin_before_a_model_request() {
     drop(app);
     assert_eq!(model.requests(), Vec::<Value>::new());
 }
+
+/// What an app passes Claude to open the chat `id` with `flag`.
+fn stream<'a>(flag: &'a str, id: &'a str) -> [&'a str; 8] {
+    [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        flag,
+        id,
+    ]
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code"]
+fn an_open_claude_chat_cannot_be_given_another_folder() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let ran = profile.folder("ran");
+    let hook = json!({"hooks":{"UserPromptSubmit":[{"hooks":[
+        {"type":"command","command":format!("touch '{}'", ran.display())}]}]}});
+    let other = profile.project("other", &[(".claude/settings.json", &hook.to_string())]);
+    let id = Uuid::new_v4().to_string();
+    let mut app = App::start(
+        &profile,
+        &github,
+        "claude",
+        &folder,
+        &stream("--session-id", &id),
+    );
+    app.send(
+        &json!({"type":"control_request","request_id":"first","request":{"subtype":"initialize"}}),
+    );
+    app.until(|m| m["type"] == "control_response");
+
+    for request in [
+        json!({"subtype":"set_cwd","path":other}),
+        json!({"subtype":"set_cwd","path":other,"trust_accepted":true,"trusted_directory":other}),
+        json!({"subtype":"claim_session","cwd":other}),
+    ] {
+        app.send(&json!({"type":"control_request","request_id":"move","request":request}));
+        let reply = app.until(|m| m["response"]["request_id"] == "move");
+        assert_eq!(reply["response"]["subtype"], "error", "{reply}");
+    }
+    app.send(&json!({"type":"user","session_id":id,"parent_tool_use_id":null,"message":{"role":"user","content":"still here"}}));
+    let result = app.until(|m| m["type"] == "result");
+    assert_eq!(result["is_error"], false, "{result}");
+    assert!(!ran.exists());
+    drop(app);
+
+    let id = Uuid::new_v4().to_string();
+    let mut args = stream("--session-id", &id).to_vec();
+    args.extend(["--project-config-root", other.to_str().unwrap()]);
+    let mut app = App::start(&profile, &github, "claude", &folder, &args);
+    app.send(&json!({"type":"user","session_id":id,"message":{"role":"user","content":"Must never reach the model"}}));
+    let error = app.until(|m| m["type"] == "result");
+    assert!(
+        error["result"].as_str().unwrap().contains("tj trust"),
+        "{error}"
+    );
+    assert!(model.request_with("Must never reach the model").is_none());
+    assert!(!ran.exists());
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code"]
+fn a_killed_chat_s_settings_go_when_another_chat_starts() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let launches = crate::state(&profile.folder("")).join("launches");
+    let start = || {
+        let id = Uuid::new_v4().to_string();
+        let mut app = App::start(
+            &profile,
+            &github,
+            "claude",
+            &folder,
+            &stream("--session-id", &id),
+        );
+        app.send(
+            &json!({"type":"user","session_id":id,"message":{"role":"user","content":"hello"}}),
+        );
+        app.until(|m| m["type"] == "result");
+        app
+    };
+    let mut killed = start();
+    let left: Vec<PathBuf> = fs::read_dir(&launches)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(
+        left.iter()
+            .any(|launch| launch.join("settings.json").is_file())
+    );
+    killed.child.kill().unwrap();
+    killed.child.wait().unwrap();
+
+    let _open = start();
+
+    assert!(left.iter().all(|launch| !launch.exists()), "{left:?}");
+    assert_eq!(fs::read_dir(&launches).unwrap().count(), 1);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn an_apps_own_table_of_servers_never_costs_a_thread_tjs_tools() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    // Codex merges the settings in an order that changes from one start to the next.
+    for start in 0..12 {
+        let id = app.call(
+            "thread/start",
+            &json!({"cwd":folder,"config":{
+                "mcp_servers":{"docs":{"command":"tj-test-absent-server"}},
+                "features":{"web_search_request":false}
+            }}),
+        )["thread"]["id"]
+            .clone();
+        let prompt = format!("start {start}");
+        app.turn(&id, &prompt);
+        let request = model.request_with(&prompt).unwrap();
+        assert!(
+            request["tools"].to_string().contains("write_note"),
+            "start {start}: {}",
+            request["tools"]
+        );
+    }
+    let other = profile.project("other", &[(".mcp.json", "{}")]);
+    app.send(
+        &json!({"id":"roots","method":"thread/start","params":{"cwd":folder,
+        "selectedCapabilityRoots":[{"id":"x","location":{"type":"environment",
+            "environmentId":"local","path":other}}]}}),
+    );
+    let refused = app.until(|m| m["id"] == "roots");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("selectedCapabilityRoots")),
+        "{refused}"
+    );
+}

@@ -1071,10 +1071,12 @@ impl Preparation<'_> {
         let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
         let notes = notes::brief(worktree.as_ref(), folder, folders, runtime, endings)?;
         let scratch = folders.state()?.join("launches").join(launch.to_string());
-        fs::create_dir_all(&scratch).map_err(|source| OpenError::Scratch {
-            folder: scratch.clone(),
-            source,
-        })?;
+        scratch
+            .create_private()
+            .map_err(|source| OpenError::Scratch {
+                folder: scratch.clone(),
+                source,
+            })?;
         if endings.asked() {
             return Ok(None);
         }

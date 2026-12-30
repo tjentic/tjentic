@@ -83,9 +83,10 @@ use easy_ext::ext;
 use std::{
     collections::BTreeMap,
     env, fs,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -282,13 +283,14 @@ fn cache(root: &Path) -> PathBuf {
 }
 
 /// Put the stand-in program `tests/it/fixtures/<name>.rs` at `program`, in place of any file there.
-/// Each is compiled once for the whole run: a compile is a load the tests that time a runtime's
+/// Each is compiled at most once in a run: a compile is a load the tests that time a runtime's
 /// start feel. On Unix the tests share one file, which is read-only so that a write to it fails.
 fn stand_in(name: &'static str, program: &Path) {
     static BUILT: Mutex<BTreeMap<&str, PathBuf>> = Mutex::new(BTreeMap::new());
     let built = BUILT
         .lock()
-        .expect("every stand-in compiled")
+        // Another test's stand-in didn't compile, and that test says so.
+        .unwrap_or_else(PoisonError::into_inner)
         .entry(name)
         .or_insert_with(|| compiled(name))
         .clone();
@@ -310,15 +312,27 @@ fn stand_in(name: &'static str, program: &Path) {
     }
 }
 
-/// The program `rustc` makes of `tests/it/fixtures/<name>.rs`.
+/// The program `rustc` makes of `tests/it/fixtures/<name>.rs`, which stays for later runs. Its name
+/// changes with the fixtures, since runs from two checkouts can share the folder.
 fn compiled(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let program = folder.join(format!("fixture-{name}{}", env::consts::EXE_SUFFIX));
-    // Another run of these tests may be using or making the same one.
-    let own = folder.join(format!("fixture-{name}-{}", std::process::id()));
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/it/fixtures")
-        .join(format!("{name}.rs"));
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures");
+    let mut sources = DefaultHasher::new();
+    for source in glob::glob(fixtures.join("*.rs").to_str().unwrap()).unwrap() {
+        fs::read(source.unwrap()).unwrap().hash(&mut sources);
+    }
+    let program = folder.join(format!(
+        "fixture-{name}-{:016x}{}",
+        sources.finish(),
+        env::consts::EXE_SUFFIX
+    ));
+    if program.exists() {
+        return program;
+    }
+    // Another run may be making the same one, and on Windows `rustc` leaves its symbols beside it.
+    let scratch = tempfile::tempdir_in(folder).expect("create a folder for rustc");
+    let own = scratch.path().join(name);
+    let source = fixtures.join(format!("{name}.rs"));
     let status = Command::new("rustc")
         .arg("--edition=2024")
         .arg(source)
@@ -330,7 +344,10 @@ fn compiled(name: &str) -> PathBuf {
     #[cfg(unix)]
     fs::set_permissions(&own, std::os::unix::fs::PermissionsExt::from_mode(0o555))
         .expect("make the stand-in read-only");
-    fs::rename(&own, &program).expect("put the stand-in in place");
+    if let Err(error) = fs::rename(&own, &program) {
+        // Windows refuses to replace one that another run made first and is copying.
+        assert!(program.exists(), "put {name} in place: {error}");
+    }
     program
 }
 

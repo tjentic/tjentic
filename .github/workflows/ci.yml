@@ -103,8 +103,7 @@ jobs:
       # `cargo install` builds one only when Cargo's restored record lacks it at the version the
       # command names. The key changes with those commands, the toolchain and the runner's system.
       # They are saved before any of this repository's code runs, since a build script or a test
-      # could replace them, and Cargo trusts its record without checking the program. Only a push
-      # to `main` saves them, or a pull request could bring its own checkers to its later runs.
+      # could replace them, and Cargo trusts its record without checking the program.
       - name: Name the checkers' cache
         id: checkers
         run: |
@@ -130,7 +129,7 @@ jobs:
           cargo install diesel_cli --version 2.4.1 --no-default-features --features sqlite-bundled --locked
       - name: Save the checkers
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        if: steps.built.outputs.cache-hit != 'true'
         with:
           # As restored above. The version of a cache includes these paths.
           path: |

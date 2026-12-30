@@ -508,7 +508,16 @@ fn a_resume_and_a_fork_get_changed_standards_on_their_next_turn() {
     let refused = changed.until(|m| m["id"] == "queue");
     let why = refused["error"]["message"].as_str().unwrap();
     assert!(why.contains("current project standards"), "{refused}");
-    changed.turn(&id, "Run with the new selection");
+    // Queued while the turn that brings them is on its way, it can only wait.
+    changed.send(
+        &json!({"id":"turn","method":"turn/start","params":{"threadId":id,
+        "input":[{"type":"text","text":"Run with the new selection"}]}}),
+    );
+    changed.send(&queue);
+    let early = changed.until(|m| m["id"] == "queue");
+    let why = early["error"]["message"].as_str().unwrap();
+    assert!(why.contains("wait for Codex"), "{early}");
+    changed.until(|m| m["method"] == "turn/completed");
     let request = model.request_with("Run with the new selection").unwrap();
     assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 1);
     assert_eq!(occurrences(&request, UNUSED), 0);

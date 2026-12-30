@@ -4,7 +4,7 @@
 use std::{fs, path::Path};
 
 /// What a program other than `tj` is named by, where its name isn't written out.
-const OTHERS: [&str; 3] = ["fixture", "compiled(", "current_exe()"];
+const OTHERS: [&str; 2] = ["fixture", "current_exe()"];
 /// What gives a command no terminal.
 const GIVEN: [&str; 2] = ["scratch(", "without_terminal("];
 

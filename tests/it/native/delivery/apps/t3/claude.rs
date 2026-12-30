@@ -219,6 +219,11 @@ fn a_message_sent_before_claude_starts_on_a_handoff_waits_for_it() {
         chat.send(&json!({"type":"control_request","request_id":"withdraw",
             "request":{"subtype":"cancel_async_message","message_uuid":withdrawn}}));
 
+        let withdraw = chat.until(|message| message["type"] == "control_response");
+        let answer = &withdraw["response"];
+        assert_eq!(answer["request_id"], "withdraw", "{withdraw}");
+        assert_eq!(answer["subtype"], "success", "{withdraw}");
+        assert_eq!(answer["response"]["cancelled"], true, "{withdraw}");
         let first = chat.until(|message| message["type"] == "result");
         assert_eq!(first["is_error"], refused, "{first}");
         let next = chat.until(|message| message["type"] == "result");
@@ -226,6 +231,52 @@ fn a_message_sent_before_claude_starts_on_a_handoff_waits_for_it() {
         assert!(model.request_with("and one remark").is_some());
         assert!(model.request_with("and one mistake").is_none());
         assert_eq!(host.receiver(transfer), Some(id), "refused: {refused}");
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_chat_that_ends_says_claude_never_got_the_messages_tj_held() {
+    // TJ can't record that Claude started, or can't take the handoff again after a failed turn.
+    for refused in [false, true] {
+        let model = Model::start();
+        let host = Host::new(&model);
+        let sender = Uuid::new_v4();
+        let (mut app, opened) = host.chat("--session-id", sender, "sender");
+        assert_eq!(turn(&mut app, sender, "sender ready")["is_error"], false);
+        host.handoff(sender, None);
+        let launch = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+        let assignment = launch["message"].as_str().unwrap();
+        let id = Uuid::new_v4();
+        let (mut chat, _) = host.chat("--session-id", id, "new-thread");
+        let failing = fail_commits(&host.profile);
+        if refused {
+            model.refuse(Some(assignment));
+            // From the second time the chat takes the handoff on.
+            fs::write(failing.with_extension("next"), "\"Handoff\"\n").unwrap();
+            fs::remove_file(failing).unwrap();
+        }
+
+        for prompt in [assignment, "and one remark", "and one mistake"] {
+            chat.send(
+                &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
+                "message":{"role":"user","content":prompt}}),
+            );
+        }
+
+        if refused {
+            let first = chat.until(|message| message["type"] == "result");
+            assert_eq!(first["is_error"], true, "{first}");
+        }
+        let ended = chat.until(|message| message["type"] == "result");
+        let why = ended["result"].as_str().unwrap();
+        assert!(why.contains("store is locked"), "{ended}");
+        assert!(
+            why.contains("Claude never got what you sent since"),
+            "{ended}"
+        );
+        assert!(model.request_with("and one remark").is_none());
+        assert!(model.request_with("and one mistake").is_none());
     }
 }
 

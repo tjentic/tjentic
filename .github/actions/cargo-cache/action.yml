@@ -2,7 +2,9 @@ name: Cargo cache
 description: >-
   Restores the crates tj depends on, already built. The key is everything their build reads, so any
   change to it builds them all again. Only a run on `main` saves them, with the `save` action beside
-  this one: a pull request's tests could change what later runs then trust.
+  this one: a pull request's tests could change what its later runs then trust. That holds unless the
+  pull request edits these workflows or actions, so check each of its commits for that, not only its
+  last.
 inputs:
   build:
     description: What the job builds. Jobs that run the same Cargo command share a cache by giving the same name.

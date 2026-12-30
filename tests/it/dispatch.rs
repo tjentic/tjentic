@@ -30,19 +30,8 @@ impl Drop for Trial {
 impl Trial {
     fn new(host: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let binary = root.path().join(executable("fixture"));
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/codex.rs");
-        assert!(
-            Command::new("rustc")
-                .arg(source)
-                .arg("-o")
-                .arg(&binary)
-                .status()
-                .unwrap()
-                .success()
-        );
         for name in ["codex", "gh"] {
-            fs::copy(&binary, root.path().join(executable(name))).unwrap();
+            super::stand_in("codex", &root.path().join(executable(name)));
         }
         let state = super::state(root.path());
         let init = super::tj(root.path()).arg("init").output().unwrap();

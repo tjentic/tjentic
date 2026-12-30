@@ -114,7 +114,7 @@ fn at_limit(folder: &Path) {
     let answer = json!({"type":"control_response","response":{"subtype":"success",
         "response":{"rate_limits":{"limits":limits,"extra_usage":{"is_enabled":false}}}}});
     fs::create_dir_all(folder).unwrap();
-    fs::copy(crate::claude::compiled("app_server"), folder.join("codex")).unwrap();
+    crate::stand_in("app_server", &folder.join("codex"));
     fs::write(folder.join("usage.json"), format!("{answer}\n")).unwrap();
     let claude = folder.join("claude");
     let script = format!("#!/bin/sh\ncat '{}'\n", folder.join("usage.json").display());

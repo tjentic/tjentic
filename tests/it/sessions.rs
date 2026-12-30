@@ -1,3 +1,6 @@
+//! Exercises session registration, competing launches, recovery and claims against a scratch
+//! store.
+
 use chrono::Utc;
 use diesel::{
     RunQueryDsl, dsl, sql_query,
@@ -17,7 +20,7 @@ use tempfile::TempDir;
 use tj::{
     domain::{
         client::Client,
-        session::{EndReason, Handle, Launch, Placement, Session, State, Wrapper},
+        session::{EndReason, Handle, Host, Launch, Placement, Session, State, Wrapper},
     },
     processes::Table,
     sqlite::{
@@ -217,7 +220,7 @@ impl Bench {
             client,
             cwd: cwd.to_path_buf(),
             worktree: None,
-            terminal: None,
+            host: None,
             title: None,
             item: None,
             parent: None,
@@ -282,6 +285,34 @@ fn workspace(bench: &Bench, name: &str) -> PathBuf {
     let directory = bench.path(name);
     fs::create_dir_all(&directory).unwrap();
     directory.canonicalize().unwrap()
+}
+
+#[test]
+fn the_store_preserves_the_host_when_a_launch_binds_to_a_session() {
+    let bench = Bench::new();
+    let wrapper = Wrapper::running(std::process::id(), &Table)
+        .unwrap()
+        .unwrap();
+    for (id, session, kind) in [(ONE, claude(), "kitty"), (TWO, codex(), "t3")] {
+        let host = Host::new(kind, Some("same-id")).unwrap();
+        let placement = Placement {
+            client: session.client(),
+            cwd: bench.root.path().to_owned(),
+            worktree: None,
+            host: Some(host.clone()),
+            title: None,
+            item: None,
+            parent: None,
+        };
+        let launch = Launch::start(launch_id(id), placement, wrapper, Utc::now());
+        bench
+            .store()
+            .open_launch(launch, None, &Table, Utc::now())
+            .unwrap();
+        assert_eq!(bench.bind(id, session).unwrap().host(), Some(&host));
+        let reloaded = bench.store().session(session).unwrap().unwrap();
+        assert_eq!(reloaded.host(), Some(&host));
+    }
 }
 
 #[test]

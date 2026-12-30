@@ -37,15 +37,15 @@
  }
  
  diesel::table! {
-     loaded (copy, process, started) {
+     loaded (copy, process, started, launch) {
          copy -> BigInt,
 -        process -> Integer,
 -        started -> Integer,
 +        process -> BigInt,
 +        started -> BigInt,
          held_at -> Text,
+         launch -> Text,
      }
- }
 @@ -129,7 +129,7 @@
  diesel::table! {
      offers (transfer) {
@@ -97,12 +97,3 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -274,7 +274,7 @@
-     trusted_folders (profile, path) {
-         profile -> Text,
-         path -> Text,
--        trusted -> Integer,
-+        trusted -> Bool,
-         answered_at -> Text,
-     }
- }

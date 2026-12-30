@@ -21,6 +21,7 @@ use process_wrap::std::{CommandWrap, KillOnDrop};
 use tempfile::TempDir;
 
 use super::model::Model;
+use crate::CommandExt as _;
 
 /// How long one command may run: a print-mode turn takes seconds.
 const DEADLINE: Duration = Duration::from_mins(2);
@@ -33,12 +34,13 @@ const GRACE: Duration = Duration::from_secs(10);
 /// have set, which a scratch user starts without: a client's or TJ's; Git's, such as `GIT_DIR`,
 /// which would point the scratch project at another repository; and the trackers' credentials,
 /// GitHub's and Azure DevOps' tokens, as TJ's own reviews drop them.
-const INHERITED: [&str; 10] = [
+const INHERITED: [&str; 11] = [
     "ANTHROPIC_",
     "CLAUDE",
     "CODEX_",
     "OPENAI_",
     "TJ_",
+    "T3CODE_",
     "GIT_",
     "GH_",
     "GITHUB_TOKEN",
@@ -113,6 +115,7 @@ impl Profile {
     /// profiles in it, and `bin` and this build's `tj` first on `PATH`.
     pub(super) fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
+        command.without_terminal();
         for (name, _) in env::vars_os() {
             let text = name.to_string_lossy().to_ascii_uppercase();
             if INHERITED.iter().any(|prefix| text.starts_with(prefix)) {

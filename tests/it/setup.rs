@@ -10,7 +10,7 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::{Reaper, local_github::GitHub, output_of_a_copy, say_yes, scratch, state};
+use crate::{Reaper, local_github::GitHub, output_of_a_copy, say_yes, scratch, stand_in, state};
 
 struct Machine {
     #[cfg(target_os = "macos")]
@@ -55,15 +55,9 @@ impl Machine {
 
     fn clients(&self) {
         // The stand-in records its arguments and exits without opening a session.
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/setup.rs");
-        let status = Command::new("rustc")
-            .arg(source)
-            .args(["--edition", "2024", "-o"])
-            .arg(self.program("codex"))
-            .status()
-            .unwrap();
-        assert!(status.success());
-        fs::copy(self.program("codex"), self.program("claude")).unwrap();
+        for client in ["codex", "claude"] {
+            stand_in("setup", &self.program(client));
+        }
     }
 
     fn command(&self) -> Command {
@@ -330,6 +324,7 @@ fn an_agent_cannot_run_setup_and_a_broken_client_never_becomes_a_provider() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("terminal of your own"));
     assert!(!machine.settings.exists());
 
+    fs::remove_file(machine.program("claude")).unwrap();
     fs::copy(machine.program("tj-agent"), machine.program("claude")).unwrap();
     let result = machine.run();
     assert!(!result.status.success());

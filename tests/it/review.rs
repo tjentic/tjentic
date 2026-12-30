@@ -74,22 +74,6 @@ fn commit_files(directory: &Path, files: &[(&str, &str)], message: &str) -> Stri
     git(directory, &["rev-parse", "HEAD"])
 }
 
-fn compile(source: &str, output: &Path) {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/it/fixtures")
-        .join(source);
-    assert!(
-        Command::new("rustc")
-            .arg("--edition=2024")
-            .arg(source)
-            .arg("-o")
-            .arg(output)
-            .status()
-            .unwrap()
-            .success()
-    );
-}
-
 /// Leave Git and its helpers on PATH, but expose only the clients in this fixture.
 fn fixture_path(bin: PathBuf) -> std::ffi::OsString {
     let path = env::var_os("PATH").unwrap();
@@ -163,13 +147,9 @@ impl Forge {
         commit(&other, &[("unrelated.txt", "z = 3\n")], "Unrelated work");
         let bin = path.join("bin");
         fs::create_dir(&bin).unwrap();
-        compile("review_gh.rs", &bin.join(executable("gh")));
-        compile("reviewer.rs", &bin.join(executable("claude")));
-        fs::copy(
-            bin.join(executable("claude")),
-            bin.join(executable("codex")),
-        )
-        .unwrap();
+        super::stand_in("review_gh", &bin.join(executable("gh")));
+        super::stand_in("reviewer", &bin.join(executable("claude")));
+        super::stand_in("reviewer", &bin.join(executable("codex")));
         for folder in ["gh", "reviewer", "cache", "config"] {
             fs::create_dir(path.join(folder)).unwrap();
         }

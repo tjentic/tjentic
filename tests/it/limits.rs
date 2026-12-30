@@ -51,6 +51,8 @@ fn codex_at_limit(rig: &Rig) {
 /// Have `codex` fail, as one that can't be used does.
 fn broken_codex(rig: &Rig) {
     let codex = rig.path("bin/codex");
+    // Removed first, since tests share a stand-in's file.
+    fs::remove_file(&codex).unwrap();
     fs::write(&codex, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
 }

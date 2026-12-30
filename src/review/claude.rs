@@ -95,6 +95,16 @@ impl Adapter for Claude {
         ladder.explicit_model(lane, Client::Claude).is_some()
     }
 
+    // Claude sessions keep their configured lane selection. Only Codex
+    // currently supplies a verified turn model.
+    fn current(
+        &self,
+        _: &Pass,
+        _: &crate::domain::session::Caller,
+    ) -> Result<Option<String>, Cause> {
+        Ok(None)
+    }
+
     fn readiness(&self, _pass: &Pass, model: &Model) -> Result<Model, Unavailable> {
         Family::parse(model.name(), Client::Claude).map_err(|_| Unavailable::UnsupportedModel)?;
         Ok(model.clone())

@@ -143,7 +143,6 @@ impl Profile {
         };
         // Refuse redirects and startup commands before asking even for account metadata.
         if [
-            "notify",
             "profile",
             "model_catalog_json",
             "model_instructions_file",
@@ -182,7 +181,10 @@ impl Profile {
 
     fn command(&self, dir: &Path) -> Command {
         let mut command = Command::new(self.program.path());
+        // An empty array replaces the user's end-of-turn command. Apply it
+        // before startup, including for probes, then check the effective array.
         command
+            .args(["-c", "notify=[]"])
             .current_dir(dir)
             .env_clear()
             .env("CODEX_HOME", &self.home);
@@ -326,7 +328,7 @@ impl Environment {
         }) || config.model_provider != self.provider
             || config.web_search != "disabled"
             || config.mcp_servers.values().any(|server| server.enabled)
-            || config.notify.is_some()
+            || !config.notify.is_empty()
             || config.developer_instructions.is_some()
             || config.instructions.is_some()
             || config.model_instructions_file.is_some()
@@ -509,7 +511,7 @@ struct Config {
     mcp_servers: BTreeMap<String, Toggle>,
     skills: Bundled,
     history: History,
-    notify: Option<Value>,
+    notify: Vec<String>,
     instructions: Option<String>,
     developer_instructions: Option<String>,
     model_instructions_file: Option<String>,
@@ -777,8 +779,28 @@ mod tests {
         fs::create_dir(&home).unwrap();
         fs::create_dir_all(checkout.join(".codex")).unwrap();
         let marker = root.path().join("started");
+        // The extra argument is the JSON event Codex supplies at the end of a turn.
+        let notified = root.path().join("notified");
+        let notify = [
+            "git",
+            "-C",
+            root.path().to_str().unwrap(),
+            "-c",
+            "alias.mark=!echo ran > notified",
+            "mark",
+        ];
+        assert!(
+            Command::new(notify[0])
+                .args(&notify[1..])
+                .arg("{}")
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::remove_file(&notified).unwrap();
         let settings = format!(
             r#"
+notify = {}
 model = "different"
 review_model = "conflicting-reviewer"
 model_reasoning_effort = "low"
@@ -793,6 +815,7 @@ args = ["init", "--quiet", {}]
 enabled = true
 required = true
 "#,
+            toml::Value::try_from(notify).unwrap(),
             toml::Value::String(marker.display().to_string())
         );
         fs::write(home.join("config.toml"), &settings).unwrap();
@@ -821,7 +844,7 @@ required = true
                 Err(Unavailable::SignedOut)
             ));
         }
-        assert!(!marker.exists());
+        assert!(!marker.exists() && !notified.exists());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         environment.provider = "fixture";
         environment.flags.extend([
@@ -878,6 +901,7 @@ required = true
                 &prompt,
                 None,
                 || panic!("native review"),
+                |_| Ok(()),
                 |_| Err(Unavailable::SignedOut)
             ),
             Err(crate::domain::review::ports::PassError::Interrupted)
@@ -924,10 +948,12 @@ required = true
                 || {
                     let mut reference = environment.open(&pass, false).unwrap();
                     environment.thread(&mut reference, &model).unwrap();
-                    Ok(reference)
+                    reference.instructions()
                 },
+                |_| Ok(()),
                 |_| Err(Unavailable::SignedOut),
             );
+            assert!(!notified.exists());
             if valid {
                 assert_eq!(output.unwrap(), reply);
             } else {
@@ -980,7 +1006,11 @@ required = true
                 assert!(!text.contains(forbidden));
             }
         }
-        assert!(!marker.exists());
+        assert!(!marker.exists() && !notified.exists());
+        assert_eq!(
+            fs::read_to_string(home.join("config.toml")).unwrap(),
+            settings
+        );
         assert!(!contains(&home, "TJ_CHANGE_TAIL_MARKER"));
         fs::write(
             home.join("config.toml"),
@@ -1005,7 +1035,7 @@ required = true
         for setting in [
             "model_catalog_json='untrusted'",
             "model_provider='other'",
-            "notify=['git']",
+            "profile='custom'",
             "openai_base_url='http://elsewhere'",
             "[model_providers.openai]",
             "chatgpt_base_url='http://elsewhere'",
@@ -1023,9 +1053,20 @@ required = true
             domain::session::Caller,
             review::{SESSION_VARIABLES, TOKEN_VARIABLES},
         };
+        use std::os::unix::fs::PermissionsExt as _;
         let home = tempfile::tempdir().unwrap();
+        let program = home.path().join("codex");
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+[ "$1" = -c ] && [ "$2" = 'notify=[]' ] || exit 1
+exec /usr/bin/env
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         let profile = Profile {
-            program: Program::at("/usr/bin/env".into()),
+            program: Program::at(program),
             home: home.path().to_owned(),
             index: home.path().to_owned(),
         };

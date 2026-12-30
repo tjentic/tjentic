@@ -54,11 +54,7 @@ use tj::{
     },
     processes::signals::{Endings, Work},
     project::{self, parts, selection::Checkout},
-    review::{
-        DIFF, Pass, SINCE_DIFF, adapter,
-        selection::{self, Active},
-        unposted,
-    },
+    review::{DIFF, Pass, SINCE_DIFF, adapter, selection::Request, unposted},
     sqlite::Store,
     update::gate,
     worktree::{Detached, Worktree},
@@ -205,11 +201,8 @@ impl Review {
         interrupted: &Arc<AtomicBool>,
     ) -> Result<Option<ExitCode>> {
         let adapters = adapter::adapters();
-        if let Some(host) = &self.host {
-            selection::named(&adapters, host).map_err(anyhow::Error::from_boxed)?;
-        } else if invocation.caller.client().is_none() {
-            bail!("pass --host to name the reviewer in a shell");
-        }
+        let request = Request::new(&adapters, self.host.as_deref(), &invocation.caller)
+            .map_err(anyhow::Error::from_boxed)?;
         let interrupted = Arc::clone(interrupted);
         let directory = invocation.directory()?;
         let clone =
@@ -457,19 +450,9 @@ impl Review {
             &change,
         )
         .listing(listed);
-        let active = invocation.caller.client().map(|client| Active {
-            agent: client.as_str(),
-            model: None,
-        });
-        let passes = selection::select(
-            &adapters,
-            self.host.as_deref(),
-            active,
-            lane,
-            &ladder,
-            &pass,
-        )
-        .map_err(anyhow::Error::from_boxed)?;
+        let passes = request
+            .prepare(lane, &ladder, &pass)
+            .map_err(anyhow::Error::from_boxed)?;
         if let Some(reason) = passes.reason() {
             let reviewer = passes.reviewer();
             let notice = format!(

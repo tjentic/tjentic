@@ -1,3 +1,5 @@
+//! Tracks a conversation's identity, host, ownership and state across launches and resumes.
+
 /// The operating-system boundary the session area needs.
 pub mod ports;
 pub mod service;
@@ -78,7 +80,7 @@ impl fmt::Display for Handle {
     }
 }
 
-/// A tab title by which people address a session.
+/// A title by which people address a session.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Title(String);
 
@@ -137,6 +139,11 @@ impl Role {
 pub struct EndReason(Slug);
 
 impl EndReason {
+    /// An app stopped its agent without declaring the conversation closed.
+    pub fn relay_stopped() -> Self {
+        Self::parse("relay-stopped").expect("the relay stop reason is a valid slug")
+    }
+
     /// Accept any lowercase reason.
     pub fn parse(text: &str) -> Result<Self, slug::ParseError> {
         Slug::parse(text).map(Self)
@@ -148,15 +155,15 @@ impl EndReason {
     }
 }
 
-/// The terminal tab or pane a session runs in.
+/// The host of a session, such as a terminal tab or an app thread.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Terminal {
+pub struct Host {
     kind: Slug,
     id: Option<String>,
 }
 
-impl Terminal {
-    /// A terminal kind such as `kitty` or `windows-terminal`, and its tab id.
+impl Host {
+    /// A host kind such as `kitty` or `t3` and an optional tab, pane or thread ID.
     pub fn new(kind: &str, id: Option<&str>) -> Result<Self, slug::ParseError> {
         Ok(Self {
             kind: Slug::parse(kind)?,
@@ -164,12 +171,12 @@ impl Terminal {
         })
     }
 
-    /// The terminal kind.
+    /// The host kind.
     pub fn kind(&self) -> &str {
         self.kind.as_str()
     }
 
-    /// The tab or pane id.
+    /// The tab, pane or app thread ID.
     pub fn id(&self) -> Option<&str> {
         self.id.as_deref()
     }
@@ -178,7 +185,7 @@ impl Terminal {
 /// Recorded start times are compared at this precision, so a reused PID is not the same process.
 const SAME_PROCESS: TimeDelta = TimeDelta::seconds(2);
 
-/// The TJ process that owns a launch's terminal, identified by PID and start time.
+/// The TJ process responsible for a launch, identified by PID and start time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Wrapper {
     pid: u32,
@@ -332,21 +339,21 @@ pub enum State {
 /// A launch's recorded lifecycle. Whether its wrapper is alive is read from the OS, never stored.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LaunchState {
-    /// Its terminal tab held the session when the wrapper last reported.
+    /// The launch held the session when its wrapper last reported.
     Open,
-    /// Running, but its tab no longer holds the session: a later launch took the session over.
+    /// The launch no longer holds the session.
     Detached,
-    /// Asked to close while its tab held the session.
+    /// Asked to close while it held the session.
     Closing {
         /// When closing was requested.
         requested_at: DateTime<Utc>,
     },
-    /// Asked to close, its tab no longer holding the session.
+    /// The launch no longer holds the session and has a pending close request.
     ClosingDetached {
         /// When closing was requested.
         requested_at: DateTime<Utc>,
     },
-    /// The tab and its wrapper finished.
+    /// The wrapper finished.
     Ended {
         /// When it ended.
         at: DateTime<Utc>,
@@ -356,7 +363,7 @@ pub enum LaunchState {
 }
 
 impl LaunchState {
-    /// Whether the launch's tab holds its session.
+    /// Whether the launch holds its session.
     pub fn is_open(&self) -> bool {
         matches!(self, Self::Open | Self::Closing { .. })
     }
@@ -398,15 +405,15 @@ impl Link {
 /// Where a launch runs and what it carries into the session it binds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Placement {
-    /// The client started in the tab.
+    /// The client for this launch.
     pub client: Client,
-    /// The directory the native host runs in.
+    /// The client's working directory.
     pub cwd: PathBuf,
     /// The Git worktree root containing `cwd`, if any.
     pub worktree: Option<PathBuf>,
-    /// The terminal tab, when known.
-    pub terminal: Option<Terminal>,
-    /// The tab title.
+    /// The terminal tab or app thread, when known.
+    pub host: Option<Host>,
+    /// The session title.
     pub title: Option<Title>,
     /// The tracker item the session works on, linked as owner.
     pub item: Option<Reference>,
@@ -414,8 +421,7 @@ pub struct Placement {
     pub parent: Option<Handle>,
 }
 
-/// A terminal a launcher started for a native host, recorded before the host may assign a
-/// session id.
+/// A client launch recorded before the client assigns a conversation ID.
 #[derive(Debug, Clone)]
 pub struct Launch {
     id: TypedUuid<Launch>,
@@ -434,14 +440,14 @@ pub struct LaunchEnded(pub TypedUuid<Launch>);
 /// A launch cannot record this native session.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum BindError {
-    /// The session belongs to another host than the one the launch started.
+    /// The session belongs to a different client from the one the launch started.
     #[error("launch {launch} runs {expected}, not {actual}", actual = .actual.as_str(), expected = .expected.as_str())]
     Client {
         /// The launch.
         launch: TypedUuid<Launch>,
-        /// The launch's host.
+        /// The launch's client.
         expected: Client,
-        /// The session's host.
+        /// The session's client.
         actual: Client,
     },
     /// The launch already started another session.
@@ -463,7 +469,7 @@ impl TypedUuidKind for Launch {
 }
 
 impl Launch {
-    /// Record a terminal whose tab is now open.
+    /// Record a launch in the selected host.
     pub fn start(
         id: TypedUuid<Launch>,
         placement: Placement,
@@ -525,7 +531,7 @@ impl Launch {
         }
     }
 
-    /// Record that the tab and its wrapper finished.
+    /// Record that the wrapper finished.
     pub fn end(&mut self, reason: EndReason, now: DateTime<Utc>) -> Result<(), LaunchEnded> {
         if let LaunchState::Ended { .. } = self.state {
             return Err(LaunchEnded(self.id));
@@ -534,8 +540,7 @@ impl Launch {
         Ok(())
     }
 
-    /// Record that a later launch took over this launch's session; its tab no longer holds it.
-    /// It can't fail: a launch whose tab already doesn't hold its session stays as it is.
+    /// Release the session to a later launch if this one still holds it.
     pub fn detach(&mut self) {
         self.state = match self.state {
             LaunchState::Open => LaunchState::Detached,
@@ -546,7 +551,7 @@ impl Launch {
         };
     }
 
-    /// Whether `request` repeats this launch: the same wrapper and host, binding `session`.
+    /// Whether the request repeats the same wrapper, client and session binding.
     pub fn is_repeated_by(&self, request: &Launch, session: Option<Handle>) -> bool {
         self.wrapper == request.wrapper
             && self.placement.client == request.placement.client
@@ -563,7 +568,7 @@ impl Launch {
         &self.placement
     }
 
-    /// The process that owns the tab.
+    /// The process responsible for this launch.
     pub fn wrapper(&self) -> Wrapper {
         self.wrapper
     }
@@ -603,20 +608,20 @@ pub struct AlreadyEnded(pub Handle);
 /// A new launch cannot take over the session.
 #[derive(Debug, Error)]
 pub enum TakeOverError {
-    /// The launch runs another host.
+    /// The launch runs a different client from the session's.
     #[error("launch {launch} runs {actual}, not {expected}", actual = .actual.as_str(), expected = .expected.as_str())]
     Client {
         /// The launch.
         launch: TypedUuid<Launch>,
-        /// The session's host.
+        /// The session's client.
         expected: Client,
-        /// The launch's host.
+        /// The launch's client.
         actual: Client,
     },
     /// A closing session must finish closing first.
     #[error("session {0} is closing")]
     Closing(Handle),
-    /// The previous TJ terminal for this session is still running.
+    /// The previous wrapper for this session is still running.
     #[error("session {session} is already open in TJ process {pid}")]
     Busy {
         /// The session.
@@ -655,7 +660,7 @@ pub(crate) struct Saved {
     pub(crate) handle: Handle,
     pub(crate) cwd: PathBuf,
     pub(crate) worktree: Option<PathBuf>,
-    pub(crate) terminal: Option<Terminal>,
+    pub(crate) host: Option<Host>,
     pub(crate) wrapper: Option<Wrapper>,
     pub(crate) title: Option<Title>,
     pub(crate) parent: Option<Handle>,
@@ -671,7 +676,7 @@ pub struct Session {
     handle: Handle,
     cwd: PathBuf,
     worktree: Option<PathBuf>,
-    terminal: Option<Terminal>,
+    host: Option<Host>,
     wrapper: Option<Wrapper>,
     title: Option<Title>,
     parent: Option<Handle>,
@@ -688,7 +693,7 @@ impl Session {
             handle,
             cwd: launch.placement.cwd.clone(),
             worktree: launch.placement.worktree.clone(),
-            terminal: launch.placement.terminal.clone(),
+            host: launch.placement.host.clone(),
             wrapper: Some(launch.wrapper),
             title: launch.placement.title.clone(),
             parent: launch.placement.parent,
@@ -703,13 +708,13 @@ impl Session {
         session
     }
 
-    /// Record a conversation its host saved outside TJ, so it can be linked before any launch.
+    /// Record a conversation its client saved outside TJ, so it can be linked before any launch.
     pub fn discover(handle: Handle, cwd: PathBuf, now: DateTime<Utc>) -> Self {
         Self {
             handle,
             cwd,
             worktree: None,
-            terminal: None,
+            host: None,
             wrapper: None,
             title: None,
             parent: None,
@@ -734,7 +739,7 @@ impl Session {
             handle: saved.handle,
             cwd: saved.cwd,
             worktree: saved.worktree,
-            terminal: saved.terminal,
+            host: saved.host,
             wrapper: saved.wrapper,
             title: saved.title,
             parent: saved.parent,
@@ -761,7 +766,7 @@ impl Session {
 
     /// Move the conversation into a new TJ launch after its previous wrapper stopped.
     ///
-    /// The session adopts the launch's location, terminal, wrapper, title (when set) and parent,
+    /// The session adopts the launch's location, host, wrapper, title (when set) and parent,
     /// becomes active again and keeps its start time and links. Returns the receipt naming the
     /// previous launch, whose worktree claims the caller transfers in the same transaction.
     pub fn take_over(
@@ -796,7 +801,7 @@ impl Session {
         let source = self.launch.replace(launch.id);
         self.cwd.clone_from(&launch.placement.cwd);
         self.worktree.clone_from(&launch.placement.worktree);
-        self.terminal.clone_from(&launch.placement.terminal);
+        self.host.clone_from(&launch.placement.host);
         self.wrapper = Some(launch.wrapper);
         if launch.placement.title.is_some() {
             self.title.clone_from(&launch.placement.title);
@@ -899,9 +904,7 @@ impl Session {
         true
     }
 
-    /// Whether this session's last TJ terminal stopped without recording its end, as after the
-    /// computer shut down: `launch`, its recorded launch, still holds the tab, but the session's
-    /// wrapper no longer runs.
+    /// Whether the recorded launch still holds the session after its wrapper stopped running.
     pub fn is_interrupted(
         &self,
         launch: &Launch,
@@ -942,9 +945,40 @@ impl Session {
         self.worktree.as_deref()
     }
 
-    /// The terminal tab.
-    pub fn terminal(&self) -> Option<&Terminal> {
-        self.terminal.as_ref()
+    /// Follow a conversation that identifies itself in an app. A live wrapper still
+    /// controls its placement. Return the ended launch whose claims now follow the session.
+    pub(crate) fn resume_in_host(&mut self, cwd: &Path, host: &Host) -> Option<TypedUuid<Launch>> {
+        match self.state {
+            State::Closing { .. } => return None,
+            // A command may run in a subfolder without moving the conversation.
+            State::Active if self.host.as_ref() == Some(host) => return None,
+            State::Active if self.wrapper.is_some() => {
+                self.host.get_or_insert_with(|| host.clone());
+                return None;
+            }
+            State::Active => {}
+            State::Ended { .. } => {
+                self.wrapper = None;
+                self.state = State::Active;
+            }
+        }
+        self.host = Some(host.clone());
+        if self.cwd != cwd {
+            self.cwd = cwd.to_path_buf();
+            self.worktree = None;
+        }
+        self.launch.take()
+    }
+
+    /// Remember the host of a newly discovered conversation.
+    pub(crate) fn in_host(mut self, host: Option<Host>) -> Self {
+        self.host = host;
+        self
+    }
+
+    /// The recorded tab or app thread.
+    pub fn host(&self) -> Option<&Host> {
+        self.host.as_ref()
     }
 
     /// The TJ process that last owned the session.
@@ -952,7 +986,7 @@ impl Session {
         self.wrapper
     }
 
-    /// The tab title.
+    /// The session title.
     pub fn title(&self) -> Option<&Title> {
         self.title.as_ref()
     }
@@ -975,6 +1009,12 @@ impl Session {
     /// The recorded lifecycle.
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// Whether the app may still hold this conversation after its relay stopped.
+    pub fn detached_from_relay(&self) -> bool {
+        self.host().is_some()
+            && matches!(self.state(), State::Ended { reason, .. } if reason == &EndReason::relay_stopped())
     }
 
     /// Linked tracker items, oldest first.
@@ -1127,7 +1167,6 @@ pub struct Screen {
 pub struct Caller {
     client: Option<Client>,
     conversation: Option<Uuid>,
-    worktree: Option<PathBuf>,
 }
 
 /// The markers don't say which one client is calling.
@@ -1155,6 +1194,14 @@ pub enum CallerError {
 }
 
 impl Caller {
+    /// The conversation a client identified in a tool request.
+    pub fn from_handle(handle: Handle) -> Self {
+        Self {
+            client: Some(handle.client()),
+            conversation: Some(handle.native_id()),
+        }
+    }
+
     /// The ID of the Claude Code conversation a process runs in.
     pub const CLAUDE_SESSION: &str = "CLAUDE_CODE_SESSION_ID";
     /// `1` in every process Claude Code starts.
@@ -1165,13 +1212,9 @@ impl Caller {
     /// carries only its own.
     pub const MARKERS: [&str; 3] = [Self::CLAUDE_SESSION, Self::CLAUDE_CODE, Self::CODEX_THREAD];
 
-    /// The caller the markers name, where `variable` gives each marker's value, and `worktree`
-    /// is the root of the current folder's Git worktree, if it is in one. An empty marker counts
-    /// as unset.
-    pub fn new(
-        variable: impl Fn(&str) -> Option<String>,
-        worktree: Option<PathBuf>,
-    ) -> Result<Self, CallerError> {
+    /// The caller the markers name, where `variable` gives each marker's value. An empty marker
+    /// counts as unset.
+    pub fn new(variable: impl Fn(&str) -> Option<String>) -> Result<Self, CallerError> {
         let set = |name| variable(name).filter(|value| !value.is_empty());
         let claude_session = set(Self::CLAUDE_SESSION);
         let claude_code = set(Self::CLAUDE_CODE).is_some_and(|value| value == "1");
@@ -1201,7 +1244,6 @@ impl Caller {
         Ok(Self {
             client,
             conversation,
-            worktree,
         })
     }
 
@@ -1217,11 +1259,6 @@ impl Caller {
     /// The conversation that runs the command, when its client names it.
     pub fn conversation(&self) -> Option<Handle> {
         Some(Handle::new(self.client?, self.conversation?))
-    }
-
-    /// The root of the Git worktree the command runs in, if any.
-    pub fn worktree(&self) -> Option<&Path> {
-        self.worktree.as_deref()
     }
 }
 
@@ -1280,7 +1317,7 @@ mod tests {
                 client: Client::Claude,
                 cwd: format!("/work/{id}").into(),
                 worktree: None,
-                terminal: None,
+                host: None,
                 title: Some(Title::parse(id).unwrap()),
                 item: item_id.map(item),
                 parent: None,
@@ -1291,7 +1328,7 @@ mod tests {
     }
 
     #[test]
-    fn handle_requires_a_supported_host_and_a_uuid() {
+    fn handle_requires_a_supported_client_and_a_uuid() {
         let parsed = handle();
         assert_eq!(parsed.client(), Client::Claude);
         assert_eq!(
@@ -1388,7 +1425,7 @@ mod tests {
     }
 
     #[test]
-    fn a_closing_session_or_another_host_cannot_be_taken_over() {
+    fn takeover_requires_a_session_that_is_not_closing_and_a_matching_client() {
         let mut session = Session::begin(handle(), &launch("a", 7, None), at(0));
         session.state = State::Closing {
             requested_at: at(1),
@@ -1456,7 +1493,7 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_binds_one_session_of_its_own_host() {
+    fn a_launch_binds_one_session_of_its_own_client() {
         let mut started = launch("a", 7, None);
         started.bind(handle()).unwrap();
         started.bind(handle()).unwrap();
@@ -1559,15 +1596,12 @@ mod tests {
         const ID: &str = "019a0000-0000-7000-8000-000000000001";
 
         fn caller(markers: &[(&str, &str)]) -> Result<Caller, CallerError> {
-            Caller::new(
-                |name| {
-                    markers
-                        .iter()
-                        .find(|(each, _)| *each == name)
-                        .map(|(_, value)| (*value).to_owned())
-                },
-                Some(PathBuf::from("/project")),
-            )
+            Caller::new(|name| {
+                markers
+                    .iter()
+                    .find(|(each, _)| *each == name)
+                    .map(|(_, value)| (*value).to_owned())
+            })
         }
 
         fn handle(client: Client) -> Handle {
@@ -1581,7 +1615,6 @@ mod tests {
 
                 assert_eq!(shell.client(), None);
                 assert_eq!(shell.conversation(), None);
-                assert_eq!(shell.worktree(), Some(Path::new("/project")));
             }
         }
 

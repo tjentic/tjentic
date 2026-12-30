@@ -21,7 +21,7 @@ use crate::{
 /// Longest a single GitHub request may run before its outcome is treated as unknown.
 const TIMEOUT: Duration = Duration::from_mins(1);
 /// The most entries GitHub returns on one page.
-const PAGE: usize = 100;
+pub(super) const PAGE: usize = 100;
 /// How long the write to an exited CLI's stdin gets to end.
 const WRITE_RELEASE: Duration = Duration::from_secs(1);
 
@@ -170,11 +170,7 @@ fn exchange(
         (Some(error), _) => Err(Failure::Write(error)),
         (None, None) => {
             let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            Err(if said.is_empty() {
-                Failure::Silent
-            } else {
-                Failure::Failed(said)
-            })
+            Err(Failure::said(said))
         }
     }
 }
@@ -200,6 +196,13 @@ pub(super) enum Failure {
     /// The CLI printed nothing; the request may have been sent.
     #[error("the GitHub CLI printed no response")]
     Silent,
+    /// The CLI couldn't connect to GitHub, as it explained, so it sent nothing.
+    #[error("the GitHub CLI failed: {0}")]
+    Unconnected(String),
+    /// The connection failed before a response came, as the CLI explained; the request may have
+    /// been sent.
+    #[error("the GitHub CLI failed: {0}")]
+    Dropped(String),
     /// The CLI explained why it printed no response; the request may have been sent.
     #[error("the GitHub CLI failed: {0}")]
     Failed(String),
@@ -212,9 +215,27 @@ pub(super) enum Failure {
 }
 
 impl Failure {
+    /// The failure of a CLI that printed no response and `said` why. It words an unknown host
+    /// itself, and passes on any other connection failure as Go words one: the request's method
+    /// and quoted address, then what failed, which starts with `dial` until it is connected.
+    fn said(said: String) -> Self {
+        if said.is_empty() {
+            Self::Silent
+        } else if said.starts_with("error connecting to ") || said.contains(": dial tcp") {
+            Self::Unconnected(said)
+        } else if said.contains(" \"https://api.github.com/") {
+            Self::Dropped(said)
+        } else {
+            Self::Failed(said)
+        }
+    }
+
     /// Whether the request may have reached GitHub.
     pub(super) fn sent(&self) -> bool {
-        !matches!(self, Self::Start(_) | Self::SignedOut(_))
+        !matches!(
+            self,
+            Self::Start(_) | Self::SignedOut(_) | Self::Unconnected(_)
+        )
     }
 }
 
@@ -313,6 +334,34 @@ impl RequestError {
             }
             Self::Malformed(_) => true,
         }
+    }
+
+    /// The status by which GitHub refused the request, when waiting or signing in again
+    /// wouldn't change its answer.
+    pub(super) fn refused(&self) -> Option<StatusCode> {
+        let Self::Rejected(rejection) = self else {
+            return None;
+        };
+        let lasting = matches!(
+            rejection.status,
+            StatusCode::BAD_REQUEST
+                | StatusCode::FORBIDDEN
+                | StatusCode::PAYLOAD_TOO_LARGE
+                | StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let hurried = rejection.said.as_ref().is_some_and(|said| {
+            let said = said.to_lowercase();
+            said.contains("rate limit") || said.contains("too quickly")
+        });
+        (lasting && !hurried).then_some(rejection.status)
+    }
+
+    /// Whether the connection to GitHub failed, so the same request may get through later.
+    pub(super) fn dropped(&self) -> bool {
+        matches!(
+            self,
+            Self::Exchange(Failure::Unconnected(_) | Failure::Dropped(_))
+        )
     }
 }
 
@@ -508,6 +557,52 @@ mod tests {
             Failure::Interrupted,
         ] {
             assert!(failure.sent(), "{failure}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_waiting_or_signing_in_lifts_is_not_a_lasting_one() {
+        for (status, said, refused) in [
+            (422, "Validation Failed", true),
+            (403, "Must have admin rights", true),
+            (422, "Validation Failed; was submitted too quickly", false),
+            (403, "You have exceeded a secondary rate limit", false),
+            (401, "Bad credentials", false),
+            (429, "Too many requests", false),
+            (502, "Server Error", false),
+        ] {
+            let error = RequestError::Rejected(Rejection {
+                status: StatusCode::from_u16(status).unwrap(),
+                said: Some(said.to_owned()),
+            });
+            assert_eq!(error.refused().is_some(), refused, "{status} {said}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_connection_is_told_from_the_cli_s_other_failures() {
+        for (said, dropped, sent) in [
+            (
+                "error connecting to api.github.com\ncheck your internet connection or \
+                 https://githubstatus.com",
+                true,
+                false,
+            ),
+            (
+                r#"Post "https://api.github.com/repos/o/r/issues/7/comments": dial tcp 140.82.121.6:443: connect: connection refused"#,
+                true,
+                false,
+            ),
+            (
+                r#"Post "https://api.github.com/repos/o/r/issues/7/comments": read tcp 10.0.0.2:5->140.82.121.6:443: read: connection reset by peer"#,
+                true,
+                true,
+            ),
+            (r#"Get "https://api.github.com/repos/o/r": EOF"#, true, true),
+            ("unable to determine base repository", false, true),
+        ] {
+            let error = RequestError::Exchange(Failure::said(said.to_owned()));
+            assert_eq!((error.dropped(), error.sent()), (dropped, sent), "{said}");
         }
     }
 

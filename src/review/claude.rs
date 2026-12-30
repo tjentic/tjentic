@@ -1,29 +1,21 @@
-mod brief;
-
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use thiserror::Error;
 
-use self::brief::Brief;
-use super::{Pass, Returned, Schema, unreadable};
+use super::{
+    DIFF, Pass, SINCE_DIFF, WHOLE_DIFF,
+    adapter::{Adapter, Confined, Unavailable},
+    unreadable,
+};
 use crate::domain::{
     client::{Client, Effort, Family},
-    lane::Lane,
+    lane::{Ladder, Lane},
     review::{
-        Candidate, Change, Findings, Reviewer, Standards,
-        ports::{PassError, Passes, Said},
-        record::Record,
+        Candidate, Model,
+        ports::{Cause, PassError, Said},
     },
 };
 
-/// Where a checkout holds the change's diff, relative to its root, for a pass that has no
-/// shell. It is inside `.git`, so it is never part of the checkout's status.
-pub const DIFF: &str = ".git/tj-review.diff";
-/// Where a checkout holds the diff of the change since an earlier review, relative to its root,
-/// for a later review, which reads that change in full and the whole [`DIFF`] for context.
-pub const SINCE_DIFF: &str = ".git/tj-review-since.diff";
-/// How a pass reads [`DIFF`], which can be longer than one read returns.
-const WHOLE_DIFF: &str = "Read all of it: when one Read can't return the whole file, read it \
-                          in parts with offset and limit until you reach its end.";
 const PROGRAM: &str = "claude";
 /// What Claude's result names as its command when `/code-review` ran (Claude Code 2.1.335).
 const CODE_REVIEW: &str = "code_review";
@@ -77,59 +69,96 @@ const OVERRIDES: [&str; 10] = [
 /// An effort Claude's built-in review doesn't take.
 #[derive(Debug, Error)]
 #[error(
-    "Claude's review takes no effort {:?}: set lane {lane}'s Claude effort to low, medium, \
-     high, xhigh or max",
-    effort.as_str()
+    "Claude's review takes no effort {:?}: set the Claude effort to low, medium, high, xhigh or max",
+    .0.as_str()
 )]
-pub struct UnsupportedEffort {
-    lane: Lane,
-    effort: Effort,
-}
+struct UnsupportedEffort(Effort);
 
-/// Claude Code reviewing with one model at one effort.
-#[derive(Debug, Clone)]
-pub struct Claude {
-    pass: Pass,
-    reviewer: Reviewer,
-}
+/// Claude Code's built-in review and structured headless response.
+#[derive(Debug, Clone, Copy)]
+pub struct Claude;
 
-impl Claude {
-    /// Claude running `model`'s newest release at `effort`, the setting of `lane`.
-    ///
-    /// # Errors
-    ///
-    /// [`UnsupportedEffort`] when `/code-review` doesn't take `effort`.
-    pub fn new(
-        pass: Pass,
-        model: Family,
-        effort: Effort,
-        lane: Lane,
-    ) -> Result<Self, UnsupportedEffort> {
-        if !EFFORTS.contains(&effort.as_str()) {
-            return Err(UnsupportedEffort { lane, effort });
-        }
-        Ok(Self {
-            pass,
-            reviewer: Reviewer::new(Client::Claude, lane, model, effort),
-        })
+impl Adapter for Claude {
+    fn name(&self) -> &'static str {
+        PROGRAM
     }
 
+    fn default_model(&self, ladder: &Ladder, lane: Lane) -> Option<Model> {
+        let setting = ladder.setting(lane, Client::Claude);
+        Some(
+            Model::new(setting.family().to_string(), setting.effort().clone())
+                .expect("Claude's families have nonblank names"),
+        )
+    }
+
+    fn model_provided(&self, ladder: &Ladder, lane: Lane) -> bool {
+        ladder.explicit_model(lane, Client::Claude).is_some()
+    }
+
+    // Claude sessions keep their configured lane selection. Only Codex
+    // currently supplies a verified turn model.
+    fn current(
+        &self,
+        _: &Pass,
+        _: &crate::domain::session::Caller,
+    ) -> Result<Option<String>, Cause> {
+        Ok(None)
+    }
+
+    fn readiness(&self, _pass: &Pass, model: &Model) -> Result<Model, Unavailable> {
+        Family::parse(model.name(), Client::Claude).map_err(|_| Unavailable::UnsupportedModel)?;
+        Ok(model.clone())
+    }
+
+    fn prepare(&self, pass: &Pass, model: &Model) -> Result<Box<dyn Confined>, Cause> {
+        Family::parse(model.name(), Client::Claude)?;
+        if !EFFORTS.contains(&model.effort().as_str()) {
+            return Err(UnsupportedEffort(model.effort().clone()).into());
+        }
+        Ok(Box::new(Headless {
+            pass: pass.clone(),
+            model: model.clone(),
+        }))
+    }
+
+    fn stand_ins(&self, model: &Model) -> Vec<Model> {
+        let Ok(family) = Family::parse(model.name(), Client::Claude) else {
+            return Vec::new();
+        };
+        family
+            .stand_ins()
+            .iter()
+            .map(|family| {
+                Model::new(family.to_string(), model.effort().clone())
+                    .expect("Claude's families have nonblank names")
+            })
+            .collect()
+    }
+}
+
+/// Both passes have the same model, effort, isolation settings and tool allow-list.
+struct Headless {
+    pass: Pass,
+    model: Model,
+}
+
+impl Headless {
     /// Run `prompt`, the arguments after `-p`, reading `input` from standard input, and return
-    /// how it ended once it reports success.
-    fn ask(&self, prompt: &[&str], input: Option<&str>) -> Result<Outcome, PassError> {
+    /// the JSON it printed once it reports success.
+    fn ask(&self, prompt: &[&str], input: Option<&str>) -> Result<String, PassError> {
         let mut command = self.pass.command(PROGRAM);
         command
             .arg("-p")
             .args(prompt)
-            .args(["--model", &self.reviewer.model().to_string()])
-            .args(["--effort", self.reviewer.effort().as_str()])
+            .args(["--model", self.model.name()])
+            .args(["--effort", self.model.effort().as_str()])
             .args(["--tools", TOOLS])
             .args(ISOLATION);
         for variable in OVERRIDES {
             command.env_remove(variable);
         }
         let output = self.pass.run(command, input).map_err(Outcome::explain)?;
-        let result: Outcome = serde_json::from_str(&output).map_err(unreadable("result"))?;
+        let result: Outcome = super::JsonObject::parse(&output).map_err(unreadable("result"))?;
         if result.subtype != "success" || result.is_error {
             let limited = result.is_limited();
             // A result can report an error under the subtype `success`.
@@ -145,23 +174,12 @@ impl Claude {
                 limited,
             });
         }
-        Ok(result)
+        Ok(output)
     }
 }
 
-impl Passes for Claude {
-    fn reviewer(&self) -> &Reviewer {
-        &self.reviewer
-    }
-
-    fn stand_in(&self) -> Option<Self> {
-        Some(Self {
-            pass: self.pass.clone(),
-            reviewer: self.reviewer.stand_in()?,
-        })
-    }
-
-    fn native(&self, candidate: &Candidate) -> Result<String, PassError> {
+impl Confined for Headless {
+    fn review(&self, candidate: &Candidate) -> Result<String, PassError> {
         // A later review reads the change since an earlier one, from that head moved onto
         // today's base, which is a tree: the range names it, and the diff holds it.
         let (diff, context) = match candidate.since() {
@@ -179,10 +197,11 @@ impl Passes for Claude {
         let prompt = format!(
             "/code-review {} {}\n\nYou have no shell. The change's diff is in {diff}; read it \
              with the Read tool. {WHOLE_DIFF}{context}",
-            self.reviewer.effort().as_str(),
+            self.model.effort().as_str(),
             candidate.reviewed_range()
         );
-        let result = self.ask(&[&prompt], None)?;
+        let output = self.ask(&[&prompt], None)?;
+        let result: Outcome = super::JsonObject::parse(&output).map_err(unreadable("review"))?;
         // A Claude that stopped running `/code-review` as its command would answer as an
         // ordinary prompt, which is no built-in review.
         if result.local_command.as_deref() != Some(CODE_REVIEW) {
@@ -190,33 +209,15 @@ impl Passes for Claude {
                 "Claude didn't run its built-in /code-review",
             ));
         }
-        result
-            .result
-            .filter(|text| !text.trim().is_empty())
-            .ok_or_else(|| unreadable("review")("the built-in review returned nothing"))
+        Ok(result.result.unwrap_or_default())
     }
 
-    fn judge(
-        &self,
-        candidate: &Candidate,
-        change: &Change,
-        native: &str,
-        standards: &Standards,
-        record: &Record,
-    ) -> Result<Findings, PassError> {
-        let brief = Brief::new(candidate, change, native, standards, record);
-        let schema = Schema::new(standards.conventions(), record, self.pass.parts());
-        let result = self.ask(
-            &["--json-schema", &schema.to_string()],
-            Some(&brief.to_string()),
-        )?;
-        let returned: Returned =
-            serde_json::from_value(result.structured_output.unwrap_or_default())
-                .map_err(unreadable("findings"))?;
-        let findings = Findings::try_from(returned).map_err(unreadable("findings"))?;
-        schema.check(&findings).map_err(unreadable("findings"))?;
-        // A reviewer names a path as the brief spells it.
-        Ok(findings.spelled_as(|entry| brief.path(entry)))
+    fn judge(&self, brief: &str, schema: &str) -> Result<String, PassError> {
+        let output = self.ask(&["--json-schema", schema], Some(brief))?;
+        let structured: Structured<'_> =
+            serde_json::from_str(&output).map_err(unreadable("findings"))?;
+        // Keep the original JSON, including any duplicate fields TJ must reject.
+        Ok(structured.structured_output.get().to_owned())
     }
 }
 
@@ -230,8 +231,6 @@ struct Outcome {
     local_command: Option<String>,
     /// Claude's name for the API error that ended the pass, such as [`LIMIT_REACHED`].
     api_error: Option<String>,
-    /// A second pass's findings, as `--json-schema` adds them.
-    structured_output: Option<serde_json::Value>,
 }
 
 impl Outcome {
@@ -252,7 +251,7 @@ impl Outcome {
         else {
             return error;
         };
-        let (said, limited) = match serde_json::from_str::<Self>(said.as_str()) {
+        let (said, limited) = match super::JsonObject::parse::<Self>(said.as_str()) {
             Ok(outcome) => {
                 let limited = outcome.is_limited();
                 let text = outcome
@@ -270,4 +269,11 @@ impl Outcome {
             limited,
         }
     }
+}
+
+/// A second pass's findings, as `--json-schema` adds them to the result.
+#[derive(Deserialize)]
+struct Structured<'a> {
+    #[serde(borrow)]
+    structured_output: &'a RawValue,
 }

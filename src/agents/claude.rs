@@ -1,7 +1,11 @@
-//! Claude Code's own screen, as TJ starts it: the Claude adapter of the session's driver port.
+//! Prepares Claude Code sessions with the project's plugins and connects app conversations to
+//! the shared relay.
 
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
+pub(super) mod protocol;
+/// What would stop a session nobody watches from opening.
+pub mod questions;
 /// What Claude's account has left.
 pub mod usage;
 /// A session's notices and messages as events of its monitor.
@@ -20,12 +24,13 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
+    agents::mcp::Host,
     domain::{
         client::Client,
         item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
-        standards::{SkillNameError, TagName, TwiceError},
+        standards::{SkillNameError, Skills, TagName, TwiceError},
     },
     escape::StrExt as _,
     folders::NotUnicodeError,
@@ -53,6 +58,9 @@ const PROJECT_SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
 #[derive(Debug, Error)]
 #[error("Claude Code's `claude` is not on PATH: install Claude Code")]
 pub struct MissingError(#[source] which::Error);
+
+/// What Claude Code loads by itself from the folder it starts in or one above it.
+pub const FILES: &[&str] = &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md"];
 
 /// Claude's screen can't be made ready.
 #[derive(Debug, Error)]
@@ -89,11 +97,14 @@ pub enum StartError {
     Installs(#[from] installs::ReadError),
     /// Claude has no install of a personal plugin for this repository, so it won't load it.
     #[error(
-        "{plugin}, which this clone's personal layer selects, isn't installed in Claude for this repository: run `claude plugin install {plugin} --scope local` in it, or remove it from the personal layer"
+        "{plugin}, which this clone's personal layer selects, isn't installed for this repository in the Claude profile {}: run `claude plugin install {plugin} --scope local` in the repository with CLAUDE_CONFIG_DIR naming that profile, or remove it from the personal layer",
+        .profile.display()
     )]
     NotInstalled {
         /// The plugin.
         plugin: Identity,
+        /// The profile.
+        profile: PathBuf,
     },
     /// A personal plugin's name can't name its skills in their tags.
     #[error("{plugin} has no plugin name TJ can name its skills by")]
@@ -171,20 +182,8 @@ impl Driver {
     /// default where none does, which the skills TJ doesn't read keep, as without TJ.
     /// And it gives Claude the memory notes, as [`memory::add`] says.
     fn settings(&self, start: &Start, listing: usize) -> Result<Value, StartError> {
-        // The folder's own, and those of each folder above it up to its repository's root.
-        let project = start
-            .folder
-            .ancestors()
-            .position(|folder| folder.join(".git").exists())
-            .map_or(1, |root| root + 1);
         let mut files = vec![SettingsFile(self.profile.join("settings.json"))];
-        for folder in start.folder.ancestors().take(project) {
-            files.extend(
-                PROJECT_SETTINGS
-                    .iter()
-                    .map(|name| SettingsFile(folder.join(".claude").join(name))),
-            );
-        }
+        files.extend(SettingsFile::of_project(&start.folder));
         let mut off = BTreeMap::new();
         for plugin in &start.plugins {
             off.insert(
@@ -195,12 +194,7 @@ impl Driver {
         let mut own: Option<f64> = None;
         for file in files {
             let settings = file.read()?;
-            let enabled = settings.get("enabledPlugins").and_then(Value::as_object);
-            for identity in enabled.into_iter().flat_map(serde_json::Map::keys) {
-                if Marketplace::covers(identity) {
-                    off.insert(identity.clone(), false);
-                }
-            }
+            off.extend(ours(&settings).map(|identity| (identity.clone(), false)));
             // `--settings` outranks the files, so the largest share one of them sets is kept.
             if let Some(theirs) = settings.get(LISTING_SHARE).and_then(Value::as_f64) {
                 own = Some(own.map_or(theirs, |own| own.max(theirs)));
@@ -225,41 +219,59 @@ impl Driver {
     /// its subagents, in that list.
     fn skills(&self, start: &Start) -> Result<(String, usize), StartError> {
         let mut always_on = start.always_on.clone();
-        let mut listing = start.listing;
-        if !start.personal.is_empty() {
-            let installs = Installs::read(&self.profile)?;
-            for plugin in &start.personal {
-                let path = installs.find(plugin, &start.folder).ok_or_else(|| {
-                    StartError::NotInstalled {
-                        plugin: plugin.clone(),
-                    }
-                })?;
-                let name =
-                    TagName::parse(plugin.plugin()).map_err(|source| StartError::PluginName {
-                        plugin: plugin.clone(),
-                        source,
-                    })?;
-                let found =
-                    Install::new(name, path)
-                        .skills()
-                        .map_err(|source| StartError::Skills {
-                            plugin: plugin.clone(),
-                            source: Box::new(source),
-                        })?;
-                listing += found.listing;
-                always_on.add(found.always_on)?;
-            }
-        }
+        let listing = start.listing
+            + Self::add_personal(
+                &self.profile,
+                &start.folder,
+                &start.personal,
+                &mut always_on,
+            )?;
         Ok((always_on.to_string(), listing))
     }
 
+    fn add_personal(
+        profile: &Path,
+        folder: &Path,
+        personal: &[Identity],
+        always_on: &mut Skills,
+    ) -> Result<usize, StartError> {
+        if personal.is_empty() {
+            return Ok(0);
+        }
+        let mut listing = 0;
+        let installs = Installs::read(profile)?;
+        for plugin in personal {
+            let path = installs
+                .find(plugin, folder)
+                .ok_or_else(|| StartError::NotInstalled {
+                    plugin: plugin.clone(),
+                    profile: profile.to_owned(),
+                })?;
+            let name =
+                TagName::parse(plugin.plugin()).map_err(|source| StartError::PluginName {
+                    plugin: plugin.clone(),
+                    source,
+                })?;
+            let found = Install::new(name, path)
+                .skills()
+                .map_err(|source| StartError::Skills {
+                    plugin: plugin.clone(),
+                    source: Box::new(source),
+                })?;
+            listing += found.listing;
+            always_on.add(found.always_on)?;
+        }
+        Ok(listing)
+    }
+
     /// `--mcp-config`, naming `tj mcp` as the server of TJ's tools, loaded with the session.
-    fn tools(&self) -> Value {
+    fn tools(&self, host: Host) -> Value {
         json!({
             "mcpServers": {
                 "tj": {
                     "command": self.tj,
-                    "args": ["mcp"],
+                    // Claude passes its session markers to the server.
+                    "args": host.arguments(None),
                     "alwaysLoad": true,
                 }
             }
@@ -270,18 +282,12 @@ impl Driver {
 impl ports::Driver for Driver {
     const CLIENT: Client = Client::Claude;
 
-    type AdmitError = Infallible;
     type StartError = StartError;
     type BindError = Infallible;
 
     /// TJ's own folder of revisions, which `--plugin-dir` reads.
     fn place(&self) -> Place {
         Place::Own
-    }
-
-    /// Claude asks nothing before loading a repository's plugins.
-    fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, Infallible>> {
-        std::future::ready(Ok(true))
     }
 
     fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, StartError>> {
@@ -295,6 +301,18 @@ impl ports::Driver for Driver {
 }
 
 impl Driver {
+    fn instructions(start: &Start, always_on: &str) -> String {
+        let mut hint = format!("{}\n", handoff::hint());
+        if let Some(notes) = &start.notes {
+            hint = format!("{hint}\n{}\n", notes.rule(str::visible));
+        }
+        if always_on.is_empty() {
+            hint
+        } else {
+            format!("{hint}\n{always_on}")
+        }
+    }
+
     /// Claude's own screen for `start`, as [`ports::Driver::start`] gives it.
     fn screen(&self, start: &Start) -> Result<Screen, StartError> {
         let (flag, conversation) = match start.conversation {
@@ -335,15 +353,7 @@ impl Driver {
             Ok::<_, StartError>(file.into_os_string())
         };
         let (always_on, listing) = self.skills(start)?;
-        let mut hint = format!("{}\n", handoff::hint());
-        if let Some(notes) = &start.notes {
-            hint = format!("{hint}\n{}\n", notes.rule(str::visible));
-        }
-        let instructions = if always_on.is_empty() {
-            hint
-        } else {
-            format!("{hint}\n{always_on}")
-        };
+        let instructions = Self::instructions(start, &always_on);
         arguments.push("--append-system-prompt-file".into());
         arguments.push(write("instructions.md", &instructions)?);
         if !always_on.is_empty() {
@@ -361,7 +371,7 @@ impl Driver {
         arguments.push("--settings".into());
         arguments.push(self.settings(start, listing)?.to_string().into());
         arguments.push("--mcp-config".into());
-        arguments.push(self.tools().to_string().into());
+        arguments.push(self.tools(Host::Terminal).to_string().into());
         if let Some(setting) = &start.setting {
             arguments.push("--model".into());
             arguments.push(setting.family().to_string().into());
@@ -402,10 +412,32 @@ fn listing_fraction(listing: usize) -> f64 {
     f64::from(listing) / f64::from(SMALLEST_WINDOW * CHARACTERS_PER_TOKEN)
 }
 
+/// The plugins that `settings` turns on or off and TJ loads at a pin.
+fn ours(settings: &Value) -> impl Iterator<Item = &String> {
+    let named = settings.get("enabledPlugins").and_then(Value::as_object);
+    named
+        .into_iter()
+        .flat_map(serde_json::Map::keys)
+        .filter(|identity| Marketplace::covers(identity))
+}
+
 /// A Claude settings file, which may enable plugins.
 pub(crate) struct SettingsFile(pub(crate) PathBuf);
 
 impl SettingsFile {
+    /// The settings files of `folder`, and of each folder above it up to its repository's root.
+    fn of_project(folder: &Path) -> impl Iterator<Item = Self> {
+        let project = folder
+            .ancestors()
+            .position(|folder| folder.join(".git").exists())
+            .map_or(1, |root| root + 1);
+        folder.ancestors().take(project).flat_map(|folder| {
+            PROJECT_SETTINGS
+                .iter()
+                .map(|name| Self(folder.join(".claude").join(name)))
+        })
+    }
+
     /// Its settings; `null` when there is no such file, or it isn't settings Claude would read.
     fn read(&self) -> Result<Value, StartError> {
         self.value().map_err(|source| StartError::Settings {

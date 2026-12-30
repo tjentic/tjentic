@@ -81,8 +81,13 @@ fn main() {
             "account/rateLimits/read" => fs::read_to_string(directory.join("codex-usage.json"))
                 .unwrap_or_else(|_| r#"{"rateLimits":{}}"#.to_owned()),
             "model/list" => {
-                let offered = ["astra", "sol", "terra", "luna"]
-                    .map(|family| format!(r#"{{"model":"gpt-6.1-{family}"}}"#));
+                // The families a test says the account is offered, or all of them.
+                let offered = fs::read_to_string(directory.join("codex-models"))
+                    .unwrap_or_else(|_| "astra sol terra luna".to_owned());
+                let offered: Vec<_> = offered
+                    .split_whitespace()
+                    .map(|family| format!(r#"{{"model":"gpt-6.1-{family}"}}"#))
+                    .collect();
                 format!(r#"{{"data":[{}]}}"#, offered.join(","))
             }
             "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),

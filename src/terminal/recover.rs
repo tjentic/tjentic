@@ -1,4 +1,4 @@
-//! The saved conversations `tj recover` lists and opens again, in any terminal.
+//! Finds and validates saved conversations for recovery and named handoffs.
 
 use std::{
     collections::HashMap,

@@ -74,13 +74,13 @@ jobs:
             echo "$gate=false" >> "$GITHUB_OUTPUT"
           done
 
-  checks:
-    name: checks (${{ matrix.os }})
+  # A job of its own, so that it runs while the tests do. The Windows tests take longest in a run.
+  lint:
+    name: Lint and standards (${{ matrix.os }})
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # A hung test fails the job rather than holding the runner; a run takes about 10 minutes.
     timeout-minutes: 30
     defaults:
       run:
@@ -143,7 +143,6 @@ jobs:
           set -euo pipefail
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
-          cargo test --locked --all-features
       - name: Check the Rust crate against the Rust standards
         run: check-rust-standards --root .
       # A store never runs a changed migration again, and runs one dated before its last out of the
@@ -182,7 +181,25 @@ jobs:
           version: "0.14.0"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
-        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@807393c442b0629184b8799b009b5e86c390535c#subdirectory=packages/check-docs" check-docs --root .
+        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@3ce097dea2d96b4f35aa8ec5b915bf472a51b411#subdirectory=packages/check-docs" check-docs --root .
+
+  tests:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # A hung test fails the job rather than holding the runner; a run takes about 10 minutes.
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the Rust crate
+        run: cargo test --locked --all-features
 
   workflows:
     name: Workflows
@@ -359,7 +376,8 @@ jobs:
     if: always()
     needs:
       - changes
-      - checks
+      - lint
+      - tests
       - workflows
       - item-cases
       - native-delivery

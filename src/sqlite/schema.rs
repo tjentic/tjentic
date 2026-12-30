@@ -265,6 +265,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    transfer_assignments (host, native_id) {
+        host -> Text,
+        native_id -> Text,
+        transfer -> Text,
+    }
+}
+
+diesel::table! {
     transfers (id) {
         id -> Text,
         item -> Text,
@@ -276,7 +284,6 @@ diesel::table! {
         detail -> Nullable<Text>,
         action_message -> Nullable<Text>,
         action_error -> Nullable<Text>,
-        assigned_thread -> Nullable<Text>,
     }
 }
 
@@ -308,6 +315,7 @@ diesel::joinable!(recipient_launches -> transfers (transfer));
 diesel::joinable!(session_links -> sessions (session));
 diesel::joinable!(session_links -> tracker_references (reference));
 diesel::joinable!(session_resumes -> sessions (session));
+diesel::joinable!(transfer_assignments -> transfers (transfer));
 diesel::joinable!(transfers -> items (item));
 diesel::joinable!(worktree_claims -> sessions (session));
 diesel::joinable!(worktree_ids -> items (item));
@@ -334,6 +342,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     session_standards,
     sessions,
     tracker_references,
+    transfer_assignments,
     transfers,
     worktree_claims,
     worktree_ids,

@@ -226,10 +226,7 @@ impl<'a> Threads<'a> {
         let text = texts.next();
         if folder.as_ref().is_some_and(|f| f.destination != chat.cwd)
             && chat.is_first()
-            && text
-                .into_iter()
-                .chain(texts)
-                .any(|s| chat::handoff(s).is_some())
+            && text.into_iter().chain(texts).any(offers_handoff)
         {
             return Err("open the handoff in its intended folder".into());
         }
@@ -324,4 +321,9 @@ impl Drop for Threads<'_> {
     fn drop(&mut self) {
         self.shutdown(|| {});
     }
+}
+
+/// Whether `text` starts with a handoff for the chat that gets it.
+pub(in crate::agents) fn offers_handoff(text: &str) -> bool {
+    chat::handoff(text).is_some()
 }

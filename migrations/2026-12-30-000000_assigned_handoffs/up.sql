@@ -1,3 +1,8 @@
--- The conversation that has the assignment of a handoff nobody has accepted yet. After an error its
--- client can go on with it, so a later turn there accepts the handoff.
-ALTER TABLE transfers ADD COLUMN assigned_thread TEXT;
+-- The conversations that have the assignment of a handoff they haven't accepted. After an error the
+-- client can go on with it, so a later turn there accepts the handoff or, once another chat has it,
+-- is refused.
+CREATE TABLE transfer_assignments(
+    host TEXT NOT NULL, native_id TEXT NOT NULL,
+    transfer TEXT NOT NULL REFERENCES transfers(id),
+    PRIMARY KEY(host, native_id)
+) STRICT;

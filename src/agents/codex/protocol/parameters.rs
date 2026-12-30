@@ -28,6 +28,9 @@ pub(super) enum Request {
     Turn { params: Turn },
     #[serde(rename = "thread/settings/update")]
     Settings { params: Target },
+    // Codex starts these turns itself, without a request TJ could tie a handoff to.
+    #[serde(rename = "thread/queue/add", alias = "thread/queue/update")]
+    Queue { params: Queued },
     #[serde(rename = "thread/unsubscribe")]
     Unsubscribe { params: Subscription },
     #[serde(
@@ -55,7 +58,7 @@ impl Request {
         if !matches!(request, Self::Inspect | Self::Other) && !params.is_object() {
             return Err(Refusal::Parameters.into());
         }
-        if matches!(request, Self::Turn { .. })
+        if matches!(request, Self::Turn { .. } | Self::Queue { .. })
             && !params["input"]
                 .as_array()
                 .is_some_and(|blocks| blocks.iter().all(Value::is_object))
@@ -88,6 +91,11 @@ pub(super) struct Target {
 pub(super) struct Turn {
     #[serde(flatten)]
     pub(super) target: Target,
+    pub(super) input: Vec<Input>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Queued {
     pub(super) input: Vec<Input>,
 }
 
@@ -428,14 +436,14 @@ pub(super) fn check_field(key: &str, value: &Value, trust: &Trust) -> Result<()>
                 check_paths(server, trust)?;
             }
         }
-        // Codex loads the plugins and starts the servers in these folders.
-        "selectedCapabilityRoots" => {
+        // Codex loads the plugins or skills in these folders, and starts the plugins' servers.
+        "selectedCapabilityRoots" | "extraRoots" => {
             if value.as_array().is_none_or(|roots| !roots.is_empty()) {
-                return Err(
-                    "TJ chooses a thread's plugins, so an app can't add folders of them \
-                            with selectedCapabilityRoots"
-                        .into(),
-                );
+                return Err(format!(
+                    "TJ chooses a thread's plugins and skills, so an app can't add folders of \
+                     them with {key}"
+                )
+                .into());
             }
         }
         "cwds" => {
@@ -581,6 +589,7 @@ mod tests {
             json!({"config":{"mcp_servers.tools.env":{"cwd":"anything"}}}),
             json!({"config":{"mcp_servers.cwd.command":"anything"}}),
             json!({"selectedCapabilityRoots":[]}),
+            json!({"extraRoots":[]}),
             json!({"config":{"shell_environment_policy":{"set":{"cwd":"anything"}}}}),
         ] {
             assert!(check_paths(&named, &trust).is_ok(), "{named}");
@@ -591,6 +600,7 @@ mod tests {
             json!({"config":{"mcp_servers.env.cwd":root.path()}}),
             json!({"selectedCapabilityRoots":[{"id":"x","location":{"type":"environment",
                 "environmentId":"local","path":root.path()}}]}),
+            json!({"extraRoots":[root.path()]}),
             json!({"environments":[{"cwd":root.path()}]}),
             json!({"cwds":[root.path()]}),
         ] {

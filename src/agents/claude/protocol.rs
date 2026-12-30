@@ -11,6 +11,7 @@ use crate::{
             self, Protocol, Relay, Result, Settings, stream,
             threads::{Opening, Origin, Threads},
         },
+        trust::Trust,
     },
     app,
     domain::{
@@ -218,6 +219,13 @@ impl Protocol for StreamJson {
                     }
                     command.args([flag, &root]);
                 }
+                "--plugin-dir" | "--plugin-dir-no-mcp" => {
+                    let plugin = take()?;
+                    if let Err(error) = require_plugin(&relay.trust, Path::new(&plugin)) {
+                        return refused_start(id, &error.to_string());
+                    }
+                    command.args([flag, &plugin]);
+                }
                 "--append-system-prompt" => init.push(take()?),
                 "--append-system-prompt-file" => init.push(fs::read_to_string(take()?)?),
                 "--system-prompt-snapshot" => {
@@ -260,8 +268,25 @@ impl Protocol for StreamJson {
         let instructions = selected.instructions.clone();
         let mut threads = Threads::default();
         threads.opened(opening, Ok((id, relay.folder.clone())), None, access)?;
-        stream::run(command, Conversation::new(id, threads, init, instructions))
+        stream::run(
+            command,
+            Conversation::new(id, &relay.trust, threads, init, instructions),
+        )
     }
+}
+
+/// Check that an app may load the plugin at `plugin`, a folder or an archive.
+fn require_plugin(trust: &Trust, plugin: &Path) -> Result<()> {
+    // Claude passes over one that isn't there.
+    if !plugin.exists() {
+        return Ok(());
+    }
+    let folder = match plugin.parent() {
+        Some(parent) if plugin.is_file() => parent,
+        _ => plugin,
+    };
+    trust.require(folder)?;
+    Ok(())
 }
 
 fn denied_tools() -> impl Iterator<Item = String> {
@@ -322,6 +347,11 @@ enum Control {
     // project can select other standards.
     SetCwd {},
     ClaimSession {},
+    RegisterRepoRoot {},
+    ReloadPlugins {
+        #[serde(default)]
+        add_plugins: Value,
+    },
     #[serde(other)]
     Other,
 }
@@ -365,6 +395,8 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
             Control::ApplyFlagSettings {}
             | Control::SetCwd {}
             | Control::ClaimSession {}
+            | Control::RegisterRepoRoot {}
+            | Control::ReloadPlugins { .. }
             | Control::Other => json!({}),
         };
         relay::reply(&json!({"type":"control_response","response":{

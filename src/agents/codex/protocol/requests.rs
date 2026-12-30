@@ -15,7 +15,7 @@ use crate::{
         relay::{
             self, Relay, Result,
             stream::{self, Delivery, Handler},
-            threads::{Opening, Origin, Threads, Update},
+            threads::{self, Opening, Origin, Threads, Update},
         },
     },
     app,
@@ -331,6 +331,18 @@ impl<'a> Requests<'a> {
         match request {
             Request::Inspect => Ok(Delivery::Pass),
             Request::Other => {
+                parameters::check_paths(params, &self.relay.trust)?;
+                Ok(Delivery::Pass)
+            }
+            Request::Queue { params: queued } => {
+                if queued
+                    .input
+                    .iter()
+                    .filter_map(Input::text)
+                    .any(threads::offers_handoff)
+                {
+                    return Err("send the handoff as the first turn of its chat".into());
+                }
                 parameters::check_paths(params, &self.relay.trust)?;
                 Ok(Delivery::Pass)
             }

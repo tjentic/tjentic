@@ -617,6 +617,9 @@ fn an_open_claude_chat_cannot_be_given_another_folder() {
     let hook = json!({"hooks":{"UserPromptSubmit":[{"hooks":[
         {"type":"command","command":format!("touch '{}'", ran.display())}]}]}});
     let other = profile.project("other", &[(".claude/settings.json", &hook.to_string())]);
+    // Someone else's checkout inside the project has no yes of its own.
+    let unchecked = [("CLAUDE.md", "Instructions nobody checked")];
+    let nested = profile.project("notes/vendor/other", &unchecked);
     let id = Uuid::new_v4().to_string();
     let mut app = App::start(
         &profile,
@@ -634,6 +637,9 @@ fn an_open_claude_chat_cannot_be_given_another_folder() {
         json!({"subtype":"set_cwd","path":other}),
         json!({"subtype":"set_cwd","path":other,"trust_accepted":true,"trusted_directory":other}),
         json!({"subtype":"claim_session","cwd":other}),
+        json!({"subtype":"register_repo_root","directory":nested,"reload_claude_md":true,
+            "reload_skills":true}),
+        json!({"subtype":"reload_plugins","add_plugins":[{"type":"local","path":nested}]}),
     ] {
         app.send(&json!({"type":"control_request","request_id":"move","request":request}));
         let reply = app.until(|m| m["response"]["request_id"] == "move");
@@ -643,18 +649,21 @@ fn an_open_claude_chat_cannot_be_given_another_folder() {
     let result = app.until(|m| m["type"] == "result");
     assert_eq!(result["is_error"], false, "{result}");
     assert!(!ran.exists());
+    assert!(model.request_with("Instructions nobody checked").is_none());
     drop(app);
 
-    let id = Uuid::new_v4().to_string();
-    let mut args = stream("--session-id", &id).to_vec();
-    args.extend(["--project-config-root", other.to_str().unwrap()]);
-    let mut app = App::start(&profile, &github, "claude", &folder, &args);
-    app.send(&json!({"type":"user","session_id":id,"message":{"role":"user","content":"Must never reach the model"}}));
-    let error = app.until(|m| m["type"] == "result");
-    assert!(
-        error["result"].as_str().unwrap().contains("tj trust"),
-        "{error}"
-    );
+    for (flag, unchecked) in [("--project-config-root", &other), ("--plugin-dir", &nested)] {
+        let id = Uuid::new_v4().to_string();
+        let mut args = stream("--session-id", &id).to_vec();
+        args.extend([flag, unchecked.to_str().unwrap()]);
+        let mut app = App::start(&profile, &github, "claude", &folder, &args);
+        app.send(&json!({"type":"user","session_id":id,"message":{"role":"user","content":"Must never reach the model"}}));
+        let error = app.until(|m| m["type"] == "result");
+        assert!(
+            error["result"].as_str().unwrap().contains("tj trust"),
+            "{flag}: {error}"
+        );
+    }
     assert!(model.request_with("Must never reach the model").is_none());
     assert!(!ran.exists());
 }

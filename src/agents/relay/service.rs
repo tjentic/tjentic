@@ -100,8 +100,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             let assigned = match resume {
                 Some(thread) => store
                     .assigned_to(Handle::new(client, thread))?
-                    .filter(|offer| offer_folder(offer).is_ok_and(|folder| folder == cwd))
-                    .map(|offer| offer.transfer.id().into_untyped_uuid()),
+                    .map(TypedUuid::into_untyped_uuid),
                 None => None,
             };
             let seen = match history {
@@ -194,14 +193,10 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             {
                 return Err("a sender cannot take its own handoff".into());
             }
+            let assigned = store.assigned_to(recipient)? == Some(transfer);
             let intended = match offer.transfer.requested() {
                 Some(requested) => requested == recipient,
-                None => {
-                    new_chat
-                        || store
-                            .assigned_to(recipient)?
-                            .is_some_and(|assigned| assigned.transfer.id() == transfer)
-                }
+                None => new_chat || assigned,
             };
             // An earlier commit may have reached the store though its answer was lost.
             if commit && offer.transfer.receiver() == Some(recipient) {
@@ -210,9 +205,23 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             if !intended
                 || offer.client != recipient.client()
                 || offer.transfer.state() != State::Offered
-                || offer_folder(&offer)? != launch.placement().cwd
+                || !offer_folder(&offer).is_ok_and(|folder| folder == launch.placement().cwd)
             {
-                return Err("this handoff is not waiting for a chat here".into());
+                if commit || !assigned {
+                    return Err("this handoff is not waiting for a chat here".into());
+                }
+                // The user hears once that this work is no longer the chat's.
+                store.forget_assignment(recipient)?;
+                let now = match offer.transfer.state() {
+                    State::Accepted => "another chat has taken",
+                    State::Cancelled => "was cancelled",
+                    State::Offered => "now waits for another chat",
+                };
+                return Err(format!(
+                    "this chat was given handoff {transfer}, which {now}. \
+                     Send your message again to go on without that work"
+                )
+                .into());
             }
             if commit {
                 let tracked = items::offered(&offer.transfer, &offer.item);

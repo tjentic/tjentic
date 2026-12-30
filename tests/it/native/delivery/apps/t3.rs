@@ -453,6 +453,12 @@ fn a_named_handoff_never_reaches_a_fresh_chat_in_the_same_folder() {
     app.send(&json!({"id":"wrong","method":"turn/start","params":{"threadId":wrong,"input":[{"type":"text","text":message}]}}));
     let refused = app.until(|m| m["id"] == "wrong");
     assert!(refused["error"].is_object(), "{refused}");
+    app.send(
+        &json!({"id":"queued","method":"thread/queue/add","params":{"threadId":wrong,
+        "clientUserMessageId":"queued","input":[{"type":"text","text":message}]}}),
+    );
+    let refused = app.until(|m| m["id"] == "queued");
+    assert!(refused["error"].is_object(), "{refused}");
     app.turn(&wrong, "TJ handoff fails on Windows, investigate why");
     assert!(model.request_with(message).is_none());
     app.call(

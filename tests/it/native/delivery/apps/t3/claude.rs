@@ -75,6 +75,19 @@ impl Host {
         receipt["transfer"].as_str().unwrap().parse().unwrap()
     }
 
+    fn cancel(&self, sender: Uuid, transfer: Uuid) {
+        let result = self
+            .profile
+            .command(self.profile.folder("program/tj"))
+            .current_dir(&self.folder)
+            .env("CLAUDE_CODE_SESSION_ID", sender.to_string())
+            .env("CLAUDECODE", "1")
+            .args(["handoff", "--cancel", &transfer.to_string()])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+
     fn receiver(&self, transfer: Uuid) -> Option<Uuid> {
         let state = crate::state(&self.profile.folder(""));
         let transfer = transfer.to_string().parse().unwrap();
@@ -171,5 +184,69 @@ fn a_claude_chat_takes_a_handoff_it_already_has_with_its_next_turn() {
         let next = turn(&mut chat, id, "continue");
         assert_eq!(next["is_error"], false, "{fault:?}: {next}");
         assert_eq!(host.receiver(transfer), Some(id), "{fault:?}");
+    }
+}
+
+/// Who has the work of a handoff once the chat it was opened for couldn't answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Since {
+    Taken,
+    Cancelled,
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_claude_chat_is_told_once_that_its_unanswered_handoff_is_no_longer_its_own() {
+    for (since, restarted) in [
+        (Since::Taken, true),
+        (Since::Taken, false),
+        (Since::Cancelled, true),
+    ] {
+        let model = Model::start();
+        let host = Host::new(&model);
+        let sender = Uuid::new_v4();
+        let (mut app, opened) = host.chat("--session-id", sender, "sender");
+        assert_eq!(turn(&mut app, sender, "sender ready")["is_error"], false);
+        let transfer = host.handoff(sender, None);
+        let launch = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+        let assignment = launch["message"].as_str().unwrap();
+        let id = Uuid::new_v4();
+        let (mut chat, _) = host.chat("--session-id", id, "new-thread");
+        model.refuse(Some(assignment));
+        assert_eq!(turn(&mut chat, id, assignment)["is_error"], true);
+        model.refuse(None);
+        let other = Uuid::new_v4();
+        let receiver = match since {
+            Since::Taken => {
+                let (mut chat, _) = host.chat("--session-id", other, "other-thread");
+                assert_eq!(turn(&mut chat, other, assignment)["is_error"], false);
+                Some(other)
+            }
+            Since::Cancelled => {
+                host.cancel(sender, transfer);
+                None
+            }
+        };
+        assert_eq!(host.receiver(transfer), receiver);
+        if restarted {
+            drop(chat);
+            chat = host.chat("--resume", id, "new-thread").0;
+        }
+
+        let refused = turn(&mut chat, id, "continue");
+
+        let why = refused["result"].as_str().unwrap();
+        assert!(
+            why.contains(match since {
+                Since::Taken => "another chat has taken",
+                Since::Cancelled => "was cancelled",
+            }),
+            "{since:?}: {refused}"
+        );
+        drop(chat);
+        let (mut chat, _) = host.chat("--resume", id, "new-thread");
+        let next = turn(&mut chat, id, "something else");
+        assert_eq!(next["is_error"], false, "{since:?}: {next}");
+        assert_eq!(host.receiver(transfer), receiver, "{since:?}");
     }
 }

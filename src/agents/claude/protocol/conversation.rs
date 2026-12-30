@@ -8,17 +8,19 @@ use crate::{
         stream::{Delivery, Handler},
         threads::{Threads, Update},
     },
+    agents::trust::Trust,
     app,
 };
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
-use std::process::ExitCode;
+use std::{path::Path, process::ExitCode};
 use strum::EnumString;
 use uuid::Uuid;
 
 pub(super) struct Conversation<'a> {
     id: Uuid,
+    trust: &'a Trust,
     threads: Threads<'a>,
     init: Option<(Vec<String>, String)>,
     own: Option<String>,
@@ -28,12 +30,14 @@ pub(super) struct Conversation<'a> {
 impl<'a> Conversation<'a> {
     pub(super) fn new(
         id: Uuid,
+        trust: &'a Trust,
         threads: Threads<'a>,
         init: Vec<String>,
         instructions: String,
     ) -> Self {
         Self {
             id,
+            trust,
             threads,
             init: Some((init, instructions)),
             own: None,
@@ -258,11 +262,18 @@ impl Handler for Conversation<'_> {
         } = &input
         {
             let refused = match request {
-                Control::SetCwd {} | Control::ClaimSession {} => {
-                    Some("TJ can't move an open Claude chat. Open a new chat in that folder")
+                Control::SetCwd {} | Control::ClaimSession {} | Control::RegisterRepoRoot {} => {
+                    Some("TJ can't give an open Claude chat another project folder. Open a new chat there".to_owned())
                 }
+                Control::ReloadPlugins { add_plugins } => add_plugins
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|plugin| plugin["path"].as_str())
+                    .find_map(|path| super::require_plugin(self.trust, Path::new(path)).err())
+                    .map(|error| error.to_string()),
                 Control::ApplyFlagSettings {} if self.init.is_some() => {
-                    Some("initialize the chat before changing its settings")
+                    Some("initialize the chat before changing its settings".to_owned())
                 }
                 _ => None,
             };

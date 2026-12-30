@@ -85,11 +85,22 @@ fn prefix(path: &Path) -> Option<Prefix<'_>> {
 /// computer. Windows signs in to one to open a path there, and nobody has trusted the folder yet.
 fn near(folder: &Path, named: impl AsRef<Path>) -> Option<PathBuf> {
     let path = folder.join(named);
-    let local = matches!(
-        prefix(&path),
-        None | Some(Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-    );
-    (local || prefix(&path) == prefix(folder)).then_some(path)
+    let near = match prefix(&path) {
+        None | Some(Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => true,
+        other => share(other).is_some_and(|share| self::share(prefix(folder)) == Some(share)),
+    };
+    near.then_some(path)
+}
+
+/// The computer and share that `prefix` names. Git writes `//host/share` where Windows gives
+/// `\\?\UNC\host\share`, and neither name's case counts.
+fn share(prefix: Option<Prefix<'_>>) -> Option<[String; 2]> {
+    match prefix? {
+        Prefix::UNC(host, share) | Prefix::VerbatimUNC(host, share) => {
+            Some([host, share].map(|name| name.to_string_lossy().to_lowercase()))
+        }
+        _ => None,
+    }
 }
 
 /// The main folder of the repository whose Git folder is `git`: the one its settings name, as a
@@ -438,9 +449,22 @@ mod tests {
             assert!(near(folder, named).is_some(), "{named}");
         }
         // A checkout on a share can name its own share.
-        let shared = Path::new(r"\\host\share\project");
-        assert!(near(shared, r"\\host\share\kept.git").is_some());
-        assert_eq!(near(shared, r"\\other\share\kept.git"), None);
+        for shared in [r"\\host\share\project", r"\\?\UNC\host\share\project"].map(Path::new) {
+            for named in [
+                r"\\host\share\kept.git",
+                "//Host/share/kept.git",
+                "../kept.git",
+            ] {
+                assert!(near(shared, named).is_some(), "{named}");
+            }
+            for named in [
+                r"\\other\share\kept.git",
+                r"\\host\other\kept.git",
+                r"\\.\pipe\x",
+            ] {
+                assert_eq!(near(shared, named), None, "{named}");
+            }
+        }
     }
 
     #[test]

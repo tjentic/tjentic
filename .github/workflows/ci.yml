@@ -248,7 +248,8 @@ jobs:
           ref: ${{ env.HEAD_SHA }}
           path: clone
           persist-credentials: false
-          # The branch install below fetches from a copy of this clone, and Cargo refuses a shallow one.
+          # The branch install below fetches from a copy of this clone, which needs its whole history,
+          # as the repository people install from has.
           fetch-depth: 0
       - name: Make Python fail, remove uv and empty the profiles
         run: |

@@ -129,7 +129,7 @@ Before it opens the tab, TJ asks the client which models are at a usage or spend
 - **When your own client can't say what it has left,** the tab opens on the lane's own model. TJ passes the other client over when it can't say.
 - **A Codex model your account isn't offered is skipped like one at its limit,** also when it is the lane's own. With `--own-model`, TJ then opens no tab. Claude doesn't say which models it offers, so TJ can't tell there.
 - **TJ passes the other client over when it would stop to ask you something,** since nobody may be there to answer. It says what to do once, and uses that client from then on:
-  - Either client would ask whether you trust the folder. Claude takes your answer for a repository's main worktree, or its bare Git folder, in all its worktrees, but not one for a folder above it.
+  - Either client would ask whether you trust the folder. Your [yes to TJ](../sessions/README.md#trust-a-folder) answers both, except where [Claude Code still asks](../sessions/README.md#the-agents-own-questions).
   - Claude would ask you to accept `bypassPermissions`, where that is the mode it opens in.
   - Claude would refuse to start without a plugin that the clone's personal layer selects.
 - **A plan counts as having room** while you pay for use beyond it.

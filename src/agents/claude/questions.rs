@@ -1,11 +1,15 @@
 //! What would stop Claude Code from opening a session that nobody watches: the questions it asks
 //! first, and a personal plugin it hasn't installed.
 
+/// Claude's own trust question, answered with your yes to TJ.
+pub mod consent;
+
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use serde_json::Value;
 
 use super::SettingsFile;
@@ -14,6 +18,9 @@ use crate::{
     plugins::claude::{Installs, ReadError},
     worktree::{DiscoverError, GitError, Worktree},
 };
+
+/// The field of a project in Claude's record that says the user trusts it.
+const TRUSTED: &str = "hasTrustDialogAccepted";
 
 /// The permission mode Claude asks the user to accept once.
 const BYPASS: &str = "bypassPermissions";
@@ -60,6 +67,62 @@ fn read(path: PathBuf) -> Result<Value, Error> {
         .map_err(|source| Error::File { path, source })
 }
 
+/// `folder` as its links lead, which is how Claude names the one it starts in.
+fn without_links(folder: &Path) -> Result<PathBuf, Error> {
+    dunce::canonicalize(folder).map_err(|source| Error::File {
+        path: folder.to_path_buf(),
+        source,
+    })
+}
+
+/// Where Claude keeps the user's answer for `folder`, a path without links that `worktree` holds:
+/// the repository's main worktree, or for a bare one its Git folder, or the folder that holds that
+/// as `.git`. Outside Git, the folder itself.
+fn root(folder: &Path, worktree: Option<&Worktree>) -> Result<PathBuf, Error> {
+    let Some(worktree) = worktree else {
+        return Ok(folder.to_path_buf());
+    };
+    let common = worktree.common_dir()?;
+    // A submodule's Git folder is inside another repository's, but Claude goes by its own root.
+    if worktree.git_dir() == common {
+        return Ok(worktree.root().to_path_buf());
+    }
+    Ok(worktree.main_root()?.unwrap_or(common))
+}
+
+/// Whether `git`, a Git folder that worktrees share, is one whose own path every Claude keeps the
+/// answer under. Claude Code 2.1.358 puts `worktrees:` before any other, and 2.1.332 doesn't.
+fn is_named_for_git(git: &Path) -> bool {
+    let name = git.file_name().unwrap_or_default();
+    let is_submodule = || git.iter().any(|part| part == ".git");
+    name == ".bare" || name.as_encoded_bytes().ends_with(b".git") || is_submodule()
+}
+
+/// How Claude names `folder` in its file: with `/` on every platform, and in composed characters.
+///
+/// `None` where it can't be told: the name isn't text, or composing changes it on a system where
+/// that names another folder. Claude 2.1.332 on Linux then asks, even with the composed name there.
+fn key(folder: &Path) -> Option<String> {
+    let text = folder.to_str()?;
+    let composed = ComposingNormalizerBorrowed::new_nfc().normalize(text);
+    if composed != text && !cfg!(target_os = "macos") {
+        return None;
+    }
+    Some(if cfg!(windows) {
+        composed.replace('\\', "/")
+    } else {
+        composed.into_owned()
+    })
+}
+
+/// The older file in `profile` that Claude reads in place of its record while it holds anything.
+fn older(profile: &Path) -> Option<PathBuf> {
+    let file = profile.join(".config.json");
+    fs::metadata(&file)
+        .is_ok_and(|found| found.is_file() && found.len() > 0)
+        .then_some(file)
+}
+
 impl Session<'_> {
     /// What stops it, once its clone's personal layer selects the plugins `personal`.
     ///
@@ -70,7 +133,7 @@ impl Session<'_> {
         &self,
         personal: impl IntoIterator<Item = &'a Identity>,
     ) -> Result<Option<OpenError>, Error> {
-        let answers = read(self.record.to_path_buf())?;
+        let answers = read(older(self.profile).unwrap_or_else(|| self.record.to_path_buf()))?;
         if !self.trusted(&answers)? {
             return Ok(Some(OpenError::Untrusted {
                 client: Client::Claude,
@@ -90,35 +153,30 @@ impl Session<'_> {
             }))
     }
 
-    /// Whether the user trusted the folder before, as Claude 2.1.332 takes their answers: in a
-    /// repository, for its main worktree or its bare Git folder, or for the folder or one above it up to its own
-    /// worktree's root; elsewhere, for the folder or any above it.
+    /// Whether the user trusted the folder before, as Claude 2.1.332 takes their answers: for
+    /// where it keeps the folder's, as [`root`] says, or for the folder or one above it, in a
+    /// repository up to its own worktree's root.
     fn trusted(&self, answers: &Value) -> Result<bool, Error> {
         let Some(projects) = answers.get("projects").and_then(Value::as_object) else {
             return Ok(false);
         };
-        let worktree = Worktree::discover_if_in_git(self.folder)?;
-        let main = match &worktree {
-            Some(worktree) => Some(match worktree.main_root()? {
-                Some(root) => root,
-                None => worktree.common_dir()?,
-            }),
-            None => None,
-        };
-        let candidates: Vec<&Path> = self
-            .folder
+        let folder = without_links(self.folder)?;
+        let worktree = Worktree::discover_if_in_git(&folder)?;
+        let root = root(&folder, worktree.as_ref())?;
+        let candidates: Vec<PathBuf> = folder
             .ancestors()
             .take_while(|folder| {
                 worktree
                     .as_ref()
                     .is_none_or(|worktree| folder.starts_with(worktree.root()))
             })
-            .chain(main.as_deref())
+            .chain([root.as_path()])
+            .filter_map(|folder| key(folder).map(PathBuf::from))
             .collect();
         Ok(projects
             .iter()
-            .filter(|(_, project)| project["hasTrustDialogAccepted"] == true)
-            .any(|(trusted, _)| candidates.contains(&Path::new(trusted))))
+            .filter(|(_, project)| project[TRUSTED] == true)
+            .any(|(trusted, _)| candidates.iter().any(|folder| folder == Path::new(trusted))))
     }
 
     /// Whether it opens in the mode that skips every permission, which the user hasn't accepted.

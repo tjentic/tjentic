@@ -2,7 +2,11 @@
 
 use std::path::Path;
 
-use super::{claude, codex};
+use super::{
+    claude::{self, questions::consent::Consent},
+    codex,
+    trust::Trust,
+};
 use crate::{
     config,
     domain::{
@@ -30,16 +34,19 @@ pub struct Accounts<'a> {
 }
 
 impl Accounts<'_> {
-    /// What stops a Claude session from opening in the folder, if anything.
-    fn claude_stop(&self) -> Result<Option<OpenError>, Failure> {
+    /// What stops a Claude session from opening in the folder, which `trust` covers, if anything.
+    fn claude_stop(&self, trust: Trust) -> Result<Option<OpenError>, Failure> {
         let settings = config::File::new(self.folders.config()?).claude()?;
         let selection = Worktree::discover_if_in_git(self.folder)?
             .map(|worktree| Checkout::new(worktree).selection())
             .transpose()?
             .unwrap_or_default();
+        let record = self.folders.claude_answers()?;
+        // Claude's question still stands after a failure, which `stop` then reports.
+        let _ = Consent::new(self.folders.claude()?, record, trust).pass_on(self.folder);
         Ok(claude::questions::Session {
             profile: self.folders.claude()?,
-            record: self.folders.claude_answers()?,
+            record,
             folder: self.folder,
             permission_mode: settings.permission_mode.as_deref(),
         }
@@ -48,17 +55,15 @@ impl Accounts<'_> {
 
     /// Check before examining any of the repository's own settings.
     fn stop(&self, client: Client) -> Result<Option<OpenError>, Failure> {
-        let trusted =
-            super::trust::Trust::new(self.folders.state()?, self.folders.home(), super::files())
-                .covers(self.folder)?;
-        if !trusted {
+        let trust = Trust::new(self.folders.state()?, self.folders.home(), super::files());
+        if !trust.covers(self.folder)? {
             return Ok(Some(OpenError::Untrusted {
                 client,
                 folder: self.folder.to_path_buf(),
             }));
         }
         match client {
-            Client::Claude => self.claude_stop(),
+            Client::Claude => self.claude_stop(trust),
             Client::Codex => Ok(None),
         }
     }

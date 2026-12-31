@@ -126,7 +126,27 @@ Either yes holds for every agent and app, and for projects you add later. With t
 
 `tj trust` refuses to run inside an agent's session, and `tj claude` or `tj codex` run by an agent refuses instead of asking.
 
-Your answers are in `trust.json` in TJ's state folder, so a store that starts again keeps them. An agent's own record of trust doesn't count. Claude Code still asks its own question once in a folder new to it. TJ tells Codex the folder is trusted, for that session only.
+Your answers are in `trust.json` in TJ's state folder, so a store that starts again keeps them. An agent's own record of trust doesn't count.
+
+### The agents' own questions
+
+Your yes to TJ answers the agents' own questions too:
+
+- **Codex** is told the folder is trusted, for that session only.
+- **Claude Code** keeps your answers in its own `.claude.json`. Before TJ opens it in a terminal, TJ adds your yes there, where it covers all that Claude's own answer would.
+  - Nothing else in the file changes, and TJ writes it under the lock Claude's own sessions use.
+  - Claude started without TJ then doesn't ask there either.
+- **Claude Code still asks** in these cases:
+  - **Outside Git, your yes was for one folder alone,** or none was needed because it holds no agent's files. Claude's answer also covers the folders inside, so TJ passes on only a yes from `tj trust <folder>` or `tj trust`.
+  - **A bare repository is kept as `.git`** in a folder with its worktrees. Claude's answer covers everything in that folder, so say `tj trust` for the folder, not only for the repository.
+  - **Your yes covers one worktree of a bare repository,** and not its Git folder. Claude's answer is for all of its worktrees.
+  - **A Git folder that worktrees share has a name of its own.** TJ passes on a yes for one named `.git`, `.bare` or `<name>.git`, or a submodule's. For any other, where Claude keeps the answer depends on its version.
+  - **An accent in the folder's path is stored apart from its letter,** on Linux or Windows. Claude looks such a path up by another name.
+  - **You start in your home folder,** whose answer Claude never keeps.
+  - **Claude has no `.claude.json` yet,** or TJ can't read or lock it.
+  - **Your profile has the older `.config.json`** with anything in it, which Claude reads in place of `.claude.json`.
+
+`tj handoff` doesn't move work to Claude at a usage limit where Claude would still ask.
 
 ### Where you haven't said yes
 
@@ -147,6 +167,7 @@ Run the same command again and answer no. Conversations already open go on until
 
 - **`tj trust`** takes back the yes for every project. TJ lists the yeses you gave to folders and repositories, which stay.
 - **`tj trust <folder>`** takes back every yes that named that folder, also the one you gave when `tj claude` asked, and even once the folder is gone. TJ says so before it asks when there is one. It lists the yeses inside it, which stay.
+- **Claude Code's own answer stays,** so Claude started without TJ still opens there without asking. To take it back, remove `hasTrustDialogAccepted` from that folder's entry in Claude's `.claude.json`.
 - **Where a wider yes covers the folder,** `tj trust <folder>` names it and the command that takes it back.
 
 An older `tj` that doesn't know these yeses starts nothing until you update it. Neither does a chat it opened in an app, so reopen that chat.

@@ -42,6 +42,7 @@ use crate::{
     },
 };
 use monitor::Monitor;
+use questions::consent::Consent;
 
 /// The tools a TJ session never offers: Claude's feedback to its vendor, since TJ's `report`
 /// takes errors; and setting a commit's status, which only `tj review` sets. The second is a
@@ -132,7 +133,7 @@ pub enum StartError {
 }
 
 /// Starts Claude Code's own screen with TJ's plugins at their pins, instructions and tools.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Driver {
     /// Claude Code's program.
     program: PathBuf,
@@ -145,6 +146,8 @@ pub struct Driver {
     /// The permission mode sessions open in, from the `[claude]` table of the user's
     /// `config.toml`; `None` keeps Claude's own.
     permission_mode: Option<String>,
+    /// Your yes to TJ, which answers Claude's own trust question; `None` leaves Claude to ask.
+    consent: Option<Consent>,
 }
 
 impl Driver {
@@ -163,6 +166,7 @@ impl Driver {
             profile: profile.to_path_buf(),
             cache: cache.to_path_buf(),
             permission_mode: None,
+            consent: None,
         }
     }
 
@@ -171,6 +175,13 @@ impl Driver {
     #[must_use]
     pub fn with_permission_mode(mut self, mode: Option<String>) -> Self {
         self.permission_mode = mode;
+        self
+    }
+
+    /// This driver, passing `consent` on to Claude before each session.
+    #[must_use]
+    pub fn with_consent(mut self, consent: Consent) -> Self {
+        self.consent = Some(consent);
         self
     }
 
@@ -292,6 +303,10 @@ impl ports::Driver for Driver {
     }
 
     fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, StartError>> {
+        if let Some(consent) = &self.consent {
+            // Without its answer Claude asks the user itself, so a failure stops nothing.
+            let _ = consent.pass_on(&start.folder);
+        }
         std::future::ready(self.screen(start))
     }
 

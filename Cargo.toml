@@ -25,6 +25,7 @@ file-id = "0.2.3"
 flate2 = "1.1.11"
 glob = "0.3.4"
 http = "1"
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 interprocess = { version = "2", features = ["tokio"] }
 json-patch = { version = "6", default-features = false }

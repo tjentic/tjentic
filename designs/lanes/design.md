@@ -2,11 +2,11 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 25 Dec 2026, with his two additions the same day: one restart module with `tj restart`, and `tj fork`. Everything but [apps](#37-in-an-app-such-as-t3-code) is built in [#755](https://github.com/tjentic/tjentic/pull/755). How apps do it was changed on 31 Dec 2026 to T3 Code's own tools, once tried on it; what an agent can answer and what happens then is as accepted |
+| Status | Accepted by Tommy, 25 Dec 2026, with his two additions the same day: one restart module with `tj restart`, and `tj fork`. Built 31 Dec 2026, in [#755](https://github.com/tjentic/tjentic/pull/755) and, for [apps](#37-in-an-app-such-as-t3-code), [#1035](https://github.com/tjentic/tjentic/pull/1035). How apps do it was changed that day to T3 Code's own tools, once tried on it; what an agent can answer and what happens then is as accepted |
 | Requirements | [Lanes that TJ's code runs](./requirements.md) |
 | Work item | [#703](https://github.com/tjentic/tjentic/issues/703) |
 | Builds on | The core design's [lanes and delegation](../core.md#35-lanes-and-delegation), decisions [D2 and D6](../core.md#decisions-before-building), and [TJ with any agent, anywhere](../anywhere/design.md), whose folders it uses |
-| Tested | Claude Code 2.1.332 and Codex 0.172.0, on macOS, against a fake model, 24 and 25 Dec 2026. CI runs the same tests on Linux and Windows. [What was not](#9-open-questions) |
+| Tested | Claude Code 2.1.332 and Codex 0.172.0, on macOS, against a fake model, 24 and 25 Dec 2026, and T3 Code 0.1.18, 31 Dec 2026. CI runs the same tests on Linux and Windows. [What was not](#9-open-questions) |
 
 ### In 30 seconds
 
@@ -713,7 +713,7 @@ One pull request, [#755](https://github.com/tjentic/tjentic/pull/755), in this o
 6. The listing, with what each session's own turns spent.
 7. `docs/lanes/README.md`, the plan's lines, a work item for each way round left open, and [one](https://github.com/tommystandards/agent/issues/87) in the lanes skill's publisher for its text on the three places.
 
-Apps come in a second pull request, now that TJ's part between an app and the agent is built, as [that design](../anywhere/design.md) says. Until then an app's chats are as they are today. Its order:
+Apps come in a second pull request, [#1035](https://github.com/tjentic/tjentic/pull/1035), after TJ's part between an app and the agent, as [that design](../anywhere/design.md) says. Its order:
 
 1. `here`, `lane` and `create_item`'s answer, for both clients.
 2. `tab`, and a copy through T3 Code's fork.

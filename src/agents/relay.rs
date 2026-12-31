@@ -76,6 +76,11 @@ pub(super) trait Protocol {
     fn keeps_unanswered(&self) -> bool {
         false
     }
+    /// Whether the saved conversation `thread` has the message that brought it the handoff
+    /// `transfer`. A client that ends early can lose one it was sent.
+    fn has_handoff(&self, _folders: &Folders, _thread: Uuid, _transfer: Uuid) -> Result<bool> {
+        Ok(true)
+    }
     fn run(&self, relay: &Relay, args: Vec<String>) -> Result<ExitCode>;
     fn place(&self, folders: &Folders) -> Result<Place>;
     fn settings(&self, start: &Start, folders: &Folders) -> Result<Settings>;

@@ -108,12 +108,20 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             if let Some(helper) = Wrapper::running(std::process::id(), &Table)? {
                 store.release_holds(helper)?;
             }
-            let assigned = match resume {
-                Some(thread) => store
-                    .assigned_to(Handle::new(client, thread))?
-                    .map(TypedUuid::into_untyped_uuid),
-                None => None,
-            };
+            let mut assigned = None;
+            if let Some(thread) = resume {
+                let session = Handle::new(client, thread);
+                assigned = store
+                    .assigned_to(session)?
+                    .map(TypedUuid::into_untyped_uuid);
+                // An unreadable conversation may have it, and then only its next turn can tell.
+                if let Some(transfer) = assigned
+                    && let Ok(false) = protocol.has_handoff(folders, thread, transfer)
+                {
+                    store.forget_assignment(session)?;
+                    assigned = None;
+                }
+            }
             let seen = match history {
                 Some(thread) => store.standards_seen(Handle::new(client, thread))?,
                 None => settings.standards.as_deref().map(super::digest),

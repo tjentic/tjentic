@@ -817,10 +817,9 @@ pub struct Progress {
     stalled: bool,
     /// The blocking findings open when it began.
     started: Vec<FindingId>,
-    /// Whether the author had pushed nothing since the review before it.
-    unchanged: bool,
-    /// Whether it raised a new blocking finding.
-    raised_blocking: bool,
+    /// Whether it raised a new blocking finding after a push, or as the first review. One of what
+    /// the review before it read says nothing about the author's fixes.
+    regressed: bool,
     /// The failing reviews before it.
     failing_before: u32,
     /// Whether a push earned it, after the limit or a review without progress.
@@ -1365,8 +1364,7 @@ impl Record {
             earlier,
             stalled: false,
             started,
-            unchanged,
-            raised_blocking,
+            regressed: raised_blocking && !unchanged,
             failing_before: self.failing,
             earned: self.handover,
         };
@@ -1394,10 +1392,8 @@ impl Record {
             })
             .peekable();
         let settled = progress.earned && started.peek().is_none();
-        // With nothing pushed, no blocker could have been fixed.
         progress.stalled = failing
-            && !progress.unchanged
-            && progress.raised_blocking
+            && progress.regressed
             && started.peek().is_some()
             && started.all(Tracked::is_open);
         if settled {

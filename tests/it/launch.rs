@@ -291,7 +291,7 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_lo
 }
 
 #[test]
-fn two_skills_of_one_name_that_cover_steps_stop_the_start_in_both_clients() {
+fn two_skills_of_one_name_of_which_one_covers_steps_stop_the_start_in_both_clients() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
@@ -311,37 +311,52 @@ fn two_skills_of_one_name_that_cover_steps_stop_the_start_in_both_clients() {
         "---\nname: quiz\nmetadata:\n  covers-files: docs/**\n---\nnotes' quiz.\n",
     )
     .unwrap();
-    let record = json!([{"scope": "user", "installPath": install}]);
-    let installs = json!({"notes@journal": record, "notes@other": record});
+    let other = rig.path("installs/other");
+    let constant = other.join("skills/quiz/SKILL.md");
+    fs::create_dir_all(constant.parent().unwrap()).unwrap();
     fs::write(
-        rig.path("claude/plugins/installed_plugins.json"),
-        json!({"version": 2, "plugins": installs}).to_string(),
-    )
-    .unwrap();
-    let skills = ["notes@journal", "notes@other"].map(|plugin| {
-        json!({
-            "name": "quiz", "description": "", "enabled": true, "path": quiz,
-            "scope": "user", "pluginId": plugin,
-        })
-    });
-    fs::write(
-        rig.path("skills.json"),
-        json!({"data": [{"cwd": rig.project, "errors": [], "skills": skills}]}).to_string(),
+        &constant,
+        "---\nname: quiz\nmetadata:\n  always-on: true\n---\nother's quiz.\n",
     )
     .unwrap();
 
-    for mut client in [
-        rig.command(&rig.project, None),
-        rig.codex_command(&rig.project),
-    ] {
-        let output = client.output().unwrap();
+    // Both cover steps, or one is always on, whichever comes first.
+    let covers = (&install, &quiz);
+    let always = (&other, &constant);
+    for [journal, other] in [[covers, covers], [covers, always], [always, covers]] {
+        let record = |install: &Path| json!([{"scope": "user", "installPath": install}]);
+        let installs = json!({"notes@journal": record(journal.0), "notes@other": record(other.0)});
+        fs::write(
+            rig.path("claude/plugins/installed_plugins.json"),
+            json!({"version": 2, "plugins": installs}).to_string(),
+        )
+        .unwrap();
+        let skills =
+            [("notes@journal", journal.1), ("notes@other", other.1)].map(|(plugin, file)| {
+                json!({
+                    "name": "quiz", "description": "", "enabled": true, "path": file,
+                    "scope": "user", "pluginId": plugin,
+                })
+            });
+        fs::write(
+            rig.path("skills.json"),
+            json!({"data": [{"cwd": rig.project, "errors": [], "skills": skills}]}).to_string(),
+        )
+        .unwrap();
 
-        let errors = stderr(&output);
-        assert!(!output.status.success(), "{errors}");
-        assert!(
-            errors.contains("two selected plugins named notes both have the skill quiz"),
-            "{errors}"
-        );
+        for mut client in [
+            rig.command(&rig.project, None),
+            rig.codex_command(&rig.project),
+        ] {
+            let output = client.output().unwrap();
+
+            let errors = stderr(&output);
+            assert!(!output.status.success(), "{skills:?} {errors}");
+            assert!(
+                errors.contains("two selected plugins named notes both have the skill quiz"),
+                "{errors}"
+            );
+        }
     }
     assert!(!rig.path("args").exists(), "Claude started");
 }

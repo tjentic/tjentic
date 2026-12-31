@@ -2,6 +2,7 @@
 //! TJ process.
 
 use chrono::Utc;
+use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde_json::Value;
 use std::{
@@ -11,10 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 use url::Url;
+use uuid::Uuid;
 
 use super::{Action, Prepared, Request, Result};
 use crate::{
-    agents::{self, trust::Trust},
+    agents::{self, hook, trust::Trust},
     app,
     domain::{
         client::Client,
@@ -77,17 +79,10 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 .ok_or("interrupted while preparing a session")?;
             let settings = protocol.settings(&start, folders)?;
             if let Some(output) = &settings.unhooked {
-                let failure = Failure {
-                    at: Utc::now(),
-                    session: resume.map(|thread| Handle::new(client, thread)),
-                    tj_version: env!("CARGO_PKG_VERSION").to_owned(),
-                    client_version: None,
-                    command: "tj relay".to_owned(),
-                    output: output.clone(),
-                };
+                let session = resume.map(|thread| Handle::new(client, thread));
                 // The chat works on without the hook, so a report that can't be recorded changes
                 // nothing the user sees.
-                let _ = runtime.block_on(worker.record(&failure));
+                let _ = runtime.block_on(worker.record(&failure(session, output.clone())));
             }
             let locks = start
                 .plugins
@@ -190,6 +185,16 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 resume,
                 host.as_ref(),
             )?;
+            let launches = state.join("launches");
+            let folder = |id: Uuid| launches.join(id.to_string());
+            if let Some(prepared) = resume
+                && let Err(error) = hook::Launch::renew(&folder(request.launch), &folder(prepared))
+            {
+                let launch = store.launch(id).ok().flatten();
+                let session = launch.and_then(|launch| launch.session());
+                // As for a chat that opens without the hook.
+                let _ = store.record_report(&failure(session, error.display_full().to_string()));
+            }
         }
         Action::Handoff {
             transfer,
@@ -310,6 +315,18 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
         }
     }
     Ok(Value::Null)
+}
+
+/// The failure `output` of the hook of a chat in `session`, for `tj report`.
+fn failure(session: Option<Handle>, output: String) -> Failure {
+    Failure {
+        at: Utc::now(),
+        session,
+        tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+        client_version: None,
+        command: "tj relay".to_owned(),
+        output,
+    }
 }
 
 /// How long the folder of a launch the store doesn't know stays, as it may still be starting.

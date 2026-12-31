@@ -180,19 +180,17 @@ pub(super) mod linux {
         }
     }
 
-    /// Whether the process `id` runs as the user this one runs as.
-    fn is_own_user_s(id: Pid) -> bool {
+    /// Whether the process `id` runs as another user than this one, or `None` when it has gone, or
+    /// has lost its memory as it ends.
+    fn is_another_user_s(id: Pid) -> Option<bool> {
         let own = nix::unistd::Uid::effective().to_string();
+        let status = proc_file(id, "status").ok()??;
+        let status = String::from_utf8_lossy(&status);
+        let field = |name| status.lines().find_map(|line| line.strip_prefix(name));
+        field("VmSize:")?;
+        let ids = field("Uid:")?;
         // The real user's ID comes first, then the effective one's.
-        proc_file(id, "status")
-            .ok()
-            .flatten()
-            .is_some_and(|status| {
-                String::from_utf8_lossy(&status)
-                    .lines()
-                    .find_map(|line| line.strip_prefix("Uid:"))
-                    .is_some_and(|ids| ids.split_ascii_whitespace().nth(1) == Some(own.as_str()))
-            })
+        Some(ids.split_ascii_whitespace().nth(1)? != own)
     }
 
     impl Program {
@@ -244,12 +242,21 @@ pub(super) mod linux {
                     !program.exited
                         && unsplit
                         && before.variables.len() == environment.len()
-                        && Stat::read(id)?.variables == before.variables
+                        // One that has ended since had shown them all.
+                        && Stat::read(id).is_none_or(|after| {
+                            after.exited || after.variables == before.variables
+                        })
                 }
                 // Another user's stay hidden, which says nothing of whether it runs, and so do
-                // those of the user's `systemd`.
+                // those of the user's `systemd`. One that ends as it is read hides them too, and
+                // can be gone before its user is known, which doesn't make it another user's.
                 Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-                    program.is_the_system_s() || !is_own_user_s(id)
+                    if program.is_the_system_s() {
+                        return Some((program, true));
+                    }
+                    let is_another_s = is_another_user_s(id);
+                    program.exited = is_another_s.is_none();
+                    is_another_s == Some(true)
                 }
                 Err(_) => {
                     program.exited = true;
@@ -698,6 +705,102 @@ pub(super) mod linux {
             assert_eq!(line.0[0].parent, std::os::unix::process::parent_id());
             assert!(!line.0[0].exited);
             assert!(line.0.len() > 1);
+        }
+
+        /// Start a program of session A, in a session of its own, that ends once its input does.
+        fn sender() -> std::process::Child {
+            let sender = std::process::Command::new("setsid")
+                .args(["sh", "-c", "read -r go"])
+                .stdin(std::process::Stdio::piped())
+                .env("CLAUDE_CODE_SESSION_ID", handle(A).native_id().to_string())
+                .env("CLAUDECODE", "1")
+                .env_remove("CODEX_THREAD_ID")
+                .spawn()
+                .unwrap();
+            // Until it runs `sh`, it shows this process's variables and session.
+            let is_ready = |program: Program| {
+                program.name == "sh"
+                    && program.session == program.pid
+                    && program.marks == Marks::Agent(Some(handle(A)))
+            };
+            while !Program::read(sender.id()).is_some_and(is_ready) {}
+            sender
+        }
+
+        #[test]
+        fn a_program_that_has_gone_is_not_taken_for_another_user_s() {
+            let mut gone = sender();
+            let id = Pid::from_u32(gone.id());
+            assert_eq!(is_another_user_s(id), Some(false));
+            drop(gone.stdin.take());
+            gone.wait().unwrap();
+
+            assert_eq!(is_another_user_s(id), None);
+        }
+
+        #[test]
+        fn a_running_program_that_hides_its_variables_is_not_taken_as_ended() {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            if nix::unistd::Uid::effective().is_root() {
+                return; // Linux hides nothing from root.
+            }
+            // Linux hides those of a program whose file the user can't read.
+            let folder = tempfile::tempdir().unwrap();
+            let program = folder.path().join("sleep");
+            // Not written here: a child another test starts meanwhile would hold it open, and
+            // Linux runs no file that is open for writing.
+            let copied = std::process::Command::new("cp")
+                .arg(which::which("sleep").unwrap())
+                .arg(&program)
+                .status()
+                .unwrap();
+            assert!(copied.success());
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o111)).unwrap();
+            let mut hidden = std::process::Command::new(&program)
+                .arg("600")
+                .spawn()
+                .unwrap();
+
+            let read = Program::read(hidden.id()).unwrap();
+            let shown = std::fs::read(format!("/proc/{}/environ", hidden.id()));
+            hidden.kill().unwrap();
+            hidden.wait().unwrap();
+
+            assert_eq!(shown.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            assert!(!read.exited, "{read:?}");
+            assert_eq!(read.marks, Marks::None);
+        }
+
+        #[test]
+        fn a_sender_that_ends_as_it_is_read_never_looks_like_another_user_s() {
+            // Linux hides its variables for only a moment as it ends, so many have to.
+            let ends = || {
+                for _ in 0..250 {
+                    let mut sender = sender();
+                    let pid = sender.id();
+                    drop(sender.stdin.take());
+                    let collected = thread::spawn(move || sender.wait().unwrap());
+                    loop {
+                        let gone = collected.is_finished();
+                        let sender = Program::read(pid);
+                        assert!(
+                            sender.as_ref().is_none_or(|sender| {
+                                sender.exited || sender.marks == Marks::Agent(Some(handle(A)))
+                            }),
+                            "{sender:?}"
+                        );
+                        if gone {
+                            break;
+                        }
+                    }
+                }
+            };
+            thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(ends);
+                }
+            });
         }
 
         #[test]

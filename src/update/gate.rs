@@ -11,7 +11,7 @@ use display_full_error::DisplayFullErrorExt as _;
 use thiserror::Error;
 
 use super::{Audience, Check, Install, Next, program};
-use crate::{agents::relay, domain::session::Caller, folders::Folders};
+use crate::{agents::relay, domain::session::Caller, folders::Folders, gates};
 
 /// The new build couldn't be run.
 #[derive(Debug, Error)]
@@ -53,15 +53,45 @@ pub fn require_current(
     }
 }
 
-/// Check each invocation on an existing MCP connection. Replacing the server
-/// here would discard the pending tool request and its conversation.
-pub fn require_for_tool(folders: &Folders, command: &str) -> Result<(), String> {
-    match check(folders, command, Audience::Agent)? {
-        Next::Start => Ok(()),
-        Next::Restart(_) => Err(format!(
-            "TJ was updated. Please restart the TJ tool server and retry {command}."
-        )),
+/// Why a command that starts no session updates TJ first.
+const UNUSABLE_GATES: &str = "this tj can't use the [gates] this repository sets";
+
+/// [`require_current`] for a command that starts no session but asks the gates of the repository
+/// `directory` is in, and only where this build doesn't know them all.
+pub fn require_known(
+    caller: &Caller,
+    folders: &Folders,
+    directory: &Path,
+    command: &str,
+    refused: ExitCode,
+) -> ControlFlow<ExitCode> {
+    if gates::Settings::known(directory) {
+        return ControlFlow::Continue(());
     }
+    let _ = writeln!(
+        std::io::stderr(),
+        "tj: {UNUSABLE_GATES}, so it looks for a newer one"
+    );
+    require_current(caller, folders, command, refused)
+}
+
+/// [`require_current`] for the tool `tool`, which can't run again by itself: its caller sends the
+/// call to the new build that [`Next::Restart`] names.
+pub fn require_for_tool(folders: &Folders, tool: &str) -> Result<Next, String> {
+    check(folders, tool, Audience::Agent)
+}
+
+/// [`require_known`] for the tool `tool`, as [`require_for_tool`] has it.
+pub fn require_known_for_tool(
+    folders: &Folders,
+    directory: &Path,
+    tool: &str,
+) -> Result<Next, String> {
+    if gates::Settings::known(directory) {
+        return Ok(Next::Start);
+    }
+    require_for_tool(folders, tool)
+        .map_err(|error| format!("{UNUSABLE_GATES}, and it can't get a newer one: {error}"))
 }
 
 fn check(folders: &Folders, command: &str, audience: Audience) -> Result<Next, String> {

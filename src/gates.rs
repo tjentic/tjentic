@@ -20,6 +20,8 @@ pub mod items;
 pub mod pull_requests;
 pub mod skills;
 
+use std::path::Path;
+
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -105,6 +107,13 @@ impl Settings {
     pub fn read(worktree: &Worktree) -> Result<Self, ReadError> {
         let file = File::on_main(worktree).map_err(ReadError::File)?;
         Self::parse(file.text(), file.place())
+    }
+
+    /// Whether this `tj` knows every gate and mode the repository of `folder` sets. A repository
+    /// or file that can't be read says nothing of that: the gate that reads it says why.
+    pub(crate) fn known(folder: &Path) -> bool {
+        !Worktree::discover(folder)
+            .is_ok_and(|worktree| matches!(Self::read(&worktree), Err(ReadError::Parse { .. })))
     }
 
     fn parse(text: &str, at: &str) -> Result<Self, ReadError> {

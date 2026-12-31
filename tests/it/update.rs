@@ -137,19 +137,28 @@ impl Install {
         let record = self.path("root/.crates2.json");
         let first = BUILT;
         let started = self.path("started.log");
+        let calls = self.path("calls.log");
+        let answer = self.path("answer.json");
+        fs::write(
+            &answer,
+            r#"{"content":[{"type":"text","text":"From the new build"}],"isError":false}"#,
+        )
+        .unwrap();
         let probe = self.path("rustup-probe.log");
         let program = self.program();
         let program = program.display();
         let log = log.display();
         let record = record.display();
         let started = started.display();
+        let calls = calls.display();
+        let answer = answer.display();
         let probe = probe.display();
         self.stand_in(
             "cargo",
             &format!(
                 "printf '%s|%s|%s|%s|%s\\n' \"$*\" \"$PWD\" \"$TMPDIR\" \"$CARGO_TARGET_DIR\" \"$TJ_EXPECTED_COMMIT\" >> '{log}'\n\
                  sleep {pause}\n\
-                 printf '#!/bin/sh\\nif [ \"$1\" = --version ]; then echo \"tj 0.1.0 {new}\"; exit 0; fi\\necho \"$*\" >> {started}\\nexit 7\\n' > '{program}.new'\n\
+                 printf '#!/bin/sh\\nif [ \"$1\" = --version ]; then echo \"tj 0.1.0 {new}\"; exit 0; fi\\necho \"$*\" >> {started}\\nif [ \"$1 $2\" = \"mcp --call\" ]; then cat >> {calls}; echo >> {calls}; cat {answer}; exit 0; fi\\nexit 7\\n' > '{program}.new'\n\
                  chmod +x '{program}.new' && mv '{program}.new' '{program}'\n\
                  sed 's/{first}/{new}/' '{record}' > '{record}.new' && mv '{record}.new' '{record}'"
             ),
@@ -219,6 +228,36 @@ impl Install {
             .collect()
     }
 
+    /// The tool calls the stand-in new build answered.
+    #[cfg(unix)]
+    fn calls(&self) -> Vec<serde_json::Value> {
+        fs::read_to_string(self.path("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|call| serde_json::from_str(call).unwrap())
+            .collect()
+    }
+
+    /// How many builds installed a new `tj`.
+    #[cfg(unix)]
+    fn installs(&self) -> usize {
+        self.builds_run()
+            .iter()
+            .filter(|line| line.starts_with("install --locked "))
+            .count()
+    }
+
+    /// A repository in the folder `tj` runs in, whose `[gates]` are `gates`.
+    fn gates(&self, gates: &str) {
+        let git = Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(self.folder.path())
+            .status();
+        assert!(git.unwrap().success());
+        fs::create_dir_all(self.path(".tjentic")).unwrap();
+        fs::write(self.path(".tjentic/config.toml"), gates).unwrap();
+    }
+
     /// The state folder `tj` uses here.
     #[cfg(unix)]
     fn state(&self) -> PathBuf {
@@ -230,35 +269,112 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// A gate only a newer `tj` knows.
+const NEW_GATE: &str = "[gates.reviews.stale]\nmode = \"refuse\"\n";
+
+/// A session open since before an update hands off: the first call updates TJ, and the new build
+/// answers it and every later one, for the conversation the client named.
 #[cfg(unix)]
 #[test]
-fn a_handoff_tool_updates_without_replacing_the_running_server() {
+fn an_open_session_hands_off_through_the_build_tj_updated_to() {
     use serde_json::json;
 
     let install = Install::new(1);
     install.builds(0);
     let mut server =
         super::mcp::Server::start(&mut install.command(&["mcp", "--host", "codex"], &[]));
+    let arguments =
+        json!({"task":"Verify the update","title":"Verify","lane":"L1","reason":"Startup"});
     for _ in 0..2 {
-        let (failed, text) = server.call(
+        let answer = server.call(
             "handoff",
-            &json!({"task":"Verify the update","title":"Verify","lane":"L1","reason":"Startup"}),
-            Some(json!({"threadId":super::THREAD})),
+            &arguments,
+            Some(json!({"threadId": super::THREAD})),
         );
-        assert!(
-            failed && text.contains("restart") && text.contains("handoff"),
-            "{text}"
-        );
+        assert_eq!(answer, (false, "From the new build".to_owned()));
     }
+
+    assert_eq!(install.installs(), 1);
     assert_eq!(
-        install
-            .builds_run()
-            .iter()
-            .filter(|line| line.starts_with("install --locked "))
-            .count(),
-        1
+        install.started(),
+        vec!["mcp --call --host codex".to_owned(); 2]
     );
-    assert_eq!(install.started(), Vec::<String>::new());
+    let calls = install.calls();
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        assert_eq!(call["name"], "handoff");
+        assert_eq!(call["arguments"], arguments);
+        assert_eq!(call["_meta"]["threadId"], super::THREAD);
+    }
+}
+
+/// A gate this build doesn't know updates TJ before the tool or command that asks the gates, and
+/// one that asks none leaves it alone.
+#[cfg(unix)]
+#[test]
+fn a_gate_only_a_newer_tj_knows_updates_tj_first() {
+    use serde_json::json;
+
+    let watch = json!({"issue": super::ISSUE});
+    for (tool, arguments) in [
+        ("create_item", &super::mcp::item()),
+        ("watch_pull_request", &watch),
+    ] {
+        let install = Install::new(1);
+        install.builds(0);
+        install.gates(NEW_GATE);
+        let mut server =
+            super::mcp::Server::start(&mut install.command(&["mcp", "--host", "codex"], &[]));
+
+        let answer = server.call(tool, arguments, Some(json!({"threadId": super::THREAD})));
+
+        assert_eq!(answer, (false, "From the new build".to_owned()), "{tool}");
+        assert_eq!(install.calls()[0]["name"], tool);
+        assert_eq!(install.installs(), 1, "{tool}");
+    }
+
+    let session = format!("claude:{}", super::THREAD);
+    let link = ["sessions", "link", "--session", &session, "--item", "#1"];
+    let register = ["register", "--host", "claude", "--thread", super::THREAD]
+        .into_iter()
+        .chain(["--item", "gadget", "--issue", super::ISSUE])
+        .collect::<Vec<_>>();
+    for command in [&["item", "create"][..], &link, &register] {
+        let install = Install::new(1);
+        install.builds(0);
+        install.gates(NEW_GATE);
+
+        let output = install.run(command, &[]);
+
+        assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+        assert_eq!(install.started(), [command.join(" ")]);
+    }
+
+    let install = Install::new(1);
+    install.builds(0);
+    install.gates("[gates.items.ownership]\nmode = \"off\"\n");
+    let mut server =
+        super::mcp::Server::start(&mut install.command(&["mcp", "--host", "codex"], &[]));
+    let (failed, text) = server.call("create_item", &super::mcp::item(), None);
+    assert!(failed && !text.contains("new build"), "{text}");
+    assert_eq!(install.installs(), 0);
+}
+
+/// A gate this build doesn't know is never skipped when a newer build can't be had.
+#[test]
+fn a_gate_whose_tj_can_not_be_had_refuses_the_tool() {
+    let install = Install::new(1);
+    let missing = Url::from_directory_path(install.path("missing")).unwrap();
+    install.record(&format!("git+{missing}?branch=main#{BUILT}"));
+    install.gates(NEW_GATE);
+    let mut server =
+        super::mcp::Server::start(&mut install.command(&["mcp", "--host", "codex"], &[]));
+
+    let (failed, text) = server.call("create_item", &super::mcp::item(), None);
+
+    assert!(failed, "{text}");
+    assert!(text.contains("can't use the [gates]"), "{text}");
+    assert!(text.contains("can't tell whether this build"), "{text}");
 }
 
 #[cfg(unix)]

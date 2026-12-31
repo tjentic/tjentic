@@ -36,7 +36,8 @@ pub struct Reading {
     /// Each command it runs, in order.
     pub runs: Vec<Run>,
     /// Each folder it runs `git commit` in, or the one it starts in where only the shell could
-    /// tell. Not one in a repository the text itself starts, which has no changes from before it.
+    /// tell. Not one in a repository the text starts in a folder it makes, which has no changes
+    /// from before it.
     pub commits: Vec<PathBuf>,
     /// Whether it commits to a repository whose folder its text doesn't tell, which
     /// [`Self::commits`] leaves out.
@@ -172,7 +173,7 @@ struct Reader<'a> {
     started: &'a Path,
     /// The folders the text makes.
     made: HashSet<PathBuf>,
-    /// The roots of the repositories the text starts with `git init`.
+    /// The roots of the repositories the text starts with `git init` in folders it makes.
     begun: HashSet<PathBuf>,
     options: ParserOptions,
     scope: Scope,
@@ -708,7 +709,7 @@ impl Letters {
             "sed" => ("ef", &["--expression", "--file"], "", "i"),
             "perl" => ("eE", &[], "I", "CDFMimx"),
             "ruby" => ("e", &[], "CEIr", "FKTWix"),
-            "node" => ("e", &["--eval"], "r", ""),
+            "node" => ("e", &["--eval"], "Cr", ""),
             _ => ("c", &[], "WX", "m"),
         };
         Self {
@@ -1087,9 +1088,11 @@ impl Reader<'_> {
                         Some(named) => named.and_then(|named| self.scope.path(named)),
                         None => self.scope.folder.clone(),
                     };
-                    // One that is there already keeps what it has changed.
+                    // A folder that is there already may hold files, or be in a repository.
                     self.begun
-                        .extend(folder.filter(|folder| !folder.join(".git").exists()));
+                        .extend(folder.filter(|folder| {
+                            !self.started.starts_with(folder) && !folder.exists()
+                        }));
                     break;
                 }
                 Some("mv") => {
@@ -1326,6 +1329,10 @@ mod tests {
                 "node --require m --eval \"fs.writeFileSync('x.js', '')\"",
                 &["x.js"],
             ),
+            (
+                "node -C development -e \"fs.writeFileSync('x.js', '')\"",
+                &["x.js"],
+            ),
             ("python3 -E -Wignore -c \"open('x.rs', 'w')\"", &["x.rs"]),
             (
                 "perl -MFile::Basename -e 'open(F, \">\", \"x.pl\")'",
@@ -1523,9 +1530,16 @@ mod tests {
                 vec![work.join("sub")],
             ),
             ("git --git-dir .git -C sub commit", vec![work.join("sub")]),
-            // A repository the text starts has no changes from before it.
+            // A repository the text starts in a folder it makes has no changes from before it.
             ("mkdir -p a/b && cd a && git init && git commit", vec![]),
-            ("git init && git add . && git commit", vec![]),
+            (
+                "git init && git add . && git commit",
+                vec![work.to_path_buf()],
+            ),
+            (
+                "git init; cd \"$(git rev-parse --show-toplevel)\"; git commit",
+                vec![work.to_path_buf()],
+            ),
             ("git init -b main a && cd a && git commit", vec![]),
             ("git -C a init && git -C a commit", vec![]),
             (

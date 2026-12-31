@@ -1,38 +1,7 @@
 # Run checks, hand off tasks and follow pull requests
 
-## Choose a lane
-
-Every command that starts a delegated session takes the delegation's lane and the
-reason for it: pass `--lane L1` to `--lane L6` and `--reason "WHY"`. TJ refuses the
-command without both. It turns the lane into a model and effort and makes no model
-call of its own, so you never pick a model. Choose the lane the work needs:
-
-- **L1:** critical design or an equally consequential evaluation.
-- **L2:** high-stakes judgment or review.
-- **L3:** investigation or an open local design choice.
-- **L4:** specified implementation or an ordinary review.
-- **L5:** mechanical work.
-- **L6:** clerical work.
-
-A change to the structure of code the project's instructions name as critical,
-adding, removing, renaming, moving or reshaping a module, type, error or public
-interface, uses L3 or a more capable lane unless the design or task already
-decides each part of it, its shape and where it lives.
-
-TJ's defaults for each lane live in its code, so TJ needs no settings file;
-`tj lanes` prints them. To change one, set its `model` family, its `effort` or
-both in the `[lanes]` table of `config.toml` in TJ's settings folder
-(`~/.config/tjentic`, under `$XDG_CONFIG_HOME`, or `%APPDATA%\tjentic`):
-
-```toml
-[lanes.claude.L4]
-model = "opus"
-effort = "high"
-```
-
-A family is `opus`, `sonnet`, `haiku` or `fable` for Claude, and `astra`, `sol`,
-`terra` or `luna` for Codex. For Codex, TJ reads Codex's model list as the session
-starts and runs the newest model of the family.
+Work that starts in a session of its own takes a lane, how capable an agent it needs, and TJ turns the
+lane into a model and effort. [How TJ decides who does work, and on which model](../lanes/README.md)
 
 `tj workflow`, which ran a task through a local check in a bound Codex session,
 isn't part of the Rust `tj`; [#334](https://github.com/tjentic/tjentic/issues/334)
@@ -40,11 +9,15 @@ decides what replaces it.
 
 ## Hand off a task
 
-From a managed Claude or Codex session in your Git worktree, in any terminal, run the following command.
+From a Claude or Codex session in your Git worktree, in any terminal, the agent runs the command
+twice: first to [be asked](../lanes/README.md#1-the-agent-asks-then-answers), then with its answer.
 
 ```sh
-tj handoff "Review the parser change" --title "Parser change review" --lane L4 --reason "Ordinary review of an agreed change"
+tj handoff "Review the parser change" --title "Parser change review"
+tj handoff "Review the parser change" --title "Parser change review" --judgement ID --lane L4 --reason "Ordinary review of an agreed change"
 ```
+
+From a plain shell, one call does it, with `--host claude` or `--host codex`, `--lane` and `--reason`.
 
 TJ needs `--title` whenever the item has no title yet, as a new task never has.
 A title says what the work is in plain words, at most 6 words and 32
@@ -54,8 +27,8 @@ a later handoff may leave `--title` out, and a different one is ignored with a
 notice. The title names the recipient's tab and
 [its session](../sessions/README.md#session-names), after the tracker items the handoff is of.
 
-TJ refuses a handoff without `--lane` and `--reason`, and it sets the model and
-effort from the lane.
+TJ sets the model and effort from the lane. It refuses what can't be handed off at the first call,
+before the agent judges anything.
 
 In [T3 Code with TJ](../sessions/README.md#start-a-chat-in-t3-code), the same command or TJ's `handoff` tool opens a chat in the sender's project, worktree and environment. It uses the sender's provider for the same client. If the lane calls for another client with several providers, TJ lists them and refuses the handoff. A transfer ID on the first line gives the recipient the item once. A fork cannot claim it from the copied history.
 
@@ -88,7 +61,7 @@ the offer waiting, to retry or cancel.
 Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use
-`tj handoff ITEM --next "Review the parser change" --title "Parser change review" --lane L4 --reason "WHY"`.
+`tj handoff ITEM --next "Review the parser change" --title "Parser change review"`, asked the same way.
 An item a session owns can't be offered: its work stays in that session's tab.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already
@@ -102,7 +75,6 @@ For several items, quote them together, such as `tj handoff "#620 #622"`:
 - **In a project with no [tracker](../items/README.md)**, `#620` is a name like any other, and TJ doesn't check who owns it.
 - **Each is finished by its own pull request**, so the recipient registers each issue's wait on its own.
 
-From a plain shell, supply `--host claude` or `--host codex` when starting a handoff.
 A shell can't move an item that a session owns. TJ's refusal names the owning
 session and the `tj recover SESSION_ID` that reopens it. For a shell
 only the ITEM argument counts, in the same spellings. A task's text may mention
@@ -112,7 +84,7 @@ closes before receiving the task, use `tj handoff --retry TRANSFER_ID`. A retry
 reuses the recorded lane, and asks again which model has room. Repeating the original command with a different lane,
 reason or `--own-model` is refused.
 
-A handoff with a task, `--retry` or `--to` first updates a build that is behind. If it can't, it starts nothing and tells the agent to report the refusal to you.
+A handoff with a task, `--retry` or `--to` first updates a build that is behind. So does an agent's [answer that opens a tab](../lanes/README.md#1-the-agent-asks-then-answers), however it judged the work. If TJ can't update, it starts nothing and tells the agent to report the refusal to you.
 
 ### When a model is at its limit
 
@@ -144,7 +116,7 @@ A handoff works from any terminal, on Linux, macOS and Windows. TJ writes a scri
 Three terminals take a command that opens a tab beside yours, so TJ tries that first when your session's `tj` started in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). This is the terminal your session's `tj` is in, also when your agent hands off from a tmux of its own. When the terminal refuses, TJ says so and opens your default terminal instead.
 
 - **On Linux**, the default terminal is `$TERMINAL`, or else what `xdg-terminal-exec` or `x-terminal-emulator` starts. TJ runs `$TERMINAL` with `-e`. When none of them is there, TJ refuses the handoff before it records anything, and asks you to set `$TERMINAL`.
-- **Over SSH, or with no screen**, the recipient runs in a tmux session, and TJ prints the command that attaches to it. Without tmux, and on Windows over SSH, TJ refuses the handoff before it records anything.
+- **Over SSH, or with no screen**, the recipient runs in a tmux session, and TJ's answer gives the command that attaches to it. Without tmux, and on Windows over SSH, TJ refuses the handoff before it records anything.
 
 To open recipients another way, give the command in the `[terminal]` table of `config.toml` in TJ's settings folder. It comes before everything above, and may be a terminal itself or a command that asks a running one:
 
@@ -153,13 +125,15 @@ To open recipients another way, give the command in the `[terminal]` table of `c
 command = ["wezterm", "cli", "spawn", "--", "{command}"]
 ```
 
+On Linux and macOS, a command that is the terminal itself goes on after your session closes. TJ watches it for 2 seconds, and says why when it fails in that time.
+
 On Windows, the desktop starts this command, with the desktop's variables, so that it doesn't end with your session. Over SSH there is no desktop, and TJ refuses the handoff. TJ then can't see a failure after the start, such as a terminal that wasn't running to be asked. The recipient's offer waits, and `tj handoff --retry` opens it again.
 
 `{command}` stands for the command that runs the script, which sets the title and the variables itself. The recipient opens in the item's worktree, whatever folder the window starts in. An argument that is only `{command}` becomes one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold it.
 
 ## Wait for a linked pull request
 
-In `tj codex` or `tj claude`, ask the agent to finish a GitHub issue when its linked PR merges. Include the issue URL. When the PR is the sole remaining condition, the injected `watch_pull_request` tool reads the issue's closing links using your authenticated `gh` CLI and verifies the PR head against the checkout. It records the issue URL as the item name unless the session supplies an existing TJ item name. The session becomes the issue's owner, unless [another open session keeps it](../items/README.md#keep-an-item-with-its-owner).
+In `tj codex` or `tj claude`, ask the agent to finish a GitHub issue when its linked PR merges. Include the issue URL. When the PR is the sole remaining condition, the injected `watch_pull_request` tool reads the issue's closing links using your authenticated `gh` CLI and verifies the PR head against the checkout. It records the issue URL as the item name unless the session supplies an existing TJ item name. The session becomes the issue's owner, unless [another open session keeps it](../items/README.md#keep-an-item-with-its-owner). After `/clear`, or `/new` in Codex, the new conversation asks again, and the item and its wait are its own from then on. TJ refuses that while the earlier conversation is open somewhere else. Codex doesn't say which conversations it has open, so TJ sees one of Codex's only when a `tj codex` tab started or resumed it last.
 
 TJ's background runtime follows the PR after the terminal closes. Starting either managed launcher recovers outstanding waits. A merge of the accepted revision records one local closeout. A changed revision, changed link, or closed-unmerged PR leaves the item open and sends the owner a review event. The owner can explicitly register a replacement PR for the same issue once its head matches the checkout. Earlier observations and notices stay tied to the old registration. Check the result in the item's worktree with `tj item status ITEM`. External issue updates and terminal cleanup are separate operations.
 
@@ -218,7 +192,7 @@ When GitHub can't be read, or takes more than 30 seconds, TJ says so and lets th
 
 Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. In a session, TJ uses that session's agent. In a plain shell, name a [registered agent](../architecture/README.md#adding-a-review-agent) with `--host`. A conflicting host stops the review.
 
-State the review's [lane](#choose-a-lane) and why, as for any delegated work. TJ refuses a review without `--lane` and `--reason` before it posts anything, and never picks the lane from the files changed. Rate the judgement the change needs:
+State the review's [lane](../lanes/README.md) and why, as for any delegated work. TJ refuses a review without `--lane` and `--reason` before it posts anything, and never picks the lane from the files changed. Rate the judgement the change needs:
 
 - **L4:** an ordinary review, or checking a change against a settled design.
 - **L2:** a high-stakes review.
@@ -231,7 +205,7 @@ tj review tjentic/tjentic#190 --host codex --lane L2 --reason "High-stakes chang
 
 **Codex.** Use the [pinned client](../../clients.toml) with a managed ChatGPT login. TJ checks the active user and workspace, the model and effort, quota and isolation. In T3 Code or a terminal, TJ also matches the command to the open Codex turn. If that fails, retry from a new turn in the intended account. If the profile has a custom provider, extra instructions or tools TJ cannot disable, use a supported profile. TJ stops if it cannot verify the account or confine the reviewer. It never switches to Claude.
 
-An explicit model in [your lane settings](#choose-a-lane) wins, even if it matches the default. Otherwise TJ uses the active Codex turn's model with the review lane's effort. Changing only the effort keeps that model. When the verified turn has no model information, TJ uses the lane default and says why. A shell uses the named agent's lane settings. Claude continues to use its lane settings in a session too. The pull request can't change them.
+An explicit model in [your lane settings](../lanes/README.md#change-a-lanes-model-or-effort) wins, even if it matches the default. Otherwise TJ uses the active Codex turn's model with the review lane's effort. Changing only the effort keeps that model. When the verified turn has no model information, TJ uses the lane default and says why. A shell uses the named agent's lane settings. Claude continues to use its lane settings in a session too. The pull request can't change them.
 
 TJ requires Codex to confirm included subscription usage before review and again before each pass. Extra credits never satisfy this check. If allowance runs out, retry after the limit resets. The check cannot reserve allowance or prevent Codex from charging for usage during a running pass. For a hard spending limit, enforce it with the provider.
 
@@ -332,7 +306,7 @@ Ctrl-C, closing the terminal or a `SIGTERM`, unless [another session's agent](..
 
 When the connection to GitHub fails, TJ makes the same call again after 1, 2, 4 and 8 seconds before the review gives up. Ctrl-C ends the pauses. This covers reading the pull request, fetching its commits, setting the status and posting the comment, but not a call GitHub leaves unanswered for a minute.
 
-A finished review whose comment wasn't posted is kept in TJ's state folder on your machine, and the terminal says so. Run `tj review` again: TJ posts it and sets its status without running a reviewer. It keeps the lane stated for it, whatever lane the second run states.
+A finished review whose comment wasn't posted is kept in TJ's state folder on your machine, and the terminal says so. Run `tj review` again: TJ posts it and sets its status without running a reviewer. It keeps the lane stated for it, whatever lane the second run states. To use a more capable one, run it once more.
 
 - It first deletes any part of that comment an earlier run left on the pull request, so none is there twice.
 - It files nothing more. A finding that can wait stays open, with a File box to tick.
@@ -365,7 +339,12 @@ TJ keeps a record of each pull request's findings in a hidden block that ends it
   - **Settled findings:** a finding that names a fixed one reopens it, taking the new finding's severity and wording. The reviewer is told not to report a waived or filed finding again while its code is unchanged. A finding that names one anyway, or names a reopened one a second time, is tracked as its own, and the earlier one stays as it was. TJ doesn't file such a repeat unless a later round recommends filing it again.
 - **The whole pull request is read again** after a rebase, a retarget to another base branch, even with nothing pushed, a merge of the base that needed conflicts resolved, or whenever the last reviewed commit isn't in the head's history.
 - **Only the base branch merged in** since the last round: no reviewer runs, and the record moves to the new head with its status.
-- **Nothing new**, at the same head, base branch and merge base, with nothing ticked: no reviewer runs, no comment is posted, and the status is set again. TJ still fetches, to compare the merge base, so a base branch force-pushed back is read again.
+- **Nothing new**, at the same head, base branch and merge base, with nothing ticked: no reviewer runs, no comment is posted, and the status is set again. TJ still fetches, to compare the merge base, so a base branch force-pushed back is read again. The terminal says that the run repeats the earlier result, and the least capable lane any part was read on.
+- **A more capable lane** than any part of the change was reviewed on, with nothing new or only the base branch merged in: the whole pull request is read again on that lane, as the next round.
+  - The record keeps the least capable lane any part was reviewed on, since a later round reads only what changed.
+  - When another model stood in for the lane's own at its limit, the review counts as one lane lower. State the same lane again to have its own model read the pull request.
+  - A record from before TJ kept the lane counts as reviewed on a less capable one.
+  - A run that applies ticked boxes, or a pull request that waits for fixes or a decision, still runs no reviewer. The terminal says the lane wasn't used.
 
 Every comment with an open finding offers a box to waive it and, where TJ can file and the finding can't expose a secret, a box to file it as its own tracker item.
 

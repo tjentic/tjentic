@@ -20,6 +20,8 @@ pub mod items;
 pub mod pull_requests;
 pub mod skills;
 
+use std::path::{Path, PathBuf};
+
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -28,7 +30,7 @@ use crate::{
         review::FILE,
         settings::{self, File},
     },
-    worktree::Worktree,
+    worktree::{DiscoverError, Worktree},
 };
 
 /// What TJ does when a session breaks a rule.
@@ -99,12 +101,49 @@ pub enum ReadError {
     },
 }
 
+/// How a repository sets its gates can't be told.
+#[derive(Debug, Error)]
+pub enum ModeError {
+    /// Whether the folder is in a repository, and in which.
+    #[error("cannot tell which repository {} is in", folder.display())]
+    Worktree {
+        /// The folder a session works in.
+        folder: PathBuf,
+        /// Why.
+        #[source]
+        source: DiscoverError,
+    },
+    /// The repository's gates.
+    #[error(transparent)]
+    Settings(ReadError),
+}
+
+/// The gates of the repository `folder` is in. One outside any has none to set them.
+fn settings(folder: &Path) -> Result<Settings, ModeError> {
+    let worktree = Worktree::discover_if_in_git(folder).map_err(|source| ModeError::Worktree {
+        folder: folder.to_path_buf(),
+        source,
+    })?;
+    worktree.map_or(Ok(Settings::default()), |worktree| {
+        Settings::read(&worktree).map_err(ModeError::Settings)
+    })
+}
+
 impl Settings {
     /// The gates `worktree`'s repository sets on its main branch, or in the checkout before it
     /// has one.
     pub fn read(worktree: &Worktree) -> Result<Self, ReadError> {
         let file = File::on_main(worktree).map_err(ReadError::File)?;
         Self::parse(file.text(), file.place())
+    }
+
+    /// Whether this `tj` knows every gate and mode the repository of `folder` sets. A repository
+    /// or file that can't be read says nothing of that: the gate that reads it says why.
+    pub(crate) fn known(folder: &Path) -> bool {
+        !matches!(
+            settings(folder),
+            Err(ModeError::Settings(ReadError::Parse { .. }))
+        )
     }
 
     fn parse(text: &str, at: &str) -> Result<Self, ReadError> {

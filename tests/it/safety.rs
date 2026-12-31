@@ -268,7 +268,8 @@ fn an_agent_can_t_reach_the_terminal_and_its_tj_can() {
 
     // A handoff finds the terminal by the variables its `tj` started with.
     let offered = session.runs(&format!(
-        "{} handoff 'Another task' --title 'Another task' --lane L4 --reason r",
+        "{} {} handoff 'Another task' --title 'Another task' --lane L4 --reason r",
+        quoted(rig.judged()),
         tj()
     ));
     let windows = terminal.windows();
@@ -457,7 +458,7 @@ fn a_handoff_from_an_agent_s_own_tmux_opens_in_the_user_s_terminal() {
     terminal.tmux(&["kill-window", "-t", "user:ended"]);
     eventually("the first session never ended", || !is_running(ended.tj));
     let session = terminal.session("sender");
-    let tj = quoted(env!("CARGO_BIN_EXE_tj"));
+    let (judged, tj) = (quoted(rig.judged()), tj());
 
     for (title, conversation) in [
         ("After clear", Uuid::new_v4()),
@@ -467,7 +468,7 @@ fn a_handoff_from_an_agent_s_own_tmux_opens_in_the_user_s_terminal() {
         let to = quoted(&said);
         session.runs(&format!(
             "CLAUDE_CODE_SESSION_ID={conversation} tmux -f /dev/null new-session -d \
-             \"{tj} handoff '{title}' --title '{title}' --lane L4 --reason r > {to} 2>&1; \
+             \"{judged} {tj} handoff '{title}' --title '{title}' --lane L4 --reason r > {to} 2>&1; \
              echo ended >> {to}\""
         ));
 

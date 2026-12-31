@@ -1,6 +1,16 @@
 // @generated automatically by Diesel CLI.
 
 diesel::table! {
+    callers (tab, tab_started_at, host, native_id) {
+        tab -> BigInt,
+        tab_started_at -> Text,
+        host -> Text,
+        native_id -> Text,
+        came_at -> Text,
+    }
+}
+
+diesel::table! {
     copies (generation) {
         generation -> Nullable<BigInt>,
         plugin -> Text,
@@ -63,6 +73,29 @@ diesel::table! {
 }
 
 diesel::table! {
+    judgements (id) {
+        id -> Text,
+        host -> Text,
+        native_id -> Text,
+        door -> Text,
+        digest -> Nullable<Binary>,
+        work_kind -> Text,
+        work -> Text,
+        noticed_at -> Nullable<Text>,
+        asked_at -> Nullable<Text>,
+        place -> Nullable<Text>,
+        lane -> Nullable<Text>,
+        reason -> Nullable<Text>,
+        tab_title -> Nullable<Text>,
+        fork -> Bool,
+        moves -> Bool,
+        model -> Nullable<Text>,
+        effort -> Nullable<Text>,
+        answered_at -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
     lane_decisions (id) {
         id -> Text,
         lane -> Text,
@@ -94,6 +127,7 @@ diesel::table! {
         ended_at -> Nullable<Text>,
         end_reason -> Nullable<Text>,
         open -> Bool,
+        copy_of -> Nullable<Text>,
     }
 }
 
@@ -194,6 +228,7 @@ diesel::table! {
         prompt -> Text,
         directory -> Text,
         history -> Text,
+        copy_of -> Nullable<Text>,
     }
 }
 
@@ -207,6 +242,23 @@ diesel::table! {
         client_version -> Nullable<Text>,
         command -> Text,
         output -> Text,
+    }
+}
+
+diesel::table! {
+    restarts (id) {
+        id -> Text,
+        launch -> Text,
+        host -> Text,
+        native_id -> Text,
+        reason -> Text,
+        model -> Nullable<Text>,
+        effort -> Nullable<Text>,
+        asked_at -> Text,
+        state -> Text,
+        failure -> Nullable<Text>,
+        ended_at -> Nullable<Text>,
+        told -> Bool,
     }
 }
 
@@ -253,6 +305,24 @@ diesel::table! {
         closing_requested_at -> Nullable<Text>,
         ended_at -> Nullable<Text>,
         end_reason -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    subagents (id) {
+        id -> Text,
+        tab -> BigInt,
+        tab_started_at -> Text,
+        host -> Text,
+        native_id -> Text,
+        folder -> Text,
+        asked_at -> Text,
+        state -> Text,
+        message -> Nullable<Text>,
+        refused -> Nullable<Text>,
+        failure -> Nullable<Text>,
+        ended_at -> Nullable<Text>,
+        read -> Bool,
     }
 }
 
@@ -316,16 +386,19 @@ diesel::joinable!(recipient_launches -> transfers (transfer));
 diesel::joinable!(session_links -> sessions (session));
 diesel::joinable!(session_links -> tracker_references (reference));
 diesel::joinable!(session_resumes -> sessions (session));
+diesel::joinable!(subagents -> judgements (id));
 diesel::joinable!(transfer_assignments -> transfers (transfer));
 diesel::joinable!(transfers -> items (item));
 diesel::joinable!(worktree_claims -> sessions (session));
 diesel::joinable!(worktree_ids -> items (item));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    callers,
     copies,
     copy_files,
     item_requests,
     items,
+    judgements,
     lane_decisions,
     launches,
     loaded,
@@ -338,10 +411,12 @@ diesel::allow_tables_to_appear_in_same_query!(
     receipts,
     recipient_launches,
     reports,
+    restarts,
     session_links,
     session_resumes,
     session_standards,
     sessions,
+    subagents,
     tracker_references,
     transfer_assignments,
     transfers,

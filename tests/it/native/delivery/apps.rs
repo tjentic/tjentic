@@ -5,13 +5,14 @@
 mod skills;
 mod t3;
 
-use super::{
-    launch::{self, ALWAYS, LISTED, UNUSED},
-    occurrences,
-};
+use super::{launch, occurrences};
 use crate::{
     local_github::{GitHub, settings},
-    native::{model::Model, profile::Profile},
+    native::{
+        model::Model,
+        plugins::{self, ALWAYS, LISTED, UNUSED},
+        profile::Profile,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -195,7 +196,7 @@ fn a_linked_folder_keeps_trust_only_for_the_admitted_path_and_destination() {
 
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let other = profile.project("other", &[]);
@@ -247,7 +248,7 @@ fn a_retargeted_parent_needs_trust_even_when_the_project_stays_put() {
 
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let first = profile.folder("first");
@@ -300,7 +301,7 @@ fn a_retargeted_parent_needs_trust_even_when_the_project_stays_put() {
 fn withdrawing_trust_only_affects_new_starts_and_changed_paths() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = dunce::canonicalize(project(&profile, "notes")).unwrap();
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -341,7 +342,7 @@ fn withdrawing_trust_only_affects_new_starts_and_changed_paths() {
 fn two_projects_in_one_server() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let first = project(&profile, "notes");
     let second = project(&profile, "unpicked");
@@ -494,7 +495,7 @@ fn two_projects_in_one_server() {
 fn a_resume_and_a_fork_get_changed_standards_on_their_next_turn() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let first = project(&profile, "notes");
     let second = project(&profile, "unpicked");
@@ -549,7 +550,7 @@ fn a_resume_and_a_fork_get_changed_standards_on_their_next_turn() {
 fn two_projects_in_one_profile() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     for (plugin, other) in [("notes", "unpicked"), ("unpicked", "notes")] {
         let folder = project(&profile, plugin);
@@ -596,7 +597,7 @@ fn two_projects_in_one_profile() {
 fn claude_refuses_a_missing_plugin_before_a_model_request() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "absent");
     let id = Uuid::new_v4().to_string();
@@ -651,7 +652,7 @@ fn stream<'a>(flag: &'a str, id: &'a str) -> [&'a str; 8] {
 fn an_open_claude_chat_cannot_be_given_another_folder() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let ran = profile.folder("ran");
@@ -737,7 +738,7 @@ fn an_open_claude_chat_cannot_be_given_another_folder() {
 fn another_project_s_settings_never_turn_on_a_plugin_tj_loads_at_a_pin() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let other = project(&profile, "unpicked");
@@ -770,7 +771,7 @@ fn another_project_s_settings_never_turn_on_a_plugin_tj_loads_at_a_pin() {
 fn a_killed_chat_s_settings_go_when_another_chat_starts() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let launches = crate::state(&profile.folder("")).join("launches");
@@ -812,7 +813,7 @@ fn a_killed_chat_s_settings_go_when_another_chat_starts() {
 fn an_apps_own_table_of_servers_never_costs_a_thread_tjs_tools() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);

@@ -3,10 +3,7 @@
 //! It holds whoever asks from inside a session, for any item but its own. A person's own shell
 //! may give an item to any session.
 
-use std::{
-    fmt,
-    path::{Path, PathBuf},
-};
+use std::fmt;
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -17,10 +14,9 @@ use crate::{
         tracker,
     },
     session::presence::{Activity, Presence},
-    worktree::{DiscoverError, Worktree},
 };
 
-use crate::gates::{Mode, Settings};
+use crate::gates::{Mode, ModeError, Settings, settings};
 
 /// A proposed change would displace a session that may still have the item open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,23 +65,6 @@ pub enum CheckError<E> {
     /// The recorded sessions can't be read.
     #[error("cannot read who owns the item")]
     Read(#[source] E),
-}
-
-/// How a repository sets its gates can't be told.
-#[derive(Debug, Error)]
-pub enum ModeError {
-    /// Whether the folder is in a repository, and in which.
-    #[error("cannot tell which repository {} is in", folder.display())]
-    Worktree {
-        /// The folder a session works in.
-        folder: PathBuf,
-        /// Why.
-        #[source]
-        source: DiscoverError,
-    },
-    /// The repository's gates.
-    #[error(transparent)]
-    Settings(crate::gates::ReadError),
 }
 
 /// A session's new role on an item, which the gate let through.
@@ -176,15 +155,4 @@ impl Change {
 /// How the repository `owner` works in sets the gate, wherever the session that asks runs.
 fn mode(owner: &Session) -> Result<Mode, ModeError> {
     settings(owner.worktree().unwrap_or(owner.cwd())).map(Settings::item_ownership)
-}
-
-/// The gates of the repository `folder` is in. One outside any has none to set them.
-pub(in crate::gates) fn settings(folder: &Path) -> Result<Settings, ModeError> {
-    let worktree = Worktree::discover_if_in_git(folder).map_err(|source| ModeError::Worktree {
-        folder: folder.to_path_buf(),
-        source,
-    })?;
-    worktree.map_or(Ok(Settings::default()), |worktree| {
-        Settings::read(&worktree).map_err(ModeError::Settings)
-    })
 }

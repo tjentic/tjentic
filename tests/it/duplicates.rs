@@ -102,6 +102,21 @@ fn an_item_like_an_open_one_is_refused_until_its_filer_says_how_it_differs() {
 }
 
 #[test]
+fn an_item_is_not_filed_where_a_gate_is_one_tj_does_not_know() {
+    let project = project(None);
+    fs::write(
+        project.checkout().join(".tjentic/config.toml"),
+        format!("{PARTS}[gates.reviews.stale]\nmode = \"refuse\"\n"),
+    )
+    .unwrap();
+
+    let error = failure(&project.run(&titled(FIRST, &[])));
+
+    assert!(error.contains("fix it there"), "{error}");
+    assert_eq!(project.calls(POST), 0);
+}
+
+#[test]
 fn only_an_item_closed_recently_still_counts() {
     let project = project(Some("refuse"));
     hold(&project, 4, FIRST, Some(3));
@@ -181,7 +196,7 @@ fn a_warning_is_given_though_the_item_could_not_be_finished() {
     project.once("link", "fail");
     let error = failure(&project.run(&titled(AGAIN, &["--parent", "#505"])));
     assert!(error.contains("this item looks like"), "{error}");
-    assert_eq!(project.calls(POST), 1);
+    assert_eq!(project.calls(POST), 1, "{error}");
 }
 
 #[test]

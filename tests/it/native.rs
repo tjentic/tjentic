@@ -13,5 +13,6 @@ mod client;
 mod delivery;
 mod items;
 mod model;
+mod plugins;
 mod profile;
 mod recovery;

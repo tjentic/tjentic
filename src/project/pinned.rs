@@ -77,7 +77,8 @@ impl Pinned {
             source,
         })?;
         let selection = Checkout::new(worktree).selection()?;
-        print_notes(&selection)?;
+        let mut say = |line: &str| writeln!(io::stderr().lock(), "{}", line.for_terminal());
+        note(&selection, &mut say)?;
         // A project that selects nothing needs no pins, so it needs no marketplace either.
         let Some(origin) = selection.marketplace() else {
             return Ok(Self {
@@ -90,16 +91,11 @@ impl Pinned {
         let upstream = Upstream::new(api, &selection, &Arc::new(AtomicBool::new(false)))?;
         let reading = upstream::pins(folders.state()?, &upstream, origin)?;
         if let Some(stale) = &reading.stale {
-            writeln!(
-                std::io::stderr().lock(),
-                "{}",
-                format!(
-                    "used the {} marketplace at {}, as TJ last read it: {stale}",
-                    origin.name(),
-                    reading.commit.as_str()
-                )
-                .for_terminal()
-            )
+            say(&format!(
+                "used the {} marketplace at {}, as TJ last read it: {stale}",
+                origin.name(),
+                reading.commit.as_str()
+            ))
             .map_err(PrintError)?;
         }
         let Resolved {
@@ -107,7 +103,7 @@ impl Pinned {
             unpinned,
             needed_by,
         } = reading.marketplace.resolve(&selection)?;
-        print_unpinned(Some(origin.name()), &unpinned)?;
+        note_unpinned(Some(origin.name()), &unpinned, &mut say)?;
         let plugins = plugins.into_iter().cloned().collect();
         Ok(Self {
             selection,
@@ -117,10 +113,12 @@ impl Pinned {
     }
 }
 
-/// Print to standard error a note for each settings file of `selection` that couldn't be read
-/// and each plugin it left out or doesn't pin, so whoever starts a session sees why it lacks
-/// them.
-pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
+/// Tell `say`, a line each, of the settings files of `selection` that couldn't be read and the
+/// plugins it left out or doesn't pin, so whoever starts a session sees why it lacks them.
+pub fn note(
+    selection: &Selection,
+    say: &mut dyn FnMut(&str) -> io::Result<()>,
+) -> Result<(), PrintError> {
     let unread = selection.unread().iter().map(|location| {
         format!(
             "could not read {location}, where this branch left the default branch: it counts as holding nothing there"
@@ -160,31 +158,30 @@ pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
                 ),
             }
         });
-    let mut errors = std::io::stderr().lock();
     for note in unread
         .chain(unnamed)
         .chain(others)
         .chain(personal)
         .chain(unvouched)
     {
-        writeln!(errors, "{}", note.for_terminal()).map_err(PrintError)?;
+        say(&note).map_err(PrintError)?;
     }
     Ok(())
 }
 
-/// Print to standard error a note for each of `unpinned`, the plugins of
-/// `marketplace` that TJ leaves to the client.
-pub fn print_unpinned(
+/// Tell `say`, a line each, of `unpinned`, the plugins of `marketplace` that TJ leaves to the
+/// client.
+pub fn note_unpinned(
     marketplace: Option<&str>,
     unpinned: &BTreeMap<Name, Unpinned>,
+    say: &mut dyn FnMut(&str) -> io::Result<()>,
 ) -> Result<(), PrintError> {
     let marketplace = marketplace.unwrap_or_default();
-    let mut errors = io::stderr().lock();
     for (plugin, reason) in unpinned {
-        let note = format!(
+        say(&format!(
             "TJ can't pin {plugin}@{marketplace}, since {reason}: the client loads it as its own settings say"
-        );
-        writeln!(errors, "{}", note.for_terminal()).map_err(PrintError)?;
+        ))
+        .map_err(PrintError)?;
     }
     Ok(())
 }

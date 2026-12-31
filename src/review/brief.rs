@@ -663,6 +663,7 @@ mod tests {
             head: oid('c'),
             base: "main".to_owned(),
             merge_base: oid('a'),
+            lane: None,
             origin: Some(1),
             failing: 2,
             cap: Cap::default(),

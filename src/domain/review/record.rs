@@ -7,7 +7,7 @@ use super::{
     Blank, Candidate, Counted, Filed, Finding, Findings, Kind, Location, Severity, Status,
     ports::FileError,
 };
-use crate::domain::{forge::Oid, part};
+use crate::domain::{forge::Oid, lane::Lane, part};
 
 /// How many lines either side of a changed line still count as changed, for a finding's line.
 const CONTEXT: u32 = 3;
@@ -800,6 +800,9 @@ pub enum Next {
     Wait,
     /// Nothing new since the record: no review runs.
     Again,
+    /// Nothing new since the record, but the lane stated is more capable than the one that
+    /// reviewed it: review the whole pull request again.
+    Reread,
     /// Waiting, or nothing new, but decisions changed the record: post it, with no review.
     Recount,
     /// Review what changed, or carry the record if nothing did.
@@ -814,8 +817,9 @@ pub struct Progress {
     stalled: bool,
     /// The blocking findings open when it began.
     started: Vec<FindingId>,
-    /// Whether it raised a new blocking finding.
-    raised_blocking: bool,
+    /// Whether it raised a new blocking finding after a push, or as the first review. One of what
+    /// the review before it read says nothing about the author's fixes.
+    regressed: bool,
     /// The failing reviews before it.
     failing_before: u32,
     /// Whether a push earned it, after the limit or a review without progress.
@@ -907,6 +911,9 @@ pub struct Saved {
     pub base: String,
     /// Its merge base with the base branch.
     pub merge_base: Oid,
+    /// The least capable lane any of the change was reviewed on, unless the record was written
+    /// before records held it.
+    pub lane: Option<Lane>,
     /// The ID of the comment that holds this record's first round, once read.
     pub origin: Option<u64>,
     /// The reviews that ended with a blocking finding open.
@@ -932,6 +939,7 @@ pub struct Record {
     head: Oid,
     base: String,
     merge_base: Oid,
+    lane: Option<Lane>,
     origin: Option<u64>,
     failing: u32,
     cap: Cap,
@@ -949,6 +957,7 @@ impl Record {
             head: candidate.head().clone(),
             base: candidate.base().to_owned(),
             merge_base: candidate.merge_base().clone(),
+            lane: None,
             origin: None,
             failing: 0,
             cap,
@@ -1000,6 +1009,7 @@ impl Record {
             head: saved.head,
             base: saved.base,
             merge_base: saved.merge_base,
+            lane: saved.lane,
             origin: saved.origin,
             failing: saved.failing,
             cap: saved.cap,
@@ -1038,6 +1048,27 @@ impl Record {
     /// The last review's merge base.
     pub fn merge_base(&self) -> &Oid {
         &self.merge_base
+    }
+
+    /// The least capable lane any of the change was reviewed on: a later round reads only what
+    /// changed, so it can't raise the lane of the rest. `None` when a round ran before records
+    /// held their lane.
+    pub fn lane(&self) -> Option<Lane> {
+        self.lane
+    }
+
+    /// Whether `lane` is more capable than one that reviewed any of the change, as it is taken
+    /// to be when the record doesn't hold which did.
+    pub fn is_outranked_by(&self, lane: Lane) -> bool {
+        self.lane.is_none_or(|reviewed| lane < reviewed)
+    }
+
+    /// The lanes that reviewed the change, in words, when the record holds the least capable.
+    pub fn reviewed_on(&self) -> Option<String> {
+        self.lane.map(|lane| match lane {
+            Lane::L1 => format!("lane {lane}"),
+            _ => format!("lane {lane} or a more capable one"),
+        })
     }
 
     /// The reviews that ended with a blocking finding open.
@@ -1108,14 +1139,31 @@ impl Record {
         }
     }
 
-    /// What a run of `candidate` does once the ticked decisions are applied, given `since`,
-    /// what its author changed since the record's head, when TJ could find it. A pull request
-    /// that waits for fixes is reviewed once a push changes the file of every open blocker, or
+    /// Whether a round reviewed `candidate` as it is: the same head, base branch and merge base.
+    fn covers(&self, candidate: &Candidate) -> bool {
+        self.round > 0
+            && *candidate.head() == self.head
+            && candidate.base() == self.base
+            && *candidate.merge_base() == self.merge_base
+    }
+
+    /// What a run of `candidate` on `lane` does once the ticked decisions are applied, given
+    /// `since`, what its author changed since the record's head, when TJ could find it. A pull
+    /// request that waits for fixes is reviewed once a push changes the file of every open blocker, or
     /// once one can't be compared, and one that waits for a decision isn't. Otherwise the
     /// change the record covers, at the same head, base branch and merge base, is not reviewed
-    /// again, and any other is. `changed` says whether the ticked decisions changed anything,
-    /// so it must be posted.
-    pub fn next(&self, candidate: &Candidate, since: Option<&Since>, changed: bool) -> Next {
+    /// again, and any other is. The one it covers, there or with only the base branch merged in
+    /// since, is reviewed again once `lane` [outranks](Self::is_outranked_by) the record's.
+    /// `changed` says whether the ticked decisions changed anything, so it must be posted: that
+    /// run starts no review of what the record covers, whatever its lane.
+    pub fn next(
+        &self,
+        candidate: &Candidate,
+        since: Option<&Since>,
+        lane: Lane,
+        changed: bool,
+    ) -> Next {
+        let same = self.covers(candidate);
         let next = match self.awaited() {
             Some(Awaited::Fixes)
                 if *candidate.head() != self.head
@@ -1124,13 +1172,13 @@ impl Record {
                 Next::Proceed
             }
             Some(Awaited::Fixes | Awaited::Decision) => Next::Wait,
-            None if self.round > 0
-                && *candidate.head() == self.head
-                && candidate.base() == self.base
-                && *candidate.merge_base() == self.merge_base =>
+            None if !changed
+                && (same || since.is_some_and(Since::is_empty))
+                && self.is_outranked_by(lane) =>
             {
-                Next::Again
+                Next::Reread
             }
+            None if same => Next::Again,
             None => Next::Proceed,
         };
         match next {
@@ -1206,16 +1254,16 @@ impl Record {
         self.handover = false;
     }
 
-    /// Merge one finished review of `candidate`, which returned `findings`, into the record as
-    /// its next round. Each open finding needs exactly one verdict. A finding that reopens a
-    /// fixed one reopens it under its ID, as the new finding says it; one that names a waived
+    /// Merge one finished review of `candidate` on `lane`, which returned `findings`, into the
+    /// record as its next round. Each open finding needs exactly one verdict. A finding that
+    /// reopens a fixed one reopens it under its ID, as the new finding says it; one that names a waived
     /// or filed finding stays settled, as the maintainer left it, and one that names a finding
     /// already open is tracked as its own. Paths are read from the repository's root, given
     /// each spelling of the `checkout` folder the reviewer read. A new finding is tracked when
     /// it blocks, or is in the change and in what this round reviewed: the whole pull request,
     /// or the change since the last reviewed head. Each finding tracked gets its ID. The pull
     /// request then waits when this review fails at the limit, or fixed none of the blocking
-    /// findings it began with and raised a new one. A review of a pull request that was waiting
+    /// findings it began with, though something was pushed, and raised a new one. A review of a pull request that was waiting
     /// is one a push earned.
     ///
     /// # Errors
@@ -1225,6 +1273,7 @@ impl Record {
     pub(crate) fn merge(
         &mut self,
         candidate: &Candidate,
+        lane: Lane,
         findings: &mut Findings,
         checkout: &[String],
     ) -> Result<Progress, RoundError> {
@@ -1242,6 +1291,7 @@ impl Record {
         }
         let started: Vec<FindingId> = self.blockers().map(|tracked| tracked.id).collect();
         let round = self.round + 1;
+        let unchanged = self.covers(candidate);
         for (id, verdict) in &findings.verdicts {
             let Some(tracked) = self.tracked.iter_mut().find(|tracked| tracked.id == *id) else {
                 continue;
@@ -1305,11 +1355,16 @@ impl Record {
         self.head = candidate.head().clone();
         candidate.base().clone_into(&mut self.base);
         self.merge_base = candidate.merge_base().clone();
+        self.lane = match candidate.since() {
+            None => Some(lane),
+            // The least lane is the most capable.
+            Some(_) => self.lane.map(|reviewed| reviewed.max(lane)),
+        };
         let mut progress = Progress {
             earlier,
             stalled: false,
             started,
-            raised_blocking,
+            regressed: raised_blocking && !unchanged,
             failing_before: self.failing,
             earned: self.handover,
         };
@@ -1338,7 +1393,7 @@ impl Record {
             .peekable();
         let settled = progress.earned && started.peek().is_none();
         progress.stalled = failing
-            && progress.raised_blocking
+            && progress.regressed
             && started.peek().is_some()
             && started.all(Tracked::is_open);
         if settled {
@@ -1662,10 +1717,11 @@ impl Ledger {
         &self.decided
     }
 
-    /// What a run of `candidate` does next, with the decisions applied, given `since` as
-    /// [`Record::next`] takes it.
-    pub fn next(&self, candidate: &Candidate, since: Option<&Since>) -> Next {
-        self.record.next(candidate, since, !self.decided.is_empty())
+    /// What a run of `candidate` on `lane` does next, with the decisions applied, given `since`
+    /// as [`Record::next`] takes it.
+    pub fn next(&self, candidate: &Candidate, since: Option<&Since>, lane: Lane) -> Next {
+        self.record
+            .next(candidate, since, lane, !self.decided.is_empty())
     }
 
     /// Move the record to `candidate`, whose author changed nothing since its head.
@@ -1802,9 +1858,12 @@ impl<'a> Settlement<'a> {
             );
         }
         let lead = match self.settled {
-            Settled::Carry => "Only the base branch merged in since",
-            Settled::Recount => "Decisions applied",
-            Settled::Wait | Settled::Again => "Already reviewed",
+            Settled::Carry => "Only the base branch merged in since".to_owned(),
+            Settled::Recount => "Decisions applied".to_owned(),
+            Settled::Wait | Settled::Again => record.reviewed_on().map_or_else(
+                || "Already reviewed".to_owned(),
+                |lanes| format!("Already reviewed on {lanes}"),
+            ),
         };
         match blocking {
             0 => format!("{lead}: no blocking findings after round {round}"),
@@ -1890,7 +1949,7 @@ mod tests {
     ) -> Result<(Progress, Findings), RoundError> {
         let mut findings = reviewed(kept, verdicts);
         record
-            .merge(&candidate(head), &mut findings, &[])
+            .merge(&candidate(head), Lane::L4, &mut findings, &[])
             .map(|progress| (progress, findings))
     }
 
@@ -2013,7 +2072,12 @@ mod tests {
             &[("R1-1", true)],
         );
         let progress = record
-            .merge(&candidate('c').with_since(since), &mut findings, &[])
+            .merge(
+                &candidate('c').with_since(since),
+                Lane::L4,
+                &mut findings,
+                &[],
+            )
             .unwrap();
         assert_eq!(progress.earlier(), [id("R1-1")]);
         assert_eq!(standing(&record, "R1-1"), Standing::Fixed { round: 2 });
@@ -2039,7 +2103,9 @@ mod tests {
             .collect(),
         );
 
-        record.merge(&candidate('c'), &mut findings, &[]).unwrap();
+        record
+            .merge(&candidate('c'), Lane::L4, &mut findings, &[])
+            .unwrap();
 
         assert_eq!(standing(&record, "R1-1"), Standing::Open);
         let kept = record.find(id("R1-1")).unwrap().recommendation().unwrap();
@@ -2240,7 +2306,9 @@ mod tests {
             ],
             &[],
         );
-        record.merge(&candidate('b'), &mut findings, &[]).unwrap();
+        record
+            .merge(&candidate('b'), Lane::L4, &mut findings, &[])
+            .unwrap();
         findings.kept[1].filed = Some(Filed::new("#4".to_owned(), None));
 
         record.keep_unfiled(&mut findings, || false, &[]);
@@ -2326,7 +2394,12 @@ mod tests {
             &[],
         );
         record
-            .merge(&candidate('c').with_since(since), &mut findings, &checkout)
+            .merge(
+                &candidate('c').with_since(since),
+                Lane::L4,
+                &mut findings,
+                &checkout,
+            )
             .unwrap();
         assert_eq!(findings.kept[0].tracked, Some(id("R2-1")));
         assert_eq!(
@@ -2339,13 +2412,103 @@ mod tests {
     fn another_base_branch_or_merge_base_at_the_same_head_is_reviewed_again() {
         let mut record = record();
         merge(&mut record, 'b', Vec::new(), &[]).unwrap();
-        assert_eq!(record.next(&candidate('b'), None, false), Next::Again);
+        assert_eq!(
+            record.next(&candidate('b'), None, Lane::L4, false),
+            Next::Again
+        );
         let retargeted = Candidate::new("release".to_owned(), oid('a'), oid('b'));
-        assert_eq!(record.next(&retargeted, None, false), Next::Proceed);
-        assert_eq!(record.next(&retargeted, None, true), Next::Proceed);
+        assert_eq!(
+            record.next(&retargeted, None, Lane::L4, false),
+            Next::Proceed
+        );
+        assert_eq!(
+            record.next(&retargeted, None, Lane::L4, true),
+            Next::Proceed
+        );
         // The base branch was force-pushed back, so the pull request holds commits no round read.
         let rewound = Candidate::new("main".to_owned(), oid('9'), oid('b'));
-        assert_eq!(record.next(&rewound, None, false), Next::Proceed);
+        assert_eq!(record.next(&rewound, None, Lane::L4, false), Next::Proceed);
+    }
+
+    #[test]
+    fn a_more_capable_lane_reviews_again_what_a_less_capable_one_read() {
+        let mut record = record();
+        assert_eq!(
+            record.next(&candidate('b'), None, Lane::L2, false),
+            Next::Proceed,
+            "nothing reviewed yet"
+        );
+        merge(&mut record, 'b', Vec::new(), &[]).unwrap();
+        let next = |record: &Record, lane, changed| {
+            // At the reviewed head, and with only the base branch merged in since.
+            let merged = record.next(&candidate('c'), Some(&since(&[])), lane, changed);
+            (record.next(&candidate('b'), None, lane, changed), merged)
+        };
+        for lane in [Lane::L4, Lane::L5] {
+            assert_eq!(next(&record, lane, false), (Next::Again, Next::Proceed));
+        }
+        assert_eq!(next(&record, Lane::L3, false), (Next::Reread, Next::Reread));
+        // Ticked boxes apply with no reviewer, whatever the lane.
+        assert_eq!(
+            next(&record, Lane::L3, true),
+            (Next::Recount, Next::Proceed)
+        );
+        let pushed = since(&["a.rs"]);
+        assert_eq!(
+            record.next(&candidate('c'), Some(&pushed), Lane::L3, false),
+            Next::Proceed,
+            "a push is reviewed as any other"
+        );
+
+        // A record from before records held a lane may have been reviewed on any.
+        record.lane = None;
+        assert_eq!(next(&record, Lane::L6, false), (Next::Reread, Next::Reread));
+    }
+
+    #[test]
+    fn a_record_holds_the_least_capable_lane_that_read_any_of_the_change() {
+        let mut record = record();
+        let review = |record: &mut Record, candidate: Candidate, lane| {
+            record
+                .merge(&candidate, lane, &mut reviewed(Vec::new(), &[]), &[])
+                .unwrap();
+            record.lane()
+        };
+        let pushed = || candidate('c').with_since(since(&["a.rs"]));
+        assert_eq!(
+            review(&mut record, candidate('b'), Lane::L4),
+            Some(Lane::L4)
+        );
+        assert_eq!(review(&mut record, pushed(), Lane::L2), Some(Lane::L4));
+        assert_eq!(
+            review(&mut record, candidate('c'), Lane::L2),
+            Some(Lane::L2)
+        );
+        assert_eq!(review(&mut record, pushed(), Lane::L5), Some(Lane::L5));
+        // A later round can't say on which lane an older `tj` reviewed the rest.
+        record.lane = None;
+        assert_eq!(review(&mut record, pushed(), Lane::L1), None);
+    }
+
+    #[test]
+    fn a_second_review_of_the_same_change_is_not_one_without_progress() {
+        let mut record = record();
+        merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
+
+        let (progress, _) =
+            merge(&mut record, 'b', vec![high("b.rs", 1)], &[("R1-1", false)]).unwrap();
+
+        assert!(!progress.stalled() && !record.handover());
+        assert_eq!(record.failing(), 2);
+    }
+
+    #[test]
+    fn a_waiting_pull_request_waits_on_every_lane() {
+        let record = handed_over();
+        assert_eq!(
+            record.next(&candidate('d'), None, Lane::L1, false),
+            Next::Wait
+        );
     }
 
     #[test]
@@ -2388,7 +2551,10 @@ mod tests {
         let record = handed_over();
         assert_eq!((record.round(), record.failing()), (3, 3));
         assert_eq!(record.awaited(), Some(Awaited::Fixes));
-        assert_eq!(record.next(&candidate('d'), None, false), Next::Wait);
+        assert_eq!(
+            record.next(&candidate('d'), None, Lane::L4, false),
+            Next::Wait
+        );
         let pushed = candidate('e');
         for (changed, next) in [
             (&["c.rs"][..], Next::Proceed),
@@ -2398,13 +2564,13 @@ mod tests {
         ] {
             let since = since(changed);
             assert_eq!(
-                record.next(&pushed, Some(&since), false),
+                record.next(&pushed, Some(&since), Lane::L4, false),
                 next,
                 "{changed:?}"
             );
         }
         // A push TJ can't compare, as after a rebase.
-        assert_eq!(record.next(&pushed, None, false), Next::Proceed);
+        assert_eq!(record.next(&pushed, None, Lane::L4, false), Next::Proceed);
     }
 
     #[test]
@@ -2462,10 +2628,13 @@ mod tests {
         assert_eq!(decides_at(record.clone()), 6);
         fail_until(&mut record, 6);
         assert_eq!(
-            record.next(&candidate('e'), Some(&since(&["c.rs"])), false),
+            record.next(&candidate('e'), Some(&since(&["c.rs"])), Lane::L4, false),
             Next::Wait
         );
-        assert_eq!(record.next(&candidate('e'), None, false), Next::Wait);
+        assert_eq!(
+            record.next(&candidate('e'), None, Lane::L4, false),
+            Next::Wait
+        );
 
         // Another round, and as many more can be earned.
         let mut another = record.clone();
@@ -2579,13 +2748,19 @@ mod tests {
     fn what_a_run_does_follows_from_the_record_once_decisions_apply() {
         let mut record = record();
         assert_eq!(
-            record.next(&candidate('b'), None, false),
+            record.next(&candidate('b'), None, Lane::L4, false),
             Next::Proceed,
             "nothing reviewed yet"
         );
         merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
-        assert_eq!(record.next(&candidate('b'), None, false), Next::Again);
-        assert_eq!(record.next(&candidate('c'), None, false), Next::Proceed);
+        assert_eq!(
+            record.next(&candidate('b'), None, Lane::L4, false),
+            Next::Again
+        );
+        assert_eq!(
+            record.next(&candidate('c'), None, Lane::L4, false),
+            Next::Proceed
+        );
 
         let waive = |ids: &[&str]| {
             Decisions::new(false, ids.iter().map(|text| id(text)).collect(), Vec::new())
@@ -2594,20 +2769,29 @@ mod tests {
         all.apply(&waive(&["R3-1"]), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(all.next(&candidate('d'), None, true), Next::Recount);
-        assert_eq!(all.next(&candidate('e'), None, true), Next::Proceed);
+        assert_eq!(
+            all.next(&candidate('d'), None, Lane::L4, true),
+            Next::Recount
+        );
+        assert_eq!(
+            all.next(&candidate('e'), None, Lane::L4, true),
+            Next::Proceed
+        );
         let mut another = handed_over();
         another.apply(&Decisions::new(true, Vec::new(), Vec::new()), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(another.next(&candidate('e'), None, true), Next::Proceed);
+        assert_eq!(
+            another.next(&candidate('e'), None, Lane::L4, true),
+            Next::Proceed
+        );
         let mut partly = handed_over();
         partly.apply(&waive(&["R9-9"]), |_| {
             unreachable!("nothing is followed up")
         });
         let elsewhere = since(&["a.rs"]);
         assert_eq!(
-            partly.next(&candidate('e'), Some(&elsewhere), false),
+            partly.next(&candidate('e'), Some(&elsewhere), Lane::L4, false),
             Next::Wait
         );
     }
@@ -2830,7 +3014,10 @@ mod tests {
         let decided = record.apply(&follow_up, |_| unreachable!("never filed"));
         assert!(decided.is_empty());
         assert_eq!(standing(&record, "R1-1"), Standing::Open);
-        assert_eq!(record.next(&candidate('c'), None, false), Next::Wait);
+        assert_eq!(
+            record.next(&candidate('c'), None, Lane::L4, false),
+            Next::Wait
+        );
     }
 
     #[test]
@@ -2856,6 +3043,7 @@ mod tests {
             head: oid('b'),
             base: "main".to_owned(),
             merge_base: oid('a'),
+            lane: None,
             origin: Some(1),
             failing,
             cap: Cap::default(),

@@ -1174,6 +1174,16 @@ impl Reviewer {
         self.stated.lane
     }
 
+    /// The lane the review counts as in the record: the one below the lane stated when another
+    /// model stood in for that lane's own, so stating it again gets its own model's review.
+    pub(crate) fn counted_lane(&self) -> Lane {
+        if self.limited.is_empty() {
+            self.lane()
+        } else {
+            self.lane().below()
+        }
+    }
+
     /// Why the review has that lane.
     pub(crate) fn reason(&self) -> &Reason {
         &self.stated.reason

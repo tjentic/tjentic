@@ -15,11 +15,13 @@ use crate::{
     },
     app,
     domain::{
+        item::handoff,
         plugin::{Identity, Managed, replica::Place},
         session::Start,
-        standards::Skills,
+        standards::{Skills, coverage::Covered},
     },
     folders::Folders,
+    history::{Profiles, Query},
     update::program,
 };
 use display_full_error::DisplayFullErrorExt as _;
@@ -43,6 +45,8 @@ enum Refusal {
     Arguments,
     #[error("Claude needs a conversation UUID")]
     Id(#[from] uuid::Error),
+    #[error("can't read the settings the app gave Claude in --settings")]
+    Settings(#[source] serde_json::Error),
 }
 
 /// What each use of the option `key` gives it.
@@ -127,6 +131,11 @@ impl Protocol for StreamJson {
         true
     }
 
+    fn has_handoff(&self, folders: &Folders, thread: Uuid, transfer: Uuid) -> Result<bool> {
+        let named = Query::parse(&transfer.to_string()).expect("an ID has text");
+        Ok(Profiles::new(folders).claude()?.says(thread, &named)?)
+    }
+
     fn login(&self) -> &'static str {
         "claude auth login"
     }
@@ -137,13 +146,14 @@ impl Protocol for StreamJson {
         directory: &Path,
         personal: &[Identity],
         pinned: &Skills,
+        covered: &[Covered],
     ) -> Result<bool> {
         Driver::add_personal(
             folders.claude()?,
             directory,
             personal,
             &mut pinned.clone(),
-            &mut Vec::new(),
+            &mut covered.to_vec(),
         )?;
         Ok(true)
     }
@@ -175,7 +185,7 @@ impl Protocol for StreamJson {
         let mut config = driver.settings(start, listing)?;
         driver.add_hook(start, covered, &mut config)?;
         Ok(Settings {
-            instructions: Driver::instructions(start, &body),
+            instructions: Driver::instructions(&handoff::chat_hint(), start, &body),
             arguments,
             config,
             managed: (&start.managed).into(),
@@ -214,7 +224,7 @@ impl Protocol for StreamJson {
         };
         let opening = match Opening::prepare(relay, &relay.folder, origin) {
             Ok(opening) => opening,
-            Err(error) => return refused_start(id, &error.to_string()),
+            Err(error) => return refused_start(id, &error.display_full().to_string()),
         };
         let mut init = vec![];
         let mut settings = json!({});
@@ -235,7 +245,7 @@ impl Protocol for StreamJson {
                 _ if LOADS.contains(&flag) => {
                     let path = take()?;
                     if let Err(error) = require(&relay.trust, flag, &path) {
-                        return refused_start(id, &error.to_string());
+                        return refused_start(id, &error.display_full().to_string());
                     }
                     command.args([flag, &path]);
                     if flag == CONFIG_ROOT {
@@ -257,7 +267,13 @@ impl Protocol for StreamJson {
                     } else {
                         fs::read_to_string(raw)?
                     };
-                    merge(&mut settings, &serde_json::from_str(&raw)?);
+                    let given = match serde_json::from_str(&raw).map_err(Refusal::Settings) {
+                        Ok(given) => given,
+                        Err(error) => {
+                            return refused_start(id, &error.display_full().to_string());
+                        }
+                    };
+                    merge(&mut settings, &given);
                 }
                 "--mcp-config" => {
                     let config = take()?;
@@ -275,7 +291,7 @@ impl Protocol for StreamJson {
         }
         let selected = match opening.settings() {
             Ok(settings) => settings,
-            Err(error) => return refused_start(id, &error.to_string()),
+            Err(error) => return refused_start(id, &error.display_full().to_string()),
         };
         let managed = Managed::from(&selected.managed);
         overlay(&mut settings, &selected.config, &managed);

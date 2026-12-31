@@ -25,7 +25,7 @@ use crate::{
         delivery::{self, Failure, Notice, Submission},
         forge::IssueRef,
         id::Id,
-        item::handoff,
+        item::handoff::{self, Work},
         message::{Message, ports::PendingError},
         owner::Owner,
         session::Handle,
@@ -114,6 +114,8 @@ pub struct Binding<'a> {
     pub owner: &'a Owner,
     /// The Git directory and filesystem identity verified at registration.
     pub worktree: &'a Worktree,
+    /// Items of conversations that `owner` goes on with, which become `owner`'s with it.
+    pub passed: &'a [Work],
 }
 
 /// Exclusive right to finish a single submission attempt.
@@ -173,6 +175,34 @@ pub enum SaveOutcome {
 }
 
 impl Store {
+    /// Make `item`, with its wait, `to`'s, unless it has another owner by now.
+    fn pass_on(tx: &mut SqliteConnection, item: &Work, to: &Owner) -> Result<(), StorageError> {
+        let from = item.owner().map(|owner| owner.native_id().to_string());
+        let (host, thread) = (to.client().as_str(), to.thread().to_string());
+        diesel::update(
+            schema::items::table
+                .find(item.key())
+                .filter(schema::items::thread.nullable().eq(&from)),
+        )
+        .set((
+            schema::items::host.eq(host),
+            schema::items::thread.eq(&thread),
+        ))
+        .execute(tx)?;
+        diesel::update(
+            pr_waits::table
+                .find(item.key())
+                .filter(pr_waits::thread.nullable().eq(&from)),
+        )
+        .set((
+            pr_waits::host.eq(host),
+            pr_waits::profile.eq(to.profile_str()),
+            pr_waits::thread.eq(&thread),
+        ))
+        .execute(tx)?;
+        Ok(())
+    }
+
     /// Register this exact item, owner, checkout, and accepted Git revision.
     pub fn bind(&mut self, b: &Binding<'_>) -> Result<Wait, BindError> {
         use schema::worktree_ids;
@@ -184,6 +214,9 @@ impl Store {
         self.connection.write(
             |e| BindError::Storage(e.into()),
             |tx| {
+                for item in b.passed {
+                    Self::pass_on(tx, item, b.owner)?;
+                }
                 diesel::insert_into(schema::items::table)
                     .values((
                         schema::items::id.eq(lower(hex(randomblob(16_i64)))),
@@ -457,7 +490,7 @@ impl Store {
                         .set(schema::items::state.eq(ItemState::Closed.as_str()))
                         .execute(tx)?;
                     // Its work is done, so it is no session's any more.
-                    if let Ok(issue) = Reference::parse(wait.issue().as_str(), None) {
+                    if let Ok(issue) = Reference::parse(&wait.issue().to_string(), None) {
                         Tables(tx).finish_item(&issue)?;
                     }
                 }

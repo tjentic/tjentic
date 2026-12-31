@@ -28,7 +28,7 @@ const DEADLINE: Duration = Duration::from_mins(1);
 pub(super) const LAST: &str = "Marker: the last line of the pages skill.";
 
 /// A local GitHub whose marketplace pins `notes`, with a skill for pages.
-pub(super) fn github() -> GitHub {
+pub(in crate::native) fn github() -> GitHub {
     let github = GitHub::start();
     github.marketplace(MARKETPLACE, &[("notes", NOTES)]);
     let skill = format!(
@@ -52,7 +52,7 @@ pub(super) fn github() -> GitHub {
 
 /// A trusted project that selects `notes` and has a `docs` folder. Its own Claude hook records each
 /// call.
-pub(super) fn project(profile: &Profile) -> PathBuf {
+pub(in crate::native) fn project(profile: &Profile) -> PathBuf {
     let settings = json!({
         "extraKnownMarketplaces": {"acme": {"source": {"source": "github", "repo": "acme/marketplace"}}},
         "enabledPlugins": {"notes@acme": true},
@@ -156,9 +156,18 @@ impl Screen {
         }
     }
 
+    /// Wait until the turn has ended, since a client refuses a command of its own before.
+    fn rests(&self) {
+        self.wait("the turn never ended", || {
+            let shown = self.shown();
+            thread::sleep(Duration::from_millis(700));
+            !shown.contains("to interrupt") && self.shown() == shown
+        });
+    }
+
     /// Type `prompt` and send it.
     fn send(&self, model: &Model, prompt: &str) {
-        model.call_when_asked(prompt);
+        model.only_when_asked(prompt);
         self.tmux(&["send-keys", "-l", prompt]);
         self.wait("the prompt isn't typed", || self.shown().contains(prompt));
         self.tmux(&["send-keys", "Enter"]);
@@ -225,6 +234,7 @@ fn stops_a_covered_step_once_with_the_whole_skill_until_a_compaction(client: Cli
         })
     };
     assert!(had());
+    screen.rests();
     screen.send(&model, "/compact");
     screen.wait("nothing is forgotten", || !had());
     // Claude refuses to write over a file whose text the compaction dropped, before any hook.

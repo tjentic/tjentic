@@ -266,6 +266,7 @@ fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() 
         let launch = opened.recv_timeout(Duration::from_secs(2)).unwrap();
         let assignment = launch["message"].as_str().unwrap();
         let id = Uuid::new_v4();
+        let claude = read_the_withdrawal_too(&host.profile);
         let (mut chat, _) = host.chat("--session-id", id, "new-thread");
 
         let failing = unrecorded.then(|| fail_commits(&host.profile));
@@ -306,6 +307,7 @@ fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() 
         if let Some(failing) = failing {
             fs::remove_file(failing).unwrap();
         }
+        fs::remove_file(claude).unwrap();
         drop(chat);
         let (mut chat, _) = host.chat("--resume", id, "new-thread");
         assert_eq!(turn(&mut chat, id, "continue")["is_error"], false);
@@ -340,6 +342,7 @@ fn a_withdrawal_tj_could_not_record_is_recorded_before_the_next_turn() {
         .iter()
         .find_map(|call| call["message"].as_str().map(str::to_owned))
         .unwrap();
+    read_the_withdrawal_too(&host.profile);
     let (mut chat, _) = host.chat("--resume", id, "new-thread");
     let failing = fail_commits(&host.profile);
     fs::write(&failing, "\"Assignment\"\n").unwrap();
@@ -377,7 +380,11 @@ fn a_chat_killed_before_claude_reads_its_handoff_reopens_without_it() {
         .iter()
         .find_map(|call| call["message"].as_str().map(str::to_owned))
         .unwrap();
-    let stalled = stall(&host.profile);
+    let stalled = host.profile.folder("got");
+    let claude = replace_claude(
+        &host.profile,
+        &format!("exec cat > '{}'", stalled.display()),
+    );
     let (mut chat, _) = host.chat("--resume", id, "new-thread");
     chat.send(
         &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
@@ -388,7 +395,7 @@ fn a_chat_killed_before_claude_reads_its_handoff_reopens_without_it() {
     });
     chat.child.kill().unwrap();
     drop(chat);
-    fs::remove_file(host.profile.bin().join("claude")).unwrap();
+    fs::remove_file(claude).unwrap();
 
     let (mut chat, _) = host.chat("--resume", id, "new-thread");
     let next = turn(&mut chat, id, "something else");
@@ -397,21 +404,30 @@ fn a_chat_killed_before_claude_reads_its_handoff_reopens_without_it() {
     assert_eq!(host.receiver(transfer), None);
 }
 
-/// Put a `claude` first on `PATH` that starts no chat, and only saves what it is sent in the file
-/// returned.
-fn stall(profile: &Profile) -> std::path::PathBuf {
+/// Put a `claude` first on `PATH` that runs `chat` in place of the pinned one, `$claude`, for each
+/// chat until it is removed.
+fn replace_claude(profile: &Profile, chat: &str) -> std::path::PathBuf {
     let claude = profile.bin().join("claude");
     assert!(!claude.exists());
-    let got = profile.folder("got");
     let real = which::which("claude").unwrap();
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *stream-json*) exec cat > '{}' ;; esac\nexec '{}' \"$@\"\n",
-        got.display(),
+        "#!/bin/sh\nclaude='{}'\ncase \"$*\" in *stream-json*) ;; *) exec \"$claude\" \"$@\" ;; esac\n{chat}\n",
         real.display()
     );
     fs::write(&claude, script).unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-    got
+    claude
+}
+
+/// Have each chat of the `claude` returned, until it is removed, read a handoff together with the
+/// request after it. Claude would otherwise start on the handoff first on a busy computer.
+fn read_the_withdrawal_too(profile: &Profile) -> std::path::PathBuf {
+    replace_claude(
+        profile,
+        // TJ's own request to initialize the chat comes before both.
+        r#"IFS= read -r initialize; IFS= read -r handoff; IFS= read -r withdrawal
+{ printf '%s\n' "$initialize" "$handoff" "$withdrawal"; cat; } | "$claude" "$@""#,
+    )
 }
 
 #[test]

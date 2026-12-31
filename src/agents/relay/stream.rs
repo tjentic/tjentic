@@ -41,8 +41,8 @@ pub(in crate::agents) trait Handler {
 pub(in crate::agents) enum Delivery {
     Pass,
     Replace(Value),
-    /// The first message, then the second in place of the one that came.
-    Both(Value, Value),
+    /// The first message, then the one that came, or the second in its place.
+    Prepend(Value, Option<Value>),
     Consumed,
     Stop(ExitCode),
 }
@@ -52,8 +52,12 @@ impl Delivery {
         match self {
             Self::Pass => out.write_all(bytes)?,
             Self::Replace(message) => out.write_all(format!("{message}\n").as_bytes())?,
-            Self::Both(first, message) => {
-                out.write_all(format!("{first}\n{message}\n").as_bytes())?;
+            Self::Prepend(first, message) => {
+                out.write_all(format!("{first}\n").as_bytes())?;
+                match message {
+                    Some(message) => out.write_all(format!("{message}\n").as_bytes())?,
+                    None => out.write_all(bytes)?,
+                }
             }
             Self::Consumed => return Ok(None),
             Self::Stop(code) => return Ok(Some(code)),

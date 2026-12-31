@@ -536,6 +536,7 @@ impl Handler for Conversation<'_> {
         {
             self.threads.listen(self.id, app::access(servers))?;
         }
+        let mut identified = None;
         if matches!(input, Input::User) {
             // Until Claude starts on a handoff, it isn't known whose work the next message is about.
             if self.preparing() || self.holds() {
@@ -546,12 +547,13 @@ impl Handler for Conversation<'_> {
             if let Some(code) = self.user(&mut msg)? {
                 return Ok(Delivery::Stop(code));
             }
+            // It carries a handoff, so it has a UUID by now.
+            identified = self.pending.is_some().then_some(msg);
         }
-        Ok(match initialization {
-            Some(initialization) => Delivery::Both(initialization, msg),
-            // It may have a UUID by now.
-            None if matches!(input, Input::User) => Delivery::Replace(msg),
-            None => Delivery::Pass,
+        Ok(match (initialization, identified) {
+            (Some(initialization), msg) => Delivery::Prepend(initialization, msg),
+            (None, Some(msg)) => Delivery::Replace(msg),
+            (None, None) => Delivery::Pass,
         })
     }
 }

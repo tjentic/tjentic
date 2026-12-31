@@ -120,7 +120,7 @@ pub struct WriteError {
 
 /// A launch's file can't be read.
 #[derive(Debug, Error)]
-enum LaunchError {
+pub(super) enum LaunchError {
     /// The system refused it.
     #[error("cannot read {}", .path.display())]
     Read {
@@ -150,6 +150,32 @@ enum LaunchError {
     Coverage(#[from] coverage::ParseError),
 }
 
+/// An open launch can't have the skills of the one prepared to resume its conversation.
+#[derive(Debug, Error)]
+pub(super) enum RenewError {
+    /// Its client loaded no hook, and loads none while the conversation is open.
+    #[error(
+        "this chat opened without TJ's hook, so its agents aren't told which skills cover a step \
+         until it is closed and opened again"
+    )]
+    Unhooked,
+    /// The skills it has can't be read.
+    #[error(transparent)]
+    Read(LaunchError),
+    /// No skills can't be written in their place.
+    #[error(transparent)]
+    Write(WriteError),
+    /// The new skills can't take the place of its own.
+    #[error("cannot bring {} up to date", .path.display())]
+    Replace {
+        /// The launch's file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+}
+
 impl Launch {
     /// The file's name in the launch's scratch folder.
     const FILE: &str = "skills.json";
@@ -177,6 +203,24 @@ impl Launch {
             .map_err(io::Error::from)
             .and_then(|bytes| fs::write(&path, bytes))
             .map_err(|source| WriteError { path, source })
+    }
+
+    /// Give the launch whose scratch folder is `open` the skills of the one whose folder is
+    /// `prepared`. Codex keeps the hook, and so the folder, that an open thread started with.
+    pub(super) fn renew(open: &Path, prepared: &Path) -> Result<(), RenewError> {
+        let (own, new) = (open.join(Self::FILE), prepared.join(Self::FILE));
+        match (own.exists(), new.exists()) {
+            (false, false) => return Ok(()),
+            (false, true) => return Err(RenewError::Unhooked),
+            (true, true) => {}
+            (true, false) => {
+                let mut none = Self::read(&own).map_err(RenewError::Read)?;
+                none.skills.clear();
+                none.write(prepared).map_err(RenewError::Write)?;
+            }
+        }
+        // In one step, since a hook may be reading it.
+        fs::rename(new, &own).map_err(|source| RenewError::Replace { path: own, source })
     }
 
     /// The launch whose file is `path`.

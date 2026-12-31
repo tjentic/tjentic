@@ -21,8 +21,6 @@ mod rows;
 mod schema;
 /// Native sessions, TJ launches, tracker links and worktree claims.
 pub mod sessions;
-/// The answers to whether Codex may trust a folder that TJ asked for.
-mod trust;
 /// Moving an earlier build's records to this build's store.
 mod upgrade;
 /// Waits on linked pull requests and the review notices they record.
@@ -328,6 +326,11 @@ impl From<DieselError> for ReadError {
         Self::Storage(StorageError::from(error))
     }
 }
+
+/// A stored value no domain type takes.
+#[derive(Debug, Error)]
+#[error("{0}")]
+struct Malformed(&'static str);
 
 /// Timestamps as the store holds them: RFC 3339 UTC text ending in `Z`, with sub-second digits
 /// only when present.

@@ -1,0 +1,718 @@
+//! Checks the folders and settings in a Codex request before applying the project's standards.
+
+use super::Refusal;
+use crate::{
+    agents::{
+        relay::{self, Result, Settings},
+        trust::Trust,
+    },
+    app,
+};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
+use std::path::{Path, PathBuf};
+use strum::EnumString;
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(tag = "method")]
+pub(super) enum Request {
+    #[serde(rename = "thread/start")]
+    Start { params: Start },
+    #[serde(rename = "thread/resume")]
+    Resume { params: Target },
+    #[serde(rename = "thread/fork")]
+    Fork { params: Target },
+    #[serde(rename = "turn/start")]
+    Turn { params: Turn },
+    #[serde(rename = "thread/settings/update")]
+    Settings { params: Target },
+    // Codex starts these turns itself, without a request TJ could tie a handoff to.
+    #[serde(rename = "thread/queue/add", alias = "thread/queue/update")]
+    Queue { params: Queued },
+    #[serde(rename = "thread/unsubscribe")]
+    Unsubscribe { params: Subscription },
+    #[serde(
+        rename = "config/read",
+        alias = "skills/list",
+        alias = "thread/read",
+        alias = "thread/list",
+        alias = "model/list",
+        alias = "account/read",
+        alias = "thread/loaded/list"
+    )]
+    Inspect,
+    #[serde(other)]
+    Other,
+}
+
+impl Request {
+    pub(super) fn read(msg: &Value) -> Result<Self> {
+        if !msg["method"].is_string() {
+            return Err("missing Codex method".into());
+        }
+        let request = Self::deserialize(msg)?;
+        let params = &msg["params"];
+        // Named parameters and input blocks must not decode from positional arrays.
+        if !matches!(request, Self::Inspect | Self::Other) && !params.is_object() {
+            return Err(Refusal::Parameters.into());
+        }
+        if matches!(request, Self::Turn { .. } | Self::Queue { .. })
+            && !params["input"]
+                .as_array()
+                .is_some_and(|blocks| blocks.iter().all(Value::is_object))
+        {
+            return Err("Codex turn input must be an array of objects".into());
+        }
+        Ok(request)
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Start {
+    pub(super) cwd: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Subscription {
+    pub(super) thread_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Target {
+    pub(super) thread_id: Uuid,
+    pub(super) cwd: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Turn {
+    #[serde(flatten)]
+    pub(super) target: Target,
+    pub(super) input: Vec<Input>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Queued {
+    pub(super) thread_id: Uuid,
+    pub(super) input: Vec<Input>,
+}
+
+#[serde_as]
+#[derive(Deserialize)]
+pub(super) struct Input {
+    #[serde(rename = "type")]
+    #[serde_as(as = "DefaultOnError")]
+    kind: Kind,
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnError")]
+    text: Option<String>,
+}
+
+#[derive(Default, EnumString, DeserializeFromStr)]
+#[strum(serialize_all = "camelCase")]
+enum Kind {
+    Text,
+    #[default]
+    Other,
+}
+
+impl Input {
+    pub(super) fn text(&self) -> Option<&str> {
+        match self.kind {
+            Kind::Text => self.text.as_deref(),
+            Kind::Other => None,
+        }
+    }
+}
+
+pub(super) fn configure(
+    params: &mut Value,
+    settings: &Settings,
+) -> Result<(Option<app::Access>, Option<String>)> {
+    let config = &mut params["config"];
+    if config.is_null() {
+        *config = json!({});
+    }
+    if !config.is_object() {
+        return Err("Codex config must be an object".into());
+    }
+    app_plugins(config);
+    let (access, host) = servers(config)?;
+    let own = settings
+        .config
+        .as_object()
+        .ok_or("invalid TJ configuration")?;
+    let table = config.as_object_mut().ok_or("invalid Codex settings")?;
+    for server in own.keys().filter_map(|key| server_field(key)) {
+        remove_server(table, server.0);
+    }
+    for (k, v) in own {
+        if k == "plugins" || k == "projects" || k == "hooks" {
+            json_patch::merge(&mut config[k], v);
+        } else {
+            config[k] = v.clone();
+        }
+    }
+    one_form(config)?;
+    let own = match &params["developerInstructions"] {
+        Value::Null => "",
+        Value::String(text) => text.as_str(),
+        _ => return Err("Codex developerInstructions must be text".into()),
+    };
+    params["developerInstructions"] = json!(
+        [own, &settings.instructions]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    Ok((access, host))
+}
+
+/// The server and field that the dotted setting `key` names, if it names both.
+fn server_field(key: &str) -> Option<(&str, &str)> {
+    key.strip_prefix("mcp_servers.")?.split_once('.')
+}
+
+/// Remove the app's server `name`, however it is written.
+fn remove_server(table: &mut Map<String, Value>, name: &str) {
+    table.retain(|key, _| {
+        key.strip_prefix("mcp_servers.") != Some(name)
+            && server_field(key).is_none_or(|(server, _)| server != name)
+    });
+    if let Some(servers) = table.get_mut("mcp_servers").and_then(Value::as_object_mut) {
+        servers.remove(name);
+    }
+}
+
+/// Move each dotted setting into the table it is about, where `config` has that table too. Codex
+/// takes the settings in no fixed order, so a table can replace the fields named beside it.
+fn one_form(config: &mut Value) -> Result<()> {
+    let table = config.as_object_mut().ok_or("invalid Codex settings")?;
+    let dotted: Vec<_> = table
+        .keys()
+        .filter(|key| {
+            key.split_once('.')
+                .is_some_and(|(root, _)| table.get(root).is_some_and(Value::is_object))
+        })
+        .cloned()
+        .collect();
+    for key in dotted {
+        let value = table.remove(&key).ok_or("missing Codex setting")?;
+        let mut parts = key.split('.');
+        let mut slot = parts
+            .next()
+            .and_then(|root| table.get_mut(root))
+            .ok_or("missing Codex setting")?;
+        for part in parts {
+            if slot.is_null() {
+                *slot = json!({});
+            }
+            slot = slot
+                .as_object_mut()
+                .ok_or_else(|| format!("{key} is set twice"))?
+                .entry(part)
+                .or_insert(Value::Null);
+        }
+        json_patch::merge(slot, &value);
+    }
+    Ok(())
+}
+
+/// Fold Codex's per-field overrides into the server before inspecting access
+/// or filtering tools. Reject conflicting definitions rather than guessing precedence.
+fn normalize_server(config: &mut Value, name: &str) -> Result<()> {
+    let key = format!("mcp_servers.{name}");
+    let prefix = format!("{key}.");
+    let table = config.as_object_mut().ok_or("invalid Codex settings")?;
+    let fields: Vec<_> = table
+        .keys()
+        .filter(|k| k.starts_with(&prefix))
+        .cloned()
+        .collect();
+    let nested = table.get("mcp_servers").and_then(|v| v.get(name)).is_some();
+    if nested && table.contains_key(&key) {
+        return Err("duplicate app tool server".into());
+    }
+    for field in fields {
+        let value = table.remove(&field).ok_or("missing app tool field")?;
+        let mut slot = if nested {
+            &mut table
+                .get_mut("mcp_servers")
+                .ok_or("missing app tool server")?[name]
+        } else {
+            table.entry(&key).or_insert_with(|| json!({}))
+        };
+        for part in field[prefix.len()..].split('.') {
+            if slot.is_null() {
+                *slot = json!({});
+            }
+            slot = slot
+                .as_object_mut()
+                .ok_or("invalid app tool field")?
+                .entry(part)
+                .or_insert(Value::Null);
+        }
+        if !slot.is_null() {
+            return Err("duplicate app tool field".into());
+        }
+        *slot = value;
+    }
+    Ok(())
+}
+
+/// Codex accepts both nested tables and dotted configuration overrides.
+fn servers(config: &mut Value) -> Result<(Option<app::Access>, Option<String>)> {
+    let thread = config[format!("shell_environment_policy.set.{}", app::THREAD_ID)]
+        .as_str()
+        .map(str::to_owned);
+    let mut access = None;
+    for name in app::SERVERS {
+        normalize_server(config, name)?;
+        let key = format!("mcp_servers.{name}");
+        let server = if config.get(&key).is_some() {
+            &mut config[&key]
+        } else if config["mcp_servers"].get(name).is_some() {
+            &mut config["mcp_servers"][name]
+        } else {
+            continue;
+        };
+        if !server.is_object() {
+            return Err("invalid app tool server".into());
+        }
+        if access.is_none() {
+            access = app::Access::read(server);
+        }
+        if let Some(allow) = server
+            .get_mut("enabled_tools")
+            .and_then(Value::as_array_mut)
+        {
+            allow.retain(|v| !app::restricted_tools().any(|tool| v == tool));
+        }
+        let mut deny = server["disabled_tools"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for tool in app::restricted_tools() {
+            if !deny.iter().any(|v| v == tool) {
+                deny.push(json!(tool));
+            }
+        }
+        server["disabled_tools"] = json!(deny);
+    }
+    Ok((access, thread))
+}
+
+/// Send changed standards once, alongside the app's own context.
+// WORKAROUND(Codex 0.172.0, https://github.com/tjentic/tjentic/issues/853): a loaded thread keeps
+// its old developer instructions until it compacts, whatever a resume gives it. Remove when a
+// resumed thread's next turn follows the developer instructions the resume named.
+pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
+    let context = &mut params["additionalContext"];
+    if context.is_null() {
+        *context = json!({});
+    }
+    let context = context
+        .as_object_mut()
+        .ok_or("invalid Codex additionalContext")?;
+    let mut key = String::from("tj-conventions");
+    while context.contains_key(&key) {
+        key.push('-');
+    }
+    let update = format!("These project standards replace the previous TJ standards.\n{text}");
+    context.insert(key, json!({"kind":"application", "value":update}));
+    Ok(())
+}
+
+fn app_plugins(config: &mut Value) {
+    if let Some(table) = config.as_object_mut() {
+        if let Some(plugins) = table.get_mut("plugins") {
+            relay::app_plugins(plugins);
+        }
+        // Codex also accepts dotted overrides alongside whole tables.
+        table.retain(|key, _| !names_managed_plugin(key));
+    }
+}
+
+/// Whether the dotted setting `key` is about a plugin whose loading TJ decides.
+fn names_managed_plugin(key: &str) -> bool {
+    key.strip_prefix("plugins.").is_some_and(|name| {
+        let identity = name.strip_suffix(".enabled").unwrap_or(name);
+        relay::managed(identity.trim_matches(['"', '\'']))
+    })
+}
+
+/// The app server's own `args`, without the settings that choose a plugin whose loading TJ
+/// decides. They would apply to every thread, whatever its project selects.
+pub(super) fn arguments(args: Vec<String>) -> Vec<String> {
+    let mut kept = Vec::with_capacity(args.len());
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            kept.push(arg);
+            break;
+        }
+        let setting = if matches!(arg.as_str(), "-c" | "--config") {
+            args.next()
+        } else {
+            arg.strip_prefix("--config=")
+                .or_else(|| arg.strip_prefix("-c"))
+                .map(|setting| setting.trim_start_matches('=').to_owned())
+        };
+        match setting {
+            Some(setting) => {
+                if let Some(setting) = without_managed_plugins(setting) {
+                    kept.extend(["-c".to_owned(), setting]);
+                }
+            }
+            None => kept.push(arg),
+        }
+    }
+    kept.extend(args);
+    kept
+}
+
+/// The `key=value` setting without TJ's plugins, or `None` when nothing else is left of it.
+fn without_managed_plugins(setting: String) -> Option<String> {
+    let Some((key, value)) = setting.split_once('=') else {
+        return Some(setting);
+    };
+    let key = key.trim();
+    if names_managed_plugin(key) {
+        return None;
+    }
+    if key != "plugins" {
+        return Some(setting);
+    }
+    let Ok(mut table) = toml::from_str::<toml::Table>(&format!("plugins = {value}")) else {
+        // Codex refuses it too, and says why.
+        return Some(setting);
+    };
+    if let Some(plugins) = table.get_mut(key).and_then(toml::Value::as_table_mut) {
+        plugins.retain(|identity, _| !relay::managed(identity));
+    }
+    table.get(key).map(|plugins| format!("{key}={plugins}"))
+}
+
+/// Fields whose contents belong to a tool, a server or the model, where a `cwd` is only a name.
+const OPAQUE: [&str; 10] = [
+    "additionalContext",
+    "arguments",
+    "dynamicTools",
+    "env",
+    "env_http_headers",
+    "http_headers",
+    "input",
+    "inputSchema",
+    "outputSchema",
+    "shell_environment_policy",
+];
+
+pub(super) fn check_field(key: &str, value: &Value, trust: &Trust) -> Result<()> {
+    // A server can have any name, such as "env" or "cwd".
+    if let Some(server) = key.strip_prefix("mcp_servers.") {
+        return match server.split_once('.') {
+            Some((_, field)) => check_field(field, value, trust),
+            None => check_paths(value, trust),
+        };
+    }
+    // Codex also takes a setting's whole path as one dotted key.
+    if value.is_null() || key.split('.').any(|part| OPAQUE.contains(&part)) {
+        return Ok(());
+    }
+    match key {
+        "cwd" => {
+            trust.require(Path::new(value.as_str().ok_or("invalid cwd")?))?;
+        }
+        // The names in this table are the servers'.
+        "mcp_servers" => {
+            for server in value
+                .as_object()
+                .into_iter()
+                .flat_map(|table| table.values())
+            {
+                check_paths(server, trust)?;
+            }
+        }
+        // Codex loads the plugins or skills in these folders, and starts the plugins' servers.
+        "selectedCapabilityRoots" | "extraRoots" => {
+            if value.as_array().is_none_or(|roots| !roots.is_empty()) {
+                return Err(format!(
+                    "TJ chooses a thread's plugins and skills, so an app can't add folders of \
+                     them with {key}"
+                )
+                .into());
+            }
+        }
+        "cwds" => {
+            for path in value.as_array().ok_or("invalid cwds")? {
+                trust.require(Path::new(path.as_str().ok_or("invalid cwd")?))?;
+            }
+        }
+        _ => check_paths(value, trust)?,
+    }
+    Ok(())
+}
+
+pub(super) fn check_paths(value: &Value, trust: &Trust) -> Result<()> {
+    match value {
+        Value::Object(object) => {
+            for (key, value) in object {
+                check_field(key, value, trust)?;
+            }
+        }
+        Value::Array(values) => {
+            for v in values {
+                check_paths(v, trust)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positional_input_cannot_offer_a_handoff() {
+        let offer = format!("TJ handoff {}", Uuid::new_v4());
+        let msg = json!({"method":"turn/start","params":{
+            "threadId":Uuid::new_v4(),"input":[["text",offer]]
+        }});
+        assert!(Request::read(&msg).is_err());
+    }
+
+    #[test]
+    fn only_text_input_can_name_a_handoff() {
+        let id = Uuid::new_v4();
+        let msg = json!({"method":"turn/start","params":{"threadId":id,"input":[
+            {"type":"image","url":"https://example.org/image","text":"extension field"},
+            {"type":0,"text":"invalid"},
+            {"type":"text","text":"first user text","text_elements":[]}
+        ]}});
+        let Request::Turn { params } = Request::read(&msg).unwrap() else {
+            panic!("expected a turn");
+        };
+        assert_eq!(params.target.thread_id, id);
+        assert_eq!(
+            params.input.iter().find_map(Input::text),
+            Some("first user text")
+        );
+    }
+
+    #[test]
+    fn a_standards_update_preserves_the_apps_context() {
+        let mut params =
+            json!({"additionalContext":{"tj-conventions":"one","tj-conventions-":"two"}});
+        standards(&mut params, "new rules").unwrap();
+        let context = &params["additionalContext"];
+        assert_eq!(context["tj-conventions"], "one");
+        assert_eq!(context["tj-conventions-"], "two");
+        assert!(
+            context["tj-conventions--"]["value"]
+                .as_str()
+                .unwrap()
+                .ends_with("new rules")
+        );
+    }
+
+    #[test]
+    fn only_unrelated_app_plugin_overrides_survive() {
+        let mut config = json!({
+            "plugins": {
+                "other@tommystandards":{"enabled":true},
+                "old@tjentic-rust":{"enabled":true},
+                "other@tj-0123456789abcdef-0000000007":{"enabled":true},
+                "extra@elsewhere":{"enabled":true}
+            },
+            "plugins.other@tommystandards.enabled":true,
+            "plugins.\"old@tjentic\".enabled":true,
+            "plugins.extra@elsewhere.enabled":true,
+            "features.plugins":true
+        });
+        app_plugins(&mut config);
+        assert_eq!(
+            config,
+            json!({
+                "plugins":{"extra@elsewhere":{"enabled":true}},
+                "plugins.extra@elsewhere.enabled":true,
+                "features.plugins":true
+            })
+        );
+    }
+
+    #[test]
+    fn the_app_servers_own_arguments_cannot_choose_a_managed_plugin() {
+        let args = [
+            "-c",
+            "plugins.\"old@tjentic\".enabled=true",
+            "app-server",
+            "--config=plugins.other@tommystandards.enabled=true",
+            "-cmodel=\"x\"",
+            "--config",
+            "plugins={\"old@tjentic\"={enabled=true},\"extra@elsewhere\"={enabled=true}}",
+            "--",
+            "-c",
+            "plugins.old@tjentic.enabled=true",
+        ];
+        let kept = arguments(args.map(str::to_owned).to_vec());
+
+        assert_eq!(
+            kept,
+            [
+                "app-server",
+                "-c",
+                "model=\"x\"",
+                "-c",
+                "plugins={ \"extra@elsewhere\" = { enabled = true } }",
+                "--",
+                "-c",
+                "plugins.old@tjentic.enabled=true",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cwd_counts_as_a_folder_only_where_codex_reads_one() {
+        let [state, root] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let trust = Trust::new(state.path(), None, [".codex"]);
+        // A folder with nothing an agent reads needs no yes.
+        std::fs::create_dir(root.path().join(".codex")).unwrap();
+        for named in [
+            json!({"dynamicTools":[{"inputSchema":{"properties":{"cwd":{"type":"string"}}}}]}),
+            json!({"outputSchema":{"properties":{"cwd":{"type":"string"}}}}),
+            json!({"config":{"mcp_servers":{"cwd":{"env":{"cwd":"anything"}}}}}),
+            json!({"config":{"mcp_servers.tools.env":{"cwd":"anything"}}}),
+            json!({"config":{"mcp_servers.cwd.command":"anything"}}),
+            json!({"selectedCapabilityRoots":[]}),
+            json!({"extraRoots":[]}),
+            json!({"config":{"shell_environment_policy":{"set":{"cwd":"anything"}}}}),
+        ] {
+            assert!(check_paths(&named, &trust).is_ok(), "{named}");
+        }
+        for folder in [
+            json!({"config":{"mcp_servers":{"tools":{"cwd":root.path()}}}}),
+            json!({"config":{"mcp_servers.env":{"cwd":root.path()}}}),
+            json!({"config":{"mcp_servers.env.cwd":root.path()}}),
+            json!({"selectedCapabilityRoots":[{"id":"x","location":{"type":"environment",
+                "environmentId":"local","path":root.path()}}]}),
+            json!({"extraRoots":[root.path()]}),
+            json!({"environments":[{"cwd":root.path()}]}),
+            json!({"cwds":[root.path()]}),
+        ] {
+            assert!(check_paths(&folder, &trust).is_err(), "{folder}");
+        }
+    }
+
+    #[test]
+    fn an_apps_tables_and_tjs_dotted_settings_reach_codex_as_one_table() {
+        let settings = Settings {
+            config: json!({
+                "features.plugins":true,
+                "plugins":{"notes@tj-0123456789abcdef-0000000007":{"enabled":true}},
+                "mcp_servers.tj.command":"/bin/tj",
+                "mcp_servers.tj.args":["mcp"]
+            }),
+            ..Settings::default()
+        };
+        let mut params = json!({"config":{
+            "features":{"plugins":false,"other":true},
+            "plugins.extra@elsewhere.enabled":true,
+            "mcp_servers":{"docs":{"command":"docs"},"tj":{"url":"http://localhost/other"}},
+            "mcp_servers.docs.args":["serve"],
+            "mcp_servers.tj.env":{"A":"1"},
+            "model_reasoning_effort":"high"
+        }});
+
+        configure(&mut params, &settings).unwrap();
+
+        assert_eq!(
+            params["config"],
+            json!({
+                "features":{"plugins":true,"other":true},
+                "plugins":{
+                    "notes@tj-0123456789abcdef-0000000007":{"enabled":true},
+                    "extra@elsewhere":{"enabled":true}
+                },
+                "mcp_servers":{
+                    "docs":{"command":"docs","args":["serve"]},
+                    "tj":{"command":"/bin/tj","args":["mcp"]}
+                },
+                "model_reasoning_effort":"high"
+            })
+        );
+    }
+
+    #[test]
+    fn dotted_server_fields_preserve_other_permissions() {
+        let mut config = json!({
+            "mcp_servers.t3-code.url":"http://localhost:9000",
+            "mcp_servers.t3-code.http_headers.Authorization":"test",
+            "mcp_servers.t3-code.enabled_tools":["delegate_task","schedule_task"],
+            "mcp_servers.t3-code.disabled_tools":["other"],
+            "mcp_servers.t3-code-direct.url":"http://localhost:9001"
+        });
+        assert!(servers(&mut config).unwrap().0.is_some());
+        let server = &config["mcp_servers.t3-code"];
+        assert_eq!(server["enabled_tools"], json!(["schedule_task"]));
+        assert!(
+            server["disabled_tools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("other"))
+        );
+        for name in app::SERVERS {
+            assert!(
+                config[format!("mcp_servers.{name}")]["disabled_tools"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("t3_thread_launch"))
+            );
+        }
+    }
+
+    #[test]
+    fn both_servers_are_restricted_when_only_the_second_supplies_access() -> Result<()> {
+        let server = json!({
+            "enabled_tools": ["delegate_task", "schedule_task"],
+            "disabled_tools": ["other", "create_threads"]
+        });
+        let mut config = json!({
+            "shell_environment_policy.set.T3CODE_THREAD_ID": "sender",
+            "mcp_servers.t3-code": server,
+            "mcp_servers": {"t3-code-direct": server}
+        });
+        let direct = &mut config["mcp_servers"]["t3-code-direct"];
+        direct["url"] = json!("http://localhost/mcp");
+        direct["http_headers"] = json!({"Authorization": "Bearer fixture"});
+
+        let (access, thread) = servers(&mut config)?;
+        assert!(access.is_some());
+        assert_eq!(thread.as_deref(), Some("sender"));
+        for server in [
+            &config["mcp_servers.t3-code"],
+            &config["mcp_servers"]["t3-code-direct"],
+        ] {
+            assert_eq!(server["enabled_tools"], json!(["schedule_task"]));
+            let disabled = server["disabled_tools"].as_array().expect("disabled tools");
+            let expected = [
+                "other",
+                "create_threads",
+                "delegate_task",
+                "t3_thread_launch",
+                "t3_thread_configure",
+            ];
+            assert_eq!(disabled.len(), expected.len());
+            for name in expected {
+                assert!(disabled.iter().any(|tool| tool == name), "{name}");
+            }
+        }
+        Ok(())
+    }
+}

@@ -57,11 +57,6 @@ impl Hash for Worktree {
     }
 }
 
-/// A stored Git binding has no portable, absolute path representation.
-#[derive(Debug, Error)]
-#[error("worktree paths must be absolute UTF-8 paths")]
-pub struct PathError;
-
 /// A local Git query could not return its requested value.
 #[derive(Debug, Error)]
 pub enum GitError {
@@ -95,6 +90,26 @@ pub enum GitError {
     Encoding(#[source] FromUtf8Error),
 }
 
+impl GitError {
+    /// Whether the connection to the other repository failed, so the same command may get
+    /// through later: Git reached no server, rather than one that refused it with a status, or
+    /// lost it partway through the transfer.
+    fn is_dropped(&self) -> bool {
+        let Self::Rejected { message, .. } = self else {
+            return false;
+        };
+        let refused = ["The requested URL returned error", "RPC failed; HTTP"];
+        let lost = [
+            "unable to access",
+            "RPC failed; curl",
+            "unexpected disconnect",
+            "early EOF",
+        ];
+        !refused.iter().any(|said| message.contains(said))
+            && lost.iter().any(|said| message.contains(said))
+    }
+}
+
 /// A repository or its per-worktree identity could not be inspected.
 #[derive(Debug, Error)]
 pub enum DiscoverError {
@@ -108,8 +123,8 @@ pub enum DiscoverError {
     #[error("could not identify the registered Git directory")]
     Identity(#[source] io::Error),
     /// Git returned paths which cannot be bound to a workflow.
-    #[error(transparent)]
-    Path(#[from] PathError),
+    #[error("git named a folder that isn't absolute")]
+    Path,
 }
 
 impl DiscoverError {
@@ -127,17 +142,6 @@ impl DiscoverError {
                 })
         )
     }
-}
-
-/// A checked-out revision could not be compared with a pull request.
-#[derive(Debug, Error)]
-pub enum HeadError {
-    /// The checkout has no readable commit at HEAD.
-    #[error("could not read the checked-out Git revision")]
-    Git(#[source] GitError),
-    /// Git returned an invalid object identifier.
-    #[error(transparent)]
-    Oid(#[from] OidError),
 }
 
 /// The branch whose committed files a repository's sessions start from.
@@ -341,10 +345,15 @@ impl Remotes {
             let address = address
                 .split_once("://")
                 .map_or(&**address, |(_, rest)| rest);
-            let host = address.split(['/', ':']).next().unwrap_or(address);
+            // A user name and token can come before the host, as in `me:token@github.com/o/r`.
+            let host = address.split('/').next().unwrap_or(address);
             let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+            let host = host.split(':').next().unwrap_or(host);
             let alias = host.contains("github") && !host.contains('.');
-            alias || host == "github.com" || host.ends_with(".github.com")
+            // An alias for a second account is often `github.com-work`.
+            let named = host.strip_prefix("github.com");
+            let named = named.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+            alias || named || host.ends_with(".github.com")
         })
     }
 }
@@ -398,7 +407,7 @@ impl Worktree {
             };
         // Git prints forward slashes on Windows. Bind the native spelling.
         if !root.is_absolute() || !git_dir.is_absolute() {
-            return Err(DiscoverError::Path(PathError));
+            return Err(DiscoverError::Path);
         }
         Ok(Self {
             root: root.components().collect(),
@@ -435,11 +444,10 @@ impl Worktree {
     }
 
     /// Read the commit currently checked out in this worktree.
-    pub fn head(&self) -> Result<Oid, HeadError> {
-        Ok(Oid::parse(
-            &rev_parse(&self.root, "HEAD^{commit}", self.stop.as_deref())
-                .map_err(HeadError::Git)?,
-        )?)
+    pub fn head(&self) -> Result<Oid, QueryError> {
+        let commit = rev_parse(&self.root, "HEAD^{commit}", self.stop.as_deref())
+            .map_err(QueryError::Git)?;
+        Oid::parse(&commit).map_err(QueryError::Oid)
     }
 
     /// The Git folder that every worktree of this clone shares.
@@ -650,7 +658,7 @@ const LOCAL_TIMEOUT: Duration = Duration::from_mins(10);
 /// A hook or script can export any of them, and the review's repository must use none: with
 /// `GIT_INDEX_FILE`, its checkout would write the developer's index, and with
 /// `GIT_ALTERNATE_OBJECT_DIRECTORIES` it would hold the developer's objects.
-pub(crate) const REPOSITORY_VARIABLES: [&str; 12] = [
+const REPOSITORY_VARIABLES: [&str; 12] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_OBJECT_DIRECTORY",
     "GIT_DIR",
@@ -933,6 +941,21 @@ pub struct Detached {
     baseline: Vec<u8>,
     /// Once set, stops its Git commands.
     interrupted: Arc<AtomicBool>,
+}
+
+impl FetchError {
+    /// Whether the head moved after GitHub reported it.
+    pub fn is_moved(&self) -> bool {
+        matches!(self, Self::Moved { .. })
+    }
+
+    /// Whether the connection to the repository failed, so fetching again may work.
+    pub fn is_dropped(&self) -> bool {
+        matches!(
+            self,
+            Self::List { source, .. } | Self::Fetch { source, .. } if source.is_dropped()
+        )
+    }
 }
 
 impl Detached {

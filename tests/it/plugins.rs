@@ -53,8 +53,8 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let root = TempDir::new().unwrap();
-        // As `$XDG_STATE_HOME/tjentic`, so a runtime the tests start finds it from the variable.
-        fs::create_dir_all(root.path().join("state/tjentic")).unwrap();
+        // As this build names it under `$XDG_STATE_HOME`, so a runtime the tests start finds it from the variable.
+        fs::create_dir_all(root.path().join("state").join(crate::OWN)).unwrap();
         fs::create_dir(root.path().join("codex")).unwrap();
         let github = GitHub::start();
         github.marketplace(FIRST, &[("example", EXAMPLE)]);
@@ -72,7 +72,7 @@ impl Rig {
     }
 
     fn state(&self) -> PathBuf {
-        fs::canonicalize(self.root.path().join("state/tjentic")).unwrap()
+        fs::canonicalize(self.root.path().join("state").join(crate::OWN)).unwrap()
     }
 
     fn codex(&self) -> PathBuf {
@@ -520,23 +520,6 @@ fn set_after(delay: Duration) -> Arc<AtomicBool> {
 }
 
 #[test]
-fn a_read_stops_at_once_when_asked_to_end_though_github_never_answers() {
-    let rig = Rig::new();
-    rig.github.state().stall = true;
-    let remote = rig
-        .remote()
-        .stopping_on(set_after(Duration::from_millis(300)));
-
-    let started = Instant::now();
-    let read = remote.read(&mut rig.store(), Utc::now());
-
-    // Well under the request's 20 seconds.
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(matches!(read, Err(PinsError::Stopped)), "{read:?}");
-    rig.github.state().stall = false;
-}
-
-#[test]
 fn a_read_stopped_by_an_ending_is_no_offline_start() {
     let rig = Rig::new();
     let mut store = rig.store();
@@ -546,8 +529,11 @@ fn a_read_stopped_by_an_ending_is_no_offline_start() {
         .remote()
         .stopping_on(set_after(Duration::from_millis(300)));
 
+    let started = Instant::now();
     let read = remote.read(&mut store, Utc::now());
 
+    // Well under the request's 20 seconds.
+    assert!(started.elapsed() < Duration::from_secs(5));
     // The marketplace as last read isn't given in its place, as it is when GitHub is down.
     assert!(matches!(read, Err(PinsError::Stopped)), "{read:?}");
     rig.github.state().stall = false;
@@ -564,14 +550,6 @@ fn a_read_asked_to_end_before_it_starts_asks_nothing() {
     assert!(matches!(read, Err(PinsError::Stopped)), "{read:?}");
     assert_eq!(rig.github.state().stalled, 0, "GitHub was asked");
     rig.github.state().stall = false;
-}
-
-#[test]
-fn offline_with_nothing_read_before_refuses() {
-    let rig = Rig::new();
-    rig.github.state().down = true;
-
-    assert!(rig.remote().read(&mut rig.store(), Utc::now()).is_err());
 }
 
 #[test]

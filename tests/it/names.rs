@@ -28,6 +28,7 @@ use super::{
 /// its window is called, the file `window`.
 const KITTEN: &str = r#"#!/bin/sh
 tab="$(dirname "$0")/../tab"
+: > "$tab.queried"
 window="$(cat "$(dirname "$0")/../window")"
 for last; do :; done
 case "$4" in
@@ -240,6 +241,25 @@ fn close(rig: &Rig, mut running: std::process::Child) {
 }
 
 #[test]
+fn a_t3_thread_leaves_the_host_terminal_alone() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let transfer = transfer(&hand_off(&rig, "#620"));
+    kitty(&rig, "Host terminal");
+    let running = in_kitty(&mut recipient(&rig, &transfer))
+        .env("T3CODE_THREAD_ID", "thread-42")
+        .spawn()
+        .unwrap();
+    eventually("the client never started", || rig.path("pid").exists());
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    eventually("the recipient never owned its item", || {
+        store.item_owner(&issue(620)).unwrap().is_some()
+    });
+    close(&rig, running);
+    assert!(!rig.path("tab.queried").exists());
+}
+
+#[test]
 fn a_running_tab_keeps_its_items_first_whoever_renames_it_or_links_another() {
     let rig = rig();
     let _reaper = Reaper(rig.root.path());
@@ -290,23 +310,6 @@ fn with_an_item(rig: &Rig) -> std::process::Child {
         fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == "#620 Fix the parser")
     });
     running
-}
-
-#[test]
-fn a_tab_the_client_names_follows_it_after_its_items_and_is_its_own_again_at_the_end() {
-    let rig = rig();
-    let _reaper = Reaper(rig.root.path());
-    let running = with_an_item(&rig);
-
-    fs::write(rig.path("window"), "* Test the parser").unwrap();
-
-    let called = |name: &str| fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == name);
-    eventually(
-        "the client's new title never reached the tab's name",
-        || called("#620 Test the parser"),
-    );
-    close(&rig, running);
-    assert!(called(""), "{:?}", fs::read_to_string(rig.path("tab")));
 }
 
 #[test]

@@ -18,8 +18,9 @@ critical-paths = ["src/**", "migrations/**"]
 
 # The rules TJ holds every session here to, read from `main`: "refuse", "warn", the default, or
 # "off".
-[gates]
+[gates.items.ownership]
 # A session doesn't take an item another open session owns.
-owned-items = "refuse"
-# A pull request that changes the files of an earlier open one is stacked on one, or says why not.
-overlapping-work = "refuse"
+mode = "refuse"
+[gates.pull-requests.overlap]
+# A pull request that changes the files of an earlier open one is stacked on it, or says why not.
+mode = "refuse"

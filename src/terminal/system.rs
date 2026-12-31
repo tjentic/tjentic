@@ -1,3 +1,6 @@
+//! Locates the system's default terminal and opens a handoff there when TJ has no direct tab
+//! command.
+
 use std::{ffi::OsString, path::PathBuf, process::Output};
 
 use thiserror::Error;

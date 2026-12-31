@@ -8,7 +8,6 @@ use std::{
 };
 
 use tempfile::TempDir;
-use tj::domain::session::Caller;
 
 /// The folder under home that the settings variable names.
 const SETTINGS: &str = "settings";
@@ -25,7 +24,7 @@ lane  client  model   effort
 L1    claude  fable   xhigh
 L1    codex   astra   xhigh
 L2    claude  opus    xhigh
-L2    codex   sol     xhigh
+L2    codex   astra   high
 L3    claude  opus    high
 L3    codex   sol     high
 L4    claude  sonnet  high
@@ -53,9 +52,9 @@ impl Profile {
         self.home.path().join(SETTINGS)
     }
 
-    /// Write `tjentic/config.toml` in a folder under home.
+    /// Write TJ's `config.toml` in its settings folder under `folder` of home.
     fn write(&self, folder: &str, text: &str) -> PathBuf {
-        let directory = self.home.path().join(folder).join("tjentic");
+        let directory = self.home.path().join(folder).join(super::OWN);
         fs::create_dir_all(&directory).unwrap();
         let file = directory.join("config.toml");
         fs::write(&file, text).unwrap();
@@ -64,11 +63,7 @@ impl Profile {
 
     /// `lanes` in the profile, with the settings variable set to `variable`.
     fn command(&self, variable: impl AsRef<OsStr>) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
-        // Run as from a plain shell, whichever client runs the tests.
-        for marker in Caller::MARKERS {
-            command.env_remove(marker);
-        }
+        let mut command = super::tj(self.home.path());
         command
             .arg("lanes")
             .current_dir(self.home.path())
@@ -108,6 +103,19 @@ fn an_override_in_the_file_changes_only_that_lane_on_that_client() {
     profile.write(SETTINGS, "[lanes.codex.L3]\nmodel = \"terra\"\n");
 
     let expected = DEFAULTS.replace("L3    codex   sol     high", "L3    codex   terra   high");
+
+    assert_eq!(profile.table(profile.folder()), expected);
+}
+
+#[test]
+fn codex_l2_model_and_effort_can_be_overridden() {
+    let profile = Profile::new();
+    profile.write(
+        SETTINGS,
+        "[lanes.codex.L2]\nmodel = \"sol\"\neffort = \"xhigh\"\n",
+    );
+
+    let expected = DEFAULTS.replace("L2    codex   astra   high", "L2    codex   sol     xhigh");
 
     assert_eq!(profile.table(profile.folder()), expected);
 }
@@ -183,7 +191,7 @@ fn a_bad_lanes_table_is_refused_naming_the_file_and_what_is_wrong() {
 #[test]
 fn a_settings_file_that_cannot_be_read_is_refused_by_name() {
     let profile = Profile::new();
-    let file = profile.folder().join("tjentic").join("config.toml");
+    let file = profile.folder().join(super::OWN).join("config.toml");
     fs::create_dir_all(&file).unwrap();
 
     let output = profile.run(profile.folder());
@@ -247,7 +255,7 @@ fn an_empty_or_relative_settings_variable_falls_back_to_the_folder_under_home() 
 #[test]
 fn a_file_in_place_of_a_folder_above_the_settings_file_is_refused_by_name() {
     let profile = Profile::new();
-    let folder = profile.folder().join("tjentic");
+    let folder = profile.folder().join(super::OWN);
     fs::create_dir_all(profile.folder()).unwrap();
     fs::write(&folder, "settings").unwrap();
 
@@ -271,7 +279,7 @@ fn a_file_in_place_of_a_folder_above_the_settings_file_is_refused_by_name() {
 fn a_link_to_a_missing_target_on_the_way_to_the_file_is_refused_by_name() {
     for depth in 0..3 {
         let profile = Profile::new();
-        let file = profile.folder().join("tjentic").join("config.toml");
+        let file = profile.folder().join(super::OWN).join("config.toml");
         let link = file.ancestors().nth(depth).unwrap();
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(profile.home.path().join("missing"), link).unwrap();
@@ -308,7 +316,7 @@ fn a_link_to_a_missing_target_above_the_settings_folder_is_refused_by_name() {
     assert!(
         error.contains(&format!(
             "cannot read {}: {} is a symbolic link to a missing target",
-            folder.join("tjentic").join("config.toml").display(),
+            folder.join(super::OWN).join("config.toml").display(),
             link.display()
         )),
         "{error}"
@@ -322,7 +330,7 @@ fn a_linked_settings_folder_without_the_file_gives_the_defaults() {
     let target = profile.home.path().join("elsewhere");
     fs::create_dir_all(&target).unwrap();
     fs::create_dir_all(profile.folder()).unwrap();
-    std::os::unix::fs::symlink(&target, profile.folder().join("tjentic")).unwrap();
+    std::os::unix::fs::symlink(&target, profile.folder().join(super::OWN)).unwrap();
 
     assert_eq!(profile.table(profile.folder()), DEFAULTS);
 }

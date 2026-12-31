@@ -25,10 +25,11 @@ use crate::{
     },
     escape::{INERT_AT, StrExt as _},
     github::open::{Issue, ListError, Pull, Reader},
+    sqlite::handoffs::Handoff,
     worktree::{GitError, Remotes, Worktree},
 };
 
-use super::{Mode, Settings};
+use crate::gates::{self, Mode, Settings};
 
 /// The most pull requests shown to a session that takes an item, or named as not fully read.
 const PULLS: usize = 10;
@@ -67,7 +68,7 @@ impl str {
     /// a branch it stacks on in a command.
     fn branch(&self) -> &str {
         let plain = |c: char| c.is_alphanumeric() || "/._-+#".contains(c);
-        if self.chars().all(plain) && !self.starts_with('-') {
+        if self.chars().all(plain) && !self.starts_with(['-', '+', '#']) {
             self
         } else {
             "a branch whose name isn't safe in a command"
@@ -280,7 +281,7 @@ impl fmt::Display for Found {
 #[derive(Debug, Error)]
 enum FindError {
     #[error(transparent)]
-    Settings(super::ReadError),
+    Settings(gates::ReadError),
     #[error("cannot read the repository's remotes")]
     Remotes(#[source] GitError),
     #[error("cannot read what is open on GitHub")]
@@ -309,6 +310,25 @@ pub fn on_take(
     }
 }
 
+/// Add to `prompt`, the first of `handoff`'s recipient in `folder`, what [`on_take`] says of its
+/// work and the `items` it hands over.
+pub(crate) fn tell(
+    prompt: &mut String,
+    folder: &Path,
+    handoff: &Handoff,
+    items: &[Reference],
+    stop: Option<&AtomicBool>,
+) {
+    let work = [handoff.item.name(), handoff.transfer.next_action()].join("\n");
+    let told = Worktree::discover(folder)
+        .ok()
+        .and_then(|worktree| on_take(&worktree, &work, items, stop));
+    if let Some(told) = told {
+        prompt.push_str("\n\n");
+        prompt.push_str(&told);
+    }
+}
+
 fn find(
     worktree: &Worktree,
     task: &str,
@@ -320,7 +340,7 @@ fn find(
         || (items.is_empty() && Named::parse(task, &remotes).0.is_empty())
         || Settings::read(worktree)
             .map_err(FindError::Settings)?
-            .overlapping_work()
+            .pull_request_overlap()
             == Mode::Off
     {
         return Ok(None);
@@ -451,7 +471,7 @@ pub enum CheckError {
     Refused(Unrecorded),
     /// The gate's settings can't be read, so TJ can't tell whether it may.
     #[error("cannot read whether this repository lets pull requests overlap unrecorded")]
-    Settings(#[source] super::ReadError),
+    Settings(#[source] gates::ReadError),
     /// Whether the clone has a remote can't be read.
     #[error("cannot read the repository's remotes")]
     Remotes(#[source] GitError),
@@ -468,7 +488,7 @@ pub fn on_wait(worktree: &Worktree, candidate: &Candidate) -> Result<Option<Stri
     }
     let mode = Settings::read(worktree)
         .map_err(CheckError::Settings)?
-        .overlapping_work();
+        .pull_request_overlap();
     if mode == Mode::Off {
         return Ok(None);
     }
@@ -720,7 +740,9 @@ mod tests {
         assert!("é".repeat(LINE).quoted().len() < LINE + 10);
 
         assert_eq!("fix/#12-lanes_v1.2".branch(), "fix/#12-lanes_v1.2");
-        for name in ["x$(id)", "x`id`", "x;id", "x|id", "x&id", "-x", "x'y"] {
+        for name in [
+            "#12-fix", "+main", "x$(id)", "x`id`", "x;id", "x|id", "x&id", "-x", "x'y",
+        ] {
             assert!(!name.branch().contains(name), "{name}");
         }
     }

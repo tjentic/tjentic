@@ -1,3 +1,5 @@
+//! Uses Kitty's remote control to open handoff tabs and manage the current tab's title.
+
 use std::{ffi::OsString, process::Output};
 
 use serde::Deserialize;

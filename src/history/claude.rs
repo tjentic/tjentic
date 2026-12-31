@@ -429,28 +429,31 @@ impl Profile {
         else {
             return false;
         };
-        let closed = self
-            .open(processes)
-            .is_ok_and(|open| !open.contains_key(&id.native_id()));
-        if !closed {
-            return false;
-        }
+        // TJ starts Claude directly. A nested Claude may be the only process recorded in
+        // the caller's profile, so require the wrapper's own child to show the new conversation.
         let ancestors = Ancestor::all();
-        ancestors
-            .iter()
-            .any(|ancestor| ancestor.pid == screen.pid())
-            && self.nearest(&ancestors, processes) == Some(now.native_id())
-    }
-
-    /// The conversation the nearest Claude process of `ancestors` has open now, by its own record.
-    fn nearest(&self, ancestors: &[Ancestor], processes: &impl Processes) -> Option<Uuid> {
-        let recorded = self.recorded().ok()?;
-        ancestors.iter().find_map(|ancestor| {
-            let live = recorded
-                .iter()
-                .find(|live| live.pid == ancestor.pid && live.runs(processes).unwrap_or(false))?;
-            Uuid::parse_str(&live.session_id).ok()
-        })
+        let Some(pair) = ancestors
+            .windows(2)
+            .find(|pair| pair[1].pid == screen.pid())
+        else {
+            return false;
+        };
+        let Ok(records) = self.recorded() else {
+            return false;
+        };
+        let mut continued = false;
+        for live in records {
+            let Ok(conversation) = Uuid::parse_str(&live.session_id) else {
+                continue;
+            };
+            if conversation == id.native_id() && !matches!(live.runs(processes), Ok(false)) {
+                return false;
+            }
+            if live.pid == pair[0].pid && conversation == now.native_id() {
+                continued = matches!(live.runs(processes), Ok(true));
+            }
+        }
+        continued
     }
 
     /// The PID of a running Claude process that has this conversation open, if any.

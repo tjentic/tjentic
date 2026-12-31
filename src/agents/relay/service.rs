@@ -1,0 +1,380 @@
+//! Handles the relay's requests for trust checks, session updates and handoffs in the installed
+//! TJ process.
+
+use chrono::Utc;
+use newtype_uuid::{GenericUuid as _, TypedUuid};
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+use url::Url;
+
+use super::{Action, Prepared, Request, Result};
+use crate::{
+    agents::{self, trust::Trust},
+    app,
+    domain::{
+        client::Client,
+        item::handoff::{State, TabTitle},
+        session::{EndReason, Handle, Launch, Placement, Wrapper},
+        tab::Items,
+    },
+    folders::Folders,
+    gates::pull_requests::overlap,
+    ipc::runtime::{Runtime, tokio},
+    processes::{
+        self, Table,
+        signals::{Endings, Work},
+    },
+    project::items,
+    session::{
+        context::Context,
+        startup::{Preparation, RecipientClaim, report_conflicts},
+    },
+    sqlite::{Store, handoffs::Handoff, worker::Worker},
+    worktree::Worktree,
+};
+
+pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> Result<Value> {
+    let state = folders.state()?;
+    let client = Client::parse(&request.agent)?;
+    let id = TypedUuid::<Launch>::from_untyped_uuid(request.launch);
+    let trust = Trust::new(state, folders.home(), agents::files());
+    // Any program of the user can run this command, so a process speaks only for itself.
+    if !processes::started_by(request.pid) {
+        return Err("only the relay that started this command can use it".into());
+    }
+    let owner = Wrapper::running(request.pid, &Table)?.ok_or("the app's relay has stopped")?;
+    let mut store = Runtime::of(state).store()?;
+    match request.action {
+        Action::Prepare {
+            folder,
+            resume,
+            history,
+        } => {
+            let cwd = trust.require(&folder)?;
+            sweep(&mut store, &state.join("launches"));
+            if let Some(thread) = resume {
+                wait(&mut store, Handle::new(client, thread), owner)?;
+            }
+            let protocol = agents::protocol(client);
+            let endings = Endings::take(Work::Client, Store::refusing(state))?;
+            let runtime = tokio()?;
+            let worker = Worker::spawn(Store::open(state)?)?;
+            let preparation = Preparation {
+                runtime: &runtime,
+                worker: &worker,
+                folders,
+                api,
+                endings: &endings,
+            };
+            let (start, _) = preparation
+                .project(&cwd, id, &protocol.place(folders)?)?
+                .ok_or("interrupted while preparing a session")?;
+            let settings = protocol.settings(&start, folders)?;
+            let locks = start
+                .plugins
+                .iter()
+                .map(|copy| {
+                    let folder = copy.folder();
+                    if copy.marketplace().is_some() {
+                        folder.ancestors().nth(2).unwrap_or(folder)
+                    } else {
+                        folder
+                    }
+                })
+                .map(Path::to_path_buf)
+                .collect();
+            let generations = start
+                .plugins
+                .iter()
+                .map(crate::domain::plugin::replica::Replica::generation)
+                .collect::<Vec<_>>();
+            // This process's short hold remains until the relay has its own.
+            store.hold_for(&generations, owner, &id.to_string(), Utc::now())?;
+            if let Some(helper) = Wrapper::running(std::process::id(), &Table)? {
+                store.release_holds(helper)?;
+            }
+            let assigned = match resume {
+                Some(thread) => store
+                    .assigned_to(Handle::new(client, thread))?
+                    .map(TypedUuid::into_untyped_uuid),
+                None => None,
+            };
+            let seen = match history {
+                Some(thread) => store.standards_seen(Handle::new(client, thread))?,
+                None => settings.standards.as_deref().map(super::digest),
+            };
+            return Ok(serde_json::to_value(Prepared {
+                seen,
+                settings,
+                locks,
+                cwd,
+                assigned,
+            })?);
+        }
+        Action::Standards { digest } => {
+            let session = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .and_then(|l| l.session())
+                .ok_or("the conversation is no longer open")?;
+            store.record_standards(session, digest.as_deref())?;
+        }
+        Action::Bind {
+            seen,
+            thread,
+            folder,
+            host,
+        } => {
+            let cwd = trust.require(&folder)?;
+            let worktree = Worktree::discover_if_in_git(&cwd)?.map(|t| t.root().to_path_buf());
+            let placement = Placement {
+                client,
+                cwd,
+                worktree,
+                host: host
+                    .as_deref()
+                    .and_then(app::host)
+                    .or_else(|| Context::current().host().cloned()),
+                title: None,
+                item: None,
+                parent: None,
+            };
+            let now = Utc::now();
+            let launch = Launch::start(id, placement, owner, now);
+            let handle = Handle::new(client, thread);
+            store.open_launch(launch, Some(handle), &Table, now)?;
+            if let Some(digest) = seen {
+                store.record_standards(handle, Some(&digest))?;
+            }
+        }
+        Action::Move {
+            folder,
+            resume,
+            host,
+        } => {
+            let cwd = trust.require(&folder)?;
+            let worktree = Worktree::discover_if_in_git(&cwd)?;
+            let host = host.as_deref().and_then(app::host);
+            store.move_chat(
+                id,
+                owner,
+                &cwd,
+                worktree.as_ref().map(Worktree::root),
+                resume,
+                host.as_ref(),
+            )?;
+        }
+        Action::Handoff {
+            transfer,
+            new_chat,
+            commit,
+        } => {
+            let launch = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .ok_or("the receiving launch is no longer open")?;
+            let recipient = launch
+                .session()
+                .ok_or("the receiving conversation isn't known")?;
+            let transfer = TypedUuid::from_untyped_uuid(transfer);
+            // The relay holds the claim from before this check until the client's answer.
+            if RecipientClaim::take(state, transfer)?.is_some() {
+                return Err("the relay hasn't reserved this handoff".into());
+            }
+            let offer = store.handoff(transfer)?.ok_or("no such handoff")?;
+            if offer
+                .transfer
+                .sender()
+                .is_some_and(|sender| sender == recipient.native_id())
+            {
+                return Err("a sender cannot take its own handoff".into());
+            }
+            let assigned = store.assigned_to(recipient)? == Some(transfer);
+            let intended = match offer.transfer.requested() {
+                Some(requested) => requested == recipient,
+                None => new_chat || assigned,
+            };
+            // An earlier commit may have reached the store though its answer was lost.
+            if commit && offer.transfer.receiver() == Some(recipient) {
+                return Ok(Value::Null);
+            }
+            if !intended
+                || offer.client != recipient.client()
+                || offer.transfer.state() != State::Offered
+                || !offer_folder(&offer).is_ok_and(|folder| folder == launch.placement().cwd)
+            {
+                if commit || !assigned {
+                    return Err("this handoff is not waiting for a chat here".into());
+                }
+                // The user hears once that this work is no longer the chat's.
+                store.forget_assignment(recipient)?;
+                let now = match offer.transfer.state() {
+                    State::Accepted => "another chat has taken",
+                    State::Cancelled => "was cancelled",
+                    State::Offered => "now waits for another chat",
+                };
+                return Err(format!(
+                    "this chat was given handoff {transfer}, which {now}. \
+                     Send your message again to go on without that work"
+                )
+                .into());
+            }
+            if commit {
+                let tracked = items::offered(&offer.transfer, &offer.item);
+                let kept = store.accept_transfer(transfer, recipient, &tracked, Utc::now())?;
+                report_conflicts(&kept, items::tracker(&launch.placement().cwd).as_ref());
+            } else {
+                let kept = agents::protocol(client).keeps_unanswered();
+                if kept {
+                    store.assign_transfer(transfer, recipient)?;
+                }
+                return Ok(Value::Bool(kept));
+            }
+        }
+        Action::Offer { transfer } => {
+            let sender = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .and_then(|l| l.session())
+                .ok_or("this chat is no longer open")?;
+            let transfer = TypedUuid::from_untyped_uuid(transfer);
+            let handoff = store.handoff(transfer)?.ok_or("no such handoff")?;
+            if !handoff.transfer.sent_by(Some(sender)) {
+                return Err("only the chat that offered a handoff can open it".into());
+            }
+            if handoff.transfer.state() != State::Offered {
+                return Err(format!(
+                    "transfer {transfer} is {}, not waiting for a recipient",
+                    handoff.transfer.state()
+                )
+                .into());
+            }
+            let offer = offer(&mut store, handoff)?;
+            return Ok(serde_json::to_value(offer)?);
+        }
+        Action::Close => {
+            if let Some(launch) = store.launch(id)? {
+                if launch.wrapper() != owner {
+                    return Err("another process owns the launch".into());
+                }
+                // An earlier close may have stopped between here and the end.
+                if launch.state().is_open() {
+                    store.end_launch(id, &EndReason::relay_stopped(), Utc::now())?;
+                }
+            }
+            store.release_launch(id)?;
+            let path = state.join("launches").join(id.to_string());
+            if path.is_dir() {
+                fs::remove_dir_all(path)?;
+            }
+        }
+    }
+    Ok(Value::Null)
+}
+
+/// How long the folder of a launch the store doesn't know stays, as it may still be starting.
+const STARTING: Duration = Duration::from_hours(24);
+
+/// Remove what the launches whose `tj` was killed left in `launches`, which can hold the settings
+/// an app gave its client, credentials included. One that can't be looked at waits for the next
+/// start.
+fn sweep(store: &mut Store, launches: &Path) {
+    for entry in fs::read_dir(launches).into_iter().flatten().flatten() {
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        let gone = match store.launch(id) {
+            Ok(Some(launch)) => launch.wrapper().is_running(&Table).is_ok_and(|runs| !runs),
+            Ok(None) => entry
+                .metadata()
+                .and_then(|folder| folder.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STARTING)),
+            Err(_) => false,
+        };
+        if gone {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The folder a handoff's recipient works in, as a chat there records it.
+fn offer_folder(handoff: &Handoff) -> std::io::Result<PathBuf> {
+    dunce::canonicalize(
+        handoff
+            .directory
+            .as_deref()
+            .unwrap_or_else(|| handoff.item.worktree()),
+    )
+}
+
+/// What the host opens for `handoff`, unless a session has its item or its recipient open.
+fn offer(store: &mut Store, mut handoff: Handoff) -> Result<app::Open> {
+    let item = &handoff.item;
+    let tracked = items::offered(&handoff.transfer, item);
+    let tracker = items::tracker(item.worktree());
+    for reference in &tracked {
+        if let Some(owner) = store.item_owner(reference)? {
+            let name = reference.short(tracker.as_ref());
+            return Err(format!("session {} already owns {name}", owner.native_id()).into());
+        }
+    }
+    let recipient = match handoff.transfer.requested() {
+        Some(requested) => {
+            let session = store.session(requested)?;
+            // A live chat has already had its chance to accept a first-turn offer.
+            if let Some(session) = &session
+                && matches!(session.state(), crate::domain::session::State::Active)
+                && let Some(wrapper) = session.wrapper()
+                && wrapper.is_running(&Table)?
+            {
+                return Err(
+                    format!("session {} is already open. Close it first", session.id()).into(),
+                );
+            }
+            let host = session.and_then(|session| session.host().cloned());
+            Some(host.ok_or("the recipient has no recorded app thread")?)
+        }
+        None => None,
+    };
+    let named = Items::new(&tracked, tracker.as_ref());
+    let title = item.title().map_or(item.name(), TabTitle::as_str);
+    let title = named.name(title, &named, &Items::default());
+    let folder = handoff.directory.as_deref();
+    let folder = folder
+        .unwrap_or_else(|| handoff.item.worktree())
+        .to_path_buf();
+    if let Some(mut prompt) = handoff.prompt.take() {
+        overlap::tell(&mut prompt, &folder, &handoff, &tracked, None);
+        handoff.prompt = Some(prompt);
+    }
+    Ok(app::Open::new(&handoff, title, recipient.as_ref())?)
+}
+
+fn wait(store: &mut Store, thread: Handle, owner: Wrapper) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Some(session) = store.session(thread)? {
+        let Some(wrapper) = session.wrapper() else {
+            break;
+        };
+        if wrapper == owner
+            || !matches!(session.state(), crate::domain::session::State::Active)
+            || !wrapper.is_running(&Table)?
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("session {thread} is already open").into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}

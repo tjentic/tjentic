@@ -63,7 +63,7 @@ impl Hosted {
         let parts = fs::read_to_string(&settings).unwrap();
         fs::write(
             &settings,
-            format!("{parts}[gates]\noverlapping-work = \"{mode}\"\n"),
+            format!("{parts}[gates.pull-requests.overlap]\nmode = \"{mode}\"\n"),
         )
         .unwrap();
         fs::create_dir_all(checkout.join("src/cli")).unwrap();
@@ -253,6 +253,8 @@ fn a_clone_on_another_host_is_told_nothing_of_a_signed_out_github_cli() {
     for (address, told) in [
         ("git@github-work:paper/widget.git", true),
         ("ssh://git@ssh.github.com:443/paper/widget", true),
+        ("git@github.com-work:paper/widget.git", true),
+        ("https://me:token@github.com/paper/widget", true),
         ("https://gitlab.example/paper/widget", false),
         ("https://gitlab.example/github/widget", false),
         ("https://github.company.example/paper/widget", false),
@@ -425,7 +427,7 @@ fn a_repository_that_only_warns_waits_and_says_what_overlaps() {
 fn a_handoff_s_recipient_starts_with_the_open_pull_requests_on_the_files_its_task_names() {
     use uuid::Uuid;
 
-    use super::claude::{Rig, compiled};
+    use super::{claude::Rig, compiled};
 
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());

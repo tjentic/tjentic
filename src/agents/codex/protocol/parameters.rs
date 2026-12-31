@@ -11,7 +11,10 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
-use std::path::{Path, PathBuf};
+use std::{
+    mem,
+    path::{Path, PathBuf},
+};
 use strum::EnumString;
 use uuid::Uuid;
 
@@ -150,8 +153,18 @@ pub(super) fn configure(
     for server in own.keys().filter_map(|key| server_field(key)) {
         remove_server(table, server.0);
     }
+    if own.contains_key("hooks") {
+        let hooks = &mut config["hooks"];
+        if !hooks.is_object() {
+            *hooks = json!({});
+        }
+        // So that the app's `hooks.PreToolUse` is found too.
+        one_form(config)?;
+    }
     for (k, v) in own {
-        if k == "plugins" || k == "projects" || k == "hooks" {
+        if k == "hooks" {
+            add_hooks(&mut config[k], v);
+        } else if k == "plugins" || k == "projects" {
             json_patch::merge(&mut config[k], v);
         } else {
             config[k] = v.clone();
@@ -171,6 +184,44 @@ pub(super) fn configure(
             .join("\n\n")
     );
     Ok((access, host))
+}
+
+/// Add TJ's `own` hooks to the app's `hooks`, after its own for the same event, so that both run
+/// and those the app or the user trusts keep their keys.
+fn add_hooks(hooks: &mut Value, own: &Value) {
+    let mut trusted = own["state"].clone();
+    for (event, groups) in own.as_object().into_iter().flatten() {
+        if event == "state" {
+            continue;
+        }
+        let (Some(theirs), Some(groups)) = (hooks[event].as_array_mut(), groups.as_array()) else {
+            hooks[event] = groups.clone();
+            continue;
+        };
+        if let Some(state) = trusted.as_object_mut() {
+            *state = mem::take(state)
+                .into_iter()
+                .map(|(key, hash)| (moved(&key, event, theirs.len()).unwrap_or(key), hash))
+                .collect();
+        }
+        theirs.extend(groups.iter().cloned());
+    }
+    if !trusted.is_null() {
+        json_patch::merge(&mut hooks["state"], &trusted);
+    }
+}
+
+/// The key in `hooks.state` of the hook `key`, once `places` groups come before its own, or `None`
+/// for a hook that isn't among the `event`'s in the settings TJ gives. Codex keys each hook
+/// [by its place](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/hooks/src/lib.rs#L125),
+/// as in `/<session-flags>/config.toml:pre_tool_use:0:0`.
+fn moved(key: &str, event: &str, places: usize) -> Option<String> {
+    let mut parts = key.rsplitn(4, ':');
+    let (hook, group) = (parts.next()?, parts.next()?.parse::<usize>().ok()?);
+    let (label, source) = (parts.next()?, parts.next()?);
+    let ours =
+        source.contains("<session-flags>") && label.replace('_', "").eq_ignore_ascii_case(event);
+    ours.then(|| format!("{source}:{label}:{}:{hook}", group + places))
 }
 
 /// The server and field that the dotted setting `key` names, if it names both.
@@ -647,6 +698,49 @@ mod tests {
                 "model_reasoning_effort":"high"
             })
         );
+    }
+
+    #[test]
+    fn an_app_s_hooks_stay_before_tj_s_whose_trust_follows_their_new_places() {
+        let group = |command: &str| json!({"hooks":[{"type":"command","command":command}]});
+        let settings = Settings {
+            config: json!({"hooks":{
+                "PreToolUse":[group("tj")],
+                "PostCompact":[group("tj")],
+                "state":{
+                    "/<session-flags>/config.toml:pre_tool_use:0:0":{"trusted_hash":"pre"},
+                    "/<session-flags>/config.toml:post_compact:0:0":{"trusted_hash":"post"},
+                    "notes@tj:hooks/hooks.json:pre_tool_use:0:0":{"trusted_hash":"plugin"}
+                }
+            }}),
+            ..Settings::default()
+        };
+        let theirs = json!([group("one"), group("two")]);
+        let state = json!({"/<session-flags>/config.toml:pre_tool_use:0:0":{"trusted_hash":"app"}});
+        for config in [
+            json!({"hooks":{"PreToolUse":theirs,"Stop":[group("stop")],"state":state}}),
+            json!({"hooks":{"state":state},"hooks.PreToolUse":theirs,"hooks.Stop":[group("stop")]}),
+        ] {
+            let mut params = json!({"config":config});
+
+            configure(&mut params, &settings).unwrap();
+
+            assert_eq!(
+                params["config"],
+                json!({"hooks":{
+                    "PreToolUse":[group("one"),group("two"),group("tj")],
+                    "PostCompact":[group("tj")],
+                    "Stop":[group("stop")],
+                    "state":{
+                        "/<session-flags>/config.toml:pre_tool_use:0:0":{"trusted_hash":"app"},
+                        "/<session-flags>/config.toml:pre_tool_use:2:0":{"trusted_hash":"pre"},
+                        "/<session-flags>/config.toml:post_compact:0:0":{"trusted_hash":"post"},
+                        "notes@tj:hooks/hooks.json:pre_tool_use:0:0":{"trusted_hash":"plugin"}
+                    }
+                }}),
+                "{config}"
+            );
+        }
     }
 
     #[test]

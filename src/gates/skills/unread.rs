@@ -8,10 +8,8 @@ use std::{fmt, path::Path};
 
 use crate::{
     domain::standards::{coverage::Covered, step::Step},
-    gates::{
-        Mode, Settings,
-        items::ownership::{ModeError, settings},
-    },
+    escape::StrExt as _,
+    gates::{Mode, ModeError, Settings, settings},
 };
 
 /// How many of the files a skill covers are named, since a commit can hold hundreds.
@@ -72,6 +70,8 @@ impl fmt::Display for Unread<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (skill, covered) in &self.0 {
             let (named, rest) = covered.split_at(covered.len().min(NAMED));
+            // Whoever put a file on the branch chose its name, which may hold line breaks.
+            let named: Vec<String> = named.iter().map(|name| name.visible()).collect();
             write!(f, "\n- {skill} covers {}", named.join(", "))?;
             if !rest.is_empty() {
                 write!(f, " and {} more", rest.len())?;

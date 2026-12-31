@@ -35,10 +35,7 @@ use crate::{
             ports::{Driver as Port, Running},
             restart::{self, Activity, ELSEWHERE},
         },
-        standards::{
-            self, SkillNameError, TagName, TwiceError,
-            coverage::{Covered, SliceExt as _},
-        },
+        standards::{self, SkillNameError, TagName, TwiceError, coverage::Covered},
         subagent,
     },
     escape::StrExt as _,
@@ -332,9 +329,7 @@ impl Driver {
                 plugin: plugin.clone(),
                 source: Box::new(source),
             })?;
-            covered.check_names(&found.covered)?;
-            covered.extend(found.covered);
-            always_on.add(found.always_on)?;
+            always_on.join(&mut covered, found.always_on, found.covered)?;
         }
         Ok((always_on, covered))
     }

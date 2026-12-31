@@ -41,10 +41,7 @@ use crate::{
             Conversation, Handle, Screen, Start, ports,
             restart::{self, Activity, ELSEWHERE},
         },
-        standards::{
-            SkillNameError, Skills, TagName, TwiceError,
-            coverage::{Covered, SliceExt as _},
-        },
+        standards::{SkillNameError, Skills, TagName, TwiceError, coverage::Covered},
         subagent as subagents,
     },
     escape::StrExt as _,
@@ -386,9 +383,7 @@ impl Driver {
                     source: Box::new(source),
                 })?;
             listing += found.listing;
-            covered.check_names(&found.covered)?;
-            covered.extend(found.covered);
-            always_on.add(found.always_on)?;
+            always_on.join(covered, found.always_on, found.covered)?;
         }
         Ok(listing)
     }

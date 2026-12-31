@@ -24,13 +24,21 @@ pub(super) struct Conversation<'a> {
     threads: Threads<'a>,
     init: Option<(Vec<String>, String)>,
     own: Option<String>,
-    pending: Option<Update>,
+    pending: Option<Carrier>,
     /// Whether Claude has yet to end a turn that failed. It names the error first, and then the
     /// turn's result, which would otherwise be taken for the next turn's.
     failing: bool,
     /// What the user sent while Claude had yet to start on a handoff, or to end the turn that
     /// failed to.
     waiting: VecDeque<Value>,
+}
+
+/// The message that carries a handoff, until Claude answers it or drops it.
+struct Carrier {
+    turn: Update,
+    uuid: Option<String>,
+    /// Whether a turn took the message in. That turn's result then settles the handoff.
+    started: bool,
 }
 
 impl<'a> Conversation<'a> {
@@ -73,13 +81,41 @@ impl<'a> Conversation<'a> {
     fn user(&mut self, msg: &Value) -> Result<Option<ExitCode>> {
         let text = Block::first_text(&msg["message"]["content"]);
         match self.threads.turn(self.id, None, text.into_iter()) {
-            Ok(Some(turn)) if turn.has_handoff() => self.pending = Some(turn),
+            Ok(Some(turn)) if turn.has_handoff() => {
+                self.pending = Some(Carrier {
+                    turn,
+                    uuid: msg["uuid"].as_str().map(str::to_owned),
+                    started: false,
+                });
+            }
             // Ordinary stream input has no request ID or start reply.
             Ok(Some(turn)) => self.threads.confirm(turn, Ok(()))?,
             Ok(None) => {}
             Err(error) => return self.ended(&error.to_string()).map(Some),
         }
         Ok(None)
+    }
+
+    /// Follow the message `uuid` to `stage`. Claude can answer a withdrawal with
+    /// `"cancelled":false` and still drop the message, so only its stage says what became of it.
+    fn follow(&mut self, uuid: &str, stage: &Stage) -> Result<()> {
+        let Some(carrier) = self
+            .pending
+            .as_mut()
+            .filter(|carrier| carrier.uuid.as_deref() == Some(uuid))
+        else {
+            return Ok(());
+        };
+        match stage {
+            Stage::Started => carrier.started = true,
+            Stage::Cancelled | Stage::Discarded | Stage::Refused if !carrier.started => {
+                if let Some(carrier) = self.pending.take() {
+                    self.threads.withdraw(carrier.turn)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -114,7 +150,27 @@ enum Output<'a> {
         #[serde_as(as = "DefaultOnError")]
         terminal_reason: TerminalReason,
     },
+    CommandLifecycle {
+        session_id: Uuid,
+        command_uuid: String,
+        #[serde(default)]
+        #[serde_as(as = "DefaultOnError")]
+        state: Stage,
+    },
     #[serde(other)]
+    Other,
+}
+
+/// How far Claude has got with a message. `Other` includes the stages TJ has no use for.
+#[derive(Default, EnumString, DeserializeFromStr)]
+#[strum(serialize_all = "snake_case")]
+enum Stage {
+    Started,
+    Cancelled,
+    Discarded,
+    Refused,
+    #[default]
+    #[strum(disabled)]
     Other,
 }
 
@@ -300,16 +356,27 @@ impl Handler for Conversation<'_> {
                 output,
                 Output::Result { session_id, parent_tool_use_id: None, .. } if session_id == self.id
             );
+        } else if let Output::CommandLifecycle {
+            session_id,
+            command_uuid,
+            state,
+        } = &output
+        {
+            if *session_id == self.id
+                && let Err(error) = self.follow(command_uuid, state)
+            {
+                return self.ended(&error.to_string()).map(Delivery::Stop);
+            }
         } else if self.pending.is_some()
             && let Some(accepted) = output.acknowledged(self.id)
         {
             // A refusal releases the reservation. The assignment stays in the conversation, so
             // the next turn reserves it again.
-            let turn = self.pending.take();
+            let carrier = self.pending.take();
             self.failing = !accepted && matches!(output, Output::Assistant { .. });
             if accepted
-                && let Some(turn) = turn
-                && let Err(error) = self.threads.confirm(turn, Ok(()))
+                && let Some(carrier) = carrier
+                && let Err(error) = self.threads.confirm(carrier.turn, Ok(()))
             {
                 return self.ended(&error.to_string()).map(Delivery::Stop);
             }

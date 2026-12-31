@@ -236,6 +236,44 @@ fn a_message_sent_before_claude_starts_on_a_handoff_waits_for_it() {
 
 #[test]
 #[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() {
+    for request in ["cancel_async_message", "interrupt"] {
+        let model = Model::start();
+        let host = Host::new(&model);
+        let sender = Uuid::new_v4();
+        let (mut app, opened) = host.chat("--session-id", sender, "sender");
+        assert_eq!(turn(&mut app, sender, "sender ready")["is_error"], false);
+        let transfer = host.handoff(sender, None);
+        let launch = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+        let assignment = launch["message"].as_str().unwrap();
+        let id = Uuid::new_v4();
+        let (mut chat, _) = host.chat("--session-id", id, "new-thread");
+
+        let withdrawn = Uuid::new_v4();
+        chat.send(
+            &json!({"type":"user","session_id":id,"parent_tool_use_id":null,"uuid":withdrawn,
+            "message":{"role":"user","content":assignment}}),
+        );
+        chat.send(&json!({"type":"control_request","request_id":"withdraw",
+            "request":{"subtype":request,"message_uuid":withdrawn,"cancel_queued":true}}));
+
+        let next = turn(&mut chat, id, "something else");
+        assert_eq!(next["is_error"], false, "{request}: {next}");
+        assert!(model.request_with("something else").is_some(), "{request}");
+        assert!(model.request_with(assignment).is_none(), "{request}");
+        drop(chat);
+        let (mut chat, _) = host.chat("--resume", id, "new-thread");
+        assert_eq!(turn(&mut chat, id, "continue")["is_error"], false);
+        assert_eq!(host.receiver(transfer), None, "{request}");
+        let other = Uuid::new_v4();
+        let (mut taker, _) = host.chat("--session-id", other, "other-thread");
+        assert_eq!(turn(&mut taker, other, assignment)["is_error"], false);
+        assert_eq!(host.receiver(transfer), Some(other), "{request}");
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
 fn a_chat_that_ends_says_claude_never_got_the_messages_tj_held() {
     // TJ can't record that Claude started, or can't take the handoff again after a failed turn.
     for (refused, held) in [

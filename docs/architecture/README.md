@@ -121,13 +121,14 @@ A handoff asks that conversation's relay to open a chat over a private socket:
 - The recipient claims the transfer from its first message using the same store transaction as a terminal recipient. When the client has started but TJ can't record that, the transfer stays reserved to that chat, which must reopen before it can go on.
 - Claude keeps a first message it couldn't answer, as after an API error, so TJ records which conversation has the assignment, and that conversation's next turn takes the transfer. If the transfer was cancelled or went to another chat meanwhile, TJ refuses one turn and says so, and the user can then go on without that work.
 - TJ holds what the user sends next until Claude has started on the handoff, or has ended the turn that failed to. The first message it then sends takes the transfer. If TJ has to end the chat first, it says that Claude never got those messages.
+- When you withdraw the message that carries a handoff before Claude starts on it, the chat goes on without that work, and another chat can take it.
 
 An open chat keeps the plugins and standards it started with until it is resumed:
 
 - A Codex chat can move to any folder you trust. An app can't add plugin or skill folders to it.
 - An app can't give an open Claude chat another project folder, whose files nobody checked.
 - A plugin or settings folder an app gives Claude, for a chat or a one-off question, needs the same yes as a folder a chat starts in.
-- After a resume, the next Codex turn brings the changed standards. Codex starts queued messages by itself, so TJ refuses to queue one before that turn.
+- After a resume, the next Codex turn brings the changed standards. Codex starts queued messages by itself, so TJ refuses to queue one before that turn, or while the resume waits for Codex's answer.
 
 The host and client determine the arguments for `tj mcp`. In T3 Code, `app/t3code/tools.rs` names the tools TJ knows and says which ones would let an agent choose a model outside its lane. Claude's adapter turns those restrictions into command-line flags. Codex's adapter applies them to the chat's tool settings. Scheduling and ordinary messages remain available.
 

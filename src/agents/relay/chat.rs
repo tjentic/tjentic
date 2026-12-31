@@ -255,6 +255,7 @@ impl<'a> Chat<'a> {
             transfer,
             folder: self.cwd.clone(),
             new_chat: matches!(self.progress, Progress::New),
+            assigned_before: self.assigned,
             _claim: claim,
         };
         let kept = self.relay.request(self.id, reservation.action(false))?;
@@ -262,6 +263,23 @@ impl<'a> Chat<'a> {
             self.assigned = Some(transfer);
         }
         Ok(Some(reservation))
+    }
+
+    /// Take back a first turn whose message never reached the conversation, which then has only
+    /// the assignment it had before.
+    pub(super) fn withdraw(&mut self, turn: FirstTurn) -> Result<()> {
+        if let Some(reservation) = turn.reservation
+            && self.assigned != reservation.assigned_before
+        {
+            self.assigned = reservation.assigned_before;
+            self.relay.request(
+                self.id,
+                Action::Assignment {
+                    transfer: self.assigned,
+                },
+            )?;
+        }
+        Ok(())
     }
 
     /// Record that the client took the first turn. The client works on a handoff from then on, so
@@ -314,6 +332,8 @@ pub(super) struct Reservation {
     /// Where the chat was when it took the handoff, the only folder it can be recorded in.
     pub(super) folder: PathBuf,
     new_chat: bool,
+    /// The assignment the conversation already had.
+    assigned_before: Option<Uuid>,
     _claim: RecipientClaim,
 }
 

@@ -216,7 +216,8 @@ impl Marketplace {
         Ok(Some(Origin::new(
             name.to_owned(),
             repository,
-            source.reference,
+            // An empty `ref` names none, so the default branch is read.
+            source.reference.filter(|reference| !reference.is_empty()),
         )))
     }
 }
@@ -632,6 +633,10 @@ mod tests {
         for (source, expected) in [
             (
                 r#"{"source": "github", "repo": "acme/marketplace"}"#,
+                origin(None),
+            ),
+            (
+                r#"{"source": "github", "repo": "acme/marketplace", "ref": ""}"#,
                 origin(None),
             ),
             (

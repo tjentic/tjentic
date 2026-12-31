@@ -147,6 +147,9 @@ pub(super) fn configure(
     if !config.is_object() {
         return Err("Codex config must be an object".into());
     }
+    if !matches!(config["plugins"], Value::Null | Value::Object(_)) {
+        return Err("Codex config.plugins must be an object".into());
+    }
     let managed = Managed::from(&settings.managed);
     app_plugins(config, &managed);
     for identity in chosen.iter().filter(|identity| managed.covers(identity)) {
@@ -614,6 +617,9 @@ mod tests {
             configure(&mut params, &settings, &chosen).unwrap();
 
             assert_eq!(params["config"]["plugins"], off);
+
+            let mut malformed = json!({"config": {"plugins": []}});
+            assert!(configure(&mut malformed, &settings, &chosen).is_err());
         }
     }
 

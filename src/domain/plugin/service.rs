@@ -180,6 +180,7 @@ pub async fn prepare(
             Ok(Resolved {
                 plugins: pinned,
                 unpinned: left,
+                ..
             }) => {
                 plugins = pinned.into_iter().cloned().collect();
                 unpinned = left;

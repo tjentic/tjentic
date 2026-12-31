@@ -144,7 +144,7 @@ Whether a TJ session should turn them off is for [#442](https://github.com/tjent
   - A title becomes `--name=<title>`, with `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` so Claude keeps TJ's tab title.
   - TJ's instructions, the handoff hint and then the conventions, go in `<scratch>/instructions.md`, passed with `--append-system-prompt-file`.
   - `--plugin-dir` on each held copy, then on the monitor plugin.
-  - `--settings` with `enabledPlugins` set to `false` for each held plugin as `<plugin>@tommystandards`, and for every plugin of the tommystandards marketplace or one it replaced that the profile's `settings.json` or a project's `.claude/settings.json` or `settings.local.json` enables, from the folder up to its repository's root (R4). Other marketplaces' plugins are left to Claude.
+  - `--settings` with `enabledPlugins` set to `false` for each held plugin as `<plugin>@<marketplace>`, and for every plugin of the pinned marketplace that TJ can hold and that the profile's `settings.json` or a project's `.claude/settings.json` or `settings.local.json` enables, from the folder up to its repository's root (R4). Other marketplaces' plugins are left to Claude.
   - `--mcp-config` naming `tj mcp` with `alwaysLoad`, from the running program's own path.
   - A lane's setting becomes `--model <family> --effort <effort>`.
 - **The monitor plugin** is written once per build to `<cache>/monitor/<hash>/`, where the hash is of the program's path: `.claude-plugin/plugin.json` and `monitors/monitors.json`, whose one monitor runs `<tj> watch`, the path shell-quoted. It is written into a staging folder and renamed into place, so no session sees half of it, and an update that moves the program gets a new folder.

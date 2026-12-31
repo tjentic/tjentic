@@ -1,7 +1,7 @@
 //! The plugins a project's sessions load, each at the commit the marketplace pins it to.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write as _},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
@@ -26,6 +26,8 @@ pub struct Pinned {
     pub selection: Selection,
     /// Each plugin a session loads, in name order; none when the project selects none.
     pub plugins: Vec<Plugin>,
+    /// Which plugins, pinned or not, need each one that any of them needs.
+    pub needed_by: BTreeMap<Name, BTreeSet<Name>>,
 }
 
 /// A note couldn't be printed.
@@ -81,6 +83,7 @@ impl Pinned {
             return Ok(Self {
                 selection,
                 plugins: Vec::new(),
+                needed_by: BTreeMap::new(),
             });
         };
         // `tj selection` handles no Ctrl-C, so the terminal's ends it at once.
@@ -99,10 +102,18 @@ impl Pinned {
             )
             .map_err(PrintError)?;
         }
-        let Resolved { plugins, unpinned } = reading.marketplace.resolve(&selection)?;
+        let Resolved {
+            plugins,
+            unpinned,
+            needed_by,
+        } = reading.marketplace.resolve(&selection)?;
         print_unpinned(Some(origin.name()), &unpinned)?;
         let plugins = plugins.into_iter().cloned().collect();
-        Ok(Self { selection, plugins })
+        Ok(Self {
+            selection,
+            plugins,
+            needed_by,
+        })
     }
 }
 
@@ -120,6 +131,11 @@ pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
             "left out {identity}, which {location} enables: it comes from another marketplace, which TJ's pins don't cover"
         )
     });
+    let unnamed = selection.unnamed().map(|(identity, location)| {
+        format!(
+            "TJ can't pin {identity}, which {location} enables, since it can't hold a plugin of that name: the client loads it as its own settings say"
+        )
+    });
     let personal = selection.personal().map(|(identity, location)| {
         format!(
             "{identity}, which {location} names, comes from its own marketplace: TJ neither pins it nor reviews against it, and the client loads it as its own settings say"
@@ -135,12 +151,17 @@ pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
                     "only this branch takes the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until the default branch declares it there, and Claude runs them in a folder you trust"
                 ),
                 Unvouched::NoDefault => format!(
-                    "this clone doesn't know its remote's default branch, so TJ can't tell whether that declares the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until it does, and Claude runs them in a folder you trust. `git remote set-head origin --auto` records the branch"
+                    "TJ can't tell whether the default branch declares the marketplace {name} from {repository}, since this clone records no default branch of a remote called origin: Codex runs none of its plugins' hooks, and Claude runs them in a folder you trust. For Codex to run them, record the branch with `git remote set-head origin --auto`, or declare the marketplace in the clone's own tjentic/config.toml"
                 ),
             }
         });
     let mut errors = std::io::stderr().lock();
-    for note in unread.chain(others).chain(personal).chain(unvouched) {
+    for note in unread
+        .chain(unnamed)
+        .chain(others)
+        .chain(personal)
+        .chain(unvouched)
+    {
         writeln!(errors, "{}", note.for_terminal()).map_err(PrintError)?;
     }
     Ok(())

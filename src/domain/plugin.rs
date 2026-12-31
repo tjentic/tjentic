@@ -182,10 +182,13 @@ impl Managed {
         &self.left
     }
 
-    /// Whether the session turns off `identity`, a client's `<plugin>@<marketplace>`.
+    /// Whether the session turns off `identity`, a client's `<plugin>@<marketplace>`. One whose
+    /// name isn't a [`Name`] stays, since TJ never holds a copy of it.
     pub fn covers(&self, identity: &str) -> bool {
         identity.rsplit_once('@').is_some_and(|(plugin, name)| {
-            self.marketplace.as_deref() == Some(name) && !self.left.contains(plugin)
+            self.marketplace.as_deref() == Some(name)
+                && !self.left.contains(plugin)
+                && Name::parse(plugin).is_ok()
         })
     }
 }
@@ -399,6 +402,8 @@ pub enum Unpinned {
     Inline,
     /// It needs this plugin of another marketplace.
     Dependency(String),
+    /// It needs this plugin, whose name isn't a [`Name`].
+    Unnamed(String),
 }
 
 impl fmt::Display for Unpinned {
@@ -409,6 +414,12 @@ impl fmt::Display for Unpinned {
             Self::Kind(kind) => write!(f, "its source is of the kind {kind:?}"),
             Self::Inline => f.write_str("its entry defines part of the plugin itself"),
             Self::Dependency(needed) => write!(f, "it needs {needed}, of another marketplace"),
+            Self::Unnamed(needed) => {
+                write!(
+                    f,
+                    "it needs {needed:?}, and TJ can't hold a plugin of that name"
+                )
+            }
         }
     }
 }
@@ -420,6 +431,8 @@ pub struct Resolved<'a> {
     pub plugins: Vec<&'a Plugin>,
     /// Each one left to the client, and why.
     pub unpinned: BTreeMap<Name, Unpinned>,
+    /// Which of those, pinned or not, need each plugin that any of them needs.
+    pub needed_by: BTreeMap<Name, BTreeSet<Name>>,
 }
 
 /// The marketplace's plugin list, as one commit of it holds it.
@@ -502,6 +515,7 @@ impl Marketplace {
         let mut walk = Dfs::empty(&needs);
         let mut plugins = BTreeMap::new();
         let mut unpinned = BTreeMap::new();
+        let mut needed_by: BTreeMap<Name, BTreeSet<Name>> = BTreeMap::new();
         for (selected, named_in) in &selection.names {
             walk.move_to(selected);
             while let Some(name) = walk.next(&needs) {
@@ -523,6 +537,12 @@ impl Marketplace {
                         dependency: dependency.clone(),
                     });
                 }
+                for dependency in entry.dependencies() {
+                    needed_by
+                        .entry(dependency.clone())
+                        .or_default()
+                        .insert(name.clone());
+                }
                 match entry {
                     Entry::Pinned(plugin) => {
                         plugins.insert(name, plugin);
@@ -542,6 +562,7 @@ impl Marketplace {
         Ok(Resolved {
             plugins: plugins.into_values().collect(),
             unpinned,
+            needed_by,
         })
     }
 }
@@ -688,8 +709,7 @@ impl Versions {
     /// the checkout's file. They may be why TJ counted that entry as the branch's own.
     pub(crate) fn unread_behind(&self, error: &SelectError) -> &[Location] {
         let location = match error {
-            SelectError::Name { location, .. }
-            | SelectError::Identity { location, .. }
+            SelectError::Identity { location, .. }
             | SelectError::Differ {
                 present_in: location,
                 ..
@@ -764,6 +784,7 @@ impl Versions {
 pub struct Selection {
     marketplace: Option<Origin>,
     names: BTreeMap<Name, Location>,
+    unnamed: BTreeMap<Identity, Location>,
     others: BTreeMap<Identity, Location>,
     personal: BTreeMap<Identity, Location>,
     unvouched: Option<Unvouched>,
@@ -783,15 +804,6 @@ pub enum Unvouched {
 /// Why a project's settings give no selection.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SelectError {
-    /// A settings file enables something that is not a plugin of the marketplace TJ pins.
-    #[error("invalid plugin in {location}")]
-    Name {
-        /// The file.
-        location: Location,
-        /// Why its entry is refused.
-        #[source]
-        source: NameError,
-    },
     /// A settings file enables something that is not one plugin of one marketplace.
     #[error("invalid plugin in {location}")]
     Identity {
@@ -997,25 +1009,25 @@ impl Selection {
         codex: &Versions,
     ) -> Result<Self, SelectError> {
         let marketplace = origin.as_ref().map(|origin| origin.name.clone());
-        let split = |entries: Vec<Listed>, others: &mut BTreeMap<Identity, Location>| {
+        let mut unnamed = BTreeMap::new();
+        let mut split = |entries: Vec<Listed>, others: &mut BTreeMap<Identity, Location>| {
             let mut names = Vec::new();
             for (identity, location) in entries {
                 if Some(&identity.marketplace) != marketplace.as_ref() {
                     others.entry(identity).or_insert(location);
-                    continue;
-                }
-                match Name::parse(&identity.plugin) {
-                    Ok(name) => names.push((name, location)),
-                    Err(source) => return Err(SelectError::Name { location, source }),
+                } else if let Ok(name) = Name::parse(&identity.plugin) {
+                    names.push((name, location));
+                } else {
+                    unnamed.entry(identity).or_insert(location);
                 }
             }
-            Ok(Self::new(names))
+            Self::new(names)
         };
         let mut others = BTreeMap::new();
         let mut elsewhere = BTreeMap::new();
-        let ours = split(entries.claude, &mut others)?;
-        let theirs = split(entries.codex, &mut others)?;
-        let mine = split(entries.personal, &mut elsewhere)?;
+        let ours = split(entries.claude, &mut others);
+        let theirs = split(entries.codex, &mut others);
+        let mine = split(entries.personal, &mut elsewhere);
         if let Some(marketplace) = marketplace
             && !theirs.is_empty()
         {
@@ -1024,6 +1036,7 @@ impl Selection {
         }
         Ok(Self {
             marketplace: origin,
+            unnamed,
             others,
             personal: elsewhere,
             unread: [&claude.base.unread[..], &codex.base.unread[..]].concat(),
@@ -1082,6 +1095,12 @@ impl Selection {
     /// the checkout holds in them counts as the branch's own.
     pub fn unread(&self) -> &[Location] {
         &self.unread
+    }
+
+    /// The plugins of its marketplace whose names aren't a [`Name`], which TJ can't hold and
+    /// leaves to the client: each `plugin@marketplace` and the file that enables it.
+    pub fn unnamed(&self) -> impl Iterator<Item = (&Identity, &Location)> {
+        self.unnamed.iter()
     }
 
     /// The personal plugins from another marketplace: each `plugin@marketplace` and the file
@@ -1480,6 +1499,22 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_whose_name_tj_cannot_hold_is_left_out_and_named_with_its_file() {
+        let claude = uncommitted("claude", &["my_tool@acme", "example@acme"]);
+
+        let selection = Selection::of_session(&claude, &no_codex(), None).unwrap();
+
+        assert_eq!(selected(&selection), ["example"]);
+        assert_eq!(
+            selection.unnamed().collect::<Vec<_>>(),
+            [(
+                &Identity::parse("my_tool@acme").unwrap(),
+                &Location::new("claude".into())
+            )]
+        );
+    }
+
+    #[test]
     fn a_personal_plugin_from_another_marketplace_is_kept_apart_from_tjs() {
         let empty = |file| uncommitted(file, &[]);
         let personal = personal(&["notes@journal", "zeta@acme"]);
@@ -1534,6 +1569,10 @@ mod tests {
 
         assert_eq!(names(&resolved.plugins), ["alpha"]);
         assert_eq!(
+            resolved.needed_by,
+            BTreeMap::from([(name("alpha"), BTreeSet::from([name("beta")]))])
+        );
+        assert_eq!(
             resolved.unpinned,
             BTreeMap::from([(
                 name("beta"),
@@ -1557,6 +1596,7 @@ mod tests {
         for (identity, covered) in [
             ("example@acme", true),
             ("left@acme", false),
+            ("my_tool@acme", false),
             ("example@elsewhere", false),
             ("acme", false),
         ] {

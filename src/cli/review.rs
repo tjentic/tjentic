@@ -641,6 +641,7 @@ impl Plugins {
     ) -> Result<Self> {
         let mut others: Vec<Identity> = selection
             .others()
+            .chain(selection.unnamed())
             .map(|(identity, _)| identity.clone())
             .collect();
         let private = selection.personal().next().is_some();

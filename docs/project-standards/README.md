@@ -2,7 +2,7 @@
 
 A project selects its contributor plugins in its own settings, and every `tj claude`, `tj codex` or [app chat started through TJ](../sessions/README.md#start-a-chat-in-t3-code) loads them. Nothing needs installing or updating by hand. Run `tj selection` to see what this project's sessions load and the commit each is pinned to.
 
-- **What loads.** TJ loads what the project and your clone's [personal layer](#personal-standards) select, and adds no standards plugin of its own: where neither selects one, a session gets none. No session starts in a repository you haven't [trusted](../sessions/README.md#trust-a-folder). A terminal Claude session also gets TJ's monitor plugin, which runs `tj watch` and holds no standards.
+- **What loads.** TJ loads what the project and your clone's [personal layer](#personal-standards) select, and adds no standards plugin of its own: where neither selects one, TJ loads none, and a plugin your own client profile enables loads as it would without TJ. No session starts in a repository you haven't [trusted](../sessions/README.md#trust-a-folder). A terminal Claude session also gets TJ's monitor plugin, which runs `tj watch` and holds no standards.
 - **At their pins.** As the session starts, TJ reads the pins of the marketplace the project declares from GitHub and loads each selected plugin from a copy it downloads at its pin. A session that selects no plugin reads no marketplace and doesn't ask `gh` for a token.
 - **Checked copies.** A copy that changed on disk is replaced from the pin, and a plugin that can't be had at its pin stops the start, naming it.
 - **Skills to every agent.** Each plugin's skills reach every agent through the client's own skill list, as [how standards reach agents](#how-standards-reach-agents) says.
@@ -68,6 +68,7 @@ TJ pins one marketplace per session, from any owner: the declared one whose plug
 | Any other: no `sha`, another host, or another kind such as `npm` | None |
 | An entry that defines part of the plugin itself, such as its `hooks` or `skills`, or needs another marketplace's plugin | None |
 
+- A plugin whose name isn't lowercase letters, digits and `-`, or one that needs such a plugin, has no pin either.
 - TJ names each selected plugin without a pin as the session starts, adds none of its always-on skills, and leaves it to the client, which loads it as its own settings say.
 - A malformed entry, such as a `sha` that isn't a full commit, stops only a project that selects the plugin.
 - TJ doesn't read what a plugin's own `plugin.json` needs, so a need only that file names has to be selected too.
@@ -79,7 +80,7 @@ A repository chooses whose plugins load, and a plugin can run hooks, so no plugi
 - only the checked-out branch declares it where it is, and neither the default branch nor your personal layer does; or
 - the clone doesn't record its remote's default branch, or records only that of a remote other than `origin` among several.
 
-TJ says so as the session starts. The plugins still load, and Claude runs their hooks as it runs those in the branch's own `.claude/settings.json`.
+TJ says so as the session starts, and how to change it. The plugins still load, and Claude runs their hooks as it runs those in the branch's own `.claude/settings.json`.
 
 ## What a session loads
 

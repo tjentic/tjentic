@@ -15,8 +15,8 @@ use thiserror::Error;
 use crate::domain::{
     forge::{Oid, Repository},
     plugin::{
-        DuplicateError, Entry as Listed, FolderError, Marketplace, Name, NameError, Origin, Pin,
-        PinError, Plugin, Source as Published, Unpinned,
+        DuplicateError, Entry as Listed, FolderError, Marketplace, Name, Origin, Pin, PinError,
+        Plugin, Source as Published, Unpinned,
     },
 };
 
@@ -48,9 +48,6 @@ enum EntryError {
     /// Its folder is not one inside its repository.
     #[error("invalid folder")]
     Folder(#[source] FolderError),
-    /// A dependency is not a plugin name.
-    #[error("invalid dependency")]
-    Dependency(#[source] NameError),
 }
 
 /// The parts of the manifest read here.
@@ -169,21 +166,24 @@ impl Entry {
         root: &str,
     ) -> Result<Listed, EntryError> {
         let mut dependencies = BTreeSet::new();
-        let mut foreign = None;
+        let mut lacking = None;
         for dependency in &self.dependencies {
             match dependency.parts() {
                 (needed, Some(marketplace)) if marketplace != origin.name() => {
-                    foreign = Some(format!("{needed}@{marketplace}"));
+                    lacking = Some(Unpinned::Dependency(format!("{needed}@{marketplace}")));
                 }
-                (needed, _) => {
-                    dependencies.insert(Name::parse(needed).map_err(EntryError::Dependency)?);
-                }
+                (needed, _) => match Name::parse(needed) {
+                    Ok(needed) => {
+                        dependencies.insert(needed);
+                    }
+                    Err(_) => lacking = Some(Unpinned::Unnamed(needed.to_owned())),
+                },
             }
         }
         let source = if self.strict == Some(false) || self.components.any() {
             Err(Unpinned::Inline)
-        } else if let Some(needed) = foreign {
-            Err(Unpinned::Dependency(needed))
+        } else if let Some(reason) = lacking {
+            Err(reason)
         } else {
             self.source.published(origin, commit, root)?
         };
@@ -260,7 +260,7 @@ impl Manifest {
                 declared: origin.name().to_owned(),
             });
         }
-        // An entry whose name TJ refuses in settings can't be selected, so it is passed over.
+        // An entry whose name TJ can't hold is left to the client, so it is passed over.
         let entries = self.plugins.into_iter().filter_map(|entry| {
             let name = Name::parse(entry.get("name")?.as_str()?).ok()?;
             let listed = serde_json::from_value::<Entry>(entry)
@@ -404,6 +404,10 @@ mod tests {
                 format!(r#"{pinned}, "dependencies": ["notes@elsewhere"]"#),
                 Unpinned::Dependency("notes@elsewhere".to_owned()),
             ),
+            (
+                format!(r#"{pinned}, "dependencies": ["my_tool"]"#),
+                Unpinned::Unnamed("my_tool".to_owned()),
+            ),
         ] {
             assert_eq!(
                 example(&fields),
@@ -429,10 +433,6 @@ mod tests {
                 "\"263f041\" is not a pin",
             ),
             (r#""source": 7"#.to_owned(), "it isn't a plugin's entry"),
-            (
-                r#""source": "./x", "dependencies": ["Not This"]"#.to_owned(),
-                "invalid dependency",
-            ),
             (r#""source": "../up""#.to_owned(), "invalid folder"),
             (subdir("../up"), "invalid folder"),
             (subdir("/root"), "invalid folder"),

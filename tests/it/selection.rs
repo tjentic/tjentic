@@ -219,6 +219,41 @@ fn two_repositories_select_differently_from_one_profile() {
 }
 
 #[test]
+fn two_repositories_each_load_the_pins_of_the_marketplace_they_declare() {
+    let profile = Profile::new();
+    let beta = "b".repeat(40);
+    {
+        let mut github = profile.github.state();
+        github.heads.insert(
+            "/repos/beta/marketplace/commits/HEAD".to_owned(),
+            beta.clone(),
+        );
+        github.manifests.insert(
+            beta.clone(),
+            r#"{"name": "beta", "plugins": [{"name": "example", "source": "./"}]}"#.to_owned(),
+        );
+    }
+    let first = profile.repository("first");
+    first.enable(&["example@acme"]);
+    profile.commit(&first);
+    let second = profile.repository("second");
+    second.join(".claude").join("settings.json").put(
+        r#"{"extraKnownMarketplaces": {"beta": {"source": {"source": "github", "repo": "beta/marketplace"}}},
+            "enabledPlugins": {"example@beta": true}}"#,
+    );
+    profile.commit(&second);
+
+    // Read twice, so that neither repository's read replaces the other's.
+    for _ in 0..2 {
+        for (root, pin) in [(&first, "6".repeat(40)), (&second, beta.clone())] {
+            let (table, notes) = profile.printed(root);
+            assert!(table.contains("example") && table.contains(&pin), "{table}");
+            assert_eq!(notes, "");
+        }
+    }
+}
+
+#[test]
 fn each_plugin_is_printed_with_its_pin_and_what_selects_it() {
     let profile = Profile::new();
     let root = profile.repository("project");
@@ -417,25 +452,29 @@ fn a_marketplace_only_the_branch_declares_is_named_as_unvouched_for() {
 fn a_plugin_the_marketplace_gives_no_pin_is_left_to_the_client_and_named() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    root.enable(&["example@acme", "loose@acme"]);
+    root.enable(&["loose@acme", "my_tool@acme"]);
     profile.github.manifest(
         MARKETPLACE,
         r#"{"name": "acme", "plugins": [
             {"name": "example", "source": "./plugins/example"},
-            {"name": "loose", "source": {"source": "github", "repo": "acme/loose"}}]}"#,
+            {"name": "my_tool", "source": "./plugins/my_tool"},
+            {"name": "loose", "source": {"source": "github", "repo": "acme/loose"},
+             "dependencies": ["example"]}]}"#,
     );
 
     let (table, notes) = profile.printed(&root);
 
     // A plugin in the marketplace's own repository is pinned at the marketplace's commit.
     assert!(
-        table.contains(MARKETPLACE) && !table.contains("loose"),
+        table.contains(MARKETPLACE) && table.contains("needed by loose"),
         "{table}"
     );
+    assert_eq!(profile.selected(&root), ["example"]);
     assert!(
         notes.contains("can't pin loose@acme, since its entry names no commit"),
         "{notes}"
     );
+    assert!(notes.contains("can't pin my_tool@acme"), "{notes}");
 }
 
 #[test]

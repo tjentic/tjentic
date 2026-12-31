@@ -356,6 +356,7 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
             ["watch_pull_request", "create_item", "write_note", "handoff"]
         );
         let properties = &tools[1]["inputSchema"]["properties"];
+        assert_eq!(properties["differs"]["type"], "object");
         for field in ["affects", "needs"] {
             assert_eq!(properties[field]["items"], json!({"type":"string"}));
         }

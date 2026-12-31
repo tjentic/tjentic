@@ -153,6 +153,17 @@ fn answered(make: impl Fn() -> Command) -> Output {
     }
 }
 
+/// File the item for [`FILER`] itself.
+fn keep(project: &Project) -> Value {
+    runs_on_l3(project.root.path(), FILER);
+    let asked = json(&file(project, &["--owner", "self"]));
+    let judgement = asked["judgement"].as_str().unwrap();
+    json(&file(
+        project,
+        &[&["--owner", "self"][..], &here(judgement)].concat(),
+    ))
+}
+
 /// The project, with [`FILER`] and [`OWNER`] running in it.
 fn project() -> (Project, Handle) {
     let project = Project::new(Some(SELECTION));
@@ -196,7 +207,7 @@ fn an_item_without_an_owner_is_refused_with_the_sessions_running_here() {
     assert!(error.contains(&owner.to_string()), "{error}");
     assert_eq!(project.calls(POST), 0);
     // Named as its row says, the filer keeps the item and is told nothing.
-    let filed = json(&file(&project, &["--owner", "self"]));
+    let filed = keep(&project);
     assert_eq!(filed["owner"], format!("claude:{FILER}"));
     assert_eq!(filed["told"], json!(null));
     let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
@@ -708,6 +719,9 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
     let original = store.session(owner).unwrap().unwrap();
     let launch = original.launch().unwrap();
     let path = ClaimPath::new(original.cwd()).unwrap();
+    // The launch that `running` records is this process's, so a `tj` it starts is in a terminal
+    // inside the app, where the session is asked for the item's lane.
+    runs_on_l3(root, OWNER);
     let mut claimant = ClaimOwner {
         session: owner,
         launch: Some(launch),
@@ -722,14 +736,16 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
         ("continued", original.cwd()),
         ("resumed", root),
     ] {
-        let linked = super::tj(root)
-            .args(["sessions", "link", "--item", ITEM])
-            .args(["--session", &owner.to_string()])
-            .current_dir(directory)
-            .env("T3CODE_THREAD_ID", thread)
-            .env("CLAUDE_CODE_SESSION_ID", OWNER)
-            .output()
-            .unwrap();
+        let linked = answered(|| {
+            let mut command = super::tj(root);
+            command
+                .args(["sessions", "link", "--item", ITEM])
+                .args(["--session", &owner.to_string()])
+                .current_dir(directory)
+                .env("T3CODE_THREAD_ID", thread)
+                .env("CLAUDE_CODE_SESSION_ID", OWNER);
+            command
+        });
         assert!(linked.status.success(), "{linked:?}");
         let session = store.session(owner).unwrap().unwrap();
         assert_eq!(*session.state(), State::Active);
@@ -817,16 +833,16 @@ fn a_t3_owner_can_give_its_item_to_a_fork_but_the_fork_cannot_take_it() {
         .unwrap()
         .register_discovered(known, &folder, Utc::now())
         .unwrap();
+    runs_on_l3(root, FILER);
     let mut args = FIELDS.to_vec();
     args.extend(["--owner", "self"]);
-    json(
-        &project
-            .command(&args)
+    json(&answered(|| {
+        let mut command = project.command(&args);
+        command
             .env("CLAUDE_CODE_SESSION_ID", FILER)
-            .env("T3CODE_THREAD_ID", "original")
-            .output()
-            .unwrap(),
-    );
+            .env("T3CODE_THREAD_ID", "original");
+        command
+    }));
     fs::write(
         folder.join(".tjentic/config.toml"),
         "[gates.items.ownership]\nmode = \"refuse\"\n",

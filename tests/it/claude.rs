@@ -1005,8 +1005,9 @@ fn a_session_in_a_terminal_inside_an_app_hands_off_through_the_terminal() {
         )
         .unwrap();
 
+    // Such a session is asked for the work's lane first, as in any terminal.
     let offered = rig
-        .plain_handoff()
+        .session_handoff()
         .env("T3CODE_THREAD_ID", "sender")
         .env("CLAUDE_CODE_SESSION_ID", sender.to_string())
         .output()

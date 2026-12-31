@@ -413,6 +413,13 @@ impl Name {
                                         If you don't know the sessions, leave it out: TJ \
                                         creates nothing and lists those running here.",
                     },
+                    "differs": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string", "minLength": 1},
+                        "description": "Only after TJ refuses the item as a likely duplicate \
+                                        and it is other work: each item TJ named, such as #42, \
+                                        with how this one differs from it",
+                    },
                 }));
                 (
                     format!("{CREATE}{asks}"),
@@ -436,13 +443,6 @@ impl Name {
                         "lane": {
                             "type": "string",
                             "enum": <Lane as strum::VariantNames>::VARIANTS,
-                        },
-                        "differs": {
-                            "type": "object",
-                            "additionalProperties": {"type": "string", "minLength": 1},
-                            "description": "Only after TJ refuses the item as a likely \
-                                            duplicate and it is other work: each item TJ named, \
-                                            such as #42, with how this one differs from it",
                         },
                         "reason": {"type": "string", "minLength": 1},
                         "next": {"type": "string", "minLength": 1},

@@ -1529,12 +1529,15 @@ impl Opened {
             conversation = self.bind(runtime, driver);
         }
         let restarts = ran.as_ref().is_ok_and(|(_, reason)| *reason == GAVE_WAY);
-        let reason = ran.as_ref().map_or_else(
-            |_| EndReason::not_started(),
-            |(_, reason)| {
-                EndReason::parse(reason).expect("each reason is lowercase words joined by hyphens")
-            },
-        );
+        let reason = match &ran {
+            Ok((_, reason)) => Some(*reason),
+            // It ran, and nothing says how that ended.
+            Err(RunError::Wait(_)) => Some("lost"),
+            Err(_) => None,
+        };
+        let reason = reason.map_or_else(EndReason::not_started, |reason| {
+            EndReason::parse(reason).expect("each reason is lowercase words joined by hyphens")
+        });
         let launch = self.launch;
         let ended = lock::outlast(patience(restarts), || {
             let reason = reason.clone();

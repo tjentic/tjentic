@@ -558,6 +558,13 @@ fn a_tab_leaves_what_waits_for_a_conversation_to_the_client_that_has_it_or_had_i
     let next = "019a0000-0000-7000-8000-0000000000aa";
     fs::write(&own_record, own.replace(&now, next)).unwrap();
     hears(&now, "Shown until it was cleared again");
+    // Back in the one before, which is the last it had then, as `/resume` does.
+    let own = fs::read_to_string(&own_record).unwrap();
+    fs::write(&own_record, own.replace(next, &now)).unwrap();
+    let this = Wrapper::running(running.id(), &Table).unwrap().unwrap();
+    eventually("the one it came back to isn't its last", || {
+        store.had(this).unwrap().last() == Some(&conversation)
+    });
 
     other.kill().unwrap();
     other.wait().unwrap();

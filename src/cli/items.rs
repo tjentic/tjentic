@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeSet, HashMap},
+    ops::ControlFlow,
     str::FromStr,
 };
 
@@ -13,6 +14,7 @@ use newtype_uuid::TypedUuid;
 use serde::Serialize;
 use thiserror::Error;
 use tj::{
+    agents::relay,
     azure::{
         self, Boards,
         servers::{Approvals, Server},
@@ -27,10 +29,11 @@ use tj::{
             ports::{CheckError, Listed, Requests, Tracker},
             service::{CreateError, Outcome, Resolution, ResolveError},
         },
+        lane::judgement::{Call, Door},
         owner::Owner,
         part::{Needs, Part, Parts},
         priority::Priority,
-        session::Handle,
+        session::{Handle, Host},
         tracker::Reference,
     },
     escape::StrExt as _,
@@ -41,13 +44,20 @@ use tj::{
     },
     github::issues::Issues,
     ipc::runtime::Runtime,
-    project::{self, Purpose, design, parts::Settings},
-    session::presence::{Presence, Snapshot},
-    sqlite::Store,
+    project::{self, Purpose, design, items, parts::Settings},
+    session::{
+        open::Session,
+        presence::{Presence, Snapshot},
+    },
+    sqlite::{Store, sessions::AssignError},
     worktree::Worktree,
 };
 
-use super::{Invocation, Service, TableExt as _, sessions};
+use super::{
+    Invocation, Service, TableExt as _,
+    lane::{Reply, SessionExt as _},
+    sessions,
+};
 
 /// Item commands. The approved Azure DevOps servers are in `azure.toml` in TJ's settings
 /// folder.
@@ -55,6 +65,16 @@ use super::{Invocation, Service, TableExt as _, sessions};
 pub(crate) struct Items {
     #[command(subcommand)]
     command: Command,
+}
+
+impl Items {
+    /// The answer to a judgement that a create gives.
+    pub(super) fn reply(&self) -> Option<&Reply> {
+        match &self.command {
+            Command::Create { reply, .. } => Some(reply),
+            _ => None,
+        }
+    }
 }
 
 /// A work item's fields, as `item create` and `item edit` take them. Each is checked where it
@@ -349,7 +369,7 @@ pub(crate) enum Command {
         #[arg(long, value_parser = Request::parse_id)]
         request_id: Option<TypedUuid<Request>>,
         #[command(flatten)]
-        fields: FieldArgs,
+        fields: Box<FieldArgs>,
         /// A field the destination declares, as NAME=VALUE.
         #[arg(long = "field", value_name = "NAME=VALUE", value_parser = parse_declared)]
         declared: Vec<(FieldName, String)>,
@@ -365,6 +385,8 @@ pub(crate) enum Command {
         /// details. Repeat for each item TJ names when it refuses a likely duplicate.
         #[arg(long, value_name = "ITEM=WHY")]
         differs: Vec<Differs>,
+        #[command(flatten)]
+        reply: Reply,
     },
     /// List the tracker's open items, however each was filed, with the session on this machine
     /// that owns each.
@@ -860,10 +882,12 @@ pub(crate) struct Creation {
     pub(crate) parent: Option<String>,
     /// Who does its work, as `Assignee::parse` reads it.
     pub(crate) owner: Option<String>,
-    /// The session that creates it, if one does.
+    /// The session that creates it, if one does, as its client names it.
     pub(crate) filer: Option<Handle>,
     /// The items it is like, and how it differs from each.
     pub(crate) differs: Vec<Differs>,
+    /// Its agent's answer about who does the work and on which lane, for an item of its own.
+    pub(crate) reply: Reply,
 }
 
 /// The session that owns an item to create, checked before anything is sent.
@@ -871,6 +895,8 @@ struct Recipient {
     handle: Handle,
     /// How it hears of the item; `None` when it files the item itself.
     told: Option<&'static str>,
+    /// Whether an app's chat shows it, which can't yet change its model for the item.
+    is_chat: bool,
 }
 
 impl Recipient {
@@ -906,14 +932,11 @@ impl Recipient {
             Assignee::Session(handle) => handle,
         };
         if filer == Some(handle) {
-            // A new Codex thread is recorded only once it exits, so it may have no record yet.
-            store.register_in_host(
+            return Ok(Some(Self {
                 handle,
-                worktree.root(),
-                invocation.context.host(),
-                Utc::now(),
-            )?;
-            return Ok(Some(Self { handle, told: None }));
+                told: None,
+                is_chat: false,
+            }));
         }
         let Some(session) = store.session(handle)? else {
             bail!(
@@ -922,6 +945,13 @@ impl Recipient {
                 sessions::open_here(store, worktree, folders, filer)?
             );
         };
+        if session.parent().is_some() {
+            bail!(
+                "nothing was created: session {handle} is a subagent, which does one task and \
+                 takes no item. Running in this repository:\n{}",
+                sessions::open_here(store, worktree, folders, filer)?
+            );
+        }
         let told = if watched(handle, folders)? {
             "TJ shows it in the running session"
         } else {
@@ -950,6 +980,7 @@ impl Recipient {
         Ok(Some(Self {
             handle,
             told: Some(told),
+            is_chat: relay::shows(&session),
         }))
     }
 
@@ -960,14 +991,26 @@ impl Recipient {
         store: &mut Store,
         request: &Request,
         filer: Option<Handle>,
+        worktree: &Worktree,
+        host: Option<&Host>,
         now: DateTime<Utc>,
     ) -> Result<Option<&'static str>> {
         let Some(created) = request.progress().item() else {
             return Ok(None);
         };
+        if filer == Some(self.handle) {
+            // A new Codex thread is recorded only once it exits, so it may have no record yet.
+            store.register_in_host(self.handle, worktree.root(), host, now)?;
+        }
         let title = request.item().title();
-        let assignment =
-            assignment::Assignment::filed(request.id(), created, title, self.handle, filer);
+        let assignment = assignment::Assignment::filed(
+            request.id(),
+            created,
+            title,
+            self.handle,
+            filer,
+            (!self.is_chat).then_some(now),
+        );
         let sent = store.assign(&assignment, now).with_context(|| {
             format!(
                 "{} exists, but TJ couldn't give it to {}: once that is fixed, repeat this \
@@ -1005,7 +1048,8 @@ fn watched(handle: Handle, folders: &Folders) -> Result<bool> {
 
 impl Creation {
     /// Create this item once, in the tracker the project of the invocation's folder selects,
-    /// and describe the request as one line of JSON.
+    /// and describe the request as one line of JSON. For an item of its own, a session's agent is
+    /// first asked who does the work and on which lane, which creates nothing.
     pub(crate) fn create(
         self,
         invocation: &Invocation,
@@ -1022,6 +1066,7 @@ impl Creation {
             owner,
             filer,
             differs,
+            reply,
         } = self;
         // Resolve the destination and check the work item before recording anything.
         let place = Place::open(invocation, tracker.as_deref(), Purpose::Write, credential)?;
@@ -1046,8 +1091,13 @@ impl Creation {
             .map(|text| place.reference(text))
             .transpose()?;
         let placement = Placement::new(declared, parent)?;
-        let mut store = Runtime::of(invocation.folders.state()?).store()?;
-        let recipient = Recipient::resolve(
+        let folders = &invocation.folders;
+        let mut store = Runtime::of(folders.state()?).store()?;
+        let session = filer
+            .map(|named| Session::calling(named, folders, &mut store))
+            .transpose()?;
+        let filer = session.as_ref().map(Session::conversation);
+        let mut recipient = Recipient::resolve(
             owner.as_deref(),
             filer,
             spelling,
@@ -1055,9 +1105,10 @@ impl Creation {
             &place.worktree,
             invocation,
         )?;
-        let now = clock();
+        let (host, now) = (invocation.context.host(), clock());
         let id = request_id
             .unwrap_or_else(|| Request::id_for(place.tracker.destination(), &item, &placement));
+        // Every refusal comes before the question of its lane, since the answer couldn't help.
         let warning = if is_sent(&mut store, id)? {
             None
         } else {
@@ -1078,6 +1129,45 @@ impl Creation {
                 None
             }
         };
+        let mut taken = None;
+        let own = recipient.as_ref().is_some_and(|own| own.told.is_none());
+        let judges = session
+            .as_ref()
+            .filter(|session| own && !session.is_in_app(&invocation.context));
+        match judges {
+            Some(session) => {
+                let request = store.request(id)?;
+                let created = request
+                    .as_ref()
+                    .and_then(|request| request.progress().item());
+                let owner = match created {
+                    Some(created) => store.item_owner(created.reference())?,
+                    None => None,
+                };
+                // One it has already was judged as it took it, or needs no judging again.
+                if reply.judgement().is_some() || owner != filer {
+                    if let (None, Some(created), Some(owner)) = (reply.judgement(), created, owner)
+                    {
+                        let item = created.reference().clone();
+                        return Err(AssignError::Owned { item, owner }.into());
+                    }
+                    let call = Call::new(Door::Item, [id.to_string().as_str()]);
+                    let title = item.title().as_str();
+                    match session.take_on(invocation, &mut store, title, None, call, &reply)? {
+                        ControlFlow::Break(asked) => return Ok(asked),
+                        ControlFlow::Continue(answered) => taken = Some((session, answered)),
+                    }
+                }
+            }
+            None if reply.judgement().is_some() => bail!(
+                "nothing was created: only an item this session would own has a judgement to answer"
+            ),
+            None => {}
+        }
+        // A tab's session takes the item as it opens.
+        if taken.as_ref().is_some_and(|(_, taken)| taken.opens_a_tab()) {
+            recipient = None;
+        }
         let submitted = item.submit(
             &mut store,
             place.tracker.as_ref(),
@@ -1093,7 +1183,7 @@ impl Creation {
             && let Some(request) = store.request(*request)?
         {
             given = recipient
-                .take(&mut store, &request, filer, now)?
+                .take(&mut store, &request, filer, &place.worktree, host, now)?
                 .map(|told| format!(" {} has the item: {told}.", recipient.handle));
         }
         let Outcome {
@@ -1108,7 +1198,9 @@ impl Creation {
             error.explained(&format!("{}{also}", given.unwrap_or_default()))
         })?;
         let told = match &recipient {
-            Some(recipient) => recipient.take(&mut store, &request, filer, now)?,
+            Some(recipient) => {
+                recipient.take(&mut store, &request, filer, &place.worktree, host, now)?
+            }
             None => None,
         };
         // Whoever owns it now: a repeat with no owner leaves the one it has.
@@ -1116,6 +1208,22 @@ impl Creation {
             Some(created) => owned(&mut store)?.remove(created.reference()),
             None => None,
         };
+        let mut next: Vec<String> = Vec::new();
+        if !lacks.is_empty() {
+            next.push(Gap::ADVICE.to_owned());
+        }
+        if let (Some((session, taken)), Some(created)) = (taken, request.progress().item()) {
+            let item = created.reference();
+            let name = items::name(item, place.worktree.root());
+            let action = Some(items::DO.to_owned());
+            let said = taken.finish(session, invocation, &mut store, name, action);
+            next.push(said.with_context(|| {
+                format!(
+                    "{item} exists: once this is fixed, repeat the call, which creates no second \
+                     item"
+                )
+            })?);
+        }
         let overlapping = match request.progress().item() {
             Some(created) if filer.is_some() && owner == filer => overlap::on_take(
                 &place.worktree,
@@ -1138,7 +1246,7 @@ impl Creation {
             warning,
             outcome: Some(source.as_str()),
             tracker: Some(&place.name),
-            next: (!lacks.is_empty()).then(|| Gap::ADVICE.to_owned()),
+            next: (!next.is_empty()).then(|| next.join(" ")),
             missing: lacks.iter().map(ToString::to_string).collect(),
             ..Printed::new(&request)
         }
@@ -1240,16 +1348,18 @@ impl Items {
                 parent,
                 owner,
                 differs,
+                reply,
             } => Creation {
                 tracker,
                 request_id,
-                given: Given::try_from(fields)?,
+                given: Given::try_from(*fields)?,
                 spelling: Spelling::Command,
                 declared,
                 parent,
                 owner,
                 filer: invocation.caller.conversation(),
                 differs,
+                reply,
             }
             .create(invocation, credential, clock)?,
             Command::List { unowned, tracker } => {

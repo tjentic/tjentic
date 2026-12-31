@@ -4,7 +4,7 @@
 use std::{
     io::{self, Write as _},
     path::{Path, PathBuf},
-    process::{Command, ExitStatus, Stdio},
+    process::{Child, ChildStdin, Command, ExitStatus, Stdio},
 };
 
 use rmcp::model::{CallToolRequestParams, CallToolResult};
@@ -12,7 +12,7 @@ use serde::Deserialize as _;
 use thiserror::Error;
 
 use super::program::{self, UnknownError};
-use crate::domain::client::Client;
+use crate::{agents::mcp::Host, domain::client::Client};
 
 /// The program at the path `tj` is installed at, which an update replaces, as one session's tools
 /// run it.
@@ -22,8 +22,8 @@ pub struct Installed<'a> {
     pub folder: &'a Path,
     /// The session's client.
     pub client: Client,
-    /// Whether an app runs the session.
-    pub app: bool,
+    /// What shows the session.
+    pub host: Host,
 }
 
 /// The installed `tj` gave no answer to a call.
@@ -73,19 +73,25 @@ pub enum CallError {
     },
 }
 
+/// An installed `tj` that was asked to answer a call.
+#[derive(Debug)]
+pub struct Answering {
+    program: PathBuf,
+    child: Child,
+}
+
 impl Installed<'_> {
-    /// The result of `call`, which it reads as MCP's `tools/call` has it and answers the same way,
-    /// since the two builds share no other format.
-    pub fn answer(self, call: &CallToolRequestParams) -> Result<CallToolResult, CallError> {
+    /// Have it answer `call`, which it reads as MCP's `tools/call` has it and answers the same
+    /// way, since the two builds share no other format. It also gives the program's input: once
+    /// that closes, the program knows that nobody listens for its answer.
+    pub fn ask(self, call: &CallToolRequestParams) -> Result<(Answering, ChildStdin), CallError> {
+        let mut request = serde_json::to_vec(call).map_err(CallError::Send)?;
+        request.push(b'\n');
         let program = program::installed()?;
-        let mut command = Command::new(&program);
-        command
-            .args(["mcp", "--call", "--host", self.client.as_str()])
-            .current_dir(self.folder);
-        if self.app {
-            command.arg("--app");
-        }
-        let mut child = command
+        let mut child = Command::new(&program)
+            .args(self.host.arguments(Some(self.client)))
+            .arg("--call")
+            .current_dir(self.folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -94,24 +100,29 @@ impl Installed<'_> {
                 folder: self.folder.to_path_buf(),
                 source,
             })?;
-        let request = serde_json::to_vec(call).map_err(CallError::Send)?;
-        if let Some(mut input) = child.stdin.take() {
-            // One that ended before it read this is told of below, by how it ended.
-            let _ = input.write_all(&request);
-        }
+        let mut input = child.stdin.take().expect("its input is piped");
+        // One that ended before it read this is told of by how it ended.
+        let _ = input.write_all(&request);
+        Ok((Answering { program, child }, input))
+    }
+}
+
+impl Answering {
+    /// Its answer, once it has ended.
+    pub fn answer(mut self) -> Result<CallToolResult, CallError> {
         // Only the answer is read, not to the end of the output, which a program the tool started
         // may hold open.
-        let answer = child.stdout.take().and_then(|output| {
+        let answer = self.child.stdout.take().and_then(|output| {
             serde_json::Deserializer::from_reader(output)
                 .into_iter()
                 .next()
         });
-        let status = child.wait().map_err(|source| CallError::Wait {
-            program: program.clone(),
+        let status = self.child.wait().map_err(|source| CallError::Wait {
+            program: self.program.clone(),
             source,
         })?;
         let unanswered = |source| CallError::Unanswered {
-            program: program.clone(),
+            program: self.program.clone(),
             status,
             source,
         };

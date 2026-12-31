@@ -8,8 +8,8 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use diesel::{
-    ExpressionMethods, JoinOnDsl, NullableExpressionMethods, OptionalExtension, QueryDsl,
-    RunQueryDsl, SelectableHelper,
+    CombineDsl, ExpressionMethods, JoinOnDsl, NullableExpressionMethods, OptionalExtension,
+    QueryDsl, RunQueryDsl, SelectableHelper,
     dsl::auto_type,
     expression_methods::SqliteExpressionMethods,
     result::Error as DieselError,
@@ -21,11 +21,11 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
+    DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store, StrExt as _,
     rows::ReferenceColumns,
     schema::{
-        item_requests, launches, session_links, session_resumes, sessions, tracker_references,
-        worktree_claims,
+        callers, item_requests, launches, session_links, session_resumes, sessions,
+        tracker_references, worktree_claims,
     },
     upgrade::Stores,
 };
@@ -34,7 +34,7 @@ use crate::domain::{
     message::{Message, ports::SendError},
     session::{
         self, AdoptError, Claim, ClaimOwner, ClaimPath, EndReason, Handle, Launch, LaunchEnded,
-        Link, Resume, Role, Session, TakeOverError, ports::Processes,
+        Link, Resume, Role, Session, TakeOverError, Wrapper, ports::Processes,
     },
     tracker::Reference,
 };
@@ -50,6 +50,20 @@ pub enum WriteError {
     /// The database refused or failed the write.
     #[error(transparent)]
     Storage(StorageError),
+}
+
+/// That a tab, the `tj` process that runs its client, came to have a conversation open.
+struct Stay {
+    tab: i64,
+    tab_started_at: String,
+    came_at: DateTime<Utc>,
+}
+
+impl Stay {
+    /// Whether it was in the tab of the `tj` process `tab`.
+    fn is_in(&self, tab: Wrapper) -> bool {
+        self.tab == i64::from(tab.pid()) && self.tab_started_at == tab.started_at().stamp()
+    }
 }
 
 impl WriteError {
@@ -322,6 +336,22 @@ impl Tables<'_> {
             .select(rows::Launch::as_select())
             .load(self.0)?;
         found.pop().map(Launch::try_from).transpose()
+    }
+
+    /// The conversation that `conversation` was made as a copy of, if it was.
+    fn original(&mut self, conversation: Handle) -> Result<Option<Handle>, ReadError> {
+        let original: Option<String> = launches::table
+            .inner_join(sessions::table)
+            .filter(sessions::host.eq(conversation.client().as_str()))
+            .filter(sessions::native_id.eq(conversation.native_id().to_string()))
+            .filter(launches::copy_of.is_not_null())
+            .select(launches::copy_of.assume_not_null())
+            .first(self.0)
+            .optional()?;
+        original
+            .map(|original| Handle::parse(&original))
+            .transpose()
+            .map_err(|e| ReadError::invalid("copy_of", e))
     }
 
     /// Record a session and its links, replacing its stored values.
@@ -915,10 +945,10 @@ impl Store {
         )
     }
 
-    /// Give a filed item to the session `assignment` names and store what TJ tells that session,
-    /// both or neither, and say whether a message was stored now. An item that session already
-    /// owns is left as it is, so a repeat, whoever makes it, tells the owner nothing more. An item
-    /// another session owns is refused.
+    /// Give a filed item to the session `assignment` names and store what TJ tells that session and
+    /// has it judge, all or none, and say whether a message was stored now. An item that session
+    /// already owns is left as it is, so a repeat, whoever makes it, tells the owner nothing more.
+    /// An item another session owns is refused.
     pub fn assign(
         &mut self,
         assignment: &Assignment,
@@ -944,6 +974,11 @@ impl Store {
                     .ok_or(AssignError::NotRegistered(assignment.owner()))?;
                 session.link(assignment.item().clone(), Role::owner(), now);
                 tables.save_session(&session).map_err(AssignError::Write)?;
+                if let Some(judgement) = assignment.judgement() {
+                    tables
+                        .add_judgement(judgement)
+                        .map_err(|e| AssignError::Write(WriteError::storage(e)))?;
+                }
                 match assignment.message() {
                     Some(message) => {
                         // It may have had the item before, and is told of having it again.
@@ -1081,6 +1116,21 @@ impl Store {
         })
     }
 
+    /// The conversations that `conversation` descends from as a copy, the nearest first.
+    pub fn originals(&mut self, conversation: Handle) -> Result<Vec<Handle>, ReadError> {
+        self.connection.read(ReadError::from, |tx| {
+            let mut tables = Tables(tx);
+            let mut originals = Vec::new();
+            let mut last = conversation;
+            // A copy is newer than its original, so this ends.
+            while let Some(original) = tables.original(last)? {
+                originals.push(original);
+                last = original;
+            }
+            Ok(originals)
+        })
+    }
+
     /// The session that owns `item`.
     pub fn item_owner(&mut self, item: &Reference) -> Result<Option<Handle>, ReadError> {
         self.connection
@@ -1104,6 +1154,106 @@ impl Store {
         })
     }
 
+    /// Note that `conversation`, which calls TJ from the tab of the `tj` process `tab`, came to it
+    /// by `now`.
+    pub fn note_caller(
+        &mut self,
+        tab: Wrapper,
+        conversation: Handle,
+        now: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        diesel::insert_into(callers::table)
+            .values((
+                callers::tab.eq(i64::from(tab.pid())),
+                callers::tab_started_at.eq(tab.started_at().stamp()),
+                callers::host.eq(conversation.client().as_str()),
+                callers::native_id.eq(conversation.native_id().to_string()),
+                callers::came_at.eq(now.stamp()),
+            ))
+            .on_conflict((
+                callers::tab,
+                callers::tab_started_at,
+                callers::host,
+                callers::native_id,
+            ))
+            .do_update()
+            .set(callers::came_at.eq(excluded(callers::came_at)))
+            .execute(&mut self.connection)?;
+        Ok(())
+    }
+
+    /// Whether the tab of the `tj` process `tab` has ever had `conversation` open: a launch there
+    /// opened with it, before a restart too, or it called TJ from there.
+    pub fn has_had(&mut self, tab: Wrapper, conversation: Handle) -> Result<bool, ReadError> {
+        Ok(self.stays(conversation)?.iter().any(|stay| stay.is_in(tab)))
+    }
+
+    /// Whether that tab has had `conversation` open, and no other tab has since.
+    pub fn had_last(&mut self, tab: Wrapper, conversation: Handle) -> Result<bool, ReadError> {
+        let stays = self.stays(conversation)?;
+        let last = stays.iter().max_by_key(|stay| stay.came_at);
+        Ok(last.is_some_and(|last| last.is_in(tab)))
+    }
+
+    /// Each conversation that tab has had open, and no other tab has since.
+    pub fn had(&mut self, tab: Wrapper) -> Result<Vec<Handle>, ReadError> {
+        let (pid, started) = (i64::from(tab.pid()), tab.started_at().stamp());
+        let called = callers::table
+            .filter(callers::tab.eq(pid))
+            .filter(callers::tab_started_at.eq(&started))
+            .select((callers::host, callers::native_id));
+        let opened = launches::table
+            .inner_join(sessions::table.on(launches::session.eq(sessions::id.nullable())))
+            .filter(launches::wrapper_pid.eq(pid))
+            .filter(launches::wrapper_started_at.eq(&started))
+            .select((sessions::host, sessions::native_id));
+        let ever: Vec<(String, String)> = called
+            .union(opened)
+            .load(&mut self.connection)
+            .map_err(StorageError::from)?;
+        let mut had = Vec::new();
+        for (host, native_id) in &ever {
+            let conversation = HandleColumns::parse(host, native_id)?;
+            if self.had_last(tab, conversation)? {
+                had.push(conversation);
+            }
+        }
+        Ok(had)
+    }
+
+    /// Each time a tab is known to have come to have `conversation` open.
+    fn stays(&mut self, conversation: Handle) -> Result<Vec<Stay>, ReadError> {
+        let host = conversation.client().as_str();
+        let native_id = conversation.native_id().to_string();
+        let called = callers::table
+            .filter(callers::host.eq(host))
+            .filter(callers::native_id.eq(&native_id))
+            .select((callers::tab, callers::tab_started_at, callers::came_at));
+        let opened = launches::table
+            .inner_join(sessions::table.on(launches::session.eq(sessions::id.nullable())))
+            .filter(sessions::host.eq(host))
+            .filter(sessions::native_id.eq(&native_id))
+            .select((
+                launches::wrapper_pid,
+                launches::wrapper_started_at,
+                launches::created_at,
+            ));
+        let stays: Vec<(i64, String, String)> = called
+            .union(opened)
+            .load(&mut self.connection)
+            .map_err(StorageError::from)?;
+        stays
+            .into_iter()
+            .map(|(tab, tab_started_at, came_at)| {
+                Ok(Stay {
+                    tab,
+                    tab_started_at,
+                    came_at: came_at.time("came_at")?,
+                })
+            })
+            .collect()
+    }
+
     /// Every launch that hasn't recorded its end and was recorded before the store was last
     /// updated from an earlier build's, oldest first: none when it never was. An older build
     /// can't record a launch's end once its store is sealed.
@@ -1116,15 +1266,14 @@ impl Store {
         Ok(launches)
     }
 
+    /// Every launch that hasn't recorded its end, oldest first.
+    pub fn open_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        Tables(&mut self.connection).open_launches()
+    }
+
     /// Every tracker item that has linked sessions.
     pub fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
         Tables(&mut self.connection).items()
-    }
-
-    /// Every launch not recorded as ended, oldest first. One whose `tj` was killed stays among
-    /// them.
-    pub fn open_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
-        Tables(&mut self.connection).open_launches()
     }
 
     /// The launches not recorded as ended whose conversation isn't known yet, such as a new Codex

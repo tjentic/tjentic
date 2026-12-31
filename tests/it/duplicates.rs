@@ -196,7 +196,7 @@ fn a_warning_is_given_though_the_item_could_not_be_finished() {
     project.once("link", "fail");
     let error = failure(&project.run(&titled(AGAIN, &["--parent", "#505"])));
     assert!(error.contains("this item looks like"), "{error}");
-    assert_eq!(project.calls(POST), 1);
+    assert_eq!(project.calls(POST), 1, "{error}");
 }
 
 #[test]

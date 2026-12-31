@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::{
     ISSUE, PR, Reaper,
     github::{Project, SELECTION, failure, json},
+    owners::{answered, runs_on_l3},
 };
 
 const SESSION: &str = "019a0000-0000-7000-8000-0000000000c1";
@@ -103,28 +104,27 @@ impl Hosted {
         );
     }
 
-    /// `tj` with `arguments`, run by the Claude session [`SESSION`].
+    /// `tj` with `arguments`, run by the Claude session [`SESSION`], which keeps the work itself
+    /// where TJ asks for its lane.
     fn tj(&self, arguments: &[&str]) -> Output {
+        runs_on_l3(self.project.root.path(), SESSION);
         // The project's command has the stand-in first on its `PATH`.
         let item = self.project.command(&[]);
         let path = item.get_envs().find(|(name, _)| *name == "PATH");
-        super::tj(self.project.root.path())
-            .args(arguments)
-            .current_dir(self.checkout())
-            .env("PATH", path.unwrap().1.unwrap())
-            .env("CLAUDECODE", "1")
-            .env("CLAUDE_CODE_SESSION_ID", SESSION)
-            .output()
-            .unwrap()
+        answered(|| {
+            let mut command = super::tj(self.project.root.path());
+            command
+                .args(arguments)
+                .current_dir(self.checkout())
+                .env("PATH", path.unwrap().1.unwrap())
+                .env("CLAUDECODE", "1")
+                .env("CLAUDE_CODE_SESSION_ID", SESSION);
+            command
+        })
     }
 
     /// Link [`SESSION`] to the issue `number` as its owner, and what it is told.
     fn take(&self, number: u32) -> String {
-        let folder = self.project.root.path().join("claude/projects/p");
-        fs::create_dir_all(&folder).unwrap();
-        let line = json!({"type": "user", "sessionId": SESSION, "cwd": self.checkout(),
-            "message": {"role": "user", "content": "Start"}});
-        fs::write(folder.join(format!("{SESSION}.jsonl")), format!("{line}\n")).unwrap();
         let session = format!("claude:{SESSION}");
         let item = format!("#{number}");
         let taken = self.tj(&["sessions", "link", "--session", &session, "--item", &item]);

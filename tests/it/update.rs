@@ -4,7 +4,7 @@
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -129,7 +129,8 @@ impl Install {
 
     /// A stand-in `cargo` that records its arguments, folder and build folders, then sleeps
     /// `pause` seconds and installs a stand-in `tj` at `main`'s commit, which records what it is
-    /// run with; and a `rustup` that records what it installs.
+    /// run with, and answers an app's relay as this `tj` does; and a `rustup` that records what it
+    /// installs. Both also print what the real ones do.
     #[cfg(unix)]
     fn builds(&self, pause: u32) {
         let new = self.head();
@@ -146,6 +147,12 @@ impl Install {
         .unwrap();
         let probe = self.path("rustup-probe.log");
         let program = self.program();
+        // Outside a `bin`, this copy uses the install's folders and is never checked.
+        let real = self.path("next");
+        fs::create_dir(&real).unwrap();
+        let real = real.join("tj");
+        fs::hard_link(&program, &real).unwrap();
+        let real = real.display();
         let program = program.display();
         let log = log.display();
         let record = record.display();
@@ -157,11 +164,11 @@ impl Install {
             "cargo",
             &format!(
                 "printf '%s|%s|%s|%s|%s\\n' \"$*\" \"$PWD\" \"$TMPDIR\" \"$CARGO_TARGET_DIR\" \"$TJ_EXPECTED_COMMIT\" >> '{log}'\n\
-                 echo 'Built tj'\n\
                  sleep {pause}\n\
-                 printf '#!/bin/sh\\nif [ \"$1\" = --version ]; then echo \"tj 0.1.0 {new}\"; exit 0; fi\\necho \"$*\" >> {started}\\nif [ \"$1 $2\" = \"mcp --call\" ]; then cat >> {calls}; echo >> {calls}; cat {answer}; exit 0; fi\\nexit 7\\n' > '{program}.new'\n\
+                 printf '#!/bin/sh\\nif [ \"$1\" = --version ]; then echo \"tj 0.1.0 {new}\"; exit 0; fi\\nif [ \"$1\" = relay ]; then exec \"{real}\" \"$@\"; fi\\necho \"$*\" >> {started}\\ncase \"$*\" in *--call) head -n 1 >> {calls}; cat {answer}; exit 0;; esac\\nexit 7\\n' > '{program}.new'\n\
                  chmod +x '{program}.new' && mv '{program}.new' '{program}'\n\
-                 sed 's/{first}/{new}/' '{record}' > '{record}.new' && mv '{record}.new' '{record}'"
+                 sed 's/{first}/{new}/' '{record}' > '{record}.new' && mv '{record}.new' '{record}'\n\
+                 echo 'cargo output'"
             ),
         );
         self.stand_in(
@@ -169,8 +176,8 @@ impl Install {
             &format!(
                 "if [ \"$1\" = --version ]; then printf '%s|%s\\n' \"$PWD\" \"$RUSTUP_AUTO_INSTALL\" >> '{probe}'; exit 0; fi\n\
                  echo \"rustup $*\" >> '{log}'\n\
-                 echo 'Installed the toolchain'\n\
-                 if [ \"$1\" = run ]; then shift 2; exec \"$@\"; fi"
+                 if [ \"$1\" = run ]; then shift 2; exec \"$@\"; fi\n\
+                 printf '\\n  {TOOLCHAIN}-aarch64-apple-darwin unchanged - rustc {TOOLCHAIN}\\n\\n'"
             ),
         );
     }
@@ -182,12 +189,16 @@ impl Install {
     }
 
     fn command(&self, arguments: &[&str], extra: &[(&str, &str)]) -> Command {
+        self.command_of(&self.program(), arguments, extra)
+    }
+
+    fn command_of(&self, program: &Path, arguments: &[&str], extra: &[(&str, &str)]) -> Command {
         let path = std::env::join_paths(
             std::iter::once(self.path("bin"))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
-        let mut command = Command::new(self.program());
+        let mut command = Command::new(program);
         super::scratch(&mut command, self.folder.path())
             .current_dir(self.folder.path())
             .args(arguments)
@@ -199,6 +210,25 @@ impl Install {
             command.env(name, value);
         }
         command
+    }
+
+    /// Resume a Claude chat and send it `text`, as an app does, through the program beside the installed `tj`.
+    #[cfg(unix)]
+    fn resume_chat(&self, text: &str) -> Output {
+        let relay = self.program().with_file_name("tj-claude");
+        fs::copy(env!("CARGO_BIN_EXE_tj-agent"), &relay).unwrap();
+        super::trust_every_project(&self.state());
+        let input = self.path("input");
+        let message = serde_json::json!({"type": "user", "message": {"content": text}});
+        fs::write(&input, format!("{message}\n")).unwrap();
+        let mut chat = self.command_of(
+            &relay,
+            &["--input-format", "stream-json", "--resume", super::THREAD],
+            &[],
+        );
+        chat.current_dir(self.path("home"))
+            .stdin(fs::File::open(input).unwrap());
+        super::output_of_a_copy(&mut chat)
     }
 
     /// The lines the stand-in `cargo` and `rustup` recorded.
@@ -273,39 +303,60 @@ fn stderr(output: &Output) -> String {
 /// A gate only a newer `tj` knows.
 const NEW_GATE: &str = "[gates.reviews.stale]\nmode = \"refuse\"\n";
 
-/// A session open since before an update hands off: the first call updates TJ, and the new build
-/// answers it and every later one, for the conversation the client named.
+/// A session open since before an update starts another: the first call updates TJ, and the new
+/// build answers it and every later one, for the conversation the client named.
 #[cfg(unix)]
 #[test]
-fn an_open_session_hands_off_through_the_build_tj_updated_to() {
+fn a_tool_that_opens_a_session_is_answered_by_the_build_tj_updated_to() {
     use serde_json::json;
+    use tj::domain::{
+        client::Client,
+        session::{Handle, Host},
+    };
 
-    let install = Install::new(1);
-    install.builds(0);
-    let mut server =
-        super::mcp::Server::start(&mut install.command(&["mcp", "--host", "codex"], &[]));
-    let arguments =
-        json!({"task":"Verify the update","title":"Verify","lane":"L1","reason":"Startup"});
-    for _ in 0..2 {
-        let answer = server.call(
-            "handoff",
-            &arguments,
-            Some(json!({"threadId": super::THREAD})),
-        );
-        assert_eq!(answer, (false, "From the new build".to_owned()));
-    }
+    let lane = json!({
+        "judgement": uuid::Uuid::new_v4(), "place": "tab", "tab_title": "Verify", "lane": "L1",
+        "reason": "Startup",
+    });
+    let mut create = super::mcp::item();
+    let answer = lane.as_object().unwrap().clone();
+    create.as_object_mut().unwrap().extend(answer);
+    let handoff =
+        json!({"task": "Verify the update", "title": "Verify", "lane": "L1", "reason": "Startup"});
+    for (tool, arguments, app) in [
+        ("lane", lane, false),
+        ("create_item", create, false),
+        ("handoff", handoff, true),
+    ] {
+        let install = Install::new(1);
+        install.builds(0);
+        let mut serve = vec!["mcp", "--host", "codex"];
+        if app {
+            serve.push("--app");
+            let chat = Handle::new(Client::Codex, super::THREAD.parse().unwrap());
+            let host = Host::new("t3", Some("chat")).unwrap();
+            let mut store = tj::sqlite::Store::open(&install.state()).unwrap();
+            store
+                .register_in_host(chat, install.folder.path(), Some(&host), chrono::Utc::now())
+                .unwrap();
+        }
+        let mut server = super::mcp::Server::start(&mut install.command(&serve, &[]));
+        for _ in 0..2 {
+            let caller = json!({"threadId": super::THREAD});
+            let answer = server.call(tool, &arguments, Some(caller));
+            assert_eq!(answer, (false, "From the new build".to_owned()), "{tool}");
+        }
 
-    assert_eq!(install.installs(), 1);
-    assert_eq!(
-        install.started(),
-        vec!["mcp --call --host codex".to_owned(); 2]
-    );
-    let calls = install.calls();
-    assert_eq!(calls.len(), 2);
-    for call in calls {
-        assert_eq!(call["name"], "handoff");
-        assert_eq!(call["arguments"], arguments);
-        assert_eq!(call["_meta"]["threadId"], super::THREAD);
+        assert_eq!(install.installs(), 1, "{tool}");
+        serve.push("--call");
+        assert_eq!(install.started(), vec![serve.join(" "); 2]);
+        let calls = install.calls();
+        assert_eq!(calls.len(), 2);
+        for call in calls {
+            assert_eq!(call["name"], tool);
+            assert_eq!(call["arguments"], arguments);
+            assert_eq!(call["_meta"]["threadId"], super::THREAD);
+        }
     }
 }
 
@@ -318,6 +369,7 @@ fn a_gate_only_a_newer_tj_knows_updates_tj_first() {
 
     let watch = json!({"issue": super::ISSUE});
     for (tool, arguments) in [
+        ("lane", &json!({"work": "Read the parser"})),
         ("create_item", &super::mcp::item()),
         ("watch_pull_request", &watch),
     ] {
@@ -340,7 +392,12 @@ fn a_gate_only_a_newer_tj_knows_updates_tj_first() {
         .into_iter()
         .chain(["--item", "gadget", "--issue", super::ISSUE])
         .collect::<Vec<_>>();
-    for command in [&["item", "create"][..], &link, &register] {
+    for command in [
+        &["lane", "Parse"][..],
+        &["item", "create"],
+        &link,
+        &register,
+    ] {
         let install = Install::new(1);
         install.builds(0);
         install.gates(NEW_GATE);
@@ -408,6 +465,37 @@ fn a_gate_whose_tj_can_not_be_had_refuses_the_tool() {
 
 #[cfg(unix)]
 #[test]
+fn an_answer_that_opens_a_tab_is_taken_by_the_updated_build() {
+    let answer = |place| {
+        let judgement = "a3b8d1b6-0b3b-4b1a-9c1a-1a2b3c4d5e6f";
+        let lane = ["--judgement", judgement, "--lane", "L1", "--reason", "Ours"];
+        [&lane[..], &["--tab-title", "Verify", "--place", place]].concat()
+    };
+    for command in [
+        &["lane"][..],
+        &["item", "create", "--title", "Verify"],
+        &[
+            "sessions",
+            "link",
+            "--session",
+            super::THREAD,
+            "--item",
+            "#1",
+        ],
+    ] {
+        let install = Install::new(1);
+        install.builds(0);
+        let here = [command, &answer("here")].concat();
+        install.run(&here, &[]);
+        assert_eq!(install.builds_run(), Vec::<String>::new(), "{command:?}");
+        let tab = [command, &answer("tab")].concat();
+        let output = install.run(&tab, &[]);
+        assert_eq!(install.started(), [tab.join(" ")], "{}", stderr(&output));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     let install = Install::new(1);
     install.builds(0);
@@ -464,6 +552,59 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
         .filter(|name| name.ends_with(&format!(".{}.bak", &first[..12])))
         .collect();
     assert_eq!(copies.len(), 1, "{copies:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chat_in_an_app_reopens_through_an_update() {
+    let install = Install::new(1);
+    install.builds(0);
+    let opened = install.path("opened");
+    install.stand_in(
+        "claude",
+        &format!("cat >/dev/null; touch '{}'", opened.display()),
+    );
+
+    let output = install.resume_chat("hello");
+
+    assert!(output.status.success() && opened.exists(), "{output:?}");
+    assert!(
+        stderr(&output).contains(&format!("updated to {}", &install.head()[..7])),
+        "{output:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chat_that_cant_read_tjs_answer_says_what_it_was_reading() {
+    let handoff = format!("TJ handoff {}", super::THREAD);
+    for (unreadable, text) in [("Prepare", "hello"), ("Handoff", &handoff)] {
+        let install = Install::new(0);
+        let program = install.program();
+        let real = install.path("next");
+        fs::create_dir(&real).unwrap();
+        fs::rename(&program, real.join("tj")).unwrap();
+        install.stand_in(
+            "tj",
+            &format!(
+                "cat > '{0}/request'\n\
+                 if grep -q '\"{unreadable}\"' '{0}/request'; then printf '\\n  1.101.0 unchanged\\n{{}}'; exit; fi\n\
+                 exec '{0}/tj' \"$@\" < '{0}/request'",
+                real.display()
+            ),
+        );
+        fs::rename(install.path("bin/tj"), &program).unwrap();
+        install.stand_in("claude", "cat >/dev/null");
+
+        let output = install.resume_chat(text);
+
+        let said = String::from_utf8_lossy(&output.stdout);
+        let answer = format!("can't read the answer {} relay gave", program.display());
+        assert!(
+            said.contains(&answer) && said.contains("line 2 column 8"),
+            "{unreadable}: {output:?}"
+        );
+    }
 }
 
 /// Cargo had replaced `tj` when the update stopped, so nothing but the next check can tell.

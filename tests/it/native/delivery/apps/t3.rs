@@ -3,7 +3,7 @@
 
 mod claude;
 
-use super::{App, Model, Profile, install, launch, project};
+use super::{App, Model, Profile, install, launch, plugins, project};
 use newtype_uuid::GenericUuid as _;
 use serde_json::{Value, json};
 use std::{
@@ -175,7 +175,7 @@ fn handoff(
 fn every_chat_can_resume_while_its_last_handoff_waits_for_t3() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -221,7 +221,7 @@ fn every_chat_can_resume_while_its_last_handoff_waits_for_t3() {
 fn a_chat_that_ends_during_its_handoff_holds_up_no_other_chat() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -247,10 +247,50 @@ fn a_chat_that_ends_during_its_handoff_holds_up_no_other_chat() {
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_cannot_cancel_what_a_closed_chat_of_the_same_server_handed_off() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let other = app.call(
+        "thread/start",
+        &json!({"cwd":folder,"approvalPolicy":"never","sandbox":"danger-full-access"}),
+    )["thread"]["id"]
+        .clone();
+    app.turn(&other, "opened before the sender");
+    let (config, opened) = endpoint();
+    let sender =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&sender, "sender ready");
+    let receipt = handoff(&profile, &folder, &sender, &["Check the sender"]);
+    opened.recv_timeout(Duration::from_secs(2)).unwrap();
+    app.call("thread/unsubscribe", &json!({"threadId":sender}));
+    let limit = Instant::now() + Duration::from_secs(15);
+    while !has_ended(&profile, &sender) {
+        assert!(Instant::now() < limit, "the chat never closed");
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let tj = profile.folder("program/tj");
+    let transfer = receipt["transfer"].as_str().unwrap();
+    let cancel = format!("{} handoff --cancel {transfer}", tj.display());
+    let call = model.call_codex(None, "exec_command", json!({"cmd": cancel}));
+    model.only_when_asked("Cancel it.");
+    app.turn(&other, "Cancel it.");
+
+    let answer = model.output(&call).expect("an answer to the call");
+    assert!(answer.contains("only the session that offered"), "{answer}");
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
 fn a_relay_waiting_for_its_last_handoff_ends_when_asked() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -296,7 +336,7 @@ fn a_relay_waiting_for_its_last_handoff_ends_when_asked() {
 fn a_handoff_uses_the_senders_provider_and_only_one_chat_takes_the_item() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let (mut config, opened) = endpoint();
@@ -440,7 +480,7 @@ fn a_handoff_uses_the_senders_provider_and_only_one_chat_takes_the_item() {
 fn a_named_handoff_never_reaches_a_fresh_chat_in_the_same_folder() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let (mut config, opened) = endpoint();
@@ -528,6 +568,11 @@ fn a_named_handoff_never_reaches_a_fresh_chat_in_the_same_folder() {
 /// Hold one app request between the relay and Codex until the test releases it.
 /// The installed helper still uses Codex directly to prepare each conversation.
 fn delay_requests(profile: &Profile) {
+    delay(profile, r#""id":"defer""#);
+}
+
+/// Hold the last request between the relay and Codex that has `part` until the test releases it.
+fn delay(profile: &Profile, part: &str) {
     use std::os::unix::fs::PermissionsExt as _;
     let real = which::which("codex").unwrap();
     let wrapper = profile.bin().join("codex");
@@ -538,9 +583,8 @@ fn delay_requests(profile: &Profile) {
 if [ "$2" != "--listen" ]; then exec '{0}' "$@"; fi
 while IFS= read -r line; do
     case "$line" in
-        *'"id":"defer"'*) held=$line; continue ;;
+        *'{part}'*) held=$line; continue ;;
         *'"method":"test/release"'*) line=$held ;;
-        *'"method":"turn/start"'*) printf '%s\n' "$line" > "$0.turn" ;;
     esac
     printf '%s\n' "$line"
 done | '{0}' "$@"
@@ -559,7 +603,7 @@ fn shutdown_releases_live_chats_before_discarding_unanswered_opens() {
 
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let folder = project(&profile, "notes");
@@ -613,7 +657,7 @@ printf '%s' "$request" | "$0.real" "$@"
 fn a_resume_waits_for_the_turn_delivering_changed_standards() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let (mut app, resume, independent) = hold_standards_turn(&profile, &github);
@@ -649,7 +693,7 @@ fn a_resume_waits_for_the_turn_delivering_changed_standards() {
 fn a_message_cannot_be_queued_while_its_chat_reopens() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let folder = project(&profile, "notes");
@@ -687,10 +731,104 @@ fn a_message_cannot_be_queued_while_its_chat_reopens() {
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_message_queued_before_a_resume_runs_with_the_changed_standards() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let other = project(&profile, "unpicked");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    let call = model.call_codex(None, "exec_command", json!({"cmd":"true"}));
+    let running = model.hold_after(&call);
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":"Take a while"}]}),
+    );
+    let queued = "Follow the current standards";
+    app.call(
+        "thread/queue/add",
+        &json!({"threadId":id,"clientUserMessageId":"queued",
+        "input":[{"type":"text","text":queued}]}),
+    );
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        std::fs::copy(other.join(file), folder.join(file)).unwrap();
+    }
+
+    app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
+
+    drop(running);
+    crate::claude::eventually("the queued message never ran", || {
+        model.request_with(queued).is_some()
+    });
+    let request = model.request_with(queued).unwrap();
+    let current = format!("unpicked: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&request, &current), 1);
+    // They count as delivered, so no later turn brings them again.
+    for _ in 0..2 {
+        app.until(|m| m["method"] == "turn/completed");
+    }
+    app.turn(&id, "Go on");
+    let request = model.request_with("Go on").unwrap();
+    assert_eq!(super::occurrences(&request, &current), 1);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_running_chat_gets_its_changed_standards_once_whatever_the_app_sends_meanwhile() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    delay(&profile, r#""method":"thread/inject_items""#);
+    let folder = project(&profile, "notes");
+    let other = project(&profile, "unpicked");
+    let listen = ["app-server", "--listen", "stdio://"];
+    let mut app = App::start(&profile, &github, "codex", &folder, &listen);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    let call = model.call_codex(None, "exec_command", json!({"cmd":"true"}));
+    let running = model.hold_after(&call);
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":"Take a while"}]}),
+    );
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        std::fs::copy(other.join(file), folder.join(file)).unwrap();
+    }
+    app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
+
+    let queued = "Run once the turn ends";
+    app.call(
+        "thread/queue/add",
+        &json!({"threadId":id,"clientUserMessageId":"queued",
+        "input":[{"type":"text","text":queued}]}),
+    );
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":"Another thing"}]}),
+    );
+
+    app.send(&json!({"method":"test/release"}));
+    // Codex answers in order, so once this is answered it has the standards.
+    app.call("thread/loaded/list", &json!({}));
+    drop(running);
+    crate::claude::eventually("the queued message never ran", || {
+        model.request_with(queued).is_some()
+    });
+    let request = model.request_with(queued).unwrap();
+    let current = format!("unpicked: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&request, &current), 1);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
 fn a_close_can_release_the_chat_before_the_standards_reply() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let (mut app, resume, _) = hold_standards_turn(&profile, &github);
@@ -714,16 +852,11 @@ fn a_close_can_release_the_chat_before_the_standards_reply() {
     let done = app.until(|m| m["method"] == "turn/completed");
     assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
 
-    // The old reply cannot mark the new launch's standards delivered.
+    // The old reply cannot mark the new launch's standards delivered, so TJ gives them again.
     app.turn(id, "First turn after reopening");
-    let turn: Value =
-        serde_json::from_slice(&std::fs::read(profile.bin().join("codex.turn")).unwrap()).unwrap();
-    assert!(
-        turn["params"]["additionalContext"]
-            .to_string()
-            .contains(&format!("unpicked: {}", super::ALWAYS)),
-        "{turn}"
-    );
+    let request = model.request_with("First turn after reopening").unwrap();
+    let current = format!("unpicked: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&request, &current), 2);
 }
 
 #[test]
@@ -733,7 +866,7 @@ fn a_reopened_chat_restores_the_original_selection_after_a_late_reply() {
 
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let real = which::which("codex").unwrap();
     let wrapper = profile.bin().join("codex");
@@ -825,7 +958,7 @@ fn hold_standards_turn(profile: &Profile, github: &super::GitHub) -> (App, Value
 fn a_folder_change_and_a_first_turn_wait_for_one_another_in_either_order() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let folder = project(&profile, "notes");
@@ -884,7 +1017,7 @@ fn a_folder_change_and_a_first_turn_wait_for_one_another_in_either_order() {
 fn an_unrecorded_move_stops_only_that_chat_until_reopened() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let folder = project(&profile, "notes");
@@ -970,7 +1103,7 @@ fn has_ended(profile: &Profile, id: &Value) -> bool {
 fn archiving_a_thread_ends_its_chat() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -989,7 +1122,7 @@ fn archiving_a_thread_ends_its_chat() {
 fn a_close_tj_could_not_record_is_recorded_with_the_next_request() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -1011,7 +1144,7 @@ fn a_close_tj_could_not_record_is_recorded_with_the_next_request() {
 fn a_turn_codex_took_is_no_error_when_tj_cannot_record_its_standards() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let other = project(&profile, "unpicked");
@@ -1057,7 +1190,7 @@ fn locked_copies(profile: &Profile) -> usize {
 fn a_chat_resumed_in_place_keeps_the_copies_it_loaded_first_until_it_closes() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let other = project(&profile, "unpicked");
@@ -1123,7 +1256,7 @@ exec '{0}' "$@" < "$request"
 fn a_handoff_codex_started_stays_with_its_chat_until_tj_can_record_it() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let (config, opened) = endpoint();
@@ -1175,7 +1308,7 @@ fn a_handoff_codex_started_stays_with_its_chat_until_tj_can_record_it() {
 fn a_chat_resumed_by_another_host_thread_never_uses_the_first_one_s_access() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let (config, opened) = endpoint();
@@ -1230,7 +1363,7 @@ fn ask_socket(profile: &Profile, thread: &Value, request: &Value) -> Value {
 fn a_chats_socket_opens_nothing_but_a_handoff_that_chat_offered() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -1290,7 +1423,7 @@ fn a_slow_open_does_not_block_an_existing_conversation() {
     use std::os::unix::fs::PermissionsExt as _;
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = launch::skills_github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -1325,11 +1458,13 @@ exec '{1}' "$@"
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     app.send(&json!({"id":"slow","method":"thread/resume","params":{"threadId":saved}}));
     let waiting = hold.with_extension("waiting");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // Starting Codex can take over ten seconds while the other cases run.
+    let started_by = std::time::Instant::now() + Duration::from_mins(1);
     while !waiting.exists() {
-        assert!(std::time::Instant::now() < deadline);
+        assert!(std::time::Instant::now() < started_by);
         std::thread::sleep(Duration::from_millis(20));
     }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
     app.send(&json!({"id":"fork","method":"thread/fork","params":{
         "threadId":source,
         "config":{"mcp_servers.docs.command":"true","mcp_servers.docs.cwd":other}

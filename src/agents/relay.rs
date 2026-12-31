@@ -12,8 +12,8 @@ use crate::{
     domain::{
         client::Client,
         plugin::{Identity, Marketplace, replica::Place},
-        session::{Caller, Start, Wrapper},
-        standards::Skills,
+        session::{Caller, Session, Start, State, Wrapper},
+        standards::{Skills, coverage::Covered},
     },
     escape::StrExt as _,
     folders::{Folders, PathExt as _},
@@ -23,6 +23,7 @@ use crate::{
     update::program,
     worktree::CommandExt as _,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -66,6 +67,7 @@ pub(super) trait Protocol {
         _directory: &Path,
         _personal: &[Identity],
         _pinned: &Skills,
+        _covered: &[Covered],
     ) -> Result<bool> {
         Ok(false)
     }
@@ -73,6 +75,11 @@ pub(super) trait Protocol {
     /// turn can act on it.
     fn keeps_unanswered(&self) -> bool {
         false
+    }
+    /// Whether the saved conversation `thread` has the message that brought it the handoff
+    /// `transfer`. A client that ends early can lose one it was sent.
+    fn has_handoff(&self, _folders: &Folders, _thread: Uuid, _transfer: Uuid) -> Result<bool> {
+        Ok(true)
     }
     fn run(&self, relay: &Relay, args: Vec<String>) -> Result<ExitCode>;
     fn place(&self, folders: &Folders) -> Result<Place>;
@@ -305,6 +312,18 @@ pub fn runs(process: Wrapper) -> bool {
     })
 }
 
+/// Whether an app shows `session`, or showed it last: its relay may have ended with the app. One
+/// whose `tj` was killed before it recorded an end is taken for that too.
+pub fn shows(session: &Session) -> bool {
+    if matches!(session.state(), State::Ended { .. }) {
+        return session.detached_from_relay();
+    }
+    session.host().is_some()
+        && session
+            .wrapper()
+            .is_none_or(|wrapper| runs(wrapper) || !wrapper.is_running(&Table).unwrap_or(true))
+}
+
 /// Start the unmodified client indicated by the name under which the app ran us.
 pub fn run() -> Result<ExitCode> {
     #[cfg(windows)]
@@ -347,7 +366,7 @@ pub fn serve(protocol: u32, prepare: bool, folders: &Folders, api: Option<&Url>)
     if protocol != VERSION {
         return Err("TJ was updated, restart the app".into());
     }
-    let request: Request = serde_json::from_reader(io::stdin().lock())?;
+    let request: Request = serde_json::from_reader(io::stdin().lock()).map_err(RequestError)?;
     if prepare != matches!(request.action, Action::Prepare { .. }) {
         return Err("invalid relay operation".into());
     }
@@ -368,6 +387,19 @@ pub(super) struct Relay {
     /// Set when this process is asked to end, from the start of its client on.
     ended: OnceLock<Arc<AtomicBool>>,
 }
+
+/// What the installed command printed isn't the answer the relay asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("can't read the answer {} relay gave this chat", tj.display())]
+struct AnswerError {
+    tj: PathBuf,
+    source: serde_json::Error,
+}
+
+/// What the relay sent the installed command isn't a request.
+#[derive(Debug, thiserror::Error)]
+#[error("can't read the request a chat's relay sent tj")]
+struct RequestError(#[source] serde_json::Error);
 
 /// The installed command, which alone opens the store. A chat's listener asks it from a thread
 /// of its own.
@@ -413,7 +445,14 @@ impl Installed {
             return Err(why.strip_prefix("tj: ").unwrap_or(why).to_owned().into());
         }
         io::stderr().write_all(&output.stderr)?;
-        Ok(serde_json::from_slice(&output.stdout)?)
+        serde_json::from_slice(&output.stdout).map_err(|source| self.unreadable(source).into())
+    }
+
+    fn unreadable(&self, source: serde_json::Error) -> AnswerError {
+        AnswerError {
+            tj: self.tj.clone(),
+            source,
+        }
     }
 }
 
@@ -437,7 +476,7 @@ impl Relay {
     /// Record that the chat `launch` ended, or keep it for the next request to try again.
     fn close(&self, launch: Uuid) {
         if let Err(error) = self.installed.request(launch, Action::Close) {
-            eprintln!("tj: ending chat: {error}");
+            eprintln!("tj: ending chat: {}", error.display_full());
             self.unclosed().push(launch);
         }
     }

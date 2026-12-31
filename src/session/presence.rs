@@ -252,6 +252,7 @@ mod tests {
             title: None,
             item: None,
             parent: None,
+            copy_of: None,
         };
         let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
         let mut store = Store::open(folder).unwrap();

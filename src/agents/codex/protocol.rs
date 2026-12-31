@@ -10,7 +10,7 @@ use crate::{
         mcp::Host,
         relay::{Protocol, Relay, Result, Settings},
     },
-    domain::{plugin::replica::Place, session::Start},
+    domain::{item::handoff, plugin::replica::Place, session::Start},
     folders::Folders,
     update::program,
 };
@@ -62,7 +62,7 @@ impl Protocol for AppServer {
             .current_dir(&start.scratch)
             .args(settings::arguments(&first.settings()?));
         let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
-        let project = Driver::project(start, &mut server, first)?;
+        let project = Driver::project(start, &handoff::chat_hint(), &mut server, first)?;
         server.close();
         let tools = settings::tools(&tj, Host::App)?;
         let mut config = json!({});

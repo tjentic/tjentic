@@ -115,7 +115,7 @@ impl Build<'_> {
                 .env("TMPDIR", &temporary)
                 .env("TJ_EXPECTED_COMMIT", self.commit.as_str())
                 .stdin(Stdio::null())
-                // The updating command's own output may be read by a program, as a tool's answer is.
+                // The command's own output may be an answer another program reads.
                 .stdout(io::stderr());
             // A `tj` started from a Git hook would otherwise have `build.rs` read the hooked
             // repository's commit.

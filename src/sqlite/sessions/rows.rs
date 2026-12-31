@@ -50,7 +50,7 @@ impl HandleColumns {
     }
 
     /// The handle stored as `host` and `native_id`.
-    fn parse(host: &str, native_id: &str) -> Result<Handle, ReadError> {
+    pub(super) fn parse(host: &str, native_id: &str) -> Result<Handle, ReadError> {
         Ok(Handle::new(
             Client::parse(host).map_err(|e| ReadError::invalid("host", e))?,
             Uuid::parse_str(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
@@ -320,6 +320,7 @@ pub(in crate::sqlite) struct Launch {
     terminal_id: Option<String>,
     title: Option<String>,
     parent: Option<String>,
+    copy_of: Option<String>,
     wrapper_pid: i64,
     wrapper_started_at: String,
     reference: Option<i64>,
@@ -370,6 +371,7 @@ impl TryFrom<Launch> for session::Launch {
             })?,
             title: optional(row.title.as_deref(), "title", Title::parse)?,
             parent: optional(row.parent.as_deref(), "parent", Handle::parse)?,
+            copy_of: optional(row.copy_of.as_deref(), "copy_of", Handle::parse)?,
             cwd: PathBuf::from(row.cwd),
             item,
         };
@@ -475,6 +477,7 @@ pub(in crate::sqlite) struct NewLaunch<'a> {
     wrapper_started_at: String,
     reference: Option<i64>,
     parent: Option<String>,
+    copy_of: Option<String>,
     created_at: String,
     closing_requested_at: Option<String>,
     ended_at: Option<String>,
@@ -502,6 +505,7 @@ impl<'a> NewLaunch<'a> {
             wrapper_started_at: launch.wrapper().started_at().stamp(),
             reference,
             parent: placement.parent.map(|p| p.to_string()),
+            copy_of: placement.copy_of.map(|original| original.to_string()),
             created_at: launch.created_at().stamp(),
             closing_requested_at: state.lifecycle.closing_requested_at.map(|t| t.stamp()),
             ended_at: state.lifecycle.ended_at.map(|t| t.stamp()),

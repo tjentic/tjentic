@@ -224,6 +224,7 @@ impl Bench {
             title: None,
             item: None,
             parent: None,
+            copy_of: None,
         };
         let wrapper = Wrapper::running(wrapper, &Table)
             .unwrap()
@@ -303,6 +304,7 @@ fn the_store_preserves_the_host_when_a_launch_binds_to_a_session() {
             title: None,
             item: None,
             parent: None,
+            copy_of: None,
         };
         let launch = Launch::start(launch_id(id), placement, wrapper, Utc::now());
         bench

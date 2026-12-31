@@ -557,6 +557,21 @@ fn a_commit_to_a_repository_its_command_starts_writes_nothing_of_the_one_around_
     assert_eq!(stopped, ["pages", "commits"]);
 }
 
+#[test]
+fn a_commit_after_git_init_in_a_folder_that_is_there_is_checked_in_the_repository_around_it() {
+    let session = Session::new("refuse");
+    session.write("docs/page.md", "x");
+    for (agent, start) in [
+        ("a1", "git init"),
+        ("a2", "{ git rev-parse --git-dir || git init; }"),
+        ("a3", "mkdir -p ../docs && git init"),
+    ] {
+        let command = format!("cd docs && {start} && git add -A && git commit -m x");
+        let stopped = session.stopped_for(Some(agent), "Bash", &json!({ "command": command }));
+        assert_eq!(stopped, ["pages", "commits"], "{command}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_s_name_adds_no_line_to_what_the_agent_is_told() {

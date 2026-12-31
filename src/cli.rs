@@ -713,32 +713,37 @@ impl Service {
         // Each with the subscription that says it is served, while it is.
         let mut watched = vec![(owner.clone(), Some(self.subscribe(owner)?))];
         let client = (owner.client() == Client::Claude).then(|| Showing::under(owner.profile()));
-        let (mut known, mut tab) = (None, None);
+        let (mut known, mut tab, mut changed) = (None, None, None);
         let mut round = || -> Result<bool> {
             // Claude's record can't be read while Claude writes it.
             let showing = client.as_ref().and_then(Showing::conversation).or(known);
             if let Some((open, starter)) = showing
                 && known != showing
             {
-                let changed = Utc::now();
+                // A round that fails is run again, when others may have opened what this one left.
+                let left_at = *changed.get_or_insert_with(Utc::now);
                 let session = Session::calling(Handle::new(owner.client(), open), folders, db);
                 match session {
                     Ok(session) => {
-                        tab = starter.and_then(|starter| session.tab_of(starter));
-                        if let Some(tab) = tab {
-                            // It had the one it leaves until now, whoever else opened that
-                            // meanwhile.
-                            let left = known.map(|(left, _)| (left, changed));
-                            for (conversation, at) in left.into_iter().chain([(open, Utc::now())]) {
+                        let shows = starter.and_then(|starter| session.tab_of(starter));
+                        // Each is its own tab's: the Claude read now may be one that this one's
+                        // Claude runs in.
+                        let left = known.map(|(left, _)| (tab, left, left_at));
+                        for (tab, conversation, at) in
+                            left.into_iter().chain([(shows, open, Utc::now())])
+                        {
+                            if let Some(tab) = tab {
                                 db.note_caller(tab, Handle::new(owner.client(), conversation), at)?;
                             }
                         }
-                        known = showing;
+                        (known, tab, changed) = (showing, shows, None);
                     }
                     // Claude's records can't tell yet.
                     Err(FindError::Records(_)) => {}
                     Err(error) => return Err(error.into()),
                 }
+            } else {
+                changed = None;
             }
             let now = showing.map(|(open, _)| open);
             let had = match tab {

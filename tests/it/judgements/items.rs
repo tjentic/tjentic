@@ -572,6 +572,63 @@ fn a_tab_leaves_what_waits_for_a_conversation_to_the_client_that_has_it_or_had_i
     running.wait().unwrap();
 }
 
+#[test]
+fn a_tab_never_has_the_conversation_of_a_claude_started_inside_its_own() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let (now, inside) = (saved(&rig, &rig.project), saved(&rig, &rig.project));
+    // It closes before the watch that it started does.
+    let nested = format!(
+        r#"
+        {opens}
+        CLAUDE_CODE_SESSION_ID={inside} "$TJ" watch > "$out/watched" & watch=$!
+        until [ -e "$out/closed" ]; do sleep 0.1; done
+        rm "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+        until [ -e "$out/told" ]; do sleep 0.1; done
+        kill $watch
+        "#,
+        opens = opens("$$", &inside),
+    );
+    fs::write(rig.path("nested.sh"), nested).unwrap();
+    let script = format!(
+        r#"
+        {clear}
+        export TJ out
+        sh "$out/nested.sh"
+        "#,
+        clear = clear(&now),
+    );
+    let mut command = agent_command(&rig, &rig.project, &script);
+    in_kitty(&mut command);
+    let mut running = command.spawn().unwrap();
+    for (number, conversation) in [("#9", &now), ("#8", &inside)] {
+        known(&rig, number, &format!("claude:{conversation}"));
+    }
+    let hears = |conversation: &str, title: &str| {
+        let handle = format!("claude:{conversation}");
+        let mut filed = create(&handle);
+        filed[3] = title;
+        said(&rig.tj_in_kitty(&[], &filed));
+        eventually(title, || {
+            let watched = fs::read_to_string(rig.path("watched")).unwrap_or_default();
+            watched.contains(title)
+        });
+    };
+
+    hears(&inside, "For the one inside");
+    fs::write(rig.path("closed"), "").unwrap();
+    hears(&now, "For the tab's own");
+
+    let tab = Wrapper::running(running.id(), &Table).unwrap().unwrap();
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    let had = store.had(tab).unwrap();
+    let handle = |id: &str| Handle::new(Client::Claude, id.parse().unwrap());
+    assert!(had.contains(&handle(&now)), "{had:?}");
+    assert!(!had.contains(&handle(&inside)), "{had:?}");
+    fs::write(rig.path("told"), "").unwrap();
+    running.wait().unwrap();
+}
+
 /// Have the stand-in GitHub show the project's head in an open pull request that closes the issue.
 fn proposed(rig: &Rig) {
     let head = Command::new("git")

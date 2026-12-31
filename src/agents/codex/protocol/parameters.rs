@@ -186,6 +186,29 @@ pub(super) fn configure(
     Ok((access, host))
 }
 
+/// Take from `params`, which opened a thread, what a turn or an update can have changed since, so
+/// that Codex loads the thread with what it saved of those.
+pub(super) fn keep_changed(params: &mut Value) {
+    const CHANGED: [&str; 10] = [
+        "approvalPolicy",
+        "approvalsReviewer",
+        "history",
+        "model",
+        "modelProvider",
+        "path",
+        "permissions",
+        "personality",
+        "sandbox",
+        "serviceTier",
+    ];
+    if let Some(params) = params.as_object_mut() {
+        params.retain(|key, _| !CHANGED.contains(&key.as_str()));
+    }
+    if let Some(config) = params["config"].as_object_mut() {
+        config.retain(|key, _| key != "model" && key != "model_reasoning_effort");
+    }
+}
+
 /// Add TJ's `own` hooks to the app's `hooks`, after its own for the same event, so that both run
 /// and those the app or the user trusts keep their keys.
 fn add_hooks(hooks: &mut Value, own: &Value) {

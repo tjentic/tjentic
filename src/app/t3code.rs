@@ -110,29 +110,31 @@ impl Access {
         Self::thread(&sent)
     }
 
-    /// Set the chat's model, which it runs on once its turn ends, and have its next turn go on. T3
-    /// Code then opens the client again by itself, on that model.
+    /// Have the chat's next turn go on. On another model, which it runs on once its turn ends, T3
+    /// Code then opens the client again by itself.
     pub(super) fn go_on(&mut self, request: &GoOn) -> Result<String> {
         self.initialize()?;
-        let catalog = self.call(&Call::Catalog {
-            search: &request.on.model,
-        })?;
         let thread_id = &request.chat;
-        self.call(&Call::Configure {
-            thread_id,
-            model_selection: model::selection(&catalog, &request.on)?,
-        })?;
+        if let Some(on) = &request.on {
+            let catalog = self.call(&Call::Catalog { search: &on.model })?;
+            self.call(&Call::Configure {
+                thread_id,
+                model_selection: model::selection(&catalog, on)?,
+            })?;
+        }
         let sent = self.call(&Call::Send {
             thread_id,
             message: &request.message,
             client_request_id: request.id,
             mode: Mode::Queue,
         });
-        let sent = sent.map_err(|why| {
-            format!(
+        let sent = sent.map_err(|why| match &request.on {
+            Some(on) => format!(
                 "{why}. This chat is on {} at {} effort now, from its next message on",
-                request.on.model, request.on.effort
+                on.model, on.effort
             )
+            .into(),
+            None => why,
         })?;
         Self::thread(&sent)
     }

@@ -1,6 +1,7 @@
 //! Which open session a command is about: the one that runs it, or one a person names.
 
 use chrono::{DateTime, Utc};
+use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::TypedUuid;
 use strum::VariantArray as _;
 use thiserror::Error;
@@ -11,6 +12,7 @@ use crate::{
         records::{self, Last},
         relay,
     },
+    app,
     domain::{
         client::Client,
         item::handoff::Transfer,
@@ -18,13 +20,13 @@ use crate::{
         session::{
             Handle, Launch, Wrapper,
             restart::{
-                Reason, Restart,
+                Reason, Restart, State,
                 ports::{Restarts as _, SaveError},
             },
         },
         tracker::Reference,
     },
-    folders::Folders,
+    folders::{Folders, UnknownError},
     processes::{Ancestor, Table},
     sqlite::{ReadError, StorageError, Store},
 };
@@ -130,6 +132,12 @@ pub enum RestartError {
     /// The restart couldn't be saved.
     #[error(transparent)]
     Save(#[from] SaveError),
+    /// The folder its chat's relay listens in isn't known.
+    #[error(transparent)]
+    Folder(#[from] UnknownError),
+    /// Its chat's relay didn't take it.
+    #[error("this chat can't restart")]
+    Chat(#[from] app::OpenError),
 }
 
 impl Session {
@@ -364,8 +372,20 @@ impl Session {
             return Err(RestartError::Subagent);
         }
         self.refuse_inside(folders)?;
-        let restart = Restart::new(self.tab(store)?.id(), self.conversation, reason);
-        Ok(store.ask(&restart, now)?)
+        let launch = self.tab(store)?.id();
+        let restart = Restart::new(launch, self.conversation, reason);
+        let restart = store.ask(&restart, now)?;
+        // A tab's `tj` sees for itself that it is due, and an app opens its chat again on a lane.
+        if self.is_relayed()
+            && !matches!(restart.reason(), Reason::Lane(_))
+            && let Err(error) = app::restart(folders.state()?, launch, restart.id())
+        {
+            let failed = State::Failed(error.display_full().to_string());
+            store.end(restart.id(), &failed, now)?;
+            store.take_failure(launch)?;
+            return Err(error.into());
+        }
+        Ok(restart)
     }
 
     /// Refuse a conversation the user opened inside the client TJ started on another, as Codex's

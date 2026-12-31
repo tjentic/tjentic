@@ -11,10 +11,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use uuid::Uuid;
 
@@ -35,8 +32,17 @@ pub(super) struct Chat<'a> {
     /// `assigned`.
     recorded: Option<Uuid>,
     progress: Progress,
-    /// Whether the host was asked to have it go on after a restart, until its next turn.
-    going_on: Arc<AtomicBool>,
+    /// The restart it is due, which its sessions ask for from the listener's thread.
+    due: Arc<Mutex<Option<Due>>>,
+}
+
+/// A restart a chat is due, by its ID, and who opens its client again.
+#[derive(Clone, Copy)]
+enum Due {
+    /// The app, on another model, with the message it then sends.
+    ByApp(Uuid),
+    /// Its relay, behind the same chat, once no turn runs.
+    ByRelay(Uuid),
 }
 
 enum Progress {
@@ -71,7 +77,7 @@ impl<'a> Chat<'a> {
             } else {
                 Progress::New
             },
-            going_on: Arc::default(),
+            due: Arc::default(),
         };
         let reply = relay.request(
             id,
@@ -143,18 +149,28 @@ impl<'a> Chat<'a> {
             listener.replace(access);
         } else {
             let (installed, id) = (self.relay.installed.clone(), self.id);
-            let going_on = Arc::clone(&self.going_on);
+            let due = Arc::clone(&self.due);
             let listener =
                 app::socket::Listener::start(&installed.state.clone(), id, access, move |ask| {
                     let action = match ask {
                         app::Ask::Access => return Err("nothing to read".into()),
                         app::Ask::Open(transfer) => Action::Offer { transfer },
                         app::Ask::GoOn(restart) => Action::GoOn { restart },
+                        app::Ask::Restart(restart) => Action::Restart { restart },
                         app::Ask::Start(subagent) => Action::Start { subagent },
                     };
                     let step = serde_json::from_value(installed.request(id, action)?)?;
-                    if matches!(step, app::Step::GoOn(_)) {
-                        going_on.store(true, Ordering::SeqCst);
+                    let asked = match (ask, &step) {
+                        (app::Ask::GoOn(restart), app::Step::GoOn(go_on))
+                            if go_on.changes_model() =>
+                        {
+                            Some(Due::ByApp(restart))
+                        }
+                        (app::Ask::Restart(restart), _) => Some(Due::ByRelay(restart)),
+                        _ => None,
+                    };
+                    if asked.is_some() {
+                        *due.lock().unwrap_or_else(PoisonError::into_inner) = asked;
                     }
                     Ok(step)
                 })?;
@@ -163,15 +179,33 @@ impl<'a> Chat<'a> {
         Ok(())
     }
 
-    /// Record that the chat took its next turn after a restart, whoever's message that is. The
-    /// chat works on without the record, which its next turn tries again.
+    fn due(&self) -> MutexGuard<'_, Option<Due>> {
+        self.due.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether its relay is to open its client again.
+    pub(super) fn is_due(&self) -> bool {
+        matches!(*self.due(), Some(Due::ByRelay(_)))
+    }
+
+    /// Record that the chat took its next turn after the app restarted it, whoever's message that
+    /// is.
     pub(super) fn went_on(&self) {
-        if self.going_on.swap(false, Ordering::SeqCst)
-            && let Err(error) = self.relay.request(self.id, Action::WentOn)
-        {
-            self.going_on.store(true, Ordering::SeqCst);
+        if matches!(*self.due(), Some(Due::ByApp(_))) {
+            self.restarted(None);
+        }
+    }
+
+    /// Record that the restart it is due was done, or that its client stayed open as it was for
+    /// the reason `failed` gives. The chat works on without the record.
+    pub(super) fn restarted(&self, failed: Option<String>) {
+        let Some(Due::ByApp(restart) | Due::ByRelay(restart)) = self.due().take() else {
+            return;
+        };
+        let action = Action::Restarted { restart, failed };
+        if let Err(error) = self.relay.request(self.id, action) {
             eprintln!(
-                "tj: recording that this chat went on: {}",
+                "tj: recording this chat's restart: {}",
                 error.display_full()
             );
         }

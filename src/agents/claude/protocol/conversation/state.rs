@@ -1,0 +1,201 @@
+//! What a chat's app set in its Claude and what that is doing, so that another can take its place.
+
+use super::{Outcome, Output, Stage};
+use serde_json::{Value, json};
+use std::{collections::HashMap, mem};
+
+/// The state of one Claude process.
+#[derive(Default)]
+pub(super) struct State {
+    /// Whether a turn runs, which can start without a message, as when a background task ends.
+    running: bool,
+    /// The user messages Claude has yet to finish, by UUID, and whether it started on each.
+    messages: HashMap<String, bool>,
+    /// The app's requests that change it and have no answer yet, by request ID.
+    asked: HashMap<String, Value>,
+    /// Those Claude granted. A later one takes the place of an earlier one it overrides.
+    set: Vec<Value>,
+    /// The permission mode it started in.
+    first_mode: Option<String>,
+    /// The one it was put in since, by the app, the user or its agent.
+    mode: Option<String>,
+}
+
+impl State {
+    /// Whether nothing is lost if another process takes its place now, but what runs in its
+    /// background.
+    pub(super) fn is_resting(&self) -> bool {
+        !self.running && self.messages.is_empty() && self.asked.is_empty()
+    }
+
+    /// Follow the user message `uuid`, which goes to Claude now.
+    pub(super) fn send(&mut self, uuid: String) {
+        self.messages.insert(uuid, false);
+    }
+
+    /// Follow the app's request `msg`, which changes the process until it ends.
+    pub(super) fn ask(&mut self, id: String, msg: Value) {
+        self.asked.insert(id, msg);
+    }
+
+    /// Follow what Claude said.
+    pub(super) fn hear(&mut self, output: &Output<'_>) {
+        match output {
+            Output::System {
+                subtype,
+                permission_mode,
+            } => {
+                let starts_turn = subtype.as_deref() == Some("init");
+                self.running |= starts_turn;
+                if let Some(mode) = permission_mode {
+                    self.enter(mode, starts_turn);
+                }
+            }
+            Output::Result {
+                parent_tool_use_id: None,
+                ..
+            } => {
+                self.running = false;
+                self.messages.retain(|_, started| !*started);
+            }
+            Output::CommandLifecycle {
+                command_uuid,
+                state,
+                ..
+            } => match state {
+                Stage::Started => {
+                    if let Some(started) = self.messages.get_mut(command_uuid) {
+                        *started = true;
+                    }
+                }
+                Stage::Completed | Stage::Cancelled | Stage::Discarded | Stage::Refused => {
+                    self.messages.remove(command_uuid);
+                }
+                Stage::Other => {}
+            },
+            Output::ControlResponse { response } => {
+                if let Some(msg) = self.asked.remove(&response.request_id)
+                    && matches!(response.subtype, Outcome::Success)
+                {
+                    self.keep(msg);
+                }
+            }
+            Output::Result { .. } | Output::Assistant { .. } | Output::Other => {}
+        }
+    }
+
+    fn enter(&mut self, mode: &str, starts_turn: bool) {
+        let is_first = self.mode.is_none()
+            && starts_turn
+            && self.first_mode.as_deref().is_none_or(|first| first == mode);
+        let entered = if is_first {
+            &mut self.first_mode
+        } else {
+            &mut self.mode
+        };
+        *entered = Some(mode.to_owned());
+    }
+
+    fn keep(&mut self, msg: Value) {
+        let request = &msg["request"];
+        if request["subtype"] == "set_permission_mode" {
+            self.mode = request["mode"].as_str().map(str::to_owned);
+            return;
+        }
+        // Each of these changes only the settings it names.
+        if request["subtype"] != "apply_flag_settings" {
+            self.set
+                .retain(|set| set["request"]["subtype"] != request["subtype"]);
+        }
+        self.set.push(msg);
+    }
+
+    /// The app's requests that put another process in this state, each to be given an ID.
+    pub(super) fn take(&mut self) -> Vec<Value> {
+        let mut state = mem::take(self);
+        if let Some(mode) = state.mode {
+            state.set.push(json!({"type":"control_request",
+                "request":{"subtype":"set_permission_mode","mode":mode}}));
+        }
+        state.set
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hears(state: &mut State, said: &Value) {
+        state.hear(&Output::read(said).unwrap());
+    }
+
+    #[test]
+    fn it_rests_only_once_every_message_and_turn_has_ended() {
+        let id = "9c4a1de2-6cc4-4e0b-9f0b-0d1d3a4c5b6a";
+        let stage = |uuid: &str, state: &str| json!({"type":"command_lifecycle","session_id":id,"command_uuid":uuid,"state":state});
+        let begins = json!({"type":"system","subtype":"init","session_id":id});
+        let ends = json!({"type":"result","subtype":"success","session_id":id});
+        let mut state = State::default();
+        assert!(state.is_resting());
+
+        state.send("one".into());
+        assert!(!state.is_resting());
+        hears(&mut state, &stage("one", "started"));
+        hears(&mut state, &begins);
+        state.send("two".into());
+        hears(&mut state, &ends);
+        assert!(!state.is_resting(), "a queued message has yet to run");
+        hears(&mut state, &stage("two", "cancelled"));
+        assert!(state.is_resting());
+
+        hears(&mut state, &begins);
+        assert!(!state.is_resting(), "a turn runs without a message");
+        hears(&mut state, &ends);
+        assert!(state.is_resting());
+    }
+
+    #[test]
+    fn another_process_is_given_what_the_app_last_set() {
+        let mut state = State::default();
+        let requests = [
+            ("1", json!({"subtype":"initialize"}), true),
+            ("2", json!({"subtype":"set_model","model":"old"}), true),
+            ("3", json!({"subtype":"set_model","model":"new"}), true),
+            ("4", json!({"subtype":"set_model","model":"unknown"}), false),
+            (
+                "5",
+                json!({"subtype":"apply_flag_settings","settings":{"a":1}}),
+                true,
+            ),
+            (
+                "6",
+                json!({"subtype":"apply_flag_settings","settings":{"b":2}}),
+                true,
+            ),
+        ];
+        for (id, request, is_granted) in &requests {
+            state.ask((*id).into(), json!({"request":request}));
+            let subtype = if *is_granted { "success" } else { "error" };
+            hears(
+                &mut state,
+                &json!({"type":"control_response","response":{"request_id":id,"subtype":subtype}}),
+            );
+        }
+        let in_mode = |mode| json!({"type":"system","subtype":"init","permissionMode":mode});
+        hears(&mut state, &in_mode("default"));
+        hears(&mut state, &in_mode("plan"));
+
+        let given: Vec<_> = state
+            .take()
+            .iter()
+            .map(|msg| msg["request"].clone())
+            .collect();
+
+        let plan = json!({"subtype":"set_permission_mode","mode":"plan"});
+        let set = [0, 2, 4, 5].map(|at| requests[at].1.clone());
+        assert_eq!(given, [&set[..], &[plan]].concat());
+        // It starts in the mode the app's own arguments give, so nothing puts it there again.
+        hears(&mut state, &in_mode("default"));
+        assert!(state.take().is_empty());
+    }
+}

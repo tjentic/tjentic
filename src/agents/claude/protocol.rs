@@ -199,7 +199,6 @@ impl Protocol for StreamJson {
         {
             args.remove(0);
         }
-        let mut command = Command::new(which::which("claude")?);
         let Some((id, resume)) = conversation(&args)? else {
             for flag in LOADS {
                 for path in values(&args, flag) {
@@ -207,6 +206,7 @@ impl Protocol for StreamJson {
                 }
             }
             let empty = relay.one_off(&relay.folder)?;
+            let mut command = Command::new(which::which("claude")?);
             command.args(args);
             return Relay::pass(
                 command,
@@ -215,20 +215,53 @@ impl Protocol for StreamJson {
                     .map_or(&relay.folder, tempfile::TempDir::path),
             );
         };
-        let origin = if resume {
-            Origin::Resume(id)
-        } else {
-            Origin::New
+        let trust = &relay.trust;
+        let open = move |resumes: bool| -> Result<_> {
+            let origin = if resumes {
+                Origin::Resume(id)
+            } else {
+                Origin::New
+            };
+            let opening = Opening::prepare(relay, &relay.folder, origin)?;
+            let client = Client::new(trust, &args, resumes, &opening)?;
+            Ok((opening, client))
         };
-        let opening = match Opening::prepare(relay, &relay.folder, origin) {
-            Ok(opening) => opening,
+        let (opening, client) = match open(resume) {
+            Ok(opened) => opened,
             Err(error) => return refused_start(id, &error.display_full().to_string()),
         };
+        let mut threads = Threads::default();
+        threads.opened(opening, Ok((id, relay.folder.clone())), None, client.access)?;
+        let conversation = Conversation::new(
+            id,
+            trust,
+            Box::new(open),
+            resume,
+            threads,
+            client.instructions,
+        );
+        stream::run(relay, client.command, conversation)
+    }
+}
+
+/// A Claude for an app's chat, ready to start.
+struct Client {
+    command: Command,
+    /// What the app's arguments add to the system prompt, and what TJ does.
+    instructions: (Vec<String>, String),
+    access: Option<app::Access>,
+}
+
+impl Client {
+    /// The one that the app's `args` ask for, with the settings of `opening`. It `resumes` the
+    /// conversation they name, whether or not they start that.
+    fn new(trust: &Trust, args: &[String], resumes: bool, opening: &Opening<'_>) -> Result<Self> {
+        let mut command = Command::new(which::which("claude")?);
         let mut init = vec![];
         let mut settings = json!({});
         let mut access = None;
         let mut roots = vec![];
-        let mut iter = args.into_iter();
+        let mut iter = args.iter().cloned();
         while let Some(arg) = iter.next() {
             let (flag, inline) = arg
                 .split_once('=')
@@ -240,11 +273,12 @@ impl Protocol for StreamJson {
                     .ok_or_else(|| format!("{flag} needs a value"))
             };
             match flag {
+                "--session-id" if resumes => {
+                    command.args(["--resume", &take()?]);
+                }
                 _ if LOADS.contains(&flag) => {
                     let path = take()?;
-                    if let Err(error) = require(&relay.trust, flag, &path) {
-                        return refused_start(id, &error.display_full().to_string());
-                    }
+                    require(trust, flag, &path)?;
                     command.args([flag, &path]);
                     if flag == CONFIG_ROOT {
                         let root = std::path::absolute(path)?;
@@ -265,12 +299,7 @@ impl Protocol for StreamJson {
                     } else {
                         fs::read_to_string(raw)?
                     };
-                    let given = match serde_json::from_str(&raw).map_err(Refusal::Settings) {
-                        Ok(given) => given,
-                        Err(error) => {
-                            return refused_start(id, &error.display_full().to_string());
-                        }
-                    };
+                    let given = serde_json::from_str(&raw).map_err(Refusal::Settings)?;
                     merge(&mut settings, &given);
                 }
                 "--mcp-config" => {
@@ -287,18 +316,11 @@ impl Protocol for StreamJson {
                 }
             }
         }
-        let selected = match opening.settings() {
-            Ok(settings) => settings,
-            Err(error) => return refused_start(id, &error.display_full().to_string()),
-        };
+        let selected = opening.settings()?;
         overlay(&mut settings, &selected.config);
         for root in roots {
             for file in SettingsFile::of_project(&root) {
-                let theirs = match file.read() {
-                    Ok(theirs) => theirs,
-                    Err(error) => return refused_start(id, &error.display_full().to_string()),
-                };
-                for identity in ours(&theirs) {
+                for identity in ours(&file.read()?) {
                     settings["enabledPlugins"][identity] = json!(false);
                 }
             }
@@ -309,14 +331,11 @@ impl Protocol for StreamJson {
             .arg("--settings")
             .arg(opening.keep("settings.json", &settings.to_string())?);
         command.args(denied_tools());
-        let instructions = selected.instructions.clone();
-        let mut threads = Threads::default();
-        threads.opened(opening, Ok((id, relay.folder.clone())), None, access)?;
-        stream::run(
-            relay,
+        Ok(Self {
             command,
-            Conversation::new(id, &relay.trust, threads, init, instructions),
-        )
+            instructions: (init, selected.instructions.clone()),
+            access,
+        })
     }
 }
 
@@ -404,6 +423,9 @@ enum Control {
         servers: Value,
     },
     ApplyFlagSettings {},
+    SetModel {},
+    SetPermissionMode {},
+    SetMaxThinkingTokens {},
     // These give a running process another folder, whose files TJ hasn't checked and whose
     // project can select other standards.
     SetCwd {},
@@ -422,6 +444,21 @@ enum Control {
     },
     #[serde(other)]
     Other,
+}
+
+impl Control {
+    /// Whether it changes the running process, which another one knows nothing of.
+    fn changes_process(&self) -> bool {
+        matches!(
+            self,
+            Self::Initialize { .. }
+                | Self::McpSetServers { .. }
+                | Self::ApplyFlagSettings {}
+                | Self::SetModel {}
+                | Self::SetPermissionMode {}
+                | Self::SetMaxThinkingTokens {}
+        )
+    }
 }
 
 impl Input {
@@ -480,6 +517,9 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
             }),
             Control::McpSetServers { .. } => json!({"added":[],"removed":[],"errors":{}}),
             Control::ApplyFlagSettings {}
+            | Control::SetModel {}
+            | Control::SetPermissionMode {}
+            | Control::SetMaxThinkingTokens {}
             | Control::SetCwd {}
             | Control::ClaimSession {}
             | Control::RegisterRepoRoot {}

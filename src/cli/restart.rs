@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use chrono::Utc;
 use clap::Args;
 use tj::{
+    app,
     domain::session::restart::{Reason, Restart, State, ports::Restarts as _},
     ipc::runtime::Runtime,
     processes::Table,
@@ -39,11 +40,19 @@ impl Arguments {
             if self.session.is_some_and(|id| id != own) {
                 bail!("a session restarts only itself: run tj restart with no session ID");
             }
-            session.restart(folders, &mut store, Reason::Agent, Utc::now())?;
+            let restart = session.restart(folders, &mut store, Reason::Agent, Utc::now())?;
+            // An app that takes no message of TJ's has the user send the next one.
+            let goes_on = !session.is_relayed()
+                || app::go_on(folders.state()?, restart.launch(), restart.id()).is_ok();
             println!(
                 "This session restarts once your turn ends, so finish what you are saying and end \
                  it. What you left running in the background ends with it. You go on from there \
-                 in the same conversation."
+                 in the same conversation{}.",
+                if goes_on {
+                    ""
+                } else {
+                    ", with the user's next message"
+                }
             );
             return Ok(ExitCode::SUCCESS);
         }

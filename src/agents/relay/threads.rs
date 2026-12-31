@@ -327,6 +327,20 @@ impl<'a> Threads<'a> {
         }
     }
 
+    /// The conversations whose client the relay is to open again, once no turn of theirs runs.
+    pub(in crate::agents) fn due(&self) -> impl Iterator<Item = Uuid> {
+        let live = self.live.iter();
+        live.filter_map(|(id, running)| running.chat.is_due().then_some(*id))
+    }
+
+    /// Record that the restart of `id` was done, or why its client stayed open as it was.
+    pub(in crate::agents) fn restarted(&self, id: Uuid, reply: Result<()>) {
+        if let Some(running) = self.live.get(&id) {
+            let failed = reply.err().map(|error| error.display_full().to_string());
+            running.chat.restarted(failed);
+        }
+    }
+
     pub(in crate::agents) fn close(&mut self, id: Uuid) {
         self.live.remove(&id);
     }

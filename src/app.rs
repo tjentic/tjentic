@@ -7,7 +7,10 @@ use crate::{
     domain::{
         item::handoff::Transfer,
         lane::Setting,
-        session::{Host, Launch, restart::Restart},
+        session::{
+            Host, Launch,
+            restart::{Reason, Restart},
+        },
         subagent::Subagent,
     },
     session::presence::Presence,
@@ -84,8 +87,10 @@ pub(crate) enum Ask {
     Access,
     /// Open the recipient of this handoff.
     Open(Uuid),
-    /// Go on after this restart, on the model it gives.
+    /// Go on by itself after this restart, on the model it gives.
     GoOn(Uuid),
+    /// Do this restart once the turn that runs ends, which the relay does itself.
+    Restart(Uuid),
     /// Start this subagent, which the relay does itself.
     Start(Uuid),
 }
@@ -116,30 +121,37 @@ impl From<&Setting> for Model {
     }
 }
 
-/// A chat that goes on by itself on another model, once the turn that runs ends.
+/// A chat that goes on by itself once the turn that runs ends.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct GoOn {
     /// The restart, which the app does once however often it is asked.
     id: Uuid,
     chat: String,
-    on: Model,
+    /// The model it goes on with, unless that stays as it is.
+    on: Option<Model>,
     message: String,
 }
 
 impl GoOn {
-    /// How the chat of `host` goes on after `restart` on `setting`, with `message`.
+    /// How the chat of `host` goes on after `restart`, with `message`.
     pub(crate) fn new(
         restart: &Restart,
-        setting: &Setting,
         host: &Host,
         message: &str,
     ) -> std::result::Result<Self, OpenError> {
         Ok(Self {
             id: restart.id().into_untyped_uuid(),
             chat: t3code::thread(host).ok_or(OpenError::NoThread)?.to_owned(),
-            on: setting.into(),
+            on: match restart.reason() {
+                Reason::Lane(setting) => Some(setting.into()),
+                Reason::Agent | Reason::Person => None,
+            },
             message: message.to_owned(),
         })
+    }
+
+    pub(crate) fn changes_model(&self) -> bool {
+        self.on.is_some()
     }
 }
 
@@ -233,14 +245,25 @@ pub fn open(
     socket::send(state, launch.into_untyped_uuid(), ask)
 }
 
-/// Ask the live relay of the chat of `launch` to have it go on after `restart` on that one's
-/// model, as [`open`] does for a handoff. The app takes that only while the chat's turn runs.
+/// Ask the live relay of the chat of `launch` to have it go on by itself after `restart`, on that
+/// one's model, as [`open`] does for a handoff. The app takes that only while the chat's turn runs.
 pub fn go_on(
     state: &Path,
     launch: TypedUuid<Launch>,
     restart: TypedUuid<Restart>,
 ) -> std::result::Result<String, OpenError> {
     let ask = Ask::GoOn(restart.into_untyped_uuid());
+    socket::send(state, launch.into_untyped_uuid(), ask)
+}
+
+/// Ask the live relay of the chat of `launch` to do `restart` once no turn runs, on the model the
+/// chat has. The app itself has no part in it.
+pub fn restart(
+    state: &Path,
+    launch: TypedUuid<Launch>,
+    restart: TypedUuid<Restart>,
+) -> std::result::Result<String, OpenError> {
+    let ask = Ask::Restart(restart.into_untyped_uuid());
     socket::send(state, launch.into_untyped_uuid(), ask)
 }
 

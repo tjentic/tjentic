@@ -239,17 +239,86 @@ impl<'a> Chat<'a> {
         self.calls("lane", "Now answer.", answer)
     }
 
+    /// Have an agent run `command` in its shell next: the call.
+    fn shell(&self, command: &str) -> String {
+        match self.client {
+            Client::Claude => self.model.call_claude("Bash", json!({"command": command})),
+            Client::Codex => {
+                let command = json!({"cmd": command});
+                self.model.call_codex(None, "exec_command", command)
+            }
+        }
+    }
+
+    /// Have its agent run `tj restart`: what it is told.
+    fn restarts_itself(&mut self) -> String {
+        let tj = self.profile.folder("program/tj");
+        let call = self.shell(&format!("'{}' restart", tj.display()));
+        self.model.only_when_asked("Restart.");
+        self.turn("Restart.", &Value::Null);
+        self.model.output(&call).expect("no answer to tj restart")
+    }
+
+    /// Have a person run `tj restart` for it: what they are told.
+    fn is_restarted(&self) -> String {
+        let id = self.id.as_str().unwrap();
+        let told = self.profile.tj(&self.folder, &["restart", id]);
+        [told.stderr, told.stdout]
+            .map(|said| String::from_utf8(said).unwrap())
+            .concat()
+    }
+
+    /// Have the project select `plugin` alone.
+    fn selects(&self, plugin: &str) {
+        for file in [".claude/settings.json", ".codex/config.toml"] {
+            let file = self.folder.join(file);
+            let own = fs::read_to_string(&file).unwrap();
+            let selected = own.replace("notes@", &format!("{plugin}@"));
+            fs::write(file, selected).unwrap();
+        }
+    }
+
+    /// Have the app put it on L6 while its client runs, and say `prompt`.
+    fn goes_clerical(&mut self, prompt: &str) {
+        let selection = self.clerical();
+        if matches!(self.client, Client::Claude) {
+            let effort = &selection["options"]["effort"];
+            let app = self.app.as_mut().unwrap();
+            for request in [
+                json!({"subtype": "set_model", "model": selection["model"]}),
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
+            ] {
+                let id = format!("app-{}", Uuid::new_v4());
+                app.send(&json!({"type": "control_request", "request_id": id, "request": request}));
+                let answer = app.until(|m| m["response"]["request_id"] == *id);
+                assert_eq!(answer["response"]["subtype"], "success", "{answer}");
+            }
+        }
+        self.turn(prompt, &selection);
+    }
+
+    /// What the app was told that only TJ's own requests cause.
+    fn leaked(&self) -> Vec<Value> {
+        let app = self.app.as_ref().unwrap();
+        let mut told = app.seen.take();
+        told.extend(app.output.try_iter());
+        told.retain(|said| match self.client {
+            Client::Claude => {
+                let answers = said["response"]["request_id"].as_str();
+                answers.is_some_and(|id| !id.starts_with("app-"))
+            }
+            Client::Codex => {
+                let unloads = said["params"]["status"]["type"] == "notLoaded";
+                unloads || (said["method"].is_null() && said["id"] != 8)
+            }
+        });
+        told
+    }
+
     /// Have the agent that does [`TASK`] write the file `name`, and work on until what this
     /// returns is dropped: the call that writes, and that.
     fn works(&self, name: &str) -> (String, Sender<()>) {
-        let write = format!("touch {name}");
-        let call = match self.client {
-            Client::Claude => self.model.call_claude("Bash", json!({"command": write})),
-            Client::Codex => {
-                let command = json!({"cmd": write});
-                self.model.call_codex(None, "exec_command", command)
-            }
-        };
+        let call = self.shell(&format!("touch {name}"));
         self.model.only_when_asked(TASK);
         let held = self.model.hold_after(&call);
         (call, held)
@@ -410,6 +479,58 @@ fn each_chat_of_one_codex_server_moves_by_itself() {
     assert!(told.contains("End your turn"), "{told}");
     assert_eq!(chat.asked()["threadId"], "second");
     assert_eq!(chat.asked()["threadId"], "second");
+}
+
+#[test]
+#[ignore = "runs the pinned clients with a T3 Code stand-in"]
+fn a_chat_restarts_behind_its_app_with_its_project_s_skills_as_they_are_now() {
+    for client in CLIENTS {
+        let model = Model::start();
+        let mut chat = Chat::open(&model, client);
+        chat.selects("unpicked");
+
+        let told = chat.restarts_itself();
+
+        assert!(told.contains("in the same conversation."), "{told}");
+        let sent = chat.asked();
+        assert_eq!(sent["threadId"], "sender", "{sent}");
+        assert_eq!(sent["mode"], "queue", "it would go into the turn that runs");
+        assert!(chat.asked.try_recv().is_err(), "its model stays");
+        // T3 Code sends it as soon as the turn ends, while TJ opens the client again.
+        let message = sent["message"].as_str().unwrap();
+        chat.turn(message, &Value::Null);
+
+        let went_on = model.request_with(message).unwrap().to_string();
+        for part in [SAID.into(), format!("unpicked: {}", plugins::LISTED)] {
+            assert!(went_on.contains(&part), "{client:?} lacks {part:?}");
+        }
+        // A person restarts it between two turns, and it stays on what the app set.
+        chat.goes_clerical("And the lexer?");
+        let told = chat.is_restarted();
+        assert!(told.ends_with("Restarted.\n"), "{client:?}: {told}");
+        chat.turn("And the printer?", &Value::Null);
+        assert_eq!(chat.leaked(), [Value::Null; 0], "{client:?}");
+        chat.ran_on_clerical(&model.request_with("And the printer?").unwrap());
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned clients with a T3 Code stand-in"]
+fn a_chat_that_cannot_restart_stays_open_as_it_was() {
+    for client in CLIENTS {
+        let model = Model::start();
+        let mut chat = Chat::open(&model, client);
+        chat.selects("absent");
+
+        let told = chat.is_restarted();
+
+        assert!(told.contains("is open as it was"), "{client:?}: {told}");
+        assert!(told.contains("absent"), "{client:?}: {told}");
+        assert_eq!(chat.leaked(), [Value::Null; 0], "{client:?}");
+        chat.turn("And the lexer?", &Value::Null);
+        let went_on = model.request_with("And the lexer?").unwrap();
+        assert!(went_on.to_string().contains(SAID), "{client:?}");
+    }
 }
 
 #[test]

@@ -25,7 +25,7 @@ use crate::{
         session::{
             EndReason, Handle, Launch, Placement, Wrapper,
             fork::{Destination, Fork},
-            restart::{self, Reason, ports::Restarts as _},
+            restart::{self, Reason, Restart, ports::Restarts as _},
         },
         tab::Items,
     },
@@ -312,17 +312,21 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 .launch(id)?
                 .filter(|l| l.wrapper() == owner && l.state().is_open())
                 .ok_or("this chat is no longer open")?;
-            let restart = store
-                .due(id)?
-                .filter(|due| due.id().into_untyped_uuid() == restart)
-                .ok_or("this chat is due no such restart")?;
-            let Reason::Lane(setting) = restart.reason() else {
-                return Err("this restart changes no model".into());
-            };
+            let restart = due(&mut store, id, restart)?.ok_or(NOT_DUE)?;
+            let message = restart
+                .prompt()
+                .ok_or("a person goes on after this restart")?;
             let host = launch.placement().host.as_ref();
             let host = host.ok_or("this chat has no recorded app thread")?;
-            let go_on = app::GoOn::new(&restart, setting, host, restart.prompt().unwrap_or(""))?;
+            let go_on = app::GoOn::new(&restart, host, message)?;
             return Ok(serde_json::to_value(app::Step::GoOn(go_on))?);
+        }
+        Action::Restart { restart } => {
+            let restart = due(&mut store, id, restart)?.ok_or(NOT_DUE)?;
+            if matches!(restart.reason(), Reason::Lane(_)) {
+                return Err("the app itself opens this chat again on another model".into());
+            }
+            return Ok(serde_json::to_value(app::Step::Done)?);
         }
         Action::Start { subagent } => {
             let asker = store
@@ -338,9 +342,10 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             subagents::chat::start(subagent, asker, app.pid, state, api, &mut store)?;
             return Ok(serde_json::to_value(app::Step::Done)?);
         }
-        Action::WentOn => {
-            if let Some(due) = store.due(id)? {
-                store.end(due.id(), &restart::State::Done, Utc::now())?;
+        Action::Restarted { restart, failed } => {
+            if let Some(due) = due(&mut store, id, restart)? {
+                let state = failed.map_or(restart::State::Done, restart::State::Failed);
+                store.end(due.id(), &state, Utc::now())?;
             }
         }
         Action::Close => {
@@ -365,6 +370,14 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
         }
     }
     Ok(Value::Null)
+}
+
+const NOT_DUE: &str = "this chat is due no such restart";
+
+/// The restart `id`, when the chat of `launch` is due that one.
+fn due(store: &mut Store, launch: TypedUuid<Launch>, id: Uuid) -> Result<Option<Restart>> {
+    let due = store.due(launch)?;
+    Ok(due.filter(|due| due.id().into_untyped_uuid() == id))
 }
 
 /// The failure `output` of the hook of a chat in `session`, for `tj report`.

@@ -1,12 +1,15 @@
 //! Tracks one Claude conversation from initialization through the reply that confirms a
 //! handoff.
 
-use super::{Control, Input};
+mod state;
+
+use self::state::State;
+use super::{Client, Control, Input};
 use crate::{
     agents::relay::{
         self, Result,
         stream::{Delivery, Handler},
-        threads::{Threads, Update},
+        threads::{Opening, Threads, Update},
     },
     agents::trust::Trust,
     app,
@@ -16,19 +19,30 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::Path,
-    process::ExitCode,
+    process::{Command, ExitCode},
 };
 use strum::EnumString;
 use uuid::Uuid;
 
+/// Prepares a Claude for the chat with its project's skills and settings as they are now, which
+/// goes on with the conversation when that is so, and otherwise starts it.
+pub(super) type Open<'a> = dyn Fn(bool) -> Result<(Opening<'a>, Client)> + 'a;
+
 pub(super) struct Conversation<'a> {
     id: Uuid,
     trust: &'a Trust,
+    open: Box<Open<'a>>,
     threads: Threads<'a>,
     init: Option<(Vec<String>, String)>,
-    own: Option<String>,
+    /// TJ's own requests that Claude has yet to answer, by request ID.
+    own: HashSet<String>,
+    state: State,
+    /// Whether Claude has anything of it to go on with.
+    begun: bool,
+    /// What the app set in the Claude before this one, for this one.
+    again: VecDeque<Value>,
     pending: Option<Carrier>,
     /// Whether Claude has yet to end a turn that failed. It names the error first, and then the
     /// turn's result, which would otherwise be taken for the next turn's.
@@ -60,16 +74,21 @@ impl<'a> Conversation<'a> {
     pub(super) fn new(
         id: Uuid,
         trust: &'a Trust,
+        open: Box<Open<'a>>,
+        begun: bool,
         threads: Threads<'a>,
-        init: Vec<String>,
-        instructions: String,
+        instructions: (Vec<String>, String),
     ) -> Self {
         Self {
             id,
             trust,
+            open,
             threads,
-            init: Some((init, instructions)),
-            own: None,
+            init: Some(instructions),
+            own: HashSet::new(),
+            state: State::default(),
+            begun,
+            again: VecDeque::new(),
             pending: None,
             failing: false,
             waiting: VecDeque::new(),
@@ -114,7 +133,19 @@ impl<'a> Conversation<'a> {
             Ok(None) => {}
             Err(error) => return self.ended(&error.display_full().to_string()).map(Some),
         }
+        self.state.send(identify(msg));
+        self.begun = true;
         Ok(None)
+    }
+
+    /// Whether another Claude can take the place of this one now.
+    fn is_resting(&self) -> bool {
+        self.state.is_resting()
+            && self.own.is_empty()
+            && self.again.is_empty()
+            && self.waiting.is_empty()
+            && self.interrupts.is_empty()
+            && !self.holds()
     }
 
     /// Follow the message `uuid` to `stage`. Claude can answer a withdrawal with
@@ -206,6 +237,15 @@ enum Output<'a> {
         #[serde_as(as = "DefaultOnError")]
         terminal_reason: TerminalReason,
     },
+    #[serde(rename_all = "camelCase")]
+    System {
+        #[serde(default)]
+        #[serde_as(as = "DefaultOnError")]
+        subtype: Option<String>,
+        #[serde(default)]
+        #[serde_as(as = "DefaultOnError")]
+        permission_mode: Option<String>,
+    },
     CommandLifecycle {
         session_id: Uuid,
         command_uuid: String,
@@ -222,6 +262,7 @@ enum Output<'a> {
 #[strum(serialize_all = "snake_case")]
 enum Stage {
     Started,
+    Completed,
     Cancelled,
     Discarded,
     Refused,
@@ -370,7 +411,39 @@ impl Handler for Conversation<'_> {
         !self.waiting.is_empty()
     }
 
+    fn reopen(&mut self) -> Result<Option<Command>> {
+        if !self.threads.due().any(|id| id == self.id) || !self.is_resting() {
+            return Ok(None);
+        }
+        let folder = self.threads.folder(self.id).map(Path::to_path_buf);
+        let folder = folder.ok_or("the chat has no folder")?;
+        let (opening, client) = match (self.open)(self.begun) {
+            Ok(opened) => opened,
+            Err(why) => {
+                self.threads.restarted(self.id, Err(why));
+                return Ok(None);
+            }
+        };
+        self.threads.restarted(self.id, Ok(()));
+        self.threads.close(self.id);
+        self.threads
+            .opened(opening, Ok((self.id, folder)), None, client.access)?;
+        self.init = Some(client.instructions);
+        self.again = self.state.take().into();
+        Ok(Some(client.command))
+    }
+
     fn ready(&mut self) -> Result<Option<Delivery>> {
+        if let Some(mut msg) = self.again.pop_front() {
+            let id = Uuid::new_v4().to_string();
+            msg["request_id"] = json!(id);
+            self.own.insert(id);
+            return Ok(Some(match self.app(Ok(msg.clone()))? {
+                Delivery::Pass => Delivery::Replace(msg),
+                Delivery::Prepend(first, None) => Delivery::Prepend(first, Some(msg)),
+                delivery => delivery,
+            }));
+        }
         if self.holds() {
             return Ok(None);
         }
@@ -386,16 +459,13 @@ impl Handler for Conversation<'_> {
     }
 
     fn agent(&mut self, msg: &Value) -> Result<Delivery> {
-        if self.own.is_none() && !self.holds() && self.interrupts.is_empty() {
-            return Ok(Delivery::Pass);
-        }
         let Ok(output) = Output::read(msg) else {
             return Ok(Delivery::Pass);
         };
+        self.state.hear(&output);
         if let Output::ControlResponse { response } = &output
-            && self.own.as_ref() == Some(&response.request_id)
+            && self.own.remove(&response.request_id)
         {
-            self.own = None;
             // Check the optional payload after correlation so an invalid reply stays private.
             if matches!(response.subtype, Outcome::Success)
                 && response.error.is_none()
@@ -505,6 +575,9 @@ impl Handler for Conversation<'_> {
                 };
                 self.interrupts.insert(request_id.clone(), interrupt);
             }
+            if request.changes_process() {
+                self.state.ask(request_id.clone(), msg.clone());
+            }
             if matches!(request, Control::ApplyFlagSettings {}) {
                 // The project selects these, whatever the app's own settings say.
                 if let Some(plugins) = msg["request"]["settings"].get_mut("enabledPlugins") {
@@ -525,12 +598,13 @@ impl Handler for Conversation<'_> {
                 msg["request"]["appendSystemPrompt"] = json!(init.join("\n\n"));
                 return Ok(Delivery::Replace(msg));
             }
-            self.own = Some(Uuid::new_v4().to_string());
+            let own = Uuid::new_v4().to_string();
             init.push(instructions);
             initialization = Some(json!({
-                "type":"control_request", "request_id":self.own,
+                "type":"control_request", "request_id":own,
                 "request":{"subtype":"initialize","appendSystemPrompt":init.join("\n\n")}
             }));
+            self.own.insert(own);
         }
         if let Input::ControlRequest {
             request: Control::McpSetServers { servers },
@@ -547,11 +621,11 @@ impl Handler for Conversation<'_> {
                 self.waiting.push_back(msg);
                 return Ok(Delivery::Consumed);
             }
+            let unnamed = msg["uuid"].is_null();
             if let Some(code) = self.user(&mut msg)? {
                 return Ok(Delivery::Stop(code));
             }
-            // It carries a handoff, so it has a UUID by now.
-            identified = self.pending.is_some().then_some(msg);
+            identified = (unnamed || self.pending.is_some()).then_some(msg);
         }
         Ok(match (initialization, identified) {
             (Some(initialization), msg) => Delivery::Prepend(initialization, msg),
@@ -581,7 +655,15 @@ mod tests {
     fn interrupt(cancel_queued: bool, response: &Value) -> (Vec<bool>, Value) {
         let trust = Trust::new(Path::new("/state"), None, [""; 0]);
         let id = Uuid::new_v4();
-        let mut chat = Conversation::new(id, &trust, Threads::default(), vec![], String::new());
+        let open: Box<Open<'_>> = Box::new(|_| Err("only a restart opens another".into()));
+        let mut chat = Conversation::new(
+            id,
+            &trust,
+            open,
+            false,
+            Threads::default(),
+            Default::default(),
+        );
         chat.init = None;
         chat.failing = true;
         for uuid in ["first", "second"] {

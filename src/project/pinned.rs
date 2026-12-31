@@ -131,7 +131,7 @@ pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
             "TJ pins one marketplace per session, {} here",
             origin.name()
         ),
-        None => "TJ pins only a marketplace that .claude/settings.json declares on GitHub, under extraKnownMarketplaces".to_owned(),
+        None => "TJ pins only a marketplace declared on GitHub, with no `path` of its own, under extraKnownMarketplaces in .claude/settings.json or in the clone's own tjentic/config.toml".to_owned(),
     };
     let others = selection.others().map(|(identity, location)| {
         format!("left out {identity}, which {location} enables: {pinned}")
@@ -156,7 +156,7 @@ pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
                     "only this branch takes the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until the default branch declares it there, and Claude runs them in a folder you trust"
                 ),
                 Unvouched::NoDefault => format!(
-                    "TJ can't tell whether the default branch declares the marketplace {name} from {repository}, since this clone records no default branch of a remote called origin: Codex runs none of its plugins' hooks, and Claude runs them in a folder you trust. For Codex to run them, record the branch with `git remote set-head origin --auto` where there is such a remote, or declare the marketplace in the clone's own tjentic/config.toml"
+                    "TJ can't tell whether the default branch declares the marketplace {name} from {repository}, since this clone records no default branch of a remote called origin: Codex runs none of its plugins' hooks, and Claude runs them in a folder you trust. For Codex to run them, record the branch with `git remote set-head origin --auto` where there is such a remote, make the first commit where there is none, or declare the marketplace in the clone's own tjentic/config.toml"
                 ),
             }
         });

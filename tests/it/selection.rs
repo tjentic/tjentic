@@ -467,13 +467,19 @@ fn a_branch_in_a_clone_whose_main_worktree_has_no_commit_vouches_for_nothing() {
             &["worktree", "add", "-q", branch.to_str().unwrap(), "feature"],
         );
 
-        let (table, notes) = profile.printed(&branch);
+        // Then on a new branch with no commit, which keeps that one's files.
+        for orphan in [false, true] {
+            if orphan {
+                profile.git(&branch, &["checkout", "-q", "--orphan", "new"]);
+            }
+            let (table, notes) = profile.printed(&branch);
 
-        assert!(table.contains("example"), "{table}");
-        assert!(
-            notes.contains("Codex runs none of its plugins' hooks"),
-            "remote: {remote}: {notes}"
-        );
+            assert!(table.contains("example"), "{table}");
+            assert!(
+                notes.contains("Codex runs none of its plugins' hooks"),
+                "remote: {remote}, orphan: {orphan}: {notes}"
+            );
+        }
     }
 }
 

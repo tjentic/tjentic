@@ -671,12 +671,12 @@ impl Listing {
             .is_some_and(|declared| declared.is(origin))
     }
 
-    /// Whether it enables a plugin of `marketplace`.
+    /// Whether it enables a plugin of `marketplace` that TJ could hold.
     fn uses(&self, marketplace: &str) -> bool {
         self.enabled.iter().any(|identity| {
             identity
                 .rsplit_once('@')
-                .is_some_and(|(_, name)| name == marketplace)
+                .is_some_and(|(plugin, name)| name == marketplace && Name::parse(plugin).is_ok())
         })
     }
 }
@@ -709,8 +709,7 @@ impl Inherited {
 pub(crate) struct Versions {
     /// The default branch's. A repository without a default branch has none.
     default: Option<Listing>,
-    /// Whether the default branch is only a guess, or unknown in a clone that may hold someone
-    /// else's branch.
+    /// Whether the default branch is unknown or only a guess.
     guessed: bool,
     base: Inherited,
     checkout: Listing,
@@ -726,7 +725,7 @@ impl Versions {
         }
     }
 
-    /// These versions, where nothing says which branch is the default one.
+    /// These versions, where nothing says for certain which branch is the default one.
     pub(crate) fn guessing(self) -> Self {
         Self {
             guessed: true,
@@ -935,7 +934,6 @@ impl Selection {
             if claude.guessed {
                 return Some(Unvouched::NoDefault);
             }
-            // A repository nobody else has a part in yet has no other declaration to compare.
             let default = claude.default.as_ref()?;
             (!default.declares(origin)).then_some(Unvouched::Branch)
         });
@@ -1755,7 +1753,11 @@ mod tests {
         // One that a project declares and takes nothing from doesn't count, and nor does the one
         // a branch leaves for another.
         let old = || declaring("claude", &["example@acme"], &both);
-        let moved = versions(old(), old(), declaring("claude", &["notes@beta"], &both));
+        let moved = versions(
+            old(),
+            old(),
+            declaring("claude", &["notes@beta", "my_tool@acme"], &both),
+        );
 
         let settled = Selection::of_session(&versions(old(), old(), old()), &no_codex(), None);
         let left = Selection::of_session(&moved, &no_codex(), None);
@@ -1814,13 +1816,7 @@ mod tests {
                 None,
             ),
             (
-                "the repository has no commit yet",
-                uncommitted("claude", &["example@acme"]),
-                None,
-                None,
-            ),
-            (
-                "the default branch is unknown, and the checkout may be anyone's branch",
+                "the default branch is unknown",
                 uncommitted("claude", &["example@acme"]).guessing(),
                 None,
                 Some(Unvouched::NoDefault),

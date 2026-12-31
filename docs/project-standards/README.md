@@ -68,7 +68,7 @@ TJ pins one marketplace per session, from any owner: the declared one whose plug
 | Any other: no `sha`, another host, or another kind such as `npm` | None |
 | An entry that defines part of the plugin itself, such as its `hooks` or `skills`, or needs another marketplace's plugin | None |
 
-- A plugin whose name isn't lowercase letters, digits and `-`, or one that needs such a plugin, has no pin either.
+- A plugin whose name isn't lowercase letters, digits and `-`, or one that needs such a plugin, has no pin either. One your personal layer selects is treated as [another marketplace's](#personal-standards).
 - TJ names each selected plugin without a pin as the session starts, adds none of its always-on skills, and leaves it to the client, which loads it as its own settings say.
 - A malformed entry, such as a `sha` that isn't a full commit, stops only a project that selects the plugin.
 - TJ doesn't read what a plugin's own `plugin.json` needs, so a need only that file names has to be selected too.
@@ -79,11 +79,9 @@ A repository chooses whose plugins load, and a plugin can run hooks, so no plugi
 
 - only the checked-out branch declares it where it is, and neither the default branch nor your personal layer does; or
 - the clone doesn't record its remote's default branch, or records only that of a remote other than `origin` among several; or
-- the clone's main worktree has no commit yet, and the session starts in another worktree that has one.
+- the clone has no remote, and its main worktree has no commit yet.
 
 TJ says so as the session starts, and how to change it. The plugins still load, and Claude runs their hooks as it runs those in the branch's own `.claude/settings.json`.
-
-A clone with no commit yet holds nobody else's work, so there Codex runs the hooks.
 
 ## What a session loads
 

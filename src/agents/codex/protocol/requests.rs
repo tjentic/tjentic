@@ -20,6 +20,7 @@ use crate::{
     },
     app,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::DeserializeFromStr;
@@ -50,7 +51,7 @@ impl Handler for Requests<'_> {
         match result.and_then(|opening| self.open(&mut job, opening)) {
             Ok(()) => Ok(Some(Delivery::Replace(job.message))),
             Err(error) => {
-                refuse(&job.request, &error.to_string())?;
+                refuse(&job.request, &error.display_full().to_string())?;
                 Ok(None)
             }
         }
@@ -63,7 +64,7 @@ impl Handler for Requests<'_> {
         let id = msg["id"].clone();
         match self.request(msg) {
             Ok(delivery) => Ok(delivery),
-            Err(error) => refuse(&id, &error.to_string()),
+            Err(error) => refuse(&id, &error.display_full().to_string()),
         }
     }
 
@@ -92,7 +93,7 @@ impl Handler for Requests<'_> {
         }
         match self.answer(pending, &msg["result"]) {
             Ok(()) => Ok(Delivery::Pass),
-            Err(error) => refuse(&id, &error.to_string()),
+            Err(error) => refuse(&id, &error.display_full().to_string()),
         }
     }
 }

@@ -8,6 +8,7 @@ use crate::ipc::{
     listener,
     runtime::{Runtime, tokio},
 };
+use display_full_error::DisplayFullErrorExt as _;
 use interprocess::local_socket::tokio::{Listener as Socket, Stream, prelude::*};
 use std::{
     path::Path,
@@ -130,7 +131,7 @@ async fn answer(stream: Stream, access: Option<Access>, offer: Arc<Offer>) {
         spawn_blocking(move || access.0.open(&offer(transfer)?)).await?
     }
     .await
-    .map_err(|error: Failure| error.to_string());
+    .map_err(|error: Failure| error.display_full().to_string());
     let reply = format!("{}\n", serde_json::json!(opened));
     let _ = timeout(ASK, async {
         stream.write_all(reply.as_bytes()).await?;

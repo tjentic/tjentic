@@ -11,6 +11,7 @@ use crate::{
     agents::trust::Trust,
     app,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
@@ -98,7 +99,7 @@ impl<'a> Conversation<'a> {
             // Ordinary stream input has no request ID or start reply.
             Ok(Some(turn)) => self.threads.confirm(turn, Ok(()))?,
             Ok(None) => {}
-            Err(error) => return self.ended(&error.to_string()).map(Some),
+            Err(error) => return self.ended(&error.display_full().to_string()).map(Some),
         }
         Ok(None)
     }
@@ -396,7 +397,9 @@ impl Handler for Conversation<'_> {
                 && let Some(carrier) = carrier
                 && let Err(error) = self.threads.confirm(carrier.turn, Ok(()))
             {
-                return self.ended(&error.to_string()).map(Delivery::Stop);
+                return self
+                    .ended(&error.display_full().to_string())
+                    .map(Delivery::Stop);
             }
         }
         Ok(Delivery::Pass)

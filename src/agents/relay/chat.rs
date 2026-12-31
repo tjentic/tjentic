@@ -5,6 +5,7 @@ use super::{Action, Failure, Prepared, Relay, Result, Settings, digest};
 use crate::{
     app, folders::PathExt as _, plugins::revisions::copies, session::startup::RecipientClaim,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use std::{
     collections::BTreeMap,
@@ -79,7 +80,7 @@ impl<'a> Chat<'a> {
             locks,
             cwd,
             assigned,
-        } = serde_json::from_value(reply)?;
+        } = serde_json::from_value(reply).map_err(|source| relay.installed.unreadable(source))?;
         chat.seen = seen;
         chat.settings = settings;
         chat.cwd = cwd;
@@ -290,7 +291,12 @@ impl<'a> Chat<'a> {
         let transfer = self.assigned;
         match self.relay.request(self.id, Action::Assignment { transfer }) {
             Ok(_) => self.recorded = transfer,
-            Err(error) => eprintln!("tj: recording a withdrawn handoff: {error}"),
+            Err(error) => {
+                eprintln!(
+                    "tj: recording a withdrawn handoff: {}",
+                    error.display_full()
+                );
+            }
         }
     }
 

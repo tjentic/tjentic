@@ -236,6 +236,7 @@ impl<'a> Threads<'a> {
         {
             return Err("open the handoff in its intended folder".into());
         }
+        chat.went_on();
         let first = chat.first_turn(text)?;
         let standards = chat.begin_delivery()?;
         if first.is_none() && standards.is_none() && folder.is_none() {

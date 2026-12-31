@@ -1,7 +1,7 @@
 //! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
 //! client that starts it. Each tool runs the use case of the command it stands for, `tj register`,
-//! `tj item create`, `tj lane` or `tj handoff`, or saves a memory note, in the calling session's
-//! project and host context.
+//! `tj item create` or `tj lane`, or saves a memory note, in the calling session's project and host
+//! context.
 
 use std::{
     collections::BTreeMap,
@@ -50,7 +50,6 @@ use uuid::Uuid;
 
 use super::{
     Address, Invocation, Service, client, credential,
-    handoff::Handoff,
     items::{Creation, DesignArg, Differs, Given, Spelling},
     lane::{self, Reply},
     subagent,
@@ -140,11 +139,6 @@ const CREATE_ASKS: &str = " For an item of this session's own, the first call cr
                            judgement and your answer creates it, on the model and effort TJ sets \
                            from the lane.";
 
-/// `handoff`'s description.
-const HANDOFF: &str = "Hand a separate task or work item to a new conversation on the chosen \
-                       lane. For a tracked item, supply its name as task and its next action as \
-                       next.";
-
 /// `write_note`'s description.
 const NOTE: &str = "Save or update a memory note for later sessions in this repository, in place \
                     of writing to the memory folder. A note is temporary: it stands in for a \
@@ -184,8 +178,6 @@ enum Name {
     Create,
     /// Save a memory note.
     Note,
-    /// Offer a task on the chosen lane.
-    Handoff,
 }
 
 impl Name {
@@ -214,22 +206,15 @@ impl Name {
             .with_context(|| format!("invalid arguments for {}", self.as_str()))
     }
 
-    /// The tools offered to the sessions that `host` shows.
-    fn all(host: Host) -> &'static [Self] {
-        match host {
-            Host::Terminal => &[
-                Self::Lane,
-                Self::Wait,
-                Self::Stop,
-                Self::Watch,
-                Self::Create,
-                Self::Note,
-            ],
-            // A chat can't restart on another model or run a subagent yet, so it only hands work
-            // on, at a lane its agent names.
-            Host::App => &[Self::Watch, Self::Create, Self::Note, Self::Handoff],
-        }
-    }
+    /// The tools, in the order clients list them.
+    const ALL: [Self; 6] = [
+        Self::Lane,
+        Self::Wait,
+        Self::Stop,
+        Self::Watch,
+        Self::Create,
+        Self::Note,
+    ];
 
     /// The tool's name, which clients show as `mcp__<server>__<name>`.
     fn as_str(self) -> &'static str {
@@ -240,18 +225,15 @@ impl Name {
             Self::Watch => "watch_pull_request",
             Self::Create => "create_item",
             Self::Note => "write_note",
-            Self::Handoff => "handoff",
         }
     }
 
-    fn parse(name: &str, host: Host) -> Option<Self> {
-        let mut offered = Self::all(host).iter().copied();
-        offered.find(|tool| tool.as_str() == name)
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.as_str() == name)
     }
 
-    /// The tool as `tools/list` describes it to a client in `host`, naming the repository's
-    /// `parts` where it takes them.
-    fn tool(self, parts: &Parts, host: Host) -> Tool {
+    /// The tool as `tools/list` describes it, naming the repository's `parts` where it takes them.
+    fn tool(self, parts: &Parts) -> Tool {
         // Without parts to list, a part is free text, so `needs` isn't confined to `none`.
         let names: Vec<String> = parts.names();
         let (affected, needed) = if names.is_empty() {
@@ -340,19 +322,12 @@ impl Name {
                 }),
             ),
             Self::Create => {
-                let (asks, mut properties) = match host {
-                    Host::Terminal => (
-                        CREATE_ASKS,
-                        reply_properties(
-                            [],
-                            "Second call, for an item of this session's own: who does the work, \
-                             `here`, this conversation, which restarts on the lane's model once \
-                             your turn ends, or `tab`, a new session in a tab of its own, which \
-                             then owns the item",
-                        ),
-                    ),
-                    Host::App => ("", JsonObject::new()),
-                };
+                let mut properties = reply_properties(
+                    [],
+                    "Second call, for an item of this session's own: who does the work, `here`, \
+                     this conversation, which restarts on the lane's model once your turn ends, or \
+                     `tab`, a new session in a tab of its own, which then owns the item",
+                );
                 properties.extend(rmcp::object!({
                     "title": {"type": "string", "minLength": 1},
                     "type": {
@@ -434,7 +409,7 @@ impl Name {
                     },
                 }));
                 (
-                    format!("{CREATE}{asks}"),
+                    format!("{CREATE}{CREATE_ASKS}"),
                     rmcp::object!({
                         "type": "object",
                         "properties": properties,
@@ -445,24 +420,6 @@ impl Name {
                     }),
                 )
             }
-            Self::Handoff => (
-                HANDOFF.to_owned(),
-                rmcp::object!({
-                    "type": "object",
-                    "properties": {
-                        "task": {"type": "string", "minLength": 1},
-                        "title": {"type": "string", "minLength": 1},
-                        "lane": {
-                            "type": "string",
-                            "enum": <Lane as strum::VariantNames>::VARIANTS,
-                        },
-                        "reason": {"type": "string", "minLength": 1},
-                        "next": {"type": "string", "minLength": 1},
-                    },
-                    "required": ["task", "title", "lane", "reason"],
-                    "additionalProperties": false,
-                }),
-            ),
             Self::Note => (
                 NOTE.to_owned(),
                 rmcp::object!({
@@ -546,17 +503,6 @@ fn reply_properties(subagents: impl IntoIterator<Item = String>, place: &str) ->
 #[serde(deny_unknown_fields)]
 struct LaneArguments {
     work: Option<String>,
-}
-
-/// `handoff`'s arguments.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HandoffArguments {
-    task: String,
-    title: String,
-    lane: String,
-    reason: String,
-    next: Option<String>,
 }
 
 /// `watch_pull_request`'s arguments. The session it waits for is never one of them: it is the
@@ -742,16 +688,6 @@ impl Tools {
         let caller = self.conversation(meta)?;
         let invocation = self.invocation(caller)?;
         match tool {
-            Name::Handoff => {
-                let HandoffArguments {
-                    task,
-                    title,
-                    lane,
-                    reason,
-                    next,
-                } = tool.decode(arguments)?;
-                Handoff::tool(&invocation, task, title, lane, reason, next)
-            }
             Name::Lane => {
                 let (reply, others) = tool.reply(arguments, &invocation.folders)?;
                 let LaneArguments { work } = tool.decode(Some(others))?;
@@ -794,10 +730,7 @@ impl Tools {
                     .register(&mut store, &owner, item, &issue, &invocation, Some(named))
             }
             Name::Create => {
-                let (reply, others) = match self.host {
-                    Host::Terminal => tool.reply(arguments, &invocation.folders)?,
-                    Host::App => (Reply::default(), arguments.unwrap_or_default()),
-                };
+                let (reply, others) = tool.reply(arguments, &invocation.folders)?;
                 let arguments: CreateArguments = tool.decode(Some(others))?;
                 arguments.into_creation(caller, reply)?.create(
                     &invocation,
@@ -857,10 +790,7 @@ impl ServerHandler for Server {
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + Send {
         let parts = self.0.parts();
         std::future::ready(Ok(ListToolsResult::with_all_items(
-            Name::all(self.0.host)
-                .iter()
-                .map(|tool| tool.tool(&parts, self.0.host))
-                .collect(),
+            Name::ALL.map(|tool| tool.tool(&parts)).into(),
         )))
     }
 
@@ -869,7 +799,7 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let tool = Name::parse(&request.name, self.0.host).ok_or_else(|| {
+        let tool = Name::parse(&request.name).ok_or_else(|| {
             ErrorData::invalid_params(format!("TJ has no tool named {}", request.name), None)
         })?;
         let tools = Arc::clone(&self.0);

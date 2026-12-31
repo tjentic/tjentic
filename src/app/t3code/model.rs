@@ -6,11 +6,11 @@ use serde_json::Value;
 
 use crate::{
     agents::codex::wire::Model,
-    app::{Open, Result},
+    app::{Model as Wanted, Result},
     domain::client::{Client, Family},
 };
 
-/// Only a provider offering the selected model and effort can supply this value.
+/// Only a provider offering the wanted model and effort can supply this value.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Selection<'a> {
@@ -26,7 +26,7 @@ enum Options<'a> {
     ReasoningEffort(&'a str),
 }
 
-pub(super) fn selection<'a>(catalog: &'a Value, request: &'a Open) -> Result<Selection<'a>> {
+pub(super) fn selection<'a>(catalog: &'a Value, wanted: &'a Wanted) -> Result<Selection<'a>> {
     let providers = catalog["providers"]
         .as_array()
         .ok_or("T3 Code returned no providers")?;
@@ -35,11 +35,11 @@ pub(super) fn selection<'a>(catalog: &'a Value, request: &'a Open) -> Result<Sel
         .filter(|p| {
             p["driverKind"]
                 .as_str()
-                .is_some_and(|s| s.trim_end_matches("Agent") == request.agent)
+                .is_some_and(|s| s.trim_end_matches("Agent") == wanted.agent)
         })
         .collect();
     let provider = match choices.as_slice() {
-        [] => return Err(format!("T3 Code has no {} provider", request.agent).into()),
+        [] => return Err(format!("T3 Code has no {} provider", wanted.agent).into()),
         [only] => *only,
         _ => choices
             .iter()
@@ -59,7 +59,7 @@ pub(super) fn selection<'a>(catalog: &'a Value, request: &'a Open) -> Result<Sel
     let models = provider["models"]
         .as_array()
         .ok_or("T3 Code returned no models")?;
-    let family = Family::parse(&request.model, Client::parse(&request.agent)?)?;
+    let family = Family::parse(&wanted.model, Client::parse(&wanted.agent)?)?;
     let (id, model) = models
         .iter()
         .filter_map(|m| {
@@ -68,7 +68,7 @@ pub(super) fn selection<'a>(catalog: &'a Value, request: &'a Open) -> Result<Sel
         })
         .max_by(|(left, _), (right, _)| left.cmp(right))
         .map(|(_, model)| model)
-        .ok_or_else(|| format!("T3 Code offers no {}", request.model))?;
+        .ok_or_else(|| format!("T3 Code offers no {}", wanted.model))?;
     let options = model["options"]
         .as_array()
         .and_then(|opts| {
@@ -76,13 +76,13 @@ pub(super) fn selection<'a>(catalog: &'a Value, request: &'a Open) -> Result<Sel
                 if !option["values"]
                     .as_array()?
                     .iter()
-                    .any(|v| v == &request.effort)
+                    .any(|v| v == &wanted.effort)
                 {
                     return None;
                 }
                 match option["id"].as_str()? {
-                    "effort" => Some(Options::Effort(&request.effort)),
-                    "reasoningEffort" => Some(Options::ReasoningEffort(&request.effort)),
+                    "effort" => Some(Options::Effort(&wanted.effort)),
+                    "reasoningEffort" => Some(Options::ReasoningEffort(&wanted.effort)),
                     _ => None,
                 }
             })
@@ -120,23 +120,18 @@ mod tests {
 
     #[test]
     fn a_selection_requires_a_named_provider_offering_the_lanes_effort() {
-        let request = Open {
-            title: "Check changes".into(),
-            folder: "project".into(),
-            id: uuid::Uuid::new_v4(),
+        let wanted = Wanted {
             agent: "claude".into(),
             model: "opus".into(),
             effort: "high".into(),
-            prompt: "Check the change".into(),
-            recipient: None,
         };
         let mut catalog = json!({"providers":[{
             "driverKind":"claudeAgent",
             "models":[{"id":"claude-opus-4-8","options":[{"id":"effort","values":["high"]}]}]
         }]});
-        assert!(selection(&catalog, &request).is_err());
+        assert!(selection(&catalog, &wanted).is_err());
         catalog["providers"][0]["providerInstanceId"] = json!("local");
-        let chosen = selection(&catalog, &request).unwrap();
+        let chosen = selection(&catalog, &wanted).unwrap();
         assert_eq!(
             json!(chosen),
             json!({
@@ -144,7 +139,7 @@ mod tests {
             })
         );
         catalog["providers"][0]["models"][0]["options"][0]["values"] = json!(["low"]);
-        assert!(selection(&catalog, &request).is_err());
+        assert!(selection(&catalog, &wanted).is_err());
     }
 
     #[test]

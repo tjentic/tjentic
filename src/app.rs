@@ -6,7 +6,8 @@ mod t3code;
 use crate::{
     domain::{
         item::handoff::Transfer,
-        session::{Host, Launch},
+        lane::Setting,
+        session::{Host, Launch, restart::Restart},
     },
     session::presence::Presence,
     sqlite::handoffs::Handoff,
@@ -74,15 +75,77 @@ pub(crate) fn message(text: &str) -> &str {
     t3code::message(text).unwrap_or(text)
 }
 
+/// What a session of this user asks its chat's relay to have the app do. It names only a record of
+/// the store, so nothing else can be asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Ask {
+    /// Say whether the app lets TJ use its chats.
+    Access,
+    /// Open the recipient of this handoff.
+    Open(Uuid),
+    /// Go on after this restart, on the model it gives.
+    GoOn(Uuid),
+}
+
+/// The same, with all that the app is given.
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Step {
+    Open(Open),
+    GoOn(GoOn),
+}
+
+/// The model and effort a chat runs on, by the agent that has it.
+#[derive(Serialize, Deserialize)]
+struct Model {
+    agent: String,
+    model: String,
+    effort: String,
+}
+
+impl From<&Setting> for Model {
+    fn from(setting: &Setting) -> Self {
+        Self {
+            agent: setting.family().client().to_string(),
+            model: setting.family().to_string(),
+            effort: setting.effort().as_str().to_owned(),
+        }
+    }
+}
+
+/// A chat that goes on by itself on another model, once the turn that runs ends.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct GoOn {
+    /// The restart, which the app does once however often it is asked.
+    id: Uuid,
+    chat: String,
+    on: Model,
+    message: String,
+}
+
+impl GoOn {
+    /// How the chat of `host` goes on after `restart` on `setting`, with `message`.
+    pub(crate) fn new(
+        restart: &Restart,
+        setting: &Setting,
+        host: &Host,
+        message: &str,
+    ) -> std::result::Result<Self, OpenError> {
+        Ok(Self {
+            id: restart.id().into_untyped_uuid(),
+            chat: t3code::thread(host).ok_or(OpenError::NoThread)?.to_owned(),
+            on: setting.into(),
+            message: message.to_owned(),
+        })
+    }
+}
+
 /// A recorded handoff as its sender's app opens it.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Open {
     title: String,
     folder: std::path::PathBuf,
     id: Uuid,
-    agent: String,
-    model: String,
-    effort: String,
+    on: Model,
     prompt: String,
     recipient: Option<String>,
 }
@@ -110,29 +173,27 @@ impl Open {
                 .unwrap_or_else(|| handoff.item.worktree())
                 .to_path_buf(),
             id: handoff.transfer.id().into_untyped_uuid(),
-            agent: handoff.client.to_string(),
-            model: decision.setting.family().to_string(),
-            effort: decision.setting.effort().as_str().to_owned(),
+            on: (&decision.setting).into(),
             prompt: handoff.prompt.clone().ok_or(OpenError::Incomplete)?,
             recipient,
         })
     }
 }
 
-/// Why a handoff could not open in the sender's app.
+/// Why a session's app didn't do what its chat needs.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     /// An older offer is missing its lane decision or prompt.
     #[error("the handoff needs a lane decision and an assignment")]
     Incomplete,
-    /// A named recipient needs an address in the same kind of app.
-    #[error("the recipient has no recorded thread in this app")]
+    /// A chat needs an address in the same kind of app.
+    #[error("the chat has no recorded thread in this app")]
     NoThread,
     /// The sender's local endpoint could not be found.
     #[error("cannot locate the sender's chat")]
     Locate(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The relay stopped or was unreachable.
-    #[error("cannot reach this chat. Reopen it through TJ and retry the handoff")]
+    #[error("cannot reach this chat. Reopen it through TJ and try again")]
     Connect(#[from] std::io::Error),
     /// Another user's program answers where the relay should.
     #[error("the program at this chat's address isn't yours, so TJ sent it nothing")]
@@ -140,7 +201,7 @@ pub enum OpenError {
     /// The two programs disagree on what to send or receive.
     #[error("invalid chat reply. Restart the app after updating TJ")]
     Protocol(#[from] serde_json::Error),
-    /// The app told the relay why it couldn't open the recipient.
+    /// The app told the relay why it couldn't do it.
     #[error("{0}")]
     Refused(String),
 }
@@ -152,9 +213,22 @@ pub fn open(
     launch: TypedUuid<Launch>,
     transfer: TypedUuid<Transfer>,
 ) -> std::result::Result<String, OpenError> {
-    socket::send(
-        state,
-        launch.into_untyped_uuid(),
-        transfer.into_untyped_uuid(),
-    )
+    let ask = Ask::Open(transfer.into_untyped_uuid());
+    socket::send(state, launch.into_untyped_uuid(), ask)
+}
+
+/// Ask the live relay of the chat of `launch` to have it go on after `restart` on that one's
+/// model, as [`open`] does for a handoff. The app takes that only while the chat's turn runs.
+pub fn go_on(
+    state: &Path,
+    launch: TypedUuid<Launch>,
+    restart: TypedUuid<Restart>,
+) -> std::result::Result<String, OpenError> {
+    let ask = Ask::GoOn(restart.into_untyped_uuid());
+    socket::send(state, launch.into_untyped_uuid(), ask)
+}
+
+/// Whether the app of the chat of `launch` lets TJ open chats and set their models.
+pub fn is_open_to(state: &Path, launch: TypedUuid<Launch>) -> bool {
+    socket::send(state, launch.into_untyped_uuid(), Ask::Access).is_ok()
 }

@@ -26,7 +26,6 @@ use crate::{
     },
     folders::Folders,
     processes::{Ancestor, Table},
-    session::context::Context,
     sqlite::{ReadError, StorageError, Store},
 };
 
@@ -66,12 +65,12 @@ pub enum TabError {
          start a subagent for it: close it, then run tj recover {0}"
     )]
     Outdated(Uuid),
-    /// An app shows it.
+    /// Its app's relay is from before the last update.
     #[error(
-        "an app shows session {0}, which TJ can't restart or start a subagent for there yet: hand \
-         separate work on with tj handoff instead"
+        "chat {0} opened before the last update of tj, which can't open it again or start a \
+         subagent for it: quit its app and open it again, then go on here"
     )]
-    App(Uuid),
+    OutdatedChat(Uuid),
     /// The launches couldn't be read.
     #[error(transparent)]
     Launches(#[from] ReadError),
@@ -153,7 +152,7 @@ impl Session {
             .open_in(&pids);
         let mut session = Self {
             conversation: named,
-            launch: Self::launches(store)?.under(&above),
+            launch: Self::launches(store)?.under(&above, named),
         };
         // A Claude that the tab's agent runs without a screen records nothing, so the nearest that
         // does is the tab's own, which never had its conversation.
@@ -366,6 +365,14 @@ impl Session {
             return Ok(());
         };
         let (client, id) = (self.conversation.client(), self.conversation.native_id());
+        // A relay's launch is of one chat, which it recorded as it opened that.
+        if self.is_relayed() {
+            return if launch.session() == Some(self.conversation) {
+                Ok(())
+            } else {
+                Err(InsideError::Inside { client, id })
+            };
+        }
         let mut records = records::of(client, folders).map_err(records::ReadError::from)?;
         if records.is_of(id, launch)? {
             Ok(())
@@ -374,16 +381,17 @@ impl Session {
         }
     }
 
-    /// Its launch, whose `tj` can restart it in its tab and start subagents for it.
+    /// Its launch, whose `tj` can open it again in its tab or chat and start subagents for it.
     pub fn tab(&self, store: &mut Store) -> Result<&Launch, TabError> {
         let id = self.conversation.native_id();
         let launch = self.own_launch().ok_or(TabError::Unlaunched(id))?;
-        if self.is_relayed() {
-            return Err(TabError::App(id));
-        }
         let mut outdated = store.launches_before_update()?.into_iter();
         if outdated.any(|before| before.id() == launch.id()) {
-            return Err(TabError::Outdated(id));
+            return Err(if self.is_relayed() {
+                TabError::OutdatedChat(id)
+            } else {
+                TabError::Outdated(id)
+            });
         }
         Ok(launch)
     }
@@ -394,15 +402,7 @@ impl Session {
         launch.filter(|launch| launch.placement().client == self.conversation.client())
     }
 
-    /// Whether an app such as T3 Code shows it, as `context` tells for one TJ didn't open. A
-    /// session in a terminal inside an app has the app's markers too, but no relay opened it.
-    pub fn is_in_app(&self, context: &Context) -> bool {
-        self.own_launch()
-            .map_or(context.host().is_some(), |_| self.is_relayed())
-    }
-
-    /// Whether a relay opened it for an app, which can't yet restart it, copy it or start a
-    /// subagent for it.
+    /// Whether a relay opened it for an app such as T3 Code, which shows it as a chat.
     pub fn is_relayed(&self) -> bool {
         self.own_launch()
             .is_some_and(|launch| relay::runs(launch.wrapper()))
@@ -424,14 +424,23 @@ impl Session {
 pub(crate) struct Launches(Vec<Launch>);
 
 impl Launches {
-    /// The one that the nearest of the processes `above` belongs to.
-    pub(crate) fn under(&self, above: &[Ancestor]) -> Option<Launch> {
-        above.iter().find_map(|process| {
-            let mut launches = self.0.iter();
-            launches
-                .find(|launch| launch.wrapper().pid() == process.pid)
-                .cloned()
-        })
+    /// The one that the nearest of the processes `above` belongs to. An app's relay may have
+    /// several, and then it is the one of `conversation`.
+    pub(crate) fn under(&self, above: &[Ancestor], conversation: Handle) -> Option<Launch> {
+        let launches = above.iter().find_map(|process| {
+            let launches = self.0.iter();
+            let launches: Vec<_> = launches
+                .filter(|launch| launch.wrapper().pid() == process.pid)
+                .collect();
+            (!launches.is_empty()).then_some(launches)
+        })?;
+        match launches[..] {
+            [only] => Some(only.clone()),
+            _ => launches
+                .into_iter()
+                .find(|launch| launch.session() == Some(conversation))
+                .cloned(),
+        }
     }
 
     /// Those that opened `client`.

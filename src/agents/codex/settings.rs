@@ -280,11 +280,6 @@ impl Screen {
                 "/usr/bin/true".into(),
             ),
             ("mcp_servers.codex_tui.enabled".to_owned(), false.into()),
-            // Called by themselves, TJ's tools can wait and show who calls them.
-            (
-                "features.code_mode.direct_only_tool_namespaces".to_owned(),
-                Value::Array(vec!["mcp__tj".into()]),
-            ),
             // The tab keeps the title TJ gave it.
             ("tui.terminal_title".to_owned(), Value::Array(Vec::new())),
             (
@@ -312,12 +307,6 @@ pub(super) fn tools(
         .chain(TOOL_VARIABLES)
         .map(Value::from)
         .collect();
-    let longest_call = match host {
-        // `wait`'s, for a subagent.
-        Host::Terminal => 3600,
-        // Creating an item can wait for another caller's create, then for each tracker.
-        Host::App => 300,
-    };
     Ok(vec![
         ("mcp_servers.tj.command".to_owned(), tj.text()?.into()),
         ("mcp_servers.tj.args".to_owned(), Value::Array(args)),
@@ -327,7 +316,13 @@ pub(super) fn tools(
         ),
         (
             "mcp_servers.tj.tool_timeout_sec".to_owned(),
-            longest_call.into(),
+            // `wait`'s, for a subagent.
+            3600.into(),
+        ),
+        // Called by themselves, TJ's tools can wait and show who calls them.
+        (
+            "features.code_mode.direct_only_tool_namespaces".to_owned(),
+            Value::Array(vec!["mcp__tj".into()]),
         ),
         // Codex alone knows when its turns run, and holds off idle sleep for each.
         ("features.prevent_idle_sleep".to_owned(), true.into()),

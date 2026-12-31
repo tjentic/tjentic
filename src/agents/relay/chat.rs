@@ -10,6 +10,10 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use uuid::Uuid;
 
@@ -30,6 +34,8 @@ pub(super) struct Chat<'a> {
     /// `assigned`.
     recorded: Option<Uuid>,
     progress: Progress,
+    /// Whether the host was asked to have it go on after a restart, until its next turn.
+    going_on: Arc<AtomicBool>,
 }
 
 enum Progress {
@@ -64,6 +70,7 @@ impl<'a> Chat<'a> {
             } else {
                 Progress::New
             },
+            going_on: Arc::default(),
         };
         let reply = relay.request(
             id,
@@ -129,23 +136,40 @@ impl<'a> Chat<'a> {
         Ok(file)
     }
 
+    /// Take what this chat's sessions ask, with the `access` its app gives now.
     pub(super) fn listen(&mut self, access: Option<app::Access>) -> Result<()> {
         if let Some(listener) = &self.listener {
             listener.replace(access);
-        } else if let Some(access) = access {
+        } else {
             let (installed, id) = (self.relay.installed.clone(), self.id);
-            let listener = app::socket::Listener::start(
-                &installed.state.clone(),
-                id,
-                access,
-                move |transfer| {
-                    let offer = installed.request(id, Action::Offer { transfer })?;
-                    Ok(serde_json::from_value(offer)?)
-                },
-            )?;
+            let going_on = Arc::clone(&self.going_on);
+            let listener =
+                app::socket::Listener::start(&installed.state.clone(), id, access, move |ask| {
+                    let action = match ask {
+                        app::Ask::Access => return Err("nothing to read".into()),
+                        app::Ask::Open(transfer) => Action::Offer { transfer },
+                        app::Ask::GoOn(restart) => Action::GoOn { restart },
+                    };
+                    let step = serde_json::from_value(installed.request(id, action)?)?;
+                    if matches!(step, app::Step::GoOn(_)) {
+                        going_on.store(true, Ordering::SeqCst);
+                    }
+                    Ok(step)
+                })?;
             self.listener = Some(listener);
         }
         Ok(())
+    }
+
+    /// Record that the chat took its next turn after a restart, whoever's message that is. The
+    /// chat works on without the record, which its next turn tries again.
+    pub(super) fn went_on(&self) {
+        if self.going_on.swap(false, Ordering::SeqCst)
+            && let Err(error) = self.relay.request(self.id, Action::WentOn)
+        {
+            self.going_on.store(true, Ordering::SeqCst);
+            eprintln!("tj: recording that this chat went on: {error}");
+        }
     }
 
     /// The standards selected for this chat, when the client hasn't confirmed them.

@@ -7,9 +7,10 @@ mod rpc;
 pub(super) mod setup;
 mod tools;
 
-use self::tools::{Call, Tool, Workspace};
-use super::{Open, Result};
+use self::tools::{Call, Mode, Tool, Workspace};
+use super::{GoOn, Open, Result};
 use crate::{domain::session::Host, session::presence::Presence};
+use serde_json::Value;
 
 pub(super) const THREAD_ID: &str = "T3CODE_THREAD_ID";
 pub(super) const SESSION_VARIABLES: [&str; 2] = [THREAD_ID, "T3CODE_CLI_PATH"];
@@ -69,9 +70,9 @@ impl Access {
     pub(super) fn open(&mut self, request: &Open) -> Result<String> {
         self.initialize()?;
         let catalog = self.call(&Call::Catalog {
-            search: &request.model,
+            search: &request.on.model,
         })?;
-        let model_selection = model::selection(&catalog, request)?;
+        let model_selection = model::selection(&catalog, &request.on)?;
         let result = if let Some(thread_id) = &request.recipient {
             self.call(&Call::Configure {
                 thread_id,
@@ -81,6 +82,7 @@ impl Access {
                 thread_id,
                 message: &request.prompt,
                 client_request_id: request.id,
+                mode: Mode::Auto,
             })?
         } else {
             // The caller's authenticated session supplies its project and local environment.
@@ -94,6 +96,38 @@ impl Access {
                 },
             })?
         };
+        Self::thread(&result)
+    }
+
+    /// Set the chat's model, which it runs on once its turn ends, and have its next turn go on. T3
+    /// Code then opens the client again by itself, on that model.
+    pub(super) fn go_on(&mut self, request: &GoOn) -> Result<String> {
+        self.initialize()?;
+        let catalog = self.call(&Call::Catalog {
+            search: &request.on.model,
+        })?;
+        let thread_id = &request.chat;
+        self.call(&Call::Configure {
+            thread_id,
+            model_selection: model::selection(&catalog, &request.on)?,
+        })?;
+        let sent = self.call(&Call::Send {
+            thread_id,
+            message: &request.message,
+            client_request_id: request.id,
+            mode: Mode::Queue,
+        });
+        let sent = sent.map_err(|why| {
+            format!(
+                "{why}. This chat is on {} at {} effort now, from its next message on",
+                request.on.model, request.on.effort
+            )
+        })?;
+        Self::thread(&sent)
+    }
+
+    /// The chat that `result` names.
+    fn thread(result: &Value) -> Result<String> {
         Ok(result["threadId"]
             .as_str()
             .ok_or("T3 Code returned no thread")?

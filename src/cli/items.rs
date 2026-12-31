@@ -1131,10 +1131,7 @@ impl Creation {
         };
         let mut taken = None;
         let own = recipient.as_ref().is_some_and(|own| own.told.is_none());
-        let judges = session
-            .as_ref()
-            .filter(|session| own && !session.is_in_app(&invocation.context));
-        match judges {
+        match session.as_ref().filter(|_| own) {
             Some(session) => {
                 let request = store.request(id)?;
                 let created = request

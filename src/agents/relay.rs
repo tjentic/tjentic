@@ -50,7 +50,8 @@ pub(super) type Result<T> = std::result::Result<T, Failure>;
 // A relay must clear the previous standards record before sending a replacement.
 // The installed command reads a handoff's offer for the relay, and answers only its own parent.
 // It says whether a conversation keeps an assignment its client couldn't answer.
-const VERSION: u32 = 5;
+// It says how a chat goes on after a restart, and hears that it did.
+const VERSION: u32 = 6;
 const PROTOCOL_QUERY: &str = "--tj-relay-protocol";
 
 /// The agent side of a launch. The host can run either protocol.
@@ -141,6 +142,12 @@ enum Action {
     Offer {
         transfer: Uuid,
     },
+    /// What to send the host for this chat to go on after a restart.
+    GoOn {
+        restart: Uuid,
+    },
+    /// The chat took its next message since, so it went on.
+    WentOn,
     Close,
 }
 

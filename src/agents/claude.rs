@@ -463,6 +463,11 @@ impl ports::Driver for Driver {
 }
 
 impl Driver {
+    /// What TJ tells an agent whose session a person sees.
+    fn hints() -> String {
+        format!("{}\n\n{}", handoff::hint(), restart::HINT)
+    }
+
     fn instructions(hints: &str, start: &Start, always_on: &str) -> String {
         let mut hint = format!("{hints}\n");
         if let Some(notes) = &start.notes {
@@ -529,7 +534,7 @@ impl Driver {
                     Some(original) => Some(self.mode(original)),
                     None => self.permission_mode.clone(),
                 },
-                format!("{}\n\n{}", handoff::hint(), restart::HINT),
+                Self::hints(),
             ),
             Seen::Headless { mode } => (
                 HEADLESS.iter().map(OsString::from).collect(),

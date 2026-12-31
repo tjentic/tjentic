@@ -237,34 +237,6 @@ impl Handoff {
         Ok(ExitCode::SUCCESS)
     }
 
-    /// Hand `task` on from an app's chat, whose agent names the lane at once.
-    pub(super) fn tool(
-        invocation: &Invocation,
-        task: String,
-        title: String,
-        lane: String,
-        reason: String,
-        next: Option<String>,
-    ) -> Result<String> {
-        let restart = "Please restart the TJ tool server";
-        gate::require_for_tool(&invocation.folders, "handoff", restart)
-            .map_err(anyhow::Error::msg)?;
-        Self {
-            item: Some(task),
-            retry: None,
-            cancel: None,
-            to: None,
-            next,
-            title: Some(title),
-            lane: Some(lane),
-            reason: Some(reason),
-            judgement: None,
-            own_model: false,
-            host: None,
-        }
-        .dispatch(invocation)
-    }
-
     /// Do as it says: what the agent or the person reads.
     fn dispatch(self, invocation: &Invocation) -> Result<String> {
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
@@ -305,10 +277,7 @@ impl Handoff {
             return Ok(format!("Cancelled transfer {id}."));
         }
         let opener = Opener::find(invocation, &mut store, caller)?;
-        let judges = session
-            .clone()
-            .filter(|session| !session.is_in_app(&invocation.context));
-        let opened = match (self.retry, judges) {
+        let opened = match (self.retry, session.clone()) {
             (Some(retry), _) => {
                 let id = TypedUuid::from_untyped_uuid(retry);
                 let handoff = store
@@ -918,6 +887,9 @@ impl Opener {
                 })
                 .and_then(|session| session.launch());
             if let Some(chat) = chat {
+                if !app::is_open_to(invocation.folders.state()?, chat) {
+                    bail!("this chat's app gave TJ no access to open another chat");
+                }
                 return Ok(Self::Chat(chat));
             }
         }

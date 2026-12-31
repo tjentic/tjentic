@@ -22,7 +22,10 @@ use crate::{
         client::Client,
         item::handoff::{State, TabTitle},
         report::{Failure, ports::Reports as _},
-        session::{EndReason, Handle, Launch, Placement, Wrapper},
+        session::{
+            EndReason, Handle, Launch, Placement, Wrapper,
+            restart::{self, Reason, ports::Restarts as _},
+        },
         tab::Items,
     },
     folders::Folders,
@@ -288,13 +291,39 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 )
                 .into());
             }
-            let offer = offer(&mut store, handoff)?;
+            let offer = app::Step::Open(offer(&mut store, handoff)?);
             return Ok(serde_json::to_value(offer)?);
+        }
+        Action::GoOn { restart } => {
+            let launch = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .ok_or("this chat is no longer open")?;
+            let restart = store
+                .due(id)?
+                .filter(|due| due.id().into_untyped_uuid() == restart)
+                .ok_or("this chat is due no such restart")?;
+            let Reason::Lane(setting) = restart.reason() else {
+                return Err("this restart changes no model".into());
+            };
+            let host = launch.placement().host.as_ref();
+            let host = host.ok_or("this chat has no recorded app thread")?;
+            let go_on = app::GoOn::new(&restart, setting, host, restart.prompt().unwrap_or(""))?;
+            return Ok(serde_json::to_value(app::Step::GoOn(go_on))?);
+        }
+        Action::WentOn => {
+            if let Some(due) = store.due(id)? {
+                store.end(due.id(), &restart::State::Done, Utc::now())?;
+            }
         }
         Action::Close => {
             if let Some(launch) = store.launch(id)? {
                 if launch.wrapper() != owner {
                     return Err("another process owns the launch".into());
+                }
+                // The app opens the chat again by itself, with everything as it is then.
+                if let Some(due) = store.due(id)? {
+                    store.end(due.id(), &restart::State::Done, Utc::now())?;
                 }
                 // An earlier close may have stopped between here and the end.
                 if launch.state().is_open() {

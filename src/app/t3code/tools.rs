@@ -63,6 +63,7 @@ pub(super) enum Call<'a> {
         thread_id: &'a str,
         message: &'a str,
         client_request_id: Uuid,
+        mode: Mode,
     },
     Launch {
         title: &'a str,
@@ -71,6 +72,16 @@ pub(super) enum Call<'a> {
         model_selection: Selection<'a>,
         workspace_strategy: Workspace<'a>,
     },
+}
+
+/// When a chat gets a message.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Mode {
+    /// At once, in the turn that runs where one does.
+    Auto,
+    /// As its next turn.
+    Queue,
 }
 
 impl Call<'_> {

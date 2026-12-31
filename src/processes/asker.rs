@@ -180,13 +180,15 @@ pub(super) mod linux {
         }
     }
 
-    /// Whether the process `id` runs as another user than this one, or `None` when Linux no
-    /// longer says.
+    /// Whether the process `id` runs as another user than this one, or `None` when it has gone, or
+    /// has lost its memory as it ends.
     fn is_another_user_s(id: Pid) -> Option<bool> {
         let own = nix::unistd::Uid::effective().to_string();
         let status = proc_file(id, "status").ok()??;
         let status = String::from_utf8_lossy(&status);
-        let ids = status.lines().find_map(|line| line.strip_prefix("Uid:"))?;
+        let field = |name| status.lines().find_map(|line| line.strip_prefix(name));
+        field("VmSize:")?;
+        let ids = field("Uid:")?;
         // The real user's ID comes first, then the effective one's.
         Some(ids.split_ascii_whitespace().nth(1)? != own)
     }
@@ -240,8 +242,10 @@ pub(super) mod linux {
                     !program.exited
                         && unsplit
                         && before.variables.len() == environment.len()
-                        // One that has gone since had shown them all.
-                        && Stat::read(id).is_none_or(|after| after.variables == before.variables)
+                        // One that has ended since had shown them all.
+                        && Stat::read(id).is_none_or(|after| {
+                            after.exited || after.variables == before.variables
+                        })
                 }
                 // Another user's stay hidden, which says nothing of whether it runs, and so do
                 // those of the user's `systemd`. One that ends as it is read hides them too, and
@@ -295,8 +299,9 @@ pub(super) mod linux {
         /// process, or its line kept changing.
         fn of(pid: u32, read: &impl Fn(u32) -> Option<Program>) -> Option<Self> {
             let mut missing = None;
+            let mut first = read(pid)?;
             for _ in 0..READS {
-                let mut line = vec![read(pid)?];
+                let mut line = vec![first];
                 loop {
                     let parent = line.last()?.parent;
                     // A reused ID could name a process under itself.
@@ -314,6 +319,8 @@ pub(super) mod linux {
                         break;
                     }
                 }
+                // One that has gone meanwhile is known as it was.
+                first = read(pid).unwrap_or_else(|| line.swap_remove(0));
             }
             None
         }
@@ -735,10 +742,50 @@ pub(super) mod linux {
         }
 
         #[test]
-        fn a_sender_that_ends_as_it_is_read_is_its_agent_s_or_unseen() {
-            // Linux hides its variables for only a moment as it ends, so many have to. What runs
-            // this test may be an agent's too, so only the sender itself is read.
-            let its_own = agent(Some(A), None);
+        fn a_running_program_that_hides_its_variables_is_not_taken_as_ended() {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            if nix::unistd::Uid::effective().is_root() {
+                return; // Linux hides nothing from root.
+            }
+            // Linux hides those of a program whose file the user can't read.
+            let folder = tempfile::tempdir().unwrap();
+            let program = folder.path().join("sleep");
+            std::fs::copy(which::which("sleep").unwrap(), &program).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o111)).unwrap();
+            let mut hidden = std::process::Command::new(&program)
+                .arg("600")
+                .spawn()
+                .unwrap();
+
+            let read = Program::read(hidden.id()).unwrap();
+            let shown = std::fs::read(format!("/proc/{}/environ", hidden.id()));
+            hidden.kill().unwrap();
+            hidden.wait().unwrap();
+
+            assert_eq!(shown.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            assert!(!read.exited, "{read:?}");
+            assert_eq!(read.marks, Marks::None);
+        }
+
+        #[test]
+        fn a_sender_known_before_a_hidden_parent_stays_known_once_it_has_gone() {
+            // With `hidepid`, no user can read the first process.
+            let reads = std::cell::Cell::new(0);
+            let read = |pid| {
+                if pid != 20 {
+                    return None;
+                }
+                reads.set(reads.get() + 1);
+                (reads.get() == 1).then(|| of(A, program(20, "kill", 1)))
+            };
+
+            assert_eq!(Asker::find(Some(20), &read), agent(Some(A), None));
+        }
+
+        #[test]
+        fn a_sender_that_ends_as_it_is_read_never_looks_like_another_user_s() {
+            // Linux hides its variables for only a moment as it ends, so many have to.
             let ends = || {
                 for _ in 0..250 {
                     let mut sender = sender();
@@ -747,10 +794,13 @@ pub(super) mod linux {
                     let collected = thread::spawn(move || sender.wait().unwrap());
                     loop {
                         let gone = collected.is_finished();
-                        let asker = Asker::find(Some(pid), &|read| {
-                            (read == pid).then(|| Program::read(read)).flatten()
-                        });
-                        assert!([its_own, Asker::Unseen].contains(&asker), "{asker:?}");
+                        let sender = Program::read(pid);
+                        assert!(
+                            sender.as_ref().is_none_or(|sender| {
+                                sender.exited || sender.marks == Marks::Agent(Some(handle(A)))
+                            }),
+                            "{sender:?}"
+                        );
                         if gone {
                             break;
                         }

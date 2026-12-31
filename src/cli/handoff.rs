@@ -60,7 +60,7 @@ const PASSED: [&str; 9] = [
 const SERVER: [&str; 3] = ["TMUX", "TMUX_PANE", "TMUX_TMPDIR"];
 
 /// The full help of the option that takes a delegation's lane: what each lane is for.
-fn lane_help() -> String {
+pub(super) fn lane_help() -> String {
     format!(
         "The delegation's lane: the capability the work needs, {}. TJ sets the model and effort.",
         Lane::purposes()

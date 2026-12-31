@@ -1,13 +1,14 @@
 //! The review settings a project commits in `.tjentic/config.toml`: its `[review]` table, which
 //! names a procedure for each subject a pull request changes and the paths that are designs and
 //! critical code. A procedure is a task skill of a plugin the repository selects, written
-//! `<plugin>:<skill>`.
+//! `<plugin>:<skill>`. The paths choose only those subjects' procedures: whoever runs `tj review`
+//! states the review's lane.
 //!
 //! ```toml
 //! [review]
 //! code = "<plugin>:<skill>"
+//! design = "<plugin>:<skill>"
 //! design-paths = ["designs/**"]
-//! critical-paths = ["src/**", "migrations/**"]
 //! ```
 
 use std::{ops::Range, string::FromUtf8Error};
@@ -117,6 +118,21 @@ pub enum ProceduresError {
     CriticalWithoutPaths {
         /// The line of `review.critical`, from 1.
         line: usize,
+    },
+    /// The table names design or critical paths but not their procedure. Alone, the paths chose
+    /// the review's lane, which whoever runs `tj review` now states.
+    #[error(
+        "{FILE}:{line}: {key} is set but {procedure} is not: paths no longer choose the review's \
+         lane, which tj review --lane states. Set {procedure} to name their procedure, or remove \
+         {key} to have them reviewed as any other file"
+    )]
+    PathsWithoutProcedure {
+        /// The line of the paths' key, from 1.
+        line: usize,
+        /// The paths' setting, in dotted form.
+        key: &'static str,
+        /// The procedure's setting, in dotted form.
+        procedure: &'static str,
     },
     /// A list of design or critical paths is empty, so it names no path.
     #[error(
@@ -258,6 +274,26 @@ impl Table {
             });
         }
         let paths = self.paths(&line_of)?;
+        for (unused, key, procedure) in [
+            (
+                self.design_paths.is_some() && self.design.is_none(),
+                "review.design-paths",
+                "review.design",
+            ),
+            (
+                self.critical_paths.is_some() && self.critical.is_none(),
+                "review.critical-paths",
+                "review.critical",
+            ),
+        ] {
+            if unused {
+                return Err(ProceduresError::PathsWithoutProcedure {
+                    line: line_of(key),
+                    key,
+                    procedure,
+                });
+            }
+        }
         let skill = |key, value: Option<String>| {
             value
                 .map(|text| Skill::parse(&text))
@@ -315,7 +351,8 @@ mod tests {
     fn the_review_table_names_a_procedure_per_subject_and_the_design_and_critical_paths() {
         let Ok(settings) = read(
             "merge = \"agents\"\n\n[review]\ncode = \"example:review\"\n\
-             documents = \"example-docs:review\"\ndesign-paths = [\"designs/**\"]\n\
+             documents = \"example-docs:review\"\ndesign = \"example-designs:review\"\n\
+             design-paths = [\"designs/**\"]\ncritical = \"example:critical\"\n\
              critical-paths = [\"src/**\"]\n",
         ) else {
             panic!("refused");
@@ -325,9 +362,9 @@ mod tests {
             settings.procedures,
             Procedures::new(
                 Some(skill("example:review")),
-                None,
+                Some(skill("example:critical")),
                 Some(skill("example-docs:review")),
-                None
+                Some(skill("example-designs:review"))
             )
         );
         assert_eq!(
@@ -339,8 +376,30 @@ mod tests {
         );
         assert_eq!(
             settings.procedures.of(Subject::CriticalCode),
-            Some(&skill("example:review"))
+            Some(&skill("example:critical"))
         );
+    }
+
+    #[test]
+    fn paths_that_only_chose_the_lane_are_refused_naming_what_replaced_them() {
+        for (text, said) in [
+            (
+                "[review]\ncode = \"x:review\"\ncritical-paths = [\"src/**\"]\n",
+                ".tjentic/config.toml:3: review.critical-paths is set but review.critical is not: \
+                 paths no longer choose the review's lane, which tj review --lane states. Set \
+                 review.critical to name their procedure, or remove review.critical-paths to have \
+                 them reviewed as any other file",
+            ),
+            (
+                "[review]\ndesign-paths = [\"designs/**\"]\n",
+                ".tjentic/config.toml:2: review.design-paths is set but review.design is not: \
+                 paths no longer choose the review's lane, which tj review --lane states. Set \
+                 review.design to name their procedure, or remove review.design-paths to have \
+                 them reviewed as any other file",
+            ),
+        ] {
+            assert_eq!(refused(text).to_string(), said);
+        }
     }
 
     #[test]

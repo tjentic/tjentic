@@ -235,7 +235,7 @@ What each state looks like, and what you do:
 | Nothing new | Nothing: no reviewer runs |
 
 - Both the built-in review and the review skill read the same range.
-- Every round takes its lane and each subject's procedure from the whole pull request's paths, as the built gate gives them, not from the range it reads. A later round that reads only a fix to a document still runs on the lane the pull request's critical code needs, because its verdicts judge findings from the whole pull request.
+- Every round takes each subject's procedure from the whole pull request's paths, not from the range it reads. Its caller states its lane, as for the first round, rated for the whole pull request, because its verdicts judge findings from all of it.
 - In a re-review TJ's brief tells the reviewer to read only that range, whatever the procedure it follows says.
 
 ### 4.2 What's tracked

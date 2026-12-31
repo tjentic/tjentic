@@ -149,22 +149,15 @@ impl<'a> Comment<'a> {
             format!("## TJ review of `{}`", candidate.head().as_str()),
             String::new(),
             range,
-            match report.standards().lead() {
-                Some(lead) => format!(
-                    "Reviewer: {}, {} at `{}` (lane {}, for its {lead}).",
-                    reviewer.agent(),
-                    model(reviewer.model()),
-                    reviewer.effort().as_str(),
-                    reviewer.lane()
-                ),
-                None => format!(
-                    "Reviewer: {}, {} at `{}` (lane {}).",
-                    reviewer.agent(),
-                    model(reviewer.model()),
-                    reviewer.effort().as_str(),
-                    reviewer.lane()
-                ),
-            },
+            // The reason is the caller's text, so it is shown inert too.
+            format!(
+                "Reviewer: {}, {} at `{}` (lane {}: {}).",
+                reviewer.agent(),
+                model(reviewer.model()),
+                reviewer.effort().as_str(),
+                reviewer.lane(),
+                self.inline(reviewer.reason().as_str())
+            ),
         ];
         if let Some((lane, others)) = reviewer.limited().split_first() {
             let others: Vec<String> = others
@@ -276,10 +269,9 @@ impl<'a> Comment<'a> {
                     .procedure()
                     .map_or_else(|| "TJ's default".to_owned(), |p| p.skill().to_string());
                 format!(
-                    "{} ({}, lane {}): {procedure}",
+                    "{} ({}): {procedure}",
                     part.subject(),
-                    Counted(part.paths().len(), "path"),
-                    part.subject().lane()
+                    Counted(part.paths().len(), "path")
                 )
             })
             .collect();
@@ -1076,7 +1068,7 @@ mod tests {
     use crate::domain::{
         client::Effort,
         forge::Oid,
-        lane::Lane,
+        lane::{Lane, Reason, Stated},
         plugin::{Name, Pin, Revision},
         review::{
             Candidate, Dismissal, Filed, Findings, Kind, Location, Model, Part, Procedure,
@@ -1171,7 +1163,11 @@ mod tests {
                 candidate: Candidate::new("main".to_owned(), oid('a'), oid('b')),
                 reviewer: Reviewer::new(
                     Slug::parse("claude").unwrap(),
-                    Lane::L4,
+                    // It mentions a team, which the comment must show inert.
+                    Stated {
+                        lane: Lane::L4,
+                        reason: Reason::new("Ordinary review for @team").unwrap(),
+                    },
                     Model::new("sonnet".to_owned(), Effort::new("high".to_owned()).unwrap())
                         .unwrap(),
                 ),
@@ -1259,9 +1255,8 @@ mod tests {
         for expected in [
             &format!("## TJ review of `{}`", "b".repeat(40)),
             &format!("Range `{}..{}`", "a".repeat(40), "b".repeat(40)),
-            "Reviewer: claude, `sonnet` at `high` (lane L4, for its code).",
-            "Procedures: code (2 paths, lane L4): example:review; documents (1 path, lane L4): \
-             TJ's default.",
+            "Reviewer: claude, `sonnet` at `high` (lane L4: ` Ordinary review for @team `).",
+            "Procedures: code (2 paths): example:review; documents (1 path): TJ's default.",
             "Conventions: `example` at `cccccccccccc`.",
             "**1 blocking finding.**",
             "| ` src/a.rs:7 ` | defect | HIGH |  | ` Off by one. It breaks. ` |",
@@ -1459,7 +1454,14 @@ mod tests {
             Effort::new("deep".to_owned()).unwrap(),
         )
         .unwrap();
-        fixture.reviewer = Reviewer::new(Slug::parse("paper-kite").unwrap(), Lane::L4, model);
+        fixture.reviewer = Reviewer::new(
+            Slug::parse("paper-kite").unwrap(),
+            Stated {
+                lane: Lane::L4,
+                reason: Reason::new("Ordinary review").unwrap(),
+            },
+            model,
+        );
         let text = fixture.comment(Outcome::Incomplete(&Unfinished::Checkout(
             CheckoutError::Changed,
         )));
@@ -1481,7 +1483,7 @@ mod tests {
         );
         assert!(text.contains("The `review` status is `error`"));
         assert!(
-            text.contains("\nProcedures: code (2 paths, lane L4): example:review;"),
+            text.contains("\nProcedures: code (2 paths): example:review;"),
             "{text}"
         );
         assert!(

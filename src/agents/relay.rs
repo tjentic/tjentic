@@ -88,6 +88,9 @@ pub(super) struct Settings {
     pub(super) arguments: Vec<String>,
     pub(super) config: Value,
     pub(super) managed: Pinned,
+    /// Why the client won't run TJ's hook, which nobody else is told.
+    #[serde(skip)]
+    pub(super) unhooked: Option<String>,
 }
 
 /// The marketplace whose plugins TJ loads, as [`Managed`] holds it.

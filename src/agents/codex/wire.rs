@@ -163,6 +163,12 @@ pub struct Hook {
     /// The plugin it comes from, as `<plugin>@<marketplace>`, when one does.
     #[serde(default)]
     pub plugin_id: Option<String>,
+    /// Where else it comes from, such as `sessionFlags` for one given with `-c`.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The command it runs.
+    #[serde(default)]
+    pub command: Option<String>,
 }
 
 impl Call for HooksList {

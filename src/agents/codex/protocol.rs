@@ -4,12 +4,7 @@ mod parameters;
 mod requests;
 
 use self::requests::Requests;
-use super::{
-    Program,
-    driver::Driver,
-    server::Server,
-    settings::{self, Loading},
-};
+use super::{Program, driver::Driver, server::Server, settings};
 use crate::{
     agents::{
         mcp::Host,
@@ -21,7 +16,6 @@ use crate::{
 };
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -62,28 +56,25 @@ impl Protocol for AppServer {
     }
     fn settings(&self, start: &Start, _: &Folders) -> Result<Settings> {
         let mut command = Program::find()?.command();
-        let initial = Loading::new(
-            start.folder.clone(),
-            &start.plugins,
-            &start.managed,
-            &BTreeMap::new(),
-        );
+        let tj = program::installed()?;
+        let first = Driver::first(&tj, start)?;
         command
             .current_dir(&start.scratch)
-            .args(settings::arguments(&initial.settings()?));
+            .args(settings::arguments(&first.settings()?));
         let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
-        let (loading, instructions, skills) = Driver::project(start, &mut server)?;
+        let project = Driver::project(start, &mut server, first)?;
         server.close();
-        let tools = settings::tools(&program::installed()?, Host::App)?;
+        let tools = settings::tools(&tj, Host::App)?;
         let mut config = json!({});
-        for (key, value) in loading.settings()?.into_iter().chain(tools) {
+        for (key, value) in project.loading.settings()?.into_iter().chain(tools) {
             config[key] = serde_json::to_value(value)?;
         }
         Ok(Settings {
-            instructions,
-            standards: Some(skills.to_string()),
+            instructions: project.instructions,
+            standards: Some(project.skills.to_string()),
             config,
             managed: (&start.managed).into(),
+            unhooked: project.unhooked.map(|unhooked| unhooked.to_string()),
             ..Settings::default()
         })
     }

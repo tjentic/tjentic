@@ -127,7 +127,7 @@ TJ files an item only once you say which session does its work. In a terminal, a
 | Owner | What TJ does |
 | --- | --- |
 | `self` | Records the conversation that files the item as its owner, also after `/clear`, or the new tab's session when its agent answers `tab`. A plain shell has no session, so it can't use this |
-| `claude:UUID` or `codex:UUID` | Records that session as the owner and tells it about the item, with a judgement of its lane to make unless an app shows it |
+| `claude:UUID` or `codex:UUID` | Records that session as the owner and tells it about the item, with a judgement of its lane to make |
 | `none` | Files the item with no owner, and `tj item list --unowned` shows it |
 
 When another session is told depends on its client:

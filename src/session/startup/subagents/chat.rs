@@ -27,8 +27,8 @@ const BEGINS: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
 
 /// Start the subagent `id`, which the chat `asker` of the app in the process `app` asked for, and
-/// wait until it has begun. The chat's own `tj` ends whenever the app opens the chat again, so this one runs apart
-/// from it, until it ends by itself, it is stopped or the app closes.
+/// wait until it has begun. The chat's own `tj` ends whenever the app opens the chat again, so this
+/// one runs apart from it, until it ends by itself, it is stopped or the app closes.
 pub(crate) fn start(
     id: TypedUuid<Subagent>,
     asker: Handle,

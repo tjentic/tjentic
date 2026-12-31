@@ -126,7 +126,7 @@ async fn answer(stream: Stream, access: Option<Access>, read: Arc<Read>) {
     let done = async {
         let mut line = String::new();
         timeout(ASK, (&mut stream).take(LONGEST).read_line(&mut line)).await??;
-        let ask = serde_json::from_str(&line)?;
+        let ask: Ask = serde_json::from_str(&line)?;
         let closed = "this chat's app gave TJ no access to its chats";
         if access.is_none() && ask.is_for_app() {
             return Err(closed.into());

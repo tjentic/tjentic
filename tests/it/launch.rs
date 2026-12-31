@@ -729,7 +729,7 @@ fn a_program_cannot_speak_for_another_process_s_relay() {
     fs::write(&file, request.to_string()).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
     let refused = scratch(&mut command, rig.root.path())
-        .args(["relay", "--protocol", "5"])
+        .args(["relay", "--protocol", "6"])
         .stdin(File::open(file).unwrap())
         .output()
         .unwrap();
@@ -1735,6 +1735,7 @@ fn check_claude_tools(arguments: &str) {
             "create_threads",
             "t3_thread_launch",
             "t3_thread_configure",
+            "t3_thread_transfer",
         ] {
             expected.push(format!("{server}__{tool}"));
         }
@@ -1783,9 +1784,12 @@ fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
     assert_eq!(run("tj-codex", &["app-server"], wire), echoed);
 
     // Only the first user message may claim a handoff. A later quote stays ordinary text.
-    let first = json!({"type":"user","message":{"content":"ordinary first turn"}});
+    let first = json!({
+        "type":"user", "uuid":Uuid::new_v4(), "message":{"content":"ordinary first turn"}
+    });
     let quote = json!({"type":"user","message":{"content":"TJ handoff example"}});
-    let messages = format!("{wire}{first}\n{quote}\n");
+    let first_line = format!("{first}\n");
+    let messages = format!("{wire}{first_line}{quote}\n");
     let initialize = json!({
         "type":"control_request", "request_id":"app",
         "request":{"subtype":"initialize","appendSystemPrompt":"from app","extra":{"future":true}}
@@ -1815,7 +1819,15 @@ fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
                     .starts_with("from app")
             );
         }
-        assert_eq!(rest, format!("{messages}finished\n"));
+        // Claude says what became of a message only by its ID, so one without gets one.
+        let (kept, rest) = rest.split_at(wire.len() + first_line.len());
+        assert_eq!(kept, format!("{wire}{first_line}"));
+        let (named, rest) = rest.split_once('\n').unwrap();
+        let mut named: Value = serde_json::from_str(named).unwrap();
+        let id = named.as_object_mut().unwrap().remove("uuid").unwrap();
+        assert!(Uuid::parse_str(id.as_str().unwrap()).is_ok(), "{id}");
+        assert_eq!(named, quote);
+        assert_eq!(rest, "finished\n");
     }
 }
 

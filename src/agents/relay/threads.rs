@@ -291,11 +291,11 @@ impl<'a> Threads<'a> {
     }
 
     /// Take `update` back, whose message the client dropped before any turn ran it.
-    pub(in crate::agents) fn withdraw(&mut self, update: Update) -> Result<()> {
-        let running = self.live.get_mut(&update.thread).ok_or(Refusal::Unbound)?;
-        match update.first {
-            Some(first) => running.chat.withdraw(first),
-            None => Ok(()),
+    pub(in crate::agents) fn withdraw(&mut self, update: &Update) {
+        if let Some(running) = self.live.get_mut(&update.thread)
+            && let Some(first) = &update.first
+        {
+            running.chat.withdraw(first);
         }
     }
 

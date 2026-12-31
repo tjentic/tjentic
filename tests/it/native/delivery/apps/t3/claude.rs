@@ -237,7 +237,11 @@ fn a_message_sent_before_claude_starts_on_a_handoff_waits_for_it() {
 #[test]
 #[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
 fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() {
-    for request in ["cancel_async_message", "interrupt"] {
+    for (request, unrecorded) in [
+        ("cancel_async_message", false),
+        ("cancel_async_message", true),
+        ("interrupt", false),
+    ] {
         let model = Model::start();
         let host = Host::new(&model);
         let sender = Uuid::new_v4();
@@ -249,18 +253,38 @@ fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() 
         let id = Uuid::new_v4();
         let (mut chat, _) = host.chat("--session-id", id, "new-thread");
 
+        let failing = unrecorded.then(|| fail_commits(&host.profile));
+        if let Some(failing) = &failing {
+            fs::write(failing, "\"Assignment\"\n").unwrap();
+        }
+
         let withdrawn = Uuid::new_v4();
-        chat.send(
-            &json!({"type":"user","session_id":id,"parent_tool_use_id":null,"uuid":withdrawn,
-            "message":{"role":"user","content":assignment}}),
-        );
+        let held = Uuid::new_v4();
+        let sent = [(assignment, withdrawn), ("and one mistake", held)];
+        let sent = &sent[..if request == "interrupt" { 2 } else { 1 }];
+        for (prompt, uuid) in sent {
+            chat.send(
+                &json!({"type":"user","session_id":id,"parent_tool_use_id":null,"uuid":uuid,
+                "message":{"role":"user","content":prompt}}),
+            );
+        }
         chat.send(&json!({"type":"control_request","request_id":"withdraw",
             "request":{"subtype":request,"message_uuid":withdrawn,"cancel_queued":true}}));
+        if request == "interrupt" {
+            let receipt = chat.until(|message| message["type"] == "control_response");
+            let cancelled = &receipt["response"]["response"]["cancelled"];
+            assert_eq!(*cancelled, json!([withdrawn, held]), "{receipt}");
+        }
 
         let next = turn(&mut chat, id, "something else");
         assert_eq!(next["is_error"], false, "{request}: {next}");
         assert!(model.request_with("something else").is_some(), "{request}");
-        assert!(model.request_with(assignment).is_none(), "{request}");
+        for (prompt, _) in sent {
+            assert!(model.request_with(prompt).is_none(), "{request}: {prompt}");
+        }
+        if let Some(failing) = failing {
+            fs::remove_file(failing).unwrap();
+        }
         drop(chat);
         let (mut chat, _) = host.chat("--resume", id, "new-thread");
         assert_eq!(turn(&mut chat, id, "continue")["is_error"], false);

@@ -26,6 +26,9 @@ pub(super) struct Chat<'a> {
     host: Option<String>,
     /// A handoff whose assignment is in the conversation, though the client hasn't worked on it.
     assigned: Option<Uuid>,
+    /// The assignment the store has for this conversation, which a failed write leaves behind
+    /// `assigned`.
+    recorded: Option<Uuid>,
     progress: Progress,
 }
 
@@ -55,6 +58,7 @@ impl<'a> Chat<'a> {
             listener: None,
             host: None,
             assigned: None,
+            recorded: None,
             progress: if resume.is_some() || history.is_some() {
                 Progress::WithHistory
             } else {
@@ -80,6 +84,7 @@ impl<'a> Chat<'a> {
         chat.settings = settings;
         chat.cwd = cwd;
         chat.assigned = assigned;
+        chat.recorded = assigned;
         for path in locks {
             let file = copies::lease(&relay.installed.state, &path)?;
             file.lock_shared()?;
@@ -236,8 +241,12 @@ impl<'a> Chat<'a> {
         if !self.is_first() {
             return Ok(None);
         }
+        let assigned_before = self.assigned;
         let reservation = self.reserve(text)?;
-        Ok(Some(FirstTurn { reservation }))
+        Ok(Some(FirstTurn {
+            reservation,
+            assigned_before,
+        }))
     }
 
     fn reserve(&mut self, text: Option<&str>) -> Result<Option<Reservation>> {
@@ -255,31 +264,34 @@ impl<'a> Chat<'a> {
             transfer,
             folder: self.cwd.clone(),
             new_chat: matches!(self.progress, Progress::New),
-            assigned_before: self.assigned,
             _claim: claim,
         };
         let kept = self.relay.request(self.id, reservation.action(false))?;
         if serde_json::from_value(kept)? {
             self.assigned = Some(transfer);
+            self.recorded = self.assigned;
         }
         Ok(Some(reservation))
     }
 
     /// Take back a first turn whose message never reached the conversation, which then has only
     /// the assignment it had before.
-    pub(super) fn withdraw(&mut self, turn: FirstTurn) -> Result<()> {
-        if let Some(reservation) = turn.reservation
-            && self.assigned != reservation.assigned_before
-        {
-            self.assigned = reservation.assigned_before;
-            self.relay.request(
-                self.id,
-                Action::Assignment {
-                    transfer: self.assigned,
-                },
-            )?;
+    pub(super) fn withdraw(&mut self, turn: &FirstTurn) {
+        self.assigned = turn.assigned_before;
+        self.record_assignment();
+    }
+
+    /// Bring the store's assignment up to the conversation's. The open chat goes by its own, so
+    /// a failed write can wait until the chat closes.
+    fn record_assignment(&mut self) {
+        if self.recorded == self.assigned {
+            return;
         }
-        Ok(())
+        let transfer = self.assigned;
+        match self.relay.request(self.id, Action::Assignment { transfer }) {
+            Ok(_) => self.recorded = transfer,
+            Err(error) => eprintln!("tj: recording a withdrawn handoff: {error}"),
+        }
     }
 
     /// Record that the client took the first turn. The client works on a handoff from then on, so
@@ -317,6 +329,8 @@ pub(super) fn handoff(text: &str) -> Option<Uuid> {
 
 pub(super) struct FirstTurn {
     reservation: Option<Reservation>,
+    /// The assignment the conversation already had.
+    assigned_before: Option<Uuid>,
 }
 
 impl FirstTurn {
@@ -332,8 +346,6 @@ pub(super) struct Reservation {
     /// Where the chat was when it took the handoff, the only folder it can be recorded in.
     pub(super) folder: PathBuf,
     new_chat: bool,
-    /// The assignment the conversation already had.
-    assigned_before: Option<Uuid>,
     _claim: RecipientClaim,
 }
 
@@ -353,6 +365,8 @@ impl Drop for Chat<'_> {
         if let Some(listener) = self.listener.take() {
             self.relay.finish_later(listener.stop());
         }
+        // Only an open launch can change its conversation's assignment.
+        self.record_assignment();
         self.relay.close(self.id);
     }
 }

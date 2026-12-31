@@ -14,7 +14,11 @@ use crate::{
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
-use std::{collections::VecDeque, path::Path, process::ExitCode};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::Path,
+    process::ExitCode,
+};
 use strum::EnumString;
 use uuid::Uuid;
 
@@ -31,6 +35,8 @@ pub(super) struct Conversation<'a> {
     /// What the user sent while Claude had yet to start on a handoff, or to end the turn that
     /// failed to.
     waiting: VecDeque<Value>,
+    /// The UUIDs of the held messages each unanswered interrupt cancelled, by its request ID.
+    interrupted: HashMap<String, Vec<Value>>,
 }
 
 /// The message that carries a handoff, until Claude answers it or drops it.
@@ -58,6 +64,7 @@ impl<'a> Conversation<'a> {
             pending: None,
             failing: false,
             waiting: VecDeque::new(),
+            interrupted: HashMap::new(),
         }
     }
 
@@ -98,24 +105,23 @@ impl<'a> Conversation<'a> {
 
     /// Follow the message `uuid` to `stage`. Claude can answer a withdrawal with
     /// `"cancelled":false` and still drop the message, so only its stage says what became of it.
-    fn follow(&mut self, uuid: &str, stage: &Stage) -> Result<()> {
+    fn follow(&mut self, uuid: &str, stage: &Stage) {
         let Some(carrier) = self
             .pending
             .as_mut()
             .filter(|carrier| carrier.uuid.as_deref() == Some(uuid))
         else {
-            return Ok(());
+            return;
         };
         match stage {
             Stage::Started => carrier.started = true,
             Stage::Cancelled | Stage::Discarded | Stage::Refused if !carrier.started => {
                 if let Some(carrier) = self.pending.take() {
-                    self.threads.withdraw(carrier.turn)?;
+                    self.threads.withdraw(&carrier.turn);
                 }
             }
             _ => {}
         }
-        Ok(())
     }
 }
 
@@ -330,7 +336,7 @@ impl Handler for Conversation<'_> {
     }
 
     fn agent(&mut self, msg: &Value) -> Result<Delivery> {
-        if self.own.is_none() && !self.holds() {
+        if self.own.is_none() && !self.holds() && self.interrupted.is_empty() {
             return Ok(Delivery::Pass);
         }
         let Ok(output) = Output::read(msg) else {
@@ -351,6 +357,20 @@ impl Handler for Conversation<'_> {
                 .ended("Claude refused TJ's initialization")
                 .map(Delivery::Stop);
         }
+        if let Output::ControlResponse { response } = &output
+            && let Some(held) = self.interrupted.remove(&response.request_id)
+        {
+            let mut answer = msg.clone();
+            if let Some(cancelled) = answer
+                .pointer_mut("/response/response")
+                .and_then(Value::as_object_mut)
+                .map(|receipt| receipt.entry("cancelled").or_insert_with(|| json!([])))
+                .and_then(Value::as_array_mut)
+            {
+                cancelled.extend(held);
+            }
+            return Ok(Delivery::Replace(answer));
+        }
         if self.failing {
             self.failing = !matches!(
                 output,
@@ -362,10 +382,8 @@ impl Handler for Conversation<'_> {
             state,
         } = &output
         {
-            if *session_id == self.id
-                && let Err(error) = self.follow(command_uuid, state)
-            {
-                return self.ended(&error.to_string()).map(Delivery::Stop);
+            if *session_id == self.id {
+                self.follow(command_uuid, state);
             }
         } else if self.pending.is_some()
             && let Some(accepted) = output.acknowledged(self.id)
@@ -429,6 +447,18 @@ impl Handler for Conversation<'_> {
                 let answer = json!({"cancelled":true,"message_uuid":message_uuid});
                 relay::reply(&super::granted_control(request_id, &answer))?;
                 return Ok(Delivery::Consumed);
+            }
+            if let Control::Interrupt { cancel_queued } = request
+                && *cancel_queued == json!(true)
+            {
+                let held: Vec<_> = self
+                    .waiting
+                    .drain(..)
+                    .filter_map(|held| held.get("uuid").cloned())
+                    .collect();
+                if !held.is_empty() {
+                    self.interrupted.insert(request_id.clone(), held);
+                }
             }
             if matches!(request, Control::ApplyFlagSettings {}) {
                 // The project selects these, whatever the app's own settings say.

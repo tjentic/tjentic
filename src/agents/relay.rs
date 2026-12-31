@@ -131,6 +131,11 @@ enum Action {
         transfer: Uuid,
         new_chat: bool,
     },
+    /// Which handoff's assignment is in the conversation, once a message that carried one is
+    /// withdrawn.
+    Assignment {
+        transfer: Option<Uuid>,
+    },
     /// What to send the host for a handoff this chat offered.
     Offer {
         transfer: Uuid,

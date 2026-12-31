@@ -646,6 +646,47 @@ fn a_resume_waits_for_the_turn_delivering_changed_standards() {
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_message_cannot_be_queued_while_its_chat_reopens() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    delay_requests(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(
+        &profile,
+        &github,
+        "codex",
+        &folder,
+        &["app-server", "--listen", "stdio://"],
+    );
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&id, "Finish the first turn");
+    let queue = json!({"id":"queue","method":"thread/queue/add","params":{"threadId":id,
+        "clientUserMessageId":"queued","input":[{"type":"text","text":"Follow the old standards"}]}});
+    app.send(&json!({"id":"defer","method":"thread/resume","params":{"threadId":id}}));
+    for stage in ["while TJ prepares it", "once Codex has the request"] {
+        app.send(&queue);
+        let refused = app.until(|m| m["id"] == "queue");
+        let why = refused["error"]["message"].as_str();
+        assert!(
+            why.is_some_and(|s| s.contains("wait for Codex")),
+            "{stage}: {refused}"
+        );
+        // TJ prepares chats in order, so once this one opens the resume is on its way.
+        app.call("thread/start", &json!({"cwd":folder}));
+    }
+    app.send(&json!({"method":"test/release"}));
+    let resumed = app.until(|m| m["id"] == "defer");
+    assert!(resumed["result"].is_object(), "{resumed}");
+    app.send(&queue);
+    let queued = app.until(|m| m["id"] == "queue");
+    assert!(queued["result"].is_object(), "{queued}");
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
 fn a_close_can_release_the_chat_before_the_standards_reply() {
     let model = Model::start();
     let profile = Profile::new(&model);

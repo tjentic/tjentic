@@ -43,6 +43,8 @@ mod native;
 #[cfg(all(test, unix))]
 mod notes;
 #[cfg(test)]
+mod overlaps;
+#[cfg(test)]
 mod owners;
 #[cfg(test)]
 mod plugins;

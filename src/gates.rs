@@ -5,6 +5,9 @@
 //! [gates.items.ownership]
 //! mode = "refuse"   # or "warn", the default, or "off"
 //!
+//! [gates.pull-requests.overlap]
+//! mode = "refuse"
+//!
 //! [gates.skills.unread]
 //! mode = "refuse"
 //! ```
@@ -14,6 +17,7 @@
 //! gives it to [`Mode::hold`].
 
 pub mod items;
+pub mod pull_requests;
 pub mod skills;
 
 use serde::Deserialize;
@@ -54,9 +58,10 @@ impl Mode {
 
 /// How a repository sets each gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Settings {
     items: items::Settings,
+    pull_requests: pull_requests::Settings,
     skills: skills::Settings,
 }
 
@@ -121,6 +126,12 @@ impl Settings {
         self.items.ownership.mode
     }
 
+    /// Whether a pull request that changes the files of an earlier open one may leave out
+    /// whether it is stacked on it.
+    pub fn pull_request_overlap(self) -> Mode {
+        self.pull_requests.overlap.mode
+    }
+
     /// Whether an agent may take a step before it has the skills that cover it.
     pub fn unread_skills(self) -> Mode {
         self.skills.unread.mode
@@ -160,6 +171,8 @@ mod tests {
             "[gates]\nowned-items = \"refuse\"\n",
             "[gates.item.ownership]\nmode = \"refuse\"\n",
             "[gates.items.owner]\nmode = \"refuse\"\n",
+            "[gates]\npull_requests = {}\n",
+            "[gates.pull-requests.overlaps]\nmode = \"refuse\"\n",
             "[gates.items.ownership]\nmod = \"refuse\"\n",
             "[gates.items.ownership]\nmode = \"block\"\n",
         ] {
@@ -176,6 +189,7 @@ mod tests {
         let gates = Settings::parse(text, "the checkout").unwrap();
         assert_eq!(gates.item_duplicates(), Mode::Refuse);
         assert_eq!(gates.item_ownership(), Mode::Refuse);
+        assert_eq!(gates.pull_request_overlap(), Mode::Refuse);
         assert_eq!(gates.unread_skills(), Mode::Refuse);
     }
 }

@@ -496,7 +496,7 @@ mod tests {
     use crate::domain::{
         client::Effort,
         forge::Oid,
-        lane::Lane,
+        lane::{Lane, Reason, Stated},
         review::{
             Base, Filed, Finding, Findings, Kind, Location, Model, Reviewer, Scope, Severity,
             record::{
@@ -641,7 +641,10 @@ mod tests {
                 unread: Vec::new(),
                 reviewer: Reviewer::new(
                     Slug::parse("claude").unwrap(),
-                    Lane::L4,
+                    Stated {
+                        lane: Lane::L4,
+                        reason: Reason::new("Ordinary review").unwrap(),
+                    },
                     Model::new("sonnet".to_owned(), Effort::new("high".to_owned()).unwrap())
                         .unwrap(),
                 ),

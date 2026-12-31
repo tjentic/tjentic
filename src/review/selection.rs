@@ -8,7 +8,7 @@ use super::{
     adapter::{Adapter, Selected, Unavailable},
 };
 use crate::domain::{
-    lane::{Ladder, Lane},
+    lane::{Ladder, Stated},
     review::{Model, ports::Cause},
     session::Caller,
 };
@@ -66,8 +66,14 @@ impl<'a> Request<'a> {
         Ok(Self { adapter, session })
     }
 
-    /// The lane supplies the effort even when the calling turn supplies the model.
-    pub fn prepare(self, lane: Lane, ladder: &Ladder, pass: &Pass) -> Result<Selected<'a>, Cause> {
+    /// The stated lane supplies the effort even when the calling turn supplies the model.
+    pub fn prepare(
+        self,
+        stated: Stated,
+        ladder: &Ladder,
+        pass: &Pass,
+    ) -> Result<Selected<'a>, Cause> {
+        let lane = stated.lane;
         let adapter = self.adapter;
         let name = adapter.name();
         let setting = adapter
@@ -108,7 +114,7 @@ impl<'a> Request<'a> {
             .into());
         }
         let alternatives = adapter.stand_ins(&requested);
-        let selected = Selected::prepare(adapter, pass, lane, resolved)?;
+        let selected = Selected::prepare(adapter, pass, stated, resolved)?;
         Ok(selected
             .with_stand_ins(alternatives)
             .because(reason.to_owned()))

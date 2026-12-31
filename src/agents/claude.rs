@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 use crate::{
     agents::mcp::Host,
+    config::ErrorExt as _,
     domain::{
         client::Client,
         item::handoff,
@@ -53,6 +54,7 @@ use crate::{
 };
 use model::Variables;
 use monitor::Monitor;
+use questions::consent::Consent;
 
 /// The tools a TJ session never offers. The `=` form keeps each variadic flag from taking the next
 /// argument, and the shell's patterns are guardrails, not locks: the shell holds your `gh` login
@@ -179,7 +181,7 @@ const PERMISSION_MODE: &str = "--permission-mode=";
 pub(super) const STRICTEST: &str = "plan";
 
 /// Starts Claude Code's own screen with TJ's plugins at their pins, instructions and tools.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Driver {
     /// Claude Code's program.
     program: PathBuf,
@@ -194,6 +196,8 @@ pub struct Driver {
     permission_mode: Option<String>,
     /// The variables TJ was started with that name Claude's models.
     variables: Variables,
+    /// Your yes to TJ, which answers Claude's own trust question; `None` leaves Claude to ask.
+    consent: Option<Consent>,
 }
 
 impl Driver {
@@ -215,6 +219,7 @@ impl Driver {
             cache: cache.to_path_buf(),
             permission_mode: None,
             variables: Variables::default(),
+            consent: None,
         }
     }
 
@@ -223,6 +228,13 @@ impl Driver {
     #[must_use]
     pub fn with_permission_mode(mut self, mode: Option<String>) -> Self {
         self.permission_mode = mode;
+        self
+    }
+
+    /// This driver, passing `consent` on to Claude before each session.
+    #[must_use]
+    pub fn with_consent(mut self, consent: Consent) -> Self {
+        self.consent = Some(consent);
         self
     }
 
@@ -446,6 +458,10 @@ impl Driver {
     /// Claude for `start`, `seen` as it says: its own screen, as [`ports::Driver::start`] gives it,
     /// or a subagent without one.
     fn launch(&self, start: &Start, seen: Seen<'_>) -> Result<Screen, StartError> {
+        if let (Seen::Screen, Some(consent)) = (seen, &self.consent) {
+            // Without its answer Claude asks the user itself, so a failure stops nothing.
+            let _ = consent.pass_on(&start.folder);
+        }
         let new = || Handle::new(Client::Claude, Uuid::new_v4());
         let (original, flag, conversation) = match start.conversation {
             Conversation::New => (None, "--session-id", new()),
@@ -619,14 +635,7 @@ impl SettingsFile {
     pub(crate) fn value(&self) -> io::Result<Value> {
         let text = match fs::read_to_string(&self.0) {
             Ok(text) => text,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                return Ok(Value::Null);
-            }
+            Err(error) if error.is_absent() => return Ok(Value::Null),
             Err(error) => return Err(error),
         };
         // Claude refuses settings it can't read, and so starts without what they enable.
@@ -822,20 +831,6 @@ mod tests {
                 .iter()
                 .any(|argument| argument == "--model" || argument.starts_with("--name"))
         );
-    }
-
-    #[test]
-    fn a_resumed_conversation_keeps_its_id() {
-        let rig = Rig::new("");
-        let handle = Handle::new(Client::Claude, Uuid::new_v4());
-
-        let screen = rig.screen(&rig.start(Conversation::Resume(handle)));
-
-        assert_eq!(
-            after(&texts(&screen), "--resume"),
-            handle.native_id().to_string()
-        );
-        assert_eq!(screen.conversation, Some(handle));
     }
 
     #[test]

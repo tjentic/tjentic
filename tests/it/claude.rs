@@ -2,12 +2,10 @@
 //! a local GitHub serving the marketplace and the plugins' tarballs, and a real store.
 
 use std::{
-    collections::BTreeMap,
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Output, Stdio},
-    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -15,7 +13,7 @@ use std::{
 use chrono::Utc;
 use newtype_uuid::TypedUuid;
 use nix::sys::signal::Signal;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tj::{
     domain::{
@@ -27,7 +25,7 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{Reaper, local_github::GitHub, say_yes, scratch, signal, state};
+use super::{Reaper, local_github::GitHub, say_yes, scratch, signal, stand_in, state};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -230,7 +228,7 @@ impl Rig {
     /// Put a stand-in `codex` among the executables: an app-server double that answers what a
     /// launch asks and logs the environment it started with to `app-server.env`.
     pub(super) fn with_codex(&self) {
-        fs::copy(compiled("app_server"), self.path("bin/codex")).unwrap();
+        stand_in("app_server", &self.path("bin/codex"));
     }
 
     /// The arguments Codex's stand-in last started its screen with.
@@ -320,6 +318,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
     let _reaper = Reaper(rig.root.path());
     let folder = rig.project.join("src");
     fs::create_dir_all(&folder).unwrap();
+    let asked = rig.record_gh();
 
     let output = rig.claude(&folder, None);
 
@@ -329,6 +328,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(asked.exists(), "gh was not asked for a token");
     assert_eq!(
         fs::canonicalize(fs::read_to_string(rig.path("cwd")).unwrap().trim()).unwrap(),
         fs::canonicalize(&folder).unwrap()
@@ -451,32 +451,6 @@ fn a_plugin_that_cannot_be_downloaded_refuses_the_start_and_names_it() {
         "{errors}"
     );
     assert!(!rig.path("args").exists(), "Claude started anyway");
-}
-
-/// The test fixture `tests/it/fixtures/<name>.rs`, compiled once for the whole run, since every
-/// compile is a load the tests that time a runtime's start feel.
-pub(super) fn compiled(name: &'static str) -> PathBuf {
-    static BUILT: Mutex<BTreeMap<&str, PathBuf>> = Mutex::new(BTreeMap::new());
-    let mut built = BUILT.lock().unwrap();
-    built
-        .entry(name)
-        .or_insert_with(|| {
-            let output = Path::new(env!("CARGO_TARGET_TMPDIR"))
-                .join(format!("fixture-{name}{}", std::env::consts::EXE_SUFFIX));
-            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/it/fixtures")
-                .join(format!("{name}.rs"));
-            let status = Command::new("rustc")
-                .args(["--edition", "2024"])
-                .arg(source)
-                .arg("-o")
-                .arg(&output)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            output
-        })
-        .clone()
 }
 
 /// Waits up to a minute for `done`, failing with `what` if it never holds.
@@ -1414,6 +1388,42 @@ fn a_clone_s_settings_cannot_set_the_permission_mode_or_the_terminal() {
         assert!(said.contains(table), "{said}");
         assert!(said.contains("your TJ settings folder"), "{said}");
     }
+}
+
+#[test]
+fn claude_finds_your_yes_to_tj_as_the_answer_to_its_own_trust_question() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    let record = rig.path("claude/.claude.json");
+    fs::create_dir_all(rig.path("claude")).unwrap();
+    let before = r#"{"oauthAccount": {"name": "you"}, "projects": {"/other": {}}}"#;
+    fs::write(&record, before).unwrap();
+
+    let refused = rig.claude(&rig.project, None);
+
+    assert_ne!(refused.status.code(), Some(EXIT));
+    assert_eq!(fs::read_to_string(&record).unwrap(), before);
+
+    rig.trust(&rig.project);
+    let ran = rig.claude(&rig.project, None);
+
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(EXIT), "{said}");
+    assert!(!said.contains("trust"), "{said}");
+    let project = fs::canonicalize(&rig.project).unwrap();
+    let after: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    let answered =
+        json!({project.to_str().unwrap(): {"hasTrustDialogAccepted": true}, "/other": {}});
+    assert_eq!(
+        after,
+        json!({"oauthAccount": {"name": "you"}, "projects": answered})
+    );
+
+    // One Claude can't read is Claude's to deal with.
+    fs::write(&record, "{").unwrap();
+    let ran = rig.claude(&rig.project, None);
+    assert_eq!(ran.status.code(), Some(EXIT));
+    assert_eq!(fs::read_to_string(&record).unwrap(), "{");
 }
 
 #[test]

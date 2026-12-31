@@ -6,14 +6,14 @@ use std::{
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use http::StatusCode;
+use http::{Method, StatusCode};
 use serde::{
     Deserialize, Serialize,
     de::{DeserializeOwned, IgnoredAny},
 };
 use thiserror::Error;
 
-use super::api::{self, Failure, Rejection, RequestError, Response};
+use super::api::{self, Failure, Rejection, RequestError};
 use crate::domain::{
     forge::Repository,
     item::{
@@ -103,11 +103,6 @@ impl Issues {
         format!("repos/{}/issues", self.repository)
     }
 
-    /// Run the GitHub API request `args` with `input` and read its reply.
-    fn api(&self, args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
-        api::api(args, input, self.stop.as_deref().into())
-    }
-
     /// The id of the owner's Priority field, whose options must be P1, P2 and P3.
     fn priority_field(&self) -> Result<u64, PriorityFieldError> {
         if let Some(id) = self.field.get() {
@@ -171,16 +166,6 @@ impl Issues {
         Ok(*self.field.get_or_init(|| field.id))
     }
 
-    /// The labels `item` carries here: its marks, and its priority where issues keep it as a
-    /// label.
-    fn labels(&self, item: &Item) -> Vec<String> {
-        let mut marks = item.marks();
-        if self.priority.is_label() {
-            marks.push(Mark::Priority(item.priority()));
-        }
-        marks.iter().map(ToString::to_string).collect()
-    }
-
     /// Create each of `labels` the repository lacks, so GitHub doesn't drop it.
     fn ensure_labels(&self, labels: &[String]) -> Result<(), LabelError> {
         let existing: BTreeSet<String> = api::pages::<Named>(
@@ -202,18 +187,13 @@ impl Issues {
                 name: label,
                 color: LABEL_COLOUR,
             };
-            let response = self
-                .api(
-                    &[
-                        "--method",
-                        "POST",
-                        &format!("repos/{}/labels", self.repository),
-                        "--input",
-                        "-",
-                    ],
-                    Some(&serde_json::to_string(&body).expect("a label serializes")),
-                )
-                .map_err(LabelError::Exchange)?;
+            let response = api::send(
+                &Method::POST,
+                &format!("repos/{}/labels", self.repository),
+                &body,
+                self.stop.as_deref().into(),
+            )
+            .map_err(LabelError::Exchange)?;
             // Another caller may have just created it.
             if !response.status.is_success() && response.status != StatusCode::UNPROCESSABLE_ENTITY
             {
@@ -390,6 +370,62 @@ impl Issues {
         }
         Ok(())
     }
+
+    /// The issues the variables `which` select and `keep` keeps, each variable as
+    /// `gh api graphql -f` takes it.
+    fn listed(
+        &self,
+        which: &[&str],
+        keep: impl Fn(&ListedIssue) -> bool,
+    ) -> Result<Vec<Listed>, ListError> {
+        let failed = |source| ListError {
+            tracker: TRACKER,
+            source,
+        };
+        let (owner, name) = (self.repository.owner(), self.repository.name());
+        let (query, owner) = (format!("query={LISTED}"), format!("owner={owner}"));
+        let name = format!("repo={name}");
+        let mut listed = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut args = vec!["graphql", "-f", &query, "-f", &owner, "-f", &name];
+            for variable in which {
+                args.extend(["-f", variable]);
+            }
+            if let Some(after) = &after {
+                args.extend(["-f", after]);
+            }
+            let page = self
+                .read::<ListReply>(&args)
+                .map_err(|error| failed(error.into()))?
+                .page()
+                .map_err(|error| failed(error.into()))?;
+            for issue in page.nodes.into_iter().filter(&keep) {
+                let at = Address {
+                    number: issue.number,
+                    url: &issue.url,
+                };
+                listed.push(Listed {
+                    item: at
+                        .item(self.destination.tracker())
+                        .map_err(|error| failed(error.into()))?,
+                    title: issue.title,
+                });
+            }
+            match page.page_info {
+                PageInfo {
+                    has_next_page: true,
+                    end_cursor: Some(cursor),
+                } => after = Some(format!("after={cursor}")),
+                PageInfo {
+                    has_next_page: true,
+                    end_cursor: None,
+                } => return Err(failed(PageError::Unfinished.into())),
+                PageInfo { .. } => break,
+            }
+        }
+        Ok(listed)
+    }
 }
 
 impl Tracker for Issues {
@@ -454,10 +490,10 @@ impl Tracker for Issues {
                 source,
             })
         };
-        let labels = self.labels(item);
+        let labels = item.labels(self.priority);
         self.ensure_labels(&labels)
             .map_err(|error| unsent(error.into()))?;
-        let body = NewIssue {
+        let body = IssueBody {
             title: item.title().as_str(),
             body: &item.description().render(),
             kind: item.kind().as_str(),
@@ -468,9 +504,10 @@ impl Tracker for Issues {
         };
         // Never stopped by the flag, so a stop during it keeps the issue it creates.
         let never = AtomicBool::new(false);
-        let response = api::api(
-            &["--method", "POST", &self.path(), "--input", "-"],
-            Some(&serde_json::to_string(&body).expect("an issue body serializes")),
+        let response = api::send(
+            &Method::POST,
+            &self.path(),
+            &body,
             self.stop.as_ref().map(|_| &never).into(),
         )
         .map_err(Failure::into_send)?;
@@ -545,50 +582,15 @@ impl Tracker for Issues {
     }
 
     fn open(&self) -> Result<Vec<Listed>, ListError> {
-        let failed = |source| ListError {
-            tracker: TRACKER,
-            source,
-        };
-        let (owner, name) = (self.repository.owner(), self.repository.name());
-        let (query, owner) = (format!("query={OPEN}"), format!("owner={owner}"));
-        let name = format!("repo={name}");
-        let mut open = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let mut args = vec!["graphql", "-f", &query, "-f", &owner, "-f", &name];
-            if let Some(after) = &after {
-                args.extend(["-f", after]);
-            }
-            let page = self
-                .read::<OpenReply>(&args)
-                .map_err(|error| failed(error.into()))?
-                .page()
-                .map_err(|error| failed(error.into()))?;
-            for issue in page.nodes {
-                let at = Address {
-                    number: issue.number,
-                    url: &issue.url,
-                };
-                open.push(Listed {
-                    item: at
-                        .item(self.destination.tracker())
-                        .map_err(|error| failed(error.into()))?,
-                    title: issue.title,
-                });
-            }
-            match page.page_info {
-                PageInfo {
-                    has_next_page: true,
-                    end_cursor: Some(cursor),
-                } => after = Some(format!("after={cursor}")),
-                PageInfo {
-                    has_next_page: true,
-                    end_cursor: None,
-                } => return Err(failed(OpenError::Unfinished.into())),
-                PageInfo { .. } => break,
-            }
-        }
-        Ok(open)
+        self.listed(&["states[]=OPEN"], |_| true)
+    }
+
+    fn closed_since(&self, since: DateTime<Utc>) -> Result<Vec<Listed>, ListError> {
+        // GitHub filters by when an issue changed, which is no earlier than when it closed.
+        let changed = format!("since={}", since.to_rfc3339_opts(SecondsFormat::Secs, true));
+        self.listed(&["states[]=CLOSED", &changed], |issue| {
+            issue.closed_at.is_some_and(|closed| closed >= since)
+        })
     }
 
     fn read(&self, item: &Reference) -> Result<Saved, ReadError> {
@@ -662,51 +664,33 @@ impl Tracker for Issues {
             .map(|label| label.name)
             .filter(|label| !Mark::claims(label, self.priority.is_label(), parts))
             .collect();
-        let wanted = self.labels(to);
+        let wanted = to.labels(self.priority);
         self.ensure_labels(&wanted)
             .map_err(|error| failed(error.into()))?;
         labels.extend(wanted);
-        let body = EditedIssue {
+        let body = IssueBody {
             title: to.title().as_str(),
             body: &to.description().render(),
             kind: to.kind().as_str(),
             labels: &labels,
+            issue_field_values: Vec::new(),
         };
         // The priority first, so a refused value leaves the title, text, type and labels as
         // they were, and the same edit run again composes the same issue.
         if !values.is_empty() {
-            let response = issue
-                .api(
-                    &[
-                        "--method",
-                        "POST",
-                        &format!("{}/issue-field-values", issue.path()),
-                        "--input",
-                        "-",
-                    ],
-                    Some(
-                        &serde_json::to_string(&FieldValues {
-                            issue_field_values: values,
-                        })
-                        .expect("field values serialize"),
-                    ),
+            issue
+                .write(
+                    &Method::POST,
+                    &format!("{}/issue-field-values", issue.path()),
+                    &FieldValues {
+                        issue_field_values: values,
+                    },
                 )
                 .map_err(|error| failed(error.into()))?;
-            if !response.status.is_success() {
-                return Err(failed(response.rejection().into()));
-            }
         }
-        let response = issue
-            .api(
-                &["--method", "PATCH", &issue.path(), "--input", "-"],
-                Some(&serde_json::to_string(&body).expect("an issue edit serializes")),
-            )
-            .map_err(|error| failed(error.into()))?;
-        if response.status.is_success() {
-            Ok(())
-        } else {
-            Err(failed(response.rejection().into()))
-        }
+        issue
+            .write(&Method::PATCH, &issue.path(), &body)
+            .map_err(|error| failed(error.into()))
     }
 
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {
@@ -767,11 +751,6 @@ impl Issue {
         api::read(args, self.stop.as_deref().into())
     }
 
-    /// Run the GitHub API request `args` with `input` and read its reply.
-    fn api(&self, args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
-        api::api(args, input, self.stop.as_deref().into())
-    }
-
     /// The issue as GitHub returns it.
     fn fetch(&self) -> Result<Returned, RequestError> {
         self.read(&[&self.path()])
@@ -792,25 +771,24 @@ impl Issue {
     }
 
     /// Make the issue with database id `id` a sub-issue of this one.
-    fn add_sub_issue(&self, id: u64) -> Result<(), AddError> {
-        let body = SubIssue { sub_issue_id: id };
-        let response = self
-            .api(
-                &[
-                    "--method",
-                    "POST",
-                    &format!("{}/sub_issues", self.path()),
-                    "--input",
-                    "-",
-                ],
-                Some(&serde_json::to_string(&body).expect("a sub-issue body serializes")),
-            )
-            .map_err(AddError::Exchange)?;
-        if response.status.is_success() {
-            Ok(())
-        } else {
-            Err(AddError::Rejected(response.rejection()))
-        }
+    fn add_sub_issue(&self, id: u64) -> Result<(), RequestError> {
+        self.write(
+            &Method::POST,
+            &format!("{}/sub_issues", self.path()),
+            &SubIssue { sub_issue_id: id },
+        )
+    }
+
+    /// Send `body` to `path` with `method`, whose successful reply says nothing more.
+    fn write(
+        &self,
+        method: &Method,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<(), RequestError> {
+        api::send(method, path, body, self.stop.as_deref().into())
+            .map_err(RequestError::Exchange)?
+            .done()
     }
 }
 
@@ -828,17 +806,6 @@ impl Failure {
             })
         }
     }
-}
-
-/// A sub-issue could not be added.
-#[derive(Debug, Error)]
-enum AddError {
-    /// No reply came back.
-    #[error(transparent)]
-    Exchange(Failure),
-    /// GitHub refused the request.
-    #[error(transparent)]
-    Rejected(Rejection),
 }
 
 impl Rejection {
@@ -891,9 +858,9 @@ struct Moved {
 #[error("{0} is not a GitHub issue")]
 struct Foreign(Reference);
 
-/// The body that opens an issue with every field.
+/// The body that opens an issue, or rewrites its fields.
 #[derive(Serialize)]
-struct NewIssue<'a> {
+struct IssueBody<'a> {
     title: &'a str,
     body: &'a str,
     #[serde(rename = "type")]
@@ -901,16 +868,6 @@ struct NewIssue<'a> {
     labels: &'a [String],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     issue_field_values: Vec<FieldValue<'a>>,
-}
-
-/// The body that rewrites an issue's fields.
-#[derive(Serialize)]
-struct EditedIssue<'a> {
-    title: &'a str,
-    body: &'a str,
-    #[serde(rename = "type")]
-    kind: &'a str,
-    labels: &'a [String],
 }
 
 /// The body that sets an issue's field values.
@@ -931,16 +888,17 @@ struct User {
     login: String,
 }
 
-/// A page of a repository's open issues, oldest first. It starts after an issue, not at a page
-/// number, so an issue closed while the pages are read moves no other one off them.
-const OPEN: &str = "query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){issues(states:OPEN,first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url}pageInfo{hasNextPage endCursor}}}}";
+/// A page of a repository's issues in `$states`, changed at or after `$since` where it is given,
+/// oldest first. It starts after an issue, not at a page number, so an issue closed while the pages
+/// are read moves no other one off them.
+const LISTED: &str = "query($owner:String!,$repo:String!,$states:[IssueState!]!,$since:DateTime,$after:String){repository(owner:$owner,name:$repo){issues(states:$states,filterBy:{since:$since},first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url closedAt}pageInfo{hasNextPage endCursor}}}}";
 
-/// GitHub's reply to [`OPEN`].
+/// GitHub's reply to [`LISTED`].
 #[derive(Deserialize)]
-struct OpenReply {
+struct ListReply {
     #[serde(default)]
     errors: Vec<Refusal>,
-    data: Option<OpenData>,
+    data: Option<ListData>,
 }
 
 #[derive(Deserialize)]
@@ -949,27 +907,30 @@ struct Refusal {
 }
 
 #[derive(Deserialize)]
-struct OpenData {
-    repository: Option<OpenRepository>,
+struct ListData {
+    repository: Option<ListRepository>,
 }
 
 #[derive(Deserialize)]
-struct OpenRepository {
-    issues: OpenIssues,
+struct ListRepository {
+    issues: ListPage,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OpenIssues {
-    nodes: Vec<OpenIssue>,
+struct ListPage {
+    nodes: Vec<ListedIssue>,
     page_info: PageInfo,
 }
 
 #[derive(Deserialize)]
-struct OpenIssue {
+#[serde(rename_all = "camelCase")]
+struct ListedIssue {
     number: u64,
     title: String,
     url: String,
+    /// When it closed, or nothing while it is open.
+    closed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -979,31 +940,31 @@ struct PageInfo {
     end_cursor: Option<String>,
 }
 
-/// GitHub's reply doesn't hold a page of open issues.
+/// GitHub's reply doesn't hold a page of issues.
 #[derive(Debug, Error)]
-enum OpenError {
+enum PageError {
     /// It refused the query, or part of it.
-    #[error("GitHub refused to list the open issues: {0}")]
+    #[error("GitHub refused to list the issues: {0}")]
     Refused(String),
     /// The repository isn't there, or this sign-in can't see it.
     #[error("GitHub shows no such repository")]
     Missing,
     /// It has more pages and doesn't say where the next starts.
-    #[error("GitHub didn't say where its next page of open issues starts")]
+    #[error("GitHub didn't say where its next page of issues starts")]
     Unfinished,
 }
 
-impl OpenReply {
+impl ListReply {
     /// The page, when all of it came back.
-    fn page(self) -> Result<OpenIssues, OpenError> {
+    fn page(self) -> Result<ListPage, PageError> {
         if !self.errors.is_empty() {
             let said: Vec<String> = self.errors.into_iter().map(|e| e.message).collect();
-            return Err(OpenError::Refused(said.join("; ")));
+            return Err(PageError::Refused(said.join("; ")));
         }
         self.data
             .and_then(|data| data.repository)
             .map(|repository| repository.issues)
-            .ok_or(OpenError::Missing)
+            .ok_or(PageError::Missing)
     }
 }
 
@@ -1130,20 +1091,14 @@ impl Returned {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::item::{FieldName, tests::work};
+    use crate::domain::item::tests::work;
 
     fn issues(repository: &str) -> Issues {
         Issues::new(Repository::parse(repository).unwrap(), PriorityPlace::Field)
     }
 
-    fn placement(fields: &[(&str, &str)], parent: Option<&str>) -> Placement {
-        Placement::new(
-            fields
-                .iter()
-                .map(|(n, v)| (FieldName::parse(n).unwrap(), (*v).to_owned())),
-            parent.map(|p| Reference::parse(p, None).unwrap()),
-        )
-        .unwrap()
+    fn placement(parent: Option<&str>) -> Placement {
+        Placement::new([], parent.map(|p| Reference::parse(p, None).unwrap())).unwrap()
     }
 
     fn returned(number: u64, url: &str) -> Returned {
@@ -1288,13 +1243,9 @@ mod tests {
     }
 
     #[test]
-    fn fields_and_foreign_parents_are_refused_before_any_request() {
+    fn foreign_parents_are_refused_before_any_request() {
         let issues = issues("paper/widget");
         let item = work("Fix it");
-        assert!(matches!(
-            issues.check(&item, &placement(&[("area", "x")], None)),
-            Err(CheckError::Undeclared { .. })
-        ));
         for parent in [
             "azure-devops:dev.azure.com/c:1",
             "github:github.com/paper/bad?name:1",
@@ -1302,7 +1253,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    issues.check(&item, &placement(&[], Some(parent))),
+                    issues.check(&item, &placement(Some(parent))),
                     Err(CheckError::Parent { .. })
                 ),
                 "{parent}"

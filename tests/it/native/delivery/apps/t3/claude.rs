@@ -114,7 +114,7 @@ fn at_limit(folder: &Path) {
     let answer = json!({"type":"control_response","response":{"subtype":"success",
         "response":{"rate_limits":{"limits":limits,"extra_usage":{"is_enabled":false}}}}});
     fs::create_dir_all(folder).unwrap();
-    fs::copy(crate::claude::compiled("app_server"), folder.join("codex")).unwrap();
+    crate::stand_in("app_server", &folder.join("codex"));
     fs::write(folder.join("usage.json"), format!("{answer}\n")).unwrap();
     let claude = folder.join("claude");
     let script = format!("#!/bin/sh\ncat '{}'\n", folder.join("usage.json").display());
@@ -202,22 +202,147 @@ fn a_message_sent_before_claude_starts_on_a_handoff_waits_for_it() {
         let id = Uuid::new_v4();
         let (mut chat, _) = host.chat("--session-id", id, "new-thread");
         if refused {
-            model.refuse(Some(assignment));
+            model.refuse_until(assignment, "and one remark");
         }
 
-        for prompt in [assignment, "and one remark"] {
+        let withdrawn = Uuid::new_v4();
+        for (prompt, uuid) in [
+            (assignment, Uuid::new_v4()),
+            ("and one mistake", withdrawn),
+            ("and one remark", Uuid::new_v4()),
+        ] {
+            chat.send(
+                &json!({"type":"user","session_id":id,"parent_tool_use_id":null,"uuid":uuid,
+                "message":{"role":"user","content":prompt}}),
+            );
+        }
+        chat.send(&json!({"type":"control_request","request_id":"withdraw",
+            "request":{"subtype":"cancel_async_message","message_uuid":withdrawn}}));
+
+        let withdraw = chat.until(|message| message["type"] == "control_response");
+        let answer = &withdraw["response"];
+        assert_eq!(answer["request_id"], "withdraw", "{withdraw}");
+        assert_eq!(answer["subtype"], "success", "{withdraw}");
+        assert_eq!(answer["response"]["cancelled"], true, "{withdraw}");
+        let first = chat.until(|message| message["type"] == "result");
+        assert_eq!(first["is_error"], refused, "{first}");
+        let next = chat.until(|message| message["type"] == "result");
+        assert_eq!(next["is_error"], false, "{next}");
+        assert!(model.request_with("and one remark").is_some());
+        assert!(model.request_with("and one mistake").is_none());
+        assert_eq!(host.receiver(transfer), Some(id), "refused: {refused}");
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() {
+    for (request, unrecorded) in [
+        ("cancel_async_message", false),
+        ("cancel_async_message", true),
+        ("interrupt", false),
+    ] {
+        let model = Model::start();
+        let host = Host::new(&model);
+        let sender = Uuid::new_v4();
+        let (mut app, opened) = host.chat("--session-id", sender, "sender");
+        assert_eq!(turn(&mut app, sender, "sender ready")["is_error"], false);
+        let transfer = host.handoff(sender, None);
+        let launch = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+        let assignment = launch["message"].as_str().unwrap();
+        let id = Uuid::new_v4();
+        let (mut chat, _) = host.chat("--session-id", id, "new-thread");
+
+        let failing = unrecorded.then(|| fail_commits(&host.profile));
+        if let Some(failing) = &failing {
+            fs::write(failing, "\"Assignment\"\n").unwrap();
+        }
+
+        let withdrawn = Uuid::new_v4();
+        let held = Uuid::new_v4();
+        let sent = [(assignment, withdrawn), ("and one mistake", held)];
+        let sent = &sent[..if request == "interrupt" { 2 } else { 1 }];
+        for (prompt, uuid) in sent {
+            chat.send(
+                &json!({"type":"user","session_id":id,"parent_tool_use_id":null,"uuid":uuid,
+                "message":{"role":"user","content":prompt}}),
+            );
+        }
+        chat.send(&json!({"type":"control_request","request_id":"withdraw",
+            "request":{"subtype":request,"message_uuid":withdrawn,"cancel_queued":true}}));
+        if request == "interrupt" {
+            let receipt = chat.until(|message| message["type"] == "control_response");
+            let cancelled = &receipt["response"]["response"]["cancelled"];
+            assert_eq!(*cancelled, json!([withdrawn, held]), "{receipt}");
+        }
+
+        let next = turn(&mut chat, id, "something else");
+        assert_eq!(next["is_error"], false, "{request}: {next}");
+        assert!(model.request_with("something else").is_some(), "{request}");
+        for (prompt, _) in sent {
+            assert!(model.request_with(prompt).is_none(), "{request}: {prompt}");
+        }
+        if let Some(failing) = failing {
+            fs::remove_file(failing).unwrap();
+        }
+        drop(chat);
+        let (mut chat, _) = host.chat("--resume", id, "new-thread");
+        assert_eq!(turn(&mut chat, id, "continue")["is_error"], false);
+        assert_eq!(host.receiver(transfer), None, "{request}");
+        let other = Uuid::new_v4();
+        let (mut taker, _) = host.chat("--session-id", other, "other-thread");
+        assert_eq!(turn(&mut taker, other, assignment)["is_error"], false);
+        assert_eq!(host.receiver(transfer), Some(other), "{request}");
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_chat_that_ends_says_claude_never_got_the_messages_tj_held() {
+    // TJ can't record that Claude started, or can't take the handoff again after a failed turn.
+    for (refused, held) in [
+        (false, ["and one remark", "and one mistake"].as_slice()),
+        (true, &["and one remark", "and one mistake"]),
+        (true, &["and one remark"]),
+    ] {
+        let model = Model::start();
+        let host = Host::new(&model);
+        let sender = Uuid::new_v4();
+        let (mut app, opened) = host.chat("--session-id", sender, "sender");
+        assert_eq!(turn(&mut app, sender, "sender ready")["is_error"], false);
+        host.handoff(sender, None);
+        let launch = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+        let assignment = launch["message"].as_str().unwrap();
+        let id = Uuid::new_v4();
+        let (mut chat, _) = host.chat("--session-id", id, "new-thread");
+        let failing = fail_commits(&host.profile);
+        if refused {
+            model.refuse(Some(assignment));
+            // From the second time the chat takes the handoff on.
+            fs::write(failing.with_extension("next"), "\"Handoff\"\n").unwrap();
+            fs::remove_file(failing).unwrap();
+        }
+
+        for prompt in [assignment].iter().chain(held) {
             chat.send(
                 &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
                 "message":{"role":"user","content":prompt}}),
             );
         }
 
-        let first = chat.until(|message| message["type"] == "result");
-        assert_eq!(first["is_error"], refused, "{first}");
-        chat.until(|message| message["type"] == "result");
-        assert!(model.request_with("and one remark").is_some());
-        if !refused {
-            assert_eq!(host.receiver(transfer), Some(id));
+        if refused {
+            let first = chat.until(|message| message["type"] == "result");
+            assert_eq!(first["is_error"], true, "{first}");
+        }
+        let ended = chat.until(|message| message["type"] == "result");
+        let why = ended["result"].as_str().unwrap();
+        assert!(why.contains("store is locked"), "{ended}");
+        assert!(
+            why.contains("Claude never got what you sent since"),
+            "{ended}"
+        );
+        for prompt in held {
+            assert!(model.request_with(prompt).is_none(), "{prompt}");
         }
     }
 }

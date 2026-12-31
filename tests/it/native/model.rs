@@ -31,6 +31,8 @@ struct State {
     held: Option<(String, Receiver<()>)>,
     /// The prompt of the turn to refuse, as [`Model::refuse`] says.
     refused: Option<String>,
+    /// The later prompt whose requests are answered all the same.
+    answered: Option<String>,
 }
 
 /// A call that a turn asks the client to make, once: the next one, unless it waits for its own.
@@ -180,7 +182,18 @@ impl Model {
     /// is given `None`. A client can send one again before it gives up.
     #[cfg(unix)]
     pub(super) fn refuse(&self, prompt: Option<&str>) {
-        self.state().refused = prompt.map(str::to_owned);
+        let mut state = self.state();
+        state.refused = prompt.map(str::to_owned);
+        state.answered = None;
+    }
+
+    /// Refuses each request that asks `prompt`, as [`Self::refuse`] does, unless it goes on to ask
+    /// `later`.
+    #[cfg(unix)]
+    pub(super) fn refuse_until(&self, prompt: &str, later: &str) {
+        let mut state = self.state();
+        state.refused = Some(prompt.to_owned());
+        state.answered = Some(later.to_owned());
     }
 
     fn script(&self, claude: String, codex: (String, Option<String>), arguments: Value) -> String {
@@ -257,10 +270,9 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
     }
     let refused = {
         let state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        state
-            .refused
-            .as_ref()
-            .is_some_and(|prompt| asks(&request, prompt))
+        let asked =
+            |prompt: &Option<String>| prompt.as_ref().is_some_and(|prompt| asks(&request, prompt));
+        asked(&state.refused) && !asked(&state.answered)
     };
     let status = if refused { "400 Bad Request" } else { "200 OK" };
     let (kind, payload) = if refused {

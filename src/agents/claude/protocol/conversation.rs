@@ -14,7 +14,11 @@ use crate::{
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
-use std::{collections::VecDeque, path::Path, process::ExitCode};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::Path,
+    process::ExitCode,
+};
 use strum::EnumString;
 use uuid::Uuid;
 
@@ -24,9 +28,23 @@ pub(super) struct Conversation<'a> {
     threads: Threads<'a>,
     init: Option<(Vec<String>, String)>,
     own: Option<String>,
-    pending: Option<Update>,
-    /// What the user sent while Claude had yet to start on a handoff.
+    pending: Option<Carrier>,
+    /// Whether Claude has yet to end a turn that failed. It names the error first, and then the
+    /// turn's result, which would otherwise be taken for the next turn's.
+    failing: bool,
+    /// What the user sent while Claude had yet to start on a handoff, or to end the turn that
+    /// failed to.
     waiting: VecDeque<Value>,
+    /// The UUIDs of the held messages each unanswered interrupt cancelled, by its request ID.
+    interrupted: HashMap<String, Vec<Value>>,
+}
+
+/// The message that carries a handoff, until Claude answers it or drops it.
+struct Carrier {
+    turn: Update,
+    uuid: Option<String>,
+    /// Whether a turn took the message in. That turn's result then settles the handoff.
+    started: bool,
 }
 
 impl<'a> Conversation<'a> {
@@ -44,21 +62,66 @@ impl<'a> Conversation<'a> {
             init: Some((init, instructions)),
             own: None,
             pending: None,
+            failing: false,
             waiting: VecDeque::new(),
+            interrupted: HashMap::new(),
         }
+    }
+
+    /// Whether the next message has to wait.
+    fn holds(&self) -> bool {
+        self.pending.is_some() || self.failing
+    }
+
+    /// The chat ended for `why`, and with it what the user sent meanwhile.
+    fn ended(&self, why: &str) -> Result<ExitCode> {
+        if self.waiting.is_empty() {
+            return refusal(self.id, why);
+        }
+        refusal(
+            self.id,
+            &format!("{why}. Claude never got what you sent since, so send that again too"),
+        )
     }
 
     /// Prepare for the user message `msg`. A refusal ends the chat with the code returned.
     fn user(&mut self, msg: &Value) -> Result<Option<ExitCode>> {
         let text = Block::first_text(&msg["message"]["content"]);
         match self.threads.turn(self.id, None, text.into_iter()) {
-            Ok(Some(turn)) if turn.has_handoff() => self.pending = Some(turn),
+            Ok(Some(turn)) if turn.has_handoff() => {
+                self.pending = Some(Carrier {
+                    turn,
+                    uuid: msg["uuid"].as_str().map(str::to_owned),
+                    started: false,
+                });
+            }
             // Ordinary stream input has no request ID or start reply.
             Ok(Some(turn)) => self.threads.confirm(turn, Ok(()))?,
             Ok(None) => {}
-            Err(error) => return refusal(self.id, &error.to_string()).map(Some),
+            Err(error) => return self.ended(&error.to_string()).map(Some),
         }
         Ok(None)
+    }
+
+    /// Follow the message `uuid` to `stage`. Claude can answer a withdrawal with
+    /// `"cancelled":false` and still drop the message, so only its stage says what became of it.
+    fn follow(&mut self, uuid: &str, stage: &Stage) {
+        let Some(carrier) = self
+            .pending
+            .as_mut()
+            .filter(|carrier| carrier.uuid.as_deref() == Some(uuid))
+        else {
+            return;
+        };
+        match stage {
+            Stage::Started => carrier.started = true,
+            Stage::Cancelled | Stage::Discarded | Stage::Refused if !carrier.started => {
+                if let Some(carrier) = self.pending.take() {
+                    self.threads.withdraw(&carrier.turn);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -93,7 +156,27 @@ enum Output<'a> {
         #[serde_as(as = "DefaultOnError")]
         terminal_reason: TerminalReason,
     },
+    CommandLifecycle {
+        session_id: Uuid,
+        command_uuid: String,
+        #[serde(default)]
+        #[serde_as(as = "DefaultOnError")]
+        state: Stage,
+    },
     #[serde(other)]
+    Other,
+}
+
+/// How far Claude has got with a message. `Other` includes the stages TJ has no use for.
+#[derive(Default, EnumString, DeserializeFromStr)]
+#[strum(serialize_all = "snake_case")]
+enum Stage {
+    Started,
+    Cancelled,
+    Discarded,
+    Refused,
+    #[default]
+    #[strum(disabled)]
     Other,
 }
 
@@ -238,18 +321,22 @@ impl Handler for Conversation<'_> {
     }
 
     fn ready(&mut self) -> Result<Option<Delivery>> {
-        if self.pending.is_some() {
+        if self.holds() {
             return Ok(None);
         }
-        let Some(msg) = self.waiting.pop_front() else {
+        let Some(msg) = self.waiting.front().cloned() else {
             return Ok(None);
         };
-        let ended = self.user(&msg)?;
-        Ok(Some(ended.map_or(Delivery::Replace(msg), Delivery::Stop)))
+        // It waits until it can go, so that a refusal counts it among what Claude never got.
+        if let Some(code) = self.user(&msg)? {
+            return Ok(Some(Delivery::Stop(code)));
+        }
+        self.waiting.pop_front();
+        Ok(Some(Delivery::Replace(msg)))
     }
 
     fn agent(&mut self, msg: &Value) -> Result<Delivery> {
-        if self.own.is_none() && self.pending.is_none() {
+        if self.own.is_none() && !self.holds() && self.interrupted.is_empty() {
             return Ok(Delivery::Pass);
         }
         let Ok(output) = Output::read(msg) else {
@@ -266,19 +353,50 @@ impl Handler for Conversation<'_> {
             {
                 return Ok(Delivery::Consumed);
             }
-            return refusal(self.id, "Claude refused TJ's initialization").map(Delivery::Stop);
+            return self
+                .ended("Claude refused TJ's initialization")
+                .map(Delivery::Stop);
         }
-        if self.pending.is_some()
+        if let Output::ControlResponse { response } = &output
+            && let Some(held) = self.interrupted.remove(&response.request_id)
+        {
+            let mut answer = msg.clone();
+            if let Some(cancelled) = answer
+                .pointer_mut("/response/response")
+                .and_then(Value::as_object_mut)
+                .map(|receipt| receipt.entry("cancelled").or_insert_with(|| json!([])))
+                .and_then(Value::as_array_mut)
+            {
+                cancelled.extend(held);
+            }
+            return Ok(Delivery::Replace(answer));
+        }
+        if self.failing {
+            self.failing = !matches!(
+                output,
+                Output::Result { session_id, parent_tool_use_id: None, .. } if session_id == self.id
+            );
+        } else if let Output::CommandLifecycle {
+            session_id,
+            command_uuid,
+            state,
+        } = &output
+        {
+            if *session_id == self.id {
+                self.follow(command_uuid, state);
+            }
+        } else if self.pending.is_some()
             && let Some(accepted) = output.acknowledged(self.id)
         {
             // A refusal releases the reservation. The assignment stays in the conversation, so
             // the next turn reserves it again.
-            let turn = self.pending.take();
+            let carrier = self.pending.take();
+            self.failing = !accepted && matches!(output, Output::Assistant { .. });
             if accepted
-                && let Some(turn) = turn
-                && let Err(error) = self.threads.confirm(turn, Ok(()))
+                && let Some(carrier) = carrier
+                && let Err(error) = self.threads.confirm(carrier.turn, Ok(()))
             {
-                return refusal(self.id, &error.to_string()).map(Delivery::Stop);
+                return self.ended(&error.to_string()).map(Delivery::Stop);
             }
         }
         Ok(Delivery::Pass)
@@ -318,6 +436,30 @@ impl Handler for Conversation<'_> {
                 relay::reply(&super::refused_control(&json!(request_id), &why))?;
                 return Ok(Delivery::Consumed);
             }
+            if let Control::CancelAsyncMessage { message_uuid } = request
+                && let Some(at) = self.waiting.iter().position(|held| {
+                    held["uuid"]
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(message_uuid))
+                })
+            {
+                self.waiting.remove(at);
+                let answer = json!({"cancelled":true,"message_uuid":message_uuid});
+                relay::reply(&super::granted_control(request_id, &answer))?;
+                return Ok(Delivery::Consumed);
+            }
+            if let Control::Interrupt { cancel_queued } = request
+                && *cancel_queued == json!(true)
+            {
+                let held: Vec<_> = self
+                    .waiting
+                    .drain(..)
+                    .filter_map(|held| held.get("uuid").cloned())
+                    .collect();
+                if !held.is_empty() {
+                    self.interrupted.insert(request_id.clone(), held);
+                }
+            }
             if matches!(request, Control::ApplyFlagSettings {}) {
                 // The project selects these, whatever the app's own settings say.
                 if let Some(plugins) = msg["request"]["settings"].get_mut("enabledPlugins") {
@@ -354,7 +496,7 @@ impl Handler for Conversation<'_> {
         }
         if matches!(input, Input::User) {
             // Until Claude starts on a handoff, it isn't known whose work the next message is about.
-            if self.preparing() || self.pending.is_some() {
+            if self.preparing() || self.holds() {
                 self.waiting.push_back(msg);
                 return Ok(Delivery::Consumed);
             }

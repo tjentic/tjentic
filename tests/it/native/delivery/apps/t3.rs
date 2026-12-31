@@ -646,6 +646,47 @@ fn a_resume_waits_for_the_turn_delivering_changed_standards() {
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_message_cannot_be_queued_while_its_chat_reopens() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = skills::github();
+    install(&profile);
+    delay_requests(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(
+        &profile,
+        &github,
+        "codex",
+        &folder,
+        &["app-server", "--listen", "stdio://"],
+    );
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&id, "Finish the first turn");
+    let queue = json!({"id":"queue","method":"thread/queue/add","params":{"threadId":id,
+        "clientUserMessageId":"queued","input":[{"type":"text","text":"Follow the old standards"}]}});
+    app.send(&json!({"id":"defer","method":"thread/resume","params":{"threadId":id}}));
+    for stage in ["while TJ prepares it", "once Codex has the request"] {
+        app.send(&queue);
+        let refused = app.until(|m| m["id"] == "queue");
+        let why = refused["error"]["message"].as_str();
+        assert!(
+            why.is_some_and(|s| s.contains("wait for Codex")),
+            "{stage}: {refused}"
+        );
+        // TJ prepares chats in order, so once this one opens the resume is on its way.
+        app.call("thread/start", &json!({"cwd":folder}));
+    }
+    app.send(&json!({"method":"test/release"}));
+    let resumed = app.until(|m| m["id"] == "defer");
+    assert!(resumed["result"].is_object(), "{resumed}");
+    app.send(&queue);
+    let queued = app.until(|m| m["id"] == "queue");
+    assert!(queued["result"].is_object(), "{queued}");
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
 fn a_close_can_release_the_chat_before_the_standards_reply() {
     let model = Model::start();
     let profile = Profile::new(&model);
@@ -1038,7 +1079,9 @@ fn a_chat_resumed_in_place_keeps_the_copies_it_loaded_first_until_it_closes() {
 }
 
 /// Put a script in front of the installed command that fails to record a handoff or a close while
-/// the file it returns exists. It replaces itself with the command, so the relay is still its parent.
+/// the file it returns exists. That file holds the patterns of the requests to fail, and one with the
+/// extension `next` takes its place once a chat has taken a handoff. The script replaces itself with
+/// the command, so the relay is still its parent.
 fn fail_commits(profile: &Profile) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let tj = profile.folder("program/tj");
@@ -1046,15 +1089,17 @@ fn fail_commits(profile: &Profile) -> std::path::PathBuf {
     let real = profile.folder("program/real");
     // The folder marks a development build, which keeps to the same store as the others here.
     std::fs::create_dir_all(real.join("examples")).unwrap();
-    std::fs::rename(&tj, real.join("tj")).unwrap();
+    std::fs::hard_link(&tj, real.join("tj")).unwrap();
+    let script = tj.with_extension("script");
     std::fs::write(
-        &tj,
+        &script,
         format!(
             r#"#!/bin/sh
 if [ "$1" != relay ]; then exec '{0}' "$@"; fi
 request='{1}'.$$
 cat > "$request"
-if [ -e '{1}' ] && grep -q -e '"commit":true' -e '"action":"Close"' -e '"Standards":{{"digest":\[' "$request"; then echo 'store is locked' >&2; exit 1; fi
+if [ -e '{1}' ] && grep -q -f '{1}' "$request"; then echo 'store is locked' >&2; exit 1; fi
+if [ -e '{1}.next' ] && grep -q '"Handoff"' "$request"; then mv '{1}.next' '{1}'; fi
 exec '{0}' "$@" < "$request"
 "#,
             real.join("tj").display(),
@@ -1062,8 +1107,14 @@ exec '{0}' "$@" < "$request"
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&tj, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(&failing, "").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        &failing,
+        "\"commit\":true\n\"action\":\"Close\"\n\"Standards\":{\"digest\":\\[\n",
+    )
+    .unwrap();
+    // In one step, as a chat that is starting may run `tj` at any moment.
+    std::fs::rename(script, tj).unwrap();
     failing
 }
 

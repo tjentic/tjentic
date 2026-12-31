@@ -14,12 +14,12 @@ use uuid::Uuid;
 use super::{
     super::{
         PR, Reaper,
-        claude::{EXIT, Rig, after, compiled, eventually, git, in_kitty},
+        claude::{EXIT, Rig, after, eventually, git, in_kitty},
         forks::{open, saved},
         github::SELECTION,
         read_only,
         restarts::Open,
-        state, store_file,
+        stand_in, state, store_file,
         subagents::{ASKS, worker, working},
     },
     agent, agent_command, configure, said, session, stderr, tabs,
@@ -58,7 +58,7 @@ fn create(owner: &str) -> Vec<&str> {
 /// A project with a tracker, which the stand-in GitHub CLI answers for.
 fn rig() -> Rig {
     let rig = Rig::new();
-    fs::copy(compiled("gh"), rig.path("bin/gh")).unwrap();
+    stand_in("gh", &rig.path("bin/gh"));
     configure(&rig.project, "parts = [\"review\"]\n");
     fs::write(rig.project.join(".tjentic/tracker.toml"), SELECTION).unwrap();
     git(&rig.project, &["branch", "--quiet", "-f", "main"]);
@@ -231,15 +231,23 @@ fn an_item_an_app_s_chat_files_or_is_given_asks_for_no_judgement() {
     given[3] = "Speed up the report";
     let given = said(&rig.tj_in_kitty(&[], &given));
 
-    assert_eq!((&filed["outcome"], &filed["owner"]), (&json!("created"), &json!(named)));
+    assert_eq!(
+        (&filed["outcome"], &filed["owner"]),
+        (&json!("created"), &json!(named))
+    );
     assert_eq!(given["owner"], named);
     let mut store = Store::open(&state(rig.root.path())).unwrap();
-    let told = store.pending_messages(Handle::parse(&named).unwrap()).unwrap();
+    let told = store
+        .pending_messages(Handle::parse(&named).unwrap())
+        .unwrap();
     let [told] = &told[..] else {
         panic!("{told:?}");
     };
     let told = told.body().as_str();
-    assert!(told.contains("Speed up the report") && !told.contains("`lane`"), "{told}");
+    assert!(
+        told.contains("Speed up the report") && !told.contains("`lane`"),
+        "{told}"
+    );
 }
 
 /// A script that records, as Claude does, that the client `process` has the conversation `id` open.

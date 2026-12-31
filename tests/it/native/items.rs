@@ -3,7 +3,7 @@
 //! the recorded item. `watch_pull_request` records a wait for the session that called it, as its
 //! client names it. `tj handoff` asks each client for its limits.
 
-use std::{env, fs, path::Path, process::Command};
+use std::{env, fs, path::Path};
 
 use serde_json::{Value, json};
 
@@ -14,18 +14,9 @@ const SELECTION: &str =
 
 const POST: &str = "POST repos/paper/widget/issues ";
 
-/// Compiles the GitHub CLI stand-in the item tests use into `bin`.
+/// Puts the GitHub CLI stand-in the item tests use in `bin`.
 fn gh(bin: &Path) {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/gh.rs");
-    let program = bin.join(format!("gh{}", env::consts::EXE_SUFFIX));
-    let status = Command::new("rustc")
-        .arg("--edition=2024")
-        .arg(source)
-        .arg("-o")
-        .arg(program)
-        .status()
-        .unwrap();
-    assert!(status.success(), "compile the gh stand-in");
+    crate::stand_in("gh", &bin.join(format!("gh{}", env::consts::EXE_SUFFIX)));
 }
 
 /// The item record `create_item` returned. Codex puts its own lines before a tool's text and

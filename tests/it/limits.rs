@@ -19,7 +19,7 @@ use super::{
     Reaper,
     claude::{EXIT, Rig},
     launch::{forge, register, trust_codex},
-    sql, state,
+    sql, state, trust_every_project,
 };
 
 const TASK: &str = "Design the parser";
@@ -52,6 +52,8 @@ fn codex_at_limit(rig: &Rig) {
 /// Have `codex` fail, as one that can't be used does.
 fn broken_codex(rig: &Rig) {
     let codex = rig.path("bin/codex");
+    // Removed first, since tests share a stand-in's file.
+    fs::remove_file(&codex).unwrap();
     fs::write(&codex, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -95,6 +97,9 @@ fn a_tab_opens_on_the_other_client_while_the_lane_s_model_is_at_its_limit() {
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
     trust_codex(&rig);
+    // No yes for the project itself, only for every project.
+    fs::remove_file(state(rig.root.path()).join("trust.json")).unwrap();
+    trust_every_project(&state(rig.root.path()));
     claude_at_limit(&rig, &["Fable"]);
 
     let output = hand_off(&rig, &[]);
@@ -171,16 +176,23 @@ fn a_codex_session_s_tab_opens_on_claude_while_its_model_is_at_its_limit() {
         rig.handoff_as(&[("CODEX_THREAD_ID", &sender)], &asked)
     };
 
-    // Claude would ask about the folder first, and every Codex model is at the limit.
+    // Claude has no file yet, so it would ask about the folder first, and every Codex model is at
+    // the limit.
     let refused = hand_off(TASK);
     assert!(!refused.status.success());
     let why = "claude would first ask whether you trust";
     assert!(said(&refused).contains(why), "{}", said(&refused));
 
-    let trusted = fs::canonicalize(&rig.project).unwrap();
-    let record = json!({"projects": {trusted.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
+    // Nor can TJ answer where Claude reads its older file.
     fs::create_dir_all(rig.path("claude")).unwrap();
-    fs::write(rig.path("claude/.claude.json"), record.to_string()).unwrap();
+    fs::write(rig.path("claude/.claude.json"), "{}").unwrap();
+    let older = rig.path("claude/.config.json");
+    fs::write(&older, r#"{"theme": "dark"}"#).unwrap();
+    let refused = hand_off(TASK);
+    assert!(said(&refused).contains(why), "{}", said(&refused));
+    fs::remove_file(older).unwrap();
+
+    // With the newer one alone, TJ gives Claude the user's yes.
     let (receipt, script) = opened(&rig, &hand_off(TASK));
 
     assert!(script.contains(" claude --handoff "), "{script}");

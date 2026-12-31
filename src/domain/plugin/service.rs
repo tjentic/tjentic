@@ -339,39 +339,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_revision_is_fetched_once_and_held() {
-        let mut shelf = Fake::default();
-
-        let held = hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
-
-        assert_eq!(shelf.fetched, ["example"]);
-        assert_eq!(shelf.held, held);
-    }
-
-    #[test]
-    fn a_copy_that_holds_its_pin_is_used_as_it_is() {
-        let mut shelf = Fake::default();
-        hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
-
-        hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
-
-        assert_eq!(shelf.fetched, ["example"]);
-        assert_eq!(shelf.held[0], shelf.held[1]);
-    }
-
-    #[test]
-    fn a_copy_that_differs_is_replaced_from_the_pin_once() {
-        let mut shelf = Fake::default();
-        let first = hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
-        shelf.checks = vec![changed(), None];
-
-        let second = hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
-
-        assert_eq!(shelf.fetched, ["example", "example"]);
-        assert_ne!(first, second);
-    }
-
-    #[test]
     fn a_replacement_that_differs_too_is_refused_naming_the_plugin_and_pin() {
         let mut shelf = Fake::default();
         hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();

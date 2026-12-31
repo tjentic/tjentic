@@ -153,17 +153,6 @@ fn answered(make: impl Fn() -> Command) -> Output {
     }
 }
 
-/// File the item for [`FILER`] itself.
-fn keep(project: &Project) -> Value {
-    runs_on_l3(project.root.path(), FILER);
-    let asked = json(&file(project, &["--owner", "self"]));
-    let judgement = asked["judgement"].as_str().unwrap();
-    json(&file(
-        project,
-        &[&["--owner", "self"][..], &here(judgement)].concat(),
-    ))
-}
-
 /// The project, with [`FILER`] and [`OWNER`] running in it.
 fn project() -> (Project, Handle) {
     let project = Project::new(Some(SELECTION));
@@ -206,6 +195,12 @@ fn an_item_without_an_owner_is_refused_with_the_sessions_running_here() {
     assert!(error.contains("no record of session"), "{error}");
     assert!(error.contains(&owner.to_string()), "{error}");
     assert_eq!(project.calls(POST), 0);
+    // Named as its row says, the filer keeps the item and is told nothing.
+    let filed = json(&file(&project, &["--owner", "self"]));
+    assert_eq!(filed["owner"], format!("claude:{FILER}"));
+    assert_eq!(filed["told"], json!(null));
+    let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
+    assert_eq!(waiting(&project, filer), 0);
 }
 
 #[test]
@@ -320,18 +315,6 @@ fn a_watch_waits_out_a_locked_store_at_its_start_and_later() {
 }
 
 #[test]
-fn a_session_that_keeps_the_item_it_files_is_told_nothing() {
-    let (project, _) = project();
-
-    let filed = keep(&project);
-
-    assert_eq!(filed["owner"], format!("claude:{FILER}"));
-    assert_eq!(filed["told"], json!(null));
-    let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
-    assert_eq!(waiting(&project, filer), 0);
-}
-
-#[test]
 fn a_filer_is_told_that_a_running_codex_session_hears_of_it_later() {
     let (project, _) = project();
     let state = super::state(project.root.path());
@@ -371,6 +354,7 @@ fn open_items_are_listed_with_their_owner_and_the_unowned_alone_on_request() {
         String::from_utf8(output.stdout).unwrap()
     };
 
+    let filing = project.calls("GET graphql ");
     let all = list(&["list"]);
     let row = all.lines().find(|line| line.starts_with("#1 ")).unwrap();
     for part in [
@@ -389,7 +373,7 @@ fn open_items_are_listed_with_their_owner_and_the_unowned_alone_on_request() {
     );
 
     // Two issues to a page, each page starting after the last issue read.
-    assert_eq!(project.calls("GET graphql "), 2);
+    assert_eq!(project.calls("GET graphql ") - filing, 2);
 
     let unowned = list(&["list", "--unowned"]);
     assert!(

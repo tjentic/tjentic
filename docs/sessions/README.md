@@ -22,8 +22,9 @@ It builds `tj` from `main` with Cargo, using the toolchain `main` pins through r
    tj setup
    ```
 
-3. Answer the [trust question](#trust-a-folder) for each unfamiliar location. A refusal stops setup before it runs Git or a client. For a headless server use an interactive SSH terminal the first time. Piped input cannot grant trust.
-4. Look for each available native command, its full path, its app program and the selected plugin revisions. If you need to sign in, run `claude auth login` or `codex login` yourself in the matching profile. Then [open a session](#open-a-session).
+3. Answer whether you [trust every project on this computer](#trust-a-folder), now and later. "No" or Enter skips it. Setup doesn't ask this once you trust every project, or everything in some folder.
+4. Where that leaves the current project without a yes, answer for that project alone. "No" stops setup before it runs Git or a client. For a headless server use an interactive SSH terminal the first time. Piped input cannot grant trust.
+5. Look for each available native command, its full path, its app program and the selected plugin revisions. If you need to sign in, run `claude auth login` or `codex login` yourself in the matching profile. Then [open a session](#open-a-session).
 
 Run `tj setup` again after installing another client or app, or in a different project. It leaves existing trust answers alone. Outside Git it prepares the machine and skips the plugin check.
 
@@ -134,15 +135,62 @@ TJ asks for a power assertion on macOS, an execution state on Windows, and on Li
 
 ## Trust a folder
 
-TJ starts no agent in a repository you haven't trusted, because the files, hooks and plugins there can run commands as you.
+TJ starts no agent in a repository you haven't trusted, because the files, hooks and plugins there can run commands as you. Say yes once, in a terminal of your own:
 
-- **When TJ asks.** `tj claude`, `tj codex`, `tj recover` and a handoff's new tab ask before they start anything. One yes covers the repository, its worktrees and the folders inside it, for every agent. A repository inside it needs its own.
+```sh
+tj trust           # every project on this computer
+tj trust ~/code    # that folder and everything in it
+```
+
+Either yes holds for every agent and app, and for projects you add later. With the first, anything you download can run commands as you once you start an agent there. To be asked about projects you only want to look at, trust the folder that holds your own instead.
+
+`tj trust` refuses to run inside an agent's session, and `tj claude` or `tj codex` run by an agent refuses instead of asking.
+
+Your answers are in `trust.json` in TJ's state folder, so a store that starts again keeps them. An agent's own record of trust doesn't count.
+
+### The agents' own questions
+
+Your yes to TJ answers the agents' own questions too:
+
+- **Codex** is told the folder is trusted, for that session only.
+- **Claude Code** keeps your answers in its own `.claude.json`. Before TJ opens it in a terminal, TJ adds your yes there, where it covers all that Claude's own answer would.
+  - Nothing else in the file changes, and TJ writes it under the lock Claude's own sessions use.
+  - Claude started without TJ then doesn't ask there either.
+- **Claude Code still asks** in these cases:
+  - **Outside Git, your yes was for one folder alone,** or none was needed because it holds no agent's files. Claude's answer also covers the folders inside, so TJ passes on only a yes from `tj trust <folder>` or `tj trust`.
+  - **A bare repository is kept as `.git`** in a folder with its worktrees. Claude's answer covers everything in that folder, so say `tj trust` for the folder, not only for the repository.
+  - **Your yes covers one worktree of a bare repository,** and not its Git folder. Claude's answer is for all of its worktrees.
+  - **A Git folder that worktrees share has a name of its own.** TJ passes on a yes for one named `.git`, `.bare` or `<name>.git`, or a submodule's. For any other, where Claude keeps the answer depends on its version.
+  - **An accent in the folder's path is stored apart from its letter,** on Linux or Windows. Claude looks such a path up by another name.
+  - **You start in your home folder,** whose answer Claude never keeps.
+  - **Claude has no `.claude.json` yet,** or TJ can't read or lock it.
+  - **Your profile has the older `.config.json`** with anything in it, which Claude reads in place of `.claude.json`.
+
+`tj handoff` doesn't move work to Claude at a usage limit where Claude would still ask.
+
+### Where you haven't said yes
+
+- **When TJ asks.** `tj claude`, `tj codex`, `tj recover` and a handoff's new tab ask before they start anything. That yes covers the repository, its worktrees and the folders inside it, for every agent, so in a worktree the question names the repository's main folder. It names the Git folder instead for a bare repository, for a submodule with worktrees, and where the main folder is or holds your home folder. A repository inside it needs its own.
 - **Outside Git,** TJ asks only about a folder that holds an agent's files, such as `.claude/`, `.codex/`, `.mcp.json`, `CLAUDE.md` or `AGENTS.md`. The yes is for that folder alone. A folder whose `.git` leads to no repository that names it counts the same way: each folder inside needs its own.
 - **Folders above** the one you start in are asked about too when they hold such files, because agents load them. Your home folder is never asked about.
-- **After "no",** or where no one can answer, nothing starts, and TJ says which folder it was about.
-- **To answer ahead, or take a yes back,** run `tj trust` in the folder, or `tj trust <folder>`, in a terminal of your own. It refuses to run inside an agent's session, and `tj claude` or `tj codex` run by an agent refuses instead of asking. Conversations already open go on until they next start.
+- **After "no",** or where no one can answer, nothing starts, and TJ says which folder needs a yes and how to give it. For a folder that isn't a repository, `tj claude` or `tj codex` in the folder you start in asks about it alone, while `tj trust <folder>` trusts everything in it. An app shows the same.
 
-Your answers are in `trust.json` in TJ's state folder, so a store that starts again keeps them. An agent's own record of trust doesn't count. Claude Code still asks its own question once in a folder new to it. TJ tells Codex the folder is trusted, for that session only.
+### What a yes for a folder covers
+
+- **Your home folder** covers every project in it.
+- **Worktrees** of a repository in the folder are covered wherever they are. A yes for a worktree's own folder covers that worktree alone, and `tj trust` then names the command for the whole repository, with its main or Git folder.
+- **What is outside still needs its own yes.** That includes where a link in the folder leads, and a folder above it that holds an agent's files, which TJ asks about in the same run.
+
+### Take a yes back
+
+Run the same command again and answer no. Conversations already open go on until they next start.
+
+- **`tj trust`** takes back the yes for every project. TJ lists the yeses you gave to folders and repositories, which stay.
+- **`tj trust <folder>`** takes back every yes that named that folder, also the one you gave when `tj claude` asked, and even once the folder is gone. TJ says so before it asks when there is one. It lists the yeses inside it, which stay.
+- **Claude Code's own answer stays,** so Claude started without TJ still opens there without asking. To take it back, remove `hasTrustDialogAccepted` from that folder's entry in Claude's `.claude.json`.
+- **Where a wider yes covers the folder,** `tj trust <folder>` names it and the command that takes it back.
+
+An older `tj` that doesn't know these yeses starts nothing until you update it. Neither does a chat it opened in an app, so reopen that chat.
 
 ## Memory notes
 
@@ -229,6 +277,8 @@ To roll back, close every `tj` tab and stop the background runtime, which keeps 
 pkill -f 'tj runtime$'                # Linux and macOS
 taskkill /IM tj.exe /F              # Windows, once no tj review is running
 ```
+
+An earlier build may not know a yes for [every project, or for everything in a folder](#trust-a-folder), and would then start nothing. Take those back first: run `tj trust`, and `tj trust <folder>` for each folder, and answer no. The earlier build then asks about each repository again. If it is already installed, delete each entry whose `kind` is `computer` or `everything` from `trust.json` in TJ's state folder.
 
 Then install the earlier build pinned to its full 40-digit commit; in a clone, `git rev-parse` gives it from the 12 digits in a `.bak` name:
 

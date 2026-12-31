@@ -12,7 +12,10 @@ use strum::VariantArray as _;
 use url::Url;
 
 use crate::{
-    agents::{self, relay, trust::Trust},
+    agents::{
+        self, relay,
+        trust::{Subject, Trust},
+    },
     app,
     command::Group,
     domain::{client::Client, plugin::Selection, standards::Skills},
@@ -66,13 +69,14 @@ impl Report {
         home: Option<&Path>,
     ) -> Result<Vec<Client>, Failure> {
         let installed = file_id::get_file_id(tj)?;
-        if which::which("tj")
+        let found = which::which("tj")
             .ok()
-            .and_then(|path| file_id::get_file_id(&path).ok())
-            != Some(installed)
-        {
-            // PATH leads to the installed one, as it should.
+            .and_then(|path| file_id::get_file_id(&path).ok());
+        if found != Some(installed) {
             if crate::development::is_running()? {
+                if found.is_none() {
+                    self.problem("No installed tj on PATH. Install TJ to configure apps");
+                }
                 self.note(DEVELOPMENT);
                 return Ok(Vec::new());
             }
@@ -204,7 +208,22 @@ pub fn run(folders: &Folders, directory: &Path, api: Option<&Url>) -> Report {
         }
     };
     let trust = Trust::new(state, folders.home(), agents::files());
-    if let Err(error) = trust.admit(directory, &AtomicBool::new(false)) {
+    let never = AtomicBool::new(false);
+    match trust.offer(&never) {
+        Ok(true) => {
+            let all = Subject::computer();
+            report.note(format!(
+                "You trust {all}. To take that back, answer \"No\" to this in a terminal{}",
+                all.advice()
+            ));
+        }
+        Ok(false) => {}
+        Err(error) => {
+            report.problem(error.display_full().to_string());
+            return report;
+        }
+    }
+    if let Err(error) = trust.admit(directory, &never) {
         report.problem(error.display_full().to_string());
         return report;
     }

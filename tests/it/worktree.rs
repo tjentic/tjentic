@@ -43,14 +43,7 @@ fn review(step: &str, printed: &str) -> String {
     let head = git(&demo, &["rev-parse", "HEAD"]);
     git(&demo, &["update-ref", "refs/pull/7/head", &head]);
 
-    let compiled = Command::new("rustc")
-        .arg("--edition=2024")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/review_gh.rs"))
-        .arg("-o")
-        .arg(path.join("bin/gh"))
-        .status()
-        .unwrap();
-    assert!(compiled.success());
+    super::stand_in("review_gh", &path.join("bin/gh"));
     fs::write(path.join("gh/repository"), "tjentic/demo").unwrap();
     fs::write(path.join("gh/pull"), format!("{PULL}\n{base}\n{head}\n")).unwrap();
 

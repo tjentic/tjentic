@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    fmt,
     ops::ControlFlow,
     str::FromStr,
 };
@@ -39,6 +38,7 @@ use tj::{
     },
     escape::StrExt as _,
     folders::Folders,
+    gates::items::duplicates::{self, Difference, Doubt},
     github::issues::Issues,
     ipc::runtime::Runtime,
     project::{self, Purpose, design, items, parts::Settings},
@@ -140,39 +140,6 @@ pub(crate) enum Spelling {
     Tool,
 }
 
-/// A field of [`Given`], as each caller names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Named {
-    Title,
-    Type,
-    Priority,
-    Affects,
-    Needs,
-    Problem,
-    DoneWhen,
-}
-
-impl Named {
-    fn spelled(self, spelling: Spelling) -> &'static str {
-        match (self, spelling) {
-            (Self::Title, Spelling::Command) => "--title",
-            (Self::Title, Spelling::Tool) => "title",
-            (Self::Type, Spelling::Command) => "--type",
-            (Self::Type, Spelling::Tool) => "type",
-            (Self::Priority, Spelling::Command) => "--priority",
-            (Self::Priority, Spelling::Tool) => "priority",
-            (Self::Affects, Spelling::Command) => "--affects",
-            (Self::Affects, Spelling::Tool) => "affects",
-            (Self::Needs, Spelling::Command) => "--needs (or `--needs none`)",
-            (Self::Needs, Spelling::Tool) => "needs (or [\"none\"])",
-            (Self::Problem, Spelling::Command) => "--problem",
-            (Self::Problem, Spelling::Tool) => "problem",
-            (Self::DoneWhen, Spelling::Command) => "--done-when",
-            (Self::DoneWhen, Spelling::Tool) => "done_when",
-        }
-    }
-}
-
 /// Fields a work item needs were not given.
 #[derive(Debug, Error)]
 #[error("a work item needs every field: give {}", .0.join(", "))]
@@ -222,21 +189,29 @@ impl TryFrom<FieldArgs> for Given {
 
 impl Given {
     /// A new work item of these fields, every one of which must be given, with its parts among
-    /// `parts`. `keep`, an earlier description, becomes the details when none are given.
+    /// `parts`. `keep`, such as an earlier description, ends the details, or is all of them when
+    /// none are given.
     fn complete(self, parts: &Parts, spelling: Spelling, keep: Option<&str>) -> Result<Item> {
         let mut missing = Vec::new();
-        let mut need = |named: Named, absent: bool| {
+        let mut need = |absent: bool, command, tool| {
             if absent {
-                missing.push(named.spelled(spelling));
+                missing.push(match spelling {
+                    Spelling::Command => command,
+                    Spelling::Tool => tool,
+                });
             }
         };
-        need(Named::Title, self.title.is_none());
-        need(Named::Type, self.kind.is_none());
-        need(Named::Priority, self.priority.is_none());
-        need(Named::Affects, self.affects.is_empty());
-        need(Named::Needs, self.needs.is_empty());
-        need(Named::Problem, self.problem.is_none());
-        need(Named::DoneWhen, self.done_when.is_empty());
+        need(self.title.is_none(), "--title", "title");
+        need(self.kind.is_none(), "--type", "type");
+        need(self.priority.is_none(), "--priority", "priority");
+        need(self.affects.is_empty(), "--affects", "affects");
+        need(
+            self.needs.is_empty(),
+            "--needs (or `--needs none`)",
+            "needs (or [\"none\"])",
+        );
+        need(self.problem.is_none(), "--problem", "problem");
+        need(self.done_when.is_empty(), "--done-when", "done_when");
         let (Some(title), Some(kind), Some(priority), Some(problem)) =
             (self.title, self.kind, self.priority, self.problem)
         else {
@@ -245,7 +220,6 @@ impl Given {
         if !missing.is_empty() {
             return Err(MissingError(missing).into());
         }
-        // An earlier description is kept whole, after any details given now.
         let details = match (
             self.details.as_deref().and_then(Details::new),
             keep.and_then(Details::new),
@@ -382,10 +356,10 @@ pub(crate) enum Command {
         #[arg(long, value_parser = Request::parse_id)]
         request_id: Option<TypedUuid<Request>>,
         #[command(flatten)]
-        fields: FieldArgs,
+        fields: Box<FieldArgs>,
         /// A field the destination declares, as NAME=VALUE.
-        #[arg(long = "field", value_name = "NAME=VALUE")]
-        declared: Vec<Assignment>,
+        #[arg(long = "field", value_name = "NAME=VALUE", value_parser = parse_declared)]
+        declared: Vec<(FieldName, String)>,
         /// The item to create this one under: an id, `#id`, a URL or `provider:scope:id`.
         #[arg(long)]
         parent: Option<String>,
@@ -394,6 +368,10 @@ pub(crate) enum Command {
         /// creates nothing and lists the sessions running here.
         #[arg(long)]
         owner: Option<String>,
+        /// An item this one is like, and how this one differs from it, which TJ adds to its
+        /// details. Repeat for each item TJ names when it refuses a likely duplicate.
+        #[arg(long, value_name = "ITEM=WHY")]
+        differs: Vec<Differs>,
         #[command(flatten)]
         reply: Reply,
     },
@@ -452,13 +430,6 @@ pub(crate) enum Command {
     },
 }
 
-/// A `--field NAME=VALUE` argument.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Assignment {
-    name: FieldName,
-    value: String,
-}
-
 /// The argument is not `NAME=VALUE` with a field name and a non-empty value.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub(crate) enum AssignmentError {
@@ -470,25 +441,40 @@ pub(crate) enum AssignmentError {
     Name(FieldError),
 }
 
-impl Assignment {
-    /// Parse `NAME=VALUE`.
-    fn parse(text: &str) -> Result<Self, AssignmentError> {
-        let (name, value) = text
-            .split_once('=')
-            .filter(|(_, value)| !value.is_empty())
-            .ok_or_else(|| AssignmentError::Form(text.to_owned()))?;
-        Ok(Self {
-            name: FieldName::parse(name).map_err(AssignmentError::Name)?,
-            value: value.to_owned(),
-        })
-    }
+/// The field and value a `--field NAME=VALUE` argument gives.
+fn parse_declared(text: &str) -> Result<(FieldName, String), AssignmentError> {
+    let (name, value) = text
+        .split_once('=')
+        .filter(|(_, value)| !value.is_empty())
+        .ok_or_else(|| AssignmentError::Form(text.to_owned()))?;
+    let name = FieldName::parse(name).map_err(AssignmentError::Name)?;
+    Ok((name, value.to_owned()))
 }
 
-impl FromStr for Assignment {
-    type Err = AssignmentError;
+/// An item a new one is like and how the new one differs, as a command or tool gives them: the
+/// item is read once its tracker is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Differs {
+    pub(crate) item: String,
+    pub(crate) why: String,
+}
+
+/// A `--differs` argument is not `ITEM=WHY`.
+#[derive(Debug, Error)]
+#[error("`{0}` is not ITEM=WHY, such as '#42=It covers Windows only'")]
+pub(crate) struct DiffersError(String);
+
+impl FromStr for Differs {
+    type Err = DiffersError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        Self::parse(text)
+        let (item, why) = text
+            .split_once('=')
+            .ok_or_else(|| DiffersError(text.to_owned()))?;
+        Ok(Self {
+            item: item.to_owned(),
+            why: why.to_owned(),
+        })
     }
 }
 
@@ -519,6 +505,9 @@ struct Printed<'a> {
     /// How that session hears of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     told: Option<&'static str>,
+    /// The items `create` found like the one it filed, where the repository only warns of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
     /// What the caller does next, when the request is not complete or its item lacks a field.
     #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<String>,
@@ -558,6 +547,7 @@ impl<'a> Printed<'a> {
             missing: Vec::new(),
             owner: None,
             told: None,
+            warning: None,
             next: None,
         }
     }
@@ -678,15 +668,6 @@ struct Approved<'a> {
 /// What the caller can do after a failed create.
 #[ext(CreateErrorExt)]
 impl CreateError {
-    /// The error, its causes, what the caller can do, then `more`.
-    fn explained(&self, more: &str) -> anyhow::Error {
-        let error = self.to_string_full();
-        match self.hint() {
-            Some(hint) => anyhow::anyhow!("{error}. {hint}{more}"),
-            None => anyhow::anyhow!("{error}{more}"),
-        }
-    }
-
     fn hint(&self) -> Option<String> {
         match self {
             Self::NotCreated { .. } => Some(
@@ -720,6 +701,16 @@ impl CreateError {
                 "Nothing was sent; repeat the same request once the cause is fixed.".to_owned(),
             ),
             _ => None,
+        }
+    }
+
+    /// The error, its causes, what the caller can do, then `after`.
+    fn explained(&self, after: &str) -> anyhow::Error {
+        let error = self.to_string_full();
+        match self.hint() {
+            Some(hint) => anyhow::anyhow!("{error}. {hint}{after}"),
+            None if after.is_empty() => anyhow::anyhow!(error),
+            None => anyhow::anyhow!("{error}.{after}"),
         }
     }
 }
@@ -783,6 +774,63 @@ impl Place {
         )?)
     }
 
+    /// `item` as people write it in this tracker.
+    fn short(&self, item: &Reference) -> String {
+        item.short(Some(self.tracker.destination().tracker()))
+    }
+
+    /// Ask the repository's `[gates.items.duplicates]` gate whether `item` may be filed, given how it
+    /// `differs` from the items it is like. Returns what to warn of. A request `keyed` by a
+    /// UUID its caller chose needs another once its details change.
+    fn doubt(
+        &self,
+        item: &Item,
+        differs: &[Difference],
+        spelling: Spelling,
+        keyed: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Option<String>> {
+        let tracker = self.tracker.as_ref();
+        match Doubt::check(item, differs, tracker, &self.worktree, now) {
+            Ok(doubt) => Ok(doubt.map(|doubt| match doubt {
+                Doubt::Alike(_) => format!(
+                    "{doubt}. If it is the same work, add what is new there and close this one"
+                ),
+                Doubt::Unsearched(_) => doubt.to_string_full(),
+            })),
+            Err(duplicates::CheckError::Refused(Doubt::Alike(alike))) => {
+                let named: Vec<String> =
+                    alike.iter().map(|alike| self.short(alike.item())).collect();
+                let differs = match spelling {
+                    Spelling::Command => named
+                        .iter()
+                        .map(|item| format!("--differs '{item}=WHY'"))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    Spelling::Tool => {
+                        let named: Vec<String> = named
+                            .iter()
+                            .map(|item| format!("\"{item}\": \"WHY\""))
+                            .collect();
+                        format!("`differs`: {{{}}}", named.join(", "))
+                    }
+                };
+                let another = match spelling {
+                    _ if !keyed => "",
+                    Spelling::Command => ", with another --request-id",
+                    Spelling::Tool => ", with another `request_id`",
+                };
+                bail!(
+                    "nothing was created: {}. If it is the same work, add what is new there, and \
+                     reopen it if it is closed. If it is other work, send this again{another} and \
+                     say how it differs, which TJ writes in the new item: {differs}",
+                    Doubt::Alike(alike)
+                )
+            }
+            Err(error) => Err(anyhow::Error::new(error).context("nothing was created")),
+        }
+    }
+
     /// The work item `item` names, as its tracker holds it now, and the revision it was read
     /// at, where the tracker keeps one.
     fn found(&self, item: &str) -> Result<(Reference, Found, Option<Revision>)> {
@@ -819,6 +867,8 @@ pub(crate) struct Creation {
     pub(crate) owner: Option<String>,
     /// The session that creates it, if one does, as its client names it.
     pub(crate) filer: Option<Handle>,
+    /// The items it is like, and how it differs from each.
+    pub(crate) differs: Vec<Differs>,
     /// Its agent's answer about who does the work and on which lane, for an item of its own.
     pub(crate) reply: Reply,
 }
@@ -998,11 +1048,26 @@ impl Creation {
             parent,
             owner,
             filer,
+            differs,
             reply,
         } = self;
         // Resolve the destination and check the work item before recording anything.
         let place = Place::open(invocation, tracker.as_deref(), Purpose::Write, credential)?;
-        let item = given.complete(&place.parts, spelling, None)?;
+        let differs = differs
+            .iter()
+            .map(|named| Ok(Difference::new(place.reference(&named.item)?, &named.why)?))
+            .collect::<Result<Vec<_>>>()?;
+        let differences: Vec<String> = differs
+            .iter()
+            .map(|named| {
+                format!(
+                    "Differs from {}: {}",
+                    place.short(named.item()),
+                    named.why()
+                )
+            })
+            .collect();
+        let item = given.complete(&place.parts, spelling, Some(&differences.join("\n\n")))?;
         place.committed(&item)?;
         let parent = parent
             .as_deref()
@@ -1023,8 +1088,30 @@ impl Creation {
             &place.worktree,
             invocation,
         )?;
+        let (host, now) = (invocation.context.host(), clock());
         let id = request_id
             .unwrap_or_else(|| Request::id_for(place.tracker.destination(), &item, &placement));
+        // Every refusal comes before the question of its lane, since the answer couldn't help.
+        let warning = if is_sent(&mut store, id)? {
+            None
+        } else {
+            // What the tracker would refuse anyway is said before the search, which takes seconds.
+            place
+                .tracker
+                .check(&item, &placement)
+                .map_err(|error| CreateError::Check(error).explained(""))?;
+            let doubt = place.doubt(&item, &differs, spelling, request_id.is_some(), now);
+            // The same request, sent by another caller during the search, would be refused for the
+            // very item it created. That caller holds the requests until it is recorded.
+            if matches!(doubt, Ok(None)) || {
+                let _guard = store.exclusive()?;
+                !is_sent(&mut store, id)?
+            } {
+                doubt?
+            } else {
+                None
+            }
+        };
         let mut taken = None;
         let own = recipient.as_ref().is_some_and(|own| own.told.is_none());
         let judges = session
@@ -1042,16 +1129,10 @@ impl Creation {
                 };
                 // One it has already was judged as it took it, or needs no judging again.
                 if reply.judgement().is_some() || owner != filer {
-                    if reply.judgement().is_none() {
-                        // Every refusal comes before the question, since its answer couldn't help.
-                        if let (Some(created), Some(owner)) = (created, owner) {
-                            let item = created.reference().clone();
-                            return Err(AssignError::Owned { item, owner }.into());
-                        }
-                        if request.is_none() {
-                            let checked = place.tracker.check(&item, &placement);
-                            checked.map_err(|error| CreateError::from(error).explained(""))?;
-                        }
+                    if let (None, Some(created), Some(owner)) = (reply.judgement(), created, owner)
+                    {
+                        let item = created.reference().clone();
+                        return Err(AssignError::Owned { item, owner }.into());
                     }
                     let call = Call::new(Door::Item, [id.to_string().as_str()]);
                     let title = item.title().as_str();
@@ -1070,7 +1151,6 @@ impl Creation {
         if taken.as_ref().is_some_and(|(_, taken)| taken.opens_a_tab()) {
             recipient = None;
         }
-        let (host, now) = (invocation.context.host(), clock());
         let submitted = item.submit(
             &mut store,
             place.tracker.as_ref(),
@@ -1093,7 +1173,13 @@ impl Creation {
             request,
             source,
             lacks,
-        } = submitted.map_err(|error| error.explained(&given.unwrap_or_default()))?;
+        } = submitted.map_err(|error| {
+            // A repeat of a request already sent isn't compared again, so this says it now.
+            let also = warning
+                .as_ref()
+                .map_or_default(|warning| format!(" Also, {warning}."));
+            error.explained(&format!("{}{also}", given.unwrap_or_default()))
+        })?;
         let told = match &recipient {
             Some(recipient) => {
                 recipient.take(&mut store, &request, filer, &place.worktree, host, now)?
@@ -1126,6 +1212,7 @@ impl Creation {
                 owner.map_or_else(|| Assignee::NOBODY.to_owned(), |owner| owner.to_string()),
             ),
             told,
+            warning,
             outcome: Some(source.as_str()),
             tracker: Some(&place.name),
             next: (!next.is_empty()).then(|| next.join(" ")),
@@ -1134,6 +1221,11 @@ impl Creation {
         }
         .line())
     }
+}
+
+/// Whether the request `id` was sent to its tracker, so a repeat finishes it.
+fn is_sent(store: &mut Store, id: TypedUuid<Request>) -> Result<bool> {
+    Ok(store.request(id)?.is_some_and(|request| request.is_sent()))
 }
 
 /// The session that owns each item one does.
@@ -1200,15 +1292,6 @@ fn owners(
     Ok(text.for_terminal())
 }
 
-impl fmt::Debug for Place {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Place")
-            .field("name", &self.name)
-            .field("destination", self.tracker.destination())
-            .finish_non_exhaustive()
-    }
-}
-
 impl Items {
     /// Run the command against TJ's store, from the folder the invocation runs in.
     pub(crate) fn run(
@@ -1228,19 +1311,18 @@ impl Items {
                 declared,
                 parent,
                 owner,
+                differs,
                 reply,
             } => Creation {
                 tracker,
                 request_id,
-                given: Given::try_from(fields)?,
+                given: Given::try_from(*fields)?,
                 spelling: Spelling::Command,
-                declared: declared
-                    .into_iter()
-                    .map(|field| (field.name, field.value))
-                    .collect(),
+                declared,
                 parent,
                 owner,
                 filer: invocation.caller.conversation(),
+                differs,
                 reply,
             }
             .create(invocation, credential, clock)?,
@@ -1400,16 +1482,16 @@ mod tests {
 
     #[test]
     fn a_field_argument_says_which_part_is_wrong() {
-        let assignment: Assignment = "team=Web=App".parse().unwrap();
-        assert_eq!(assignment.name.as_str(), "team");
-        assert_eq!(assignment.value, "Web=App");
+        let (name, value) = parse_declared("team=Web=App").unwrap();
+        assert_eq!(name.as_str(), "team");
+        assert_eq!(value, "Web=App");
         for text in ["team", "team="] {
             assert_eq!(
-                text.parse::<Assignment>(),
+                parse_declared(text),
                 Err(AssignmentError::Form(text.to_owned()))
             );
         }
-        let error = "a b=c".parse::<Assignment>().unwrap_err();
+        let error = parse_declared("a b=c").unwrap_err();
         assert!(matches!(error, AssignmentError::Name(_)));
         assert!(error.to_string().contains("is not a field name"), "{error}");
     }

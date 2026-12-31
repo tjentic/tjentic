@@ -38,9 +38,11 @@ use std::{
 };
 use tj::{
     agents::{
-        claude::watch::Monitor,
+        self,
+        claude::{self, questions::consent::Consent, watch::Monitor},
         codex::watch::{PrepareError, Queue},
         notices::Transport,
+        trust::Trust,
     },
     domain::{
         client::Client,
@@ -219,12 +221,16 @@ enum Action {
     /// until you do. A plugin that can't be had at its pin stops the start, naming it. Exits with
     /// Codex's own exit code. Resume a session with `tj recover`.
     Codex(arguments::Launch),
-    /// Say whether you trust a repository or folder, for every agent TJ starts.
+    /// Say whether you trust every project on this computer, or everything in one folder.
     ///
-    /// TJ starts no agent in a repository you haven't trusted, because what it holds can run
-    /// commands as you. `tj claude` and `tj codex` ask as they start; an app can't, so run this
-    /// first. It asks each time, and a no takes back an earlier yes. Conversations already open
-    /// go on until they next start.
+    /// TJ starts no agent in a project you haven't trusted, because what it holds can run commands
+    /// as you. Without a folder, one yes covers every project on this computer, now and later, for
+    /// every agent TJ starts. With one, it covers that folder and everything in it, and TJ also
+    /// asks about any folder above it that needs a yes of its own.
+    ///
+    /// Run it again and answer no to take the yes back. Other yeses stay, and TJ lists them. Where
+    /// a wider yes covers the folder, TJ names that one, and asks only about what that leaves.
+    /// Conversations already open go on until they next start.
     Trust(trust::Trusting),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),
@@ -842,7 +848,10 @@ impl Service {
         }
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
-        let candidate = Candidate::accept(&links, &tree.head()?)?;
+        let head = tree
+            .head()
+            .context("could not read the checked-out Git revision")?;
+        let candidate = Candidate::accept(&links, &head)?;
         self.take_the_offer_opening(db, owner, &name, &tree, invocation.context.host())?;
         // Asked before anything is recorded, so a refused wait leaves nothing behind.
         let own = Handle::new(owner.client(), owner.thread());
@@ -1115,15 +1124,21 @@ impl Cli {
     }
 }
 
-/// Claude Code's driver, with the permission mode your settings give it.
-fn claude_driver(invocation: &Invocation) -> Result<tj::agents::claude::Driver> {
-    let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
-    Ok(tj::agents::claude::Driver::locate(
-        &program::installed()?,
-        invocation.folders.claude()?,
-        invocation.folders.cache()?,
-    )?
-    .with_permission_mode(settings.permission_mode))
+/// Claude Code's driver, with the permission mode your settings give it and your yes to TJ to pass
+/// on.
+fn claude_driver(invocation: &Invocation) -> Result<claude::Driver> {
+    let folders = &invocation.folders;
+    let settings = tj::config::File::new(folders.config()?).claude()?;
+    let trust = Trust::new(folders.state()?, folders.home(), agents::files());
+    Ok(
+        claude::Driver::locate(&program::installed()?, folders.claude()?, folders.cache()?)?
+            .with_permission_mode(settings.permission_mode)
+            .with_consent(Consent::new(
+                folders.claude()?,
+                folders.claude_answers()?,
+                trust,
+            )),
+    )
 }
 
 /// Open `opening` in Claude Code, and pass on how it exited.

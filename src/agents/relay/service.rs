@@ -237,6 +237,19 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 return Ok(Value::Bool(kept));
             }
         }
+        Action::Assignment { transfer } => {
+            let session = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .and_then(|l| l.session())
+                .ok_or("the conversation is no longer open")?;
+            match transfer {
+                Some(transfer) => {
+                    store.assign_transfer(TypedUuid::from_untyped_uuid(transfer), session)?;
+                }
+                None => store.forget_assignment(session)?,
+            }
+        }
         Action::Offer { transfer } => {
             let sender = store
                 .launch(id)?

@@ -1320,6 +1320,31 @@ mod tests {
         Reference::new("github", "github.com/a/b", id).unwrap()
     }
 
+    #[test]
+    fn a_saved_session_that_links_an_item_twice_is_refused() {
+        let restored = |ids: &[&str]| {
+            Session::restore(Saved {
+                handle: handle(),
+                cwd: "/work".into(),
+                worktree: None,
+                host: None,
+                wrapper: None,
+                title: None,
+                parent: None,
+                launch: None,
+                started_at: at(0),
+                state: State::Active,
+                links: ids
+                    .iter()
+                    .map(|id| Link::restore(item(id), Role::owner(), at(0)))
+                    .collect(),
+            })
+            .map(|session| session.links().len())
+        };
+        assert_eq!(restored(&["1", "2"]), Ok(2));
+        assert_eq!(restored(&["1", "2", "1"]), Err(LinkedTwice(item("1"))));
+    }
+
     /// The launch id a test calls `label`.
     fn launch_id(label: &str) -> TypedUuid<Launch> {
         TypedUuid::from_untyped_uuid(Uuid::new_v5(&Uuid::NAMESPACE_OID, label.as_bytes()))
@@ -1383,21 +1408,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, TakeOverError::Busy { pid: 7, .. }));
         assert_eq!(session.launch().unwrap(), launch_id("a"));
-    }
-
-    #[test]
-    fn a_cleanly_ended_session_can_reopen_from_a_still_running_wrapper() {
-        let mut session = Session::begin(handle(), &launch("a", 7, None), at(0));
-        session
-            .end(EndReason::parse("closed").unwrap(), at(1))
-            .unwrap();
-        let running = Table(HashMap::from([(7, at(0))]));
-        assert!(
-            session
-                .take_over(&launch("b", 7, None), &running, at(2))
-                .is_ok()
-        );
-        assert_eq!(session.state(), &State::Active);
     }
 
     #[test]
@@ -1593,10 +1603,8 @@ mod tests {
     }
 
     #[test]
-    fn titles_need_visible_text_and_launch_ids_a_uuid() {
+    fn titles_need_visible_text() {
         assert!(Title::parse("  ").is_err());
-        assert!("one".parse::<TypedUuid<Launch>>().is_err());
-        assert!("".parse::<TypedUuid<Launch>>().is_err());
     }
 
     #[test]

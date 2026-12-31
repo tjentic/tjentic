@@ -6,8 +6,8 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Created, Field, Found, Gap, Item, Mark, Mismatch, Placement, Progress, Request, ScopeError,
-    Step, TransitionError,
+    Created, Field, Found, Gap, Item, Mark, Mismatch, Placement, Request, ScopeError, Step,
+    TransitionError,
     ports::{
         CheckError, EditError, FindError, LinkError, NotCreated, ReadError, Requests, SendError,
         StoreError, Tracker,
@@ -47,15 +47,6 @@ pub struct Outcome {
     /// What the item lacks, when TJ finished it without adding the fields it sent, as a repeat
     /// does since a person may have removed them: `tj item edit` adds them. Empty otherwise.
     pub lacks: Vec<Gap>,
-}
-
-impl Outcome {
-    /// The work item, open in its tracker.
-    pub fn item(&self) -> Item {
-        self.request
-            .created()
-            .expect("a completed request has created its item")
-    }
 }
 
 /// An attempt whose outcome the tracker's records could not establish.
@@ -249,7 +240,7 @@ fn finish<T: Tracker + ?Sized>(
 
 impl Item {
     /// Create this work item at the tracker's destination, with `placement`, and retain an
-    /// interrupted attempt for resolution. The returned request holds the work item, open.
+    /// interrupted attempt for resolution. The returned request names the item it created.
     ///
     /// The request is recorded before the tracker is contacted, and the returned reference
     /// before any later step. Repeating the same request, from a restart or another caller,
@@ -283,7 +274,7 @@ impl Item {
         let sent = requests
             .request(id)
             .map_err(read)?
-            .is_some_and(|request| !matches!(request.progress(), Progress::Requested { .. }));
+            .is_some_and(|request| request.is_sent());
         if !sent {
             tracker.check(&self, &placement)?;
         }
@@ -303,8 +294,6 @@ impl Item {
                 (request, Source::Created)
             }
         };
-        // Whether this run created the item, so a field it lacks was dropped by the tracker.
-        let mut just_created = false;
         let mut lacks = Vec::new();
         loop {
             match request.step(clock()) {
@@ -318,7 +307,6 @@ impl Item {
                                 request: id,
                                 source: Box::new(source),
                             })?;
-                            just_created = true;
                         }
                         // Keep the attempt; the next pass consults the tracker's records.
                         Err(error @ SendError::Unknown { .. }) => {
@@ -365,6 +353,8 @@ impl Item {
                     });
                 }
                 Step::Finish(finishing) => {
+                    // When this run created the item, a field it lacks was dropped by the tracker.
+                    let just_created = source == Source::Created;
                     let outcome = finish(
                         tracker,
                         parts,

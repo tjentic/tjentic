@@ -17,9 +17,9 @@ impl Session {
         fs::create_dir_all(profile.join("sessions")).unwrap();
         let bin = forge.path().join("bin");
         let codex = bin.join(executable("codex"));
-        compile("review_account.rs", &codex);
+        crate::stand_in("review_account", &codex);
         // Any probe of the other client records a failure, even a version check.
-        fs::copy(codex, bin.join(executable("claude"))).unwrap();
+        crate::stand_in("review_account", &bin.join(executable("claude")));
         let pins: toml::Table = include_str!("../../../clients.toml").parse().unwrap();
         fs::write(profile.join("version"), pins["codex"].as_str().unwrap()).unwrap();
         fs::write(profile.join("model"), model).unwrap();

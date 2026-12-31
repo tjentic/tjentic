@@ -128,7 +128,7 @@ impl Drop for Server {
 }
 
 /// `tj mcp` with `arguments`, from `directory`, on scratch folders under `root`.
-fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
+pub(super) fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
     let mut command = super::tj(root);
     command
         .arg("mcp")
@@ -139,7 +139,7 @@ fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
 }
 
 /// `create_item`'s arguments with every field.
-fn item() -> Value {
+pub(super) fn item() -> Value {
     json!({
         "title": "Fix the login",
         "type": "Bug",
@@ -351,7 +351,10 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
         let listed = server.request("tools/list", &json!({}));
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
-        assert_eq!(names, ["watch_pull_request", "create_item", "write_note", "handoff"]);
+        assert_eq!(
+            names,
+            ["watch_pull_request", "create_item", "write_note", "handoff"]
+        );
         let properties = &tools[1]["inputSchema"]["properties"];
         for field in ["affects", "needs"] {
             assert_eq!(properties[field]["items"], json!({"type":"string"}));
@@ -360,16 +363,10 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     // The GitHub CLI stand-in, holding issue 7 to be the parent.
     let fixtures = root.path().join("bin");
     std::fs::create_dir_all(fixtures.join("issues")).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/gh.rs");
-    let gh = fixtures.join(format!("gh{}", std::env::consts::EXE_SUFFIX));
-    let compiled = Command::new("rustc")
-        .arg("--edition=2024")
-        .arg(source)
-        .arg("-o")
-        .arg(gh)
-        .status()
-        .unwrap();
-    assert!(compiled.success());
+    super::stand_in(
+        "gh",
+        &fixtures.join(format!("gh{}", std::env::consts::EXE_SUFFIX)),
+    );
     std::fs::write(
         fixtures.join("issues/7.json"),
         r#"{"number":7,"id":1007,"html_url":"https://github.com/paper/widget/issues/7","title":"Parent","body":null,"created_at":"2026-11-27T12:00:00Z"}"#,
@@ -469,14 +466,10 @@ fn a_note_is_saved_only_with_an_open_replacement() {
     repository(&project);
     let fixtures = root.path().join("bin");
     std::fs::create_dir_all(fixtures.join("issues")).unwrap();
-    let status = Command::new("rustc")
-        .arg("--edition=2024")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/gh.rs"))
-        .arg("-o")
-        .arg(fixtures.join(format!("gh{}", std::env::consts::EXE_SUFFIX)))
-        .status()
-        .unwrap();
-    assert!(status.success());
+    super::stand_in(
+        "gh",
+        &fixtures.join(format!("gh{}", std::env::consts::EXE_SUFFIX)),
+    );
     for (number, issue) in [
         (1, r#"{"state":"open"}"#),
         (2, r#"{"state":"closed","state_reason":"completed"}"#),
@@ -516,10 +509,13 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         );
         let (failed, text) = server.call("write_note", &tabs, None);
         assert!(failed, "{text}");
-        assert!(text.contains("you haven't trusted this folder"), "{text}");
+        let folder = dunce::canonicalize(&project).unwrap();
+        let named = format!("you haven't trusted {},", folder.display());
+        assert!(text.contains(&named), "{text}");
+        assert!(text.contains("run in a terminal: tj trust "), "{text}");
         assert!(!project.join(".git/tjentic").exists());
     }
-    super::say_yes(root.path(), &super::state(root.path()), &project);
+    super::trust_every_project(&super::state(root.path()));
 
     for (client, arguments, markers) in clients {
         let mut server = Server::start(

@@ -182,7 +182,7 @@ fn withdraw(profile: &Profile, folder: &Path) {
         Some(&profile.folder("home")),
         tj::agents::files(),
     );
-    for subject in trust.subjects(folder).unwrap() {
+    for subject in trust.standing(folder).unwrap().subjects {
         trust.forget(&subject).unwrap();
     }
 }
@@ -473,6 +473,19 @@ fn two_projects_in_one_server() {
     let request = model.request_with("Read from the saved directory").unwrap();
     assert!(occurrences(&request, &format!("notes: {ALWAYS}")) > 0);
     assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 0);
+
+    // One yes for every project lets a chat start in the project refused above, or move there.
+    crate::trust_every_project(&crate::state(&profile.folder("")));
+    let untrusted = dunce::canonicalize(&untrusted).unwrap();
+    let started = again.call("thread/start", &json!({"cwd":untrusted}));
+    let started = started["thread"]["id"].clone();
+    again.turn(&started, "Started by the yes for every project");
+    assert_eq!(session(&started), untrusted);
+    again.call(
+        "thread/settings/update",
+        &json!({"threadId":id,"cwd":untrusted}),
+    );
+    assert_eq!(session(&id), untrusted);
 }
 
 #[test]
@@ -508,8 +521,18 @@ fn a_resume_and_a_fork_get_changed_standards_on_their_next_turn() {
     changed.send(&queue);
     let refused = changed.until(|m| m["id"] == "queue");
     let why = refused["error"]["message"].as_str().unwrap();
-    assert!(why.contains("standards have changed"), "{refused}");
-    changed.turn(&id, "Run with the new selection");
+    assert!(why.contains("current project standards"), "{refused}");
+    // Queued while the turn that brings them is on its way, it can only wait.
+    changed.send(
+        &json!({"id":"turn","method":"turn/start","params":{"threadId":id,
+        "input":[{"type":"text","text":"Run with the new selection"}]}}),
+    );
+    changed.send(&queue);
+    let early = changed.until(|m| m["id"] == "queue");
+    let why = early["error"]["message"].as_str().unwrap();
+    assert!(why.contains("wait for Codex"), "{early}");
+    let done = changed.until(|m| m["method"] == "turn/completed");
+    assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
     let request = model.request_with("Run with the new selection").unwrap();
     assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 1);
     assert_eq!(occurrences(&request, UNUSED), 0);
@@ -695,6 +718,8 @@ fn an_open_claude_chat_cannot_be_given_another_folder() {
                 "Must never reach the model",
                 "--no-session-persistence",
             ])
+            // Claude takes these options more than once.
+            .args([flag, folder.to_str().unwrap()])
             .args([flag, unchecked.to_str().unwrap()])
             .output()
             .unwrap();
@@ -715,9 +740,14 @@ fn another_project_s_settings_never_turn_on_a_plugin_tj_loads_at_a_pin() {
     install(&profile);
     let folder = project(&profile, "notes");
     let other = project(&profile, "unpicked");
+    // Claude also reads the settings above where a link leads.
+    let part = other.join("part");
+    fs::create_dir(&part).unwrap();
+    let link = profile.folder("link");
+    std::os::unix::fs::symlink(&part, &link).unwrap();
     let id = Uuid::new_v4().to_string();
     let mut args = stream("--session-id", &id).to_vec();
-    args.extend(["--project-config-root", other.to_str().unwrap()]);
+    args.extend(["--project-config-root", link.to_str().unwrap()]);
     let mut app = App::start(&profile, &github, "claude", &folder, &args);
     app.send(&json!({"type":"user","session_id":id,"message":{"role":"user","content":"hello"}}));
     let result = app.until(|m| m["type"] == "result");

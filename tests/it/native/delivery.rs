@@ -8,6 +8,8 @@ mod apps;
 /// The Claude launcher's cases, through `tj claude`.
 #[cfg(unix)]
 mod launch;
+#[cfg(unix)]
+mod trust;
 
 use super::{
     client::Client,

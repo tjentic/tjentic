@@ -8,8 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use http::StatusCode;
-use serde::{Deserialize, de::DeserializeOwned};
+use http::{Method, StatusCode};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 use crate::{
@@ -21,7 +21,7 @@ use crate::{
 /// Longest a single GitHub request may run before its outcome is treated as unknown.
 const TIMEOUT: Duration = Duration::from_mins(1);
 /// The most entries GitHub returns on one page.
-const PAGE: usize = 100;
+pub(super) const PAGE: usize = 100;
 /// How long the write to an exited CLI's stdin gets to end.
 const WRITE_RELEASE: Duration = Duration::from_secs(1);
 
@@ -60,6 +60,19 @@ pub(super) fn pages<T: DeserializeOwned>(
 /// it printed. The request stops as [`Stop`] says.
 pub(super) fn api(args: &[&str], input: Option<&str>, stop: Stop<'_>) -> Result<Response, Failure> {
     exchange(Command::new("gh"), args, input, stop)
+}
+
+/// Send `body` as JSON to `path` with `method`, and read what came back. The request stops as
+/// [`Stop`] says.
+pub(super) fn send(
+    method: &Method,
+    path: &str,
+    body: &impl Serialize,
+    stop: Stop<'_>,
+) -> Result<Response, Failure> {
+    let body = serde_json::to_string(body).expect("a request body serializes");
+    let args = ["--method", method.as_str(), path, "--input", "-"];
+    api(&args, Some(&body), stop)
 }
 
 /// Run the GitHub API request `args` in `clone`, so `{owner}` and `{repo}` in its path name the
@@ -284,6 +297,14 @@ impl Response {
             said: (!said.is_empty()).then_some(said),
         }
     }
+}
+
+/// Whether an issue or a pull request is open, as GitHub says it.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum State {
+    Open,
+    Closed,
 }
 
 /// A GitHub API request did not return what was asked.

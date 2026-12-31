@@ -10,7 +10,6 @@ use uuid::Uuid;
 
 use super::{
     DateTimeExt as _, ReadError, StorageError, Store, StrExt as _,
-    rows::ProcessId,
     schema::{judgements, subagents},
 };
 use crate::{
@@ -87,7 +86,7 @@ impl TryFrom<(SubagentRow, AskerRow)> for Subagent {
         Ok(Self::restore(
             row.id.parse().map_err(|e| ReadError::invalid("id", e))?,
             Wrapper::new(
-                ProcessId(row.tab).get("tab")?,
+                u32::try_from(row.tab).map_err(|e| ReadError::invalid("tab", e))?,
                 row.tab_started_at.time("tab_started_at")?,
             ),
             handle(&asker.host, &asker.native_id)?,

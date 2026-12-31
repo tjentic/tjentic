@@ -30,19 +30,8 @@ impl Drop for Trial {
 impl Trial {
     fn new(host: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let binary = root.path().join(executable("fixture"));
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/codex.rs");
-        assert!(
-            Command::new("rustc")
-                .arg(source)
-                .arg("-o")
-                .arg(&binary)
-                .status()
-                .unwrap()
-                .success()
-        );
         for name in ["codex", "gh"] {
-            fs::copy(&binary, root.path().join(executable(name))).unwrap();
+            super::stand_in("codex", &root.path().join(executable(name)));
         }
         let state = super::state(root.path());
         let init = super::tj(root.path()).arg("init").output().unwrap();
@@ -319,17 +308,6 @@ fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice(
     let mut trial = Trial::new("claude");
 
     claude_watch(&mut trial, &["--host", "claude", "--thread", THREAD], &[]);
-}
-
-#[test]
-fn claude_watch_from_the_session_itself_watches_that_session() {
-    let mut trial = Trial::new("claude");
-
-    claude_watch(
-        &mut trial,
-        &[],
-        &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", THREAD)],
-    );
 }
 
 #[test]

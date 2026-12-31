@@ -9,7 +9,7 @@ use std::{
 use strum::Display;
 use thiserror::Error;
 
-use crate::{development, update::program};
+use crate::{development, escape::StrExt as _, update::program};
 
 /// TJ's own folders and the clients' profiles, as this process's environment names them. `main`
 /// resolves them once, from the variables a scratch profile sets, so no command takes a folder
@@ -326,6 +326,10 @@ pub trait PathExt: sealed::Sealed {
     /// [`NotUnicodeError`] for a path that isn't Unicode.
     fn text(&self) -> Result<&str, NotUnicodeError>;
 
+    /// This path as a message shows it, as [`StrExt::visible`] gives text, since its name may be
+    /// anyone's and could otherwise add lines of its own.
+    fn visible(&self) -> String;
+
     /// Create this folder and any missing parents, on Unix readable only by their owner, since
     /// TJ's state holds sessions, messages and reports. An existing folder keeps its mode.
     fn create_private(&self) -> io::Result<()>;
@@ -335,6 +339,10 @@ impl PathExt for Path {
     fn text(&self) -> Result<&str, NotUnicodeError> {
         self.to_str()
             .ok_or_else(|| NotUnicodeError(self.to_path_buf()))
+    }
+
+    fn visible(&self) -> String {
+        self.to_string_lossy().visible()
     }
 
     fn create_private(&self) -> io::Result<()> {

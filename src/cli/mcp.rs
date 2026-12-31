@@ -49,7 +49,7 @@ use uuid::Uuid;
 use super::{
     Address, Invocation, Service, client, credential,
     handoff::Handoff,
-    items::{Creation, DesignArg, Given, Spelling},
+    items::{Creation, DesignArg, Differs, Given, Spelling},
     lane::{self, Reply},
     subagent,
 };
@@ -437,6 +437,13 @@ impl Name {
                             "type": "string",
                             "enum": <Lane as strum::VariantNames>::VARIANTS,
                         },
+                        "differs": {
+                            "type": "object",
+                            "additionalProperties": {"type": "string", "minLength": 1},
+                            "description": "Only after TJ refuses the item as a likely \
+                                            duplicate and it is other work: each item TJ named, \
+                                            such as #42, with how this one differs from it",
+                        },
                         "reason": {"type": "string", "minLength": 1},
                         "next": {"type": "string", "minLength": 1},
                     },
@@ -570,6 +577,8 @@ struct CreateArguments {
     fields: BTreeMap<String, String>,
     parent: Option<String>,
     owner: Option<String>,
+    #[serde(default)]
+    differs: BTreeMap<String, String>,
 }
 
 /// `write_note`'s arguments.
@@ -638,6 +647,11 @@ impl CreateArguments {
             parent: self.parent,
             owner: self.owner,
             filer,
+            differs: self
+                .differs
+                .into_iter()
+                .map(|(item, why)| Differs { item, why })
+                .collect(),
             reply,
         })
     }
@@ -785,10 +799,11 @@ impl Tools {
                 let directory = invocation.directory()?;
                 let folders = &invocation.folders;
                 let trust = Trust::new(folders.state()?, folders.home(), agents::files());
-                if !trust.covers(directory)? {
+                if let Some(refusal) = trust.refusal(directory)? {
                     bail!(
-                        "you haven't trusted this folder, so TJ copies and saves no memory note \
-                         here: run `tj trust` here in a terminal"
+                        "you haven't trusted {}, so TJ copies and saves no memory note here.\n{}",
+                        refusal.untrusted,
+                        refusal.remedy
                     );
                 }
                 let worktree = Worktree::discover_if_in_git(directory)?;
@@ -835,11 +850,6 @@ impl ServerHandler for Server {
                 .map(|tool| tool.tool(&parts, self.0.host))
                 .collect(),
         )))
-    }
-
-    fn get_tool(&self, name: &str) -> Option<Tool> {
-        let host = self.0.host;
-        Name::parse(name, host).map(|tool| tool.tool(&self.0.parts(), host))
     }
 
     async fn call_tool(

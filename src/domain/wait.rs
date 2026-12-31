@@ -222,11 +222,6 @@ pub struct Wait {
     events: Vec<Event>,
 }
 
-/// Persisted generations start at one and advance when ownership or the candidate changes.
-#[derive(Debug, Error)]
-#[error("wait generation must be positive")]
-pub struct GenerationError;
-
 /// A new observation cannot replace an already accepted closeout.
 #[derive(Debug, Error)]
 #[error("the wait already closed on a different observation")]
@@ -238,9 +233,6 @@ pub enum ReplaceError {
     /// The original candidate already produced its local closeout.
     #[error("cannot replace the candidate of a closed wait")]
     Closed,
-    /// Another generation cannot be represented.
-    #[error("wait generation exhausted")]
-    Generation,
 }
 
 impl Wait {
@@ -251,18 +243,15 @@ impl Wait {
         candidate: Candidate,
         generation: u64,
         progress: Progress,
-    ) -> Result<Self, GenerationError> {
-        if generation == 0 {
-            return Err(GenerationError);
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             item,
             issue,
             candidate,
             generation,
             progress,
             events: Vec::new(),
-        })
+        }
     }
 
     /// Identify the durable item this candidate belongs to.
@@ -294,10 +283,7 @@ impl Wait {
         if matches!(self.progress, Progress::Closed(_)) {
             return Err(ReplaceError::Closed);
         }
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .ok_or(ReplaceError::Generation)?;
+        self.generation += 1;
         self.candidate = accepted.clone();
         self.progress = Progress::Pending;
         self.events.clear();
@@ -365,7 +351,6 @@ mod tests {
             1,
             Progress::Pending,
         )
-        .unwrap()
     }
 
     #[test]
@@ -465,8 +450,7 @@ mod tests {
                 pending.candidate.clone(),
                 pending.generation(),
                 progress,
-            )
-            .unwrap();
+            );
             restored.observe(&observation).unwrap();
             assert_eq!(restored.events(), []);
         }

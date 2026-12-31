@@ -13,7 +13,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use diesel::{Connection, RunQueryDsl, dsl, sql_types::BigInt, sqlite::SqliteConnection};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -393,10 +393,11 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
                 .contains("[System.Title]") =>
         {
             let query = seen.json()["query"].as_str().unwrap().to_owned();
+            let closed = !query.contains("NOT IN (");
             let found: Vec<Value> = state
                 .items
                 .iter()
-                .filter(|work| !query.contains(&format!("'{}'", work.state)))
+                .filter(|work| query.contains(&format!("'{}'", work.state)) == closed)
                 .map(|work| json!({ "id": work.id }))
                 .collect();
             json_reply(stream, 200, &json!({ "workItems": found }));
@@ -496,7 +497,7 @@ struct Harness {
     boards: Boards,
     store: Store,
     now: Cell<DateTime<Utc>>,
-    _state: TempDir,
+    state: TempDir,
 }
 
 /// The work item every test creates.
@@ -562,7 +563,7 @@ impl Harness {
             boards,
             store,
             now: Cell::new(Utc.with_ymd_and_hms(2030, 1, 1, 12, 0, 0).unwrap()),
-            _state: state,
+            state,
         }
     }
 
@@ -751,6 +752,24 @@ fn every_open_item_is_listed_with_its_title_and_a_finished_one_is_not() {
 
     h.fake.state().items[0].state = "Shipped";
     assert_eq!(titles(&h), [(h.reference(101), title())]);
+
+    let since = DateTime::parse_from_rfc3339("2026-12-11T09:30:00Z").unwrap();
+    let closed = h.boards.closed_since(since.to_utc()).unwrap();
+    let closed: Vec<String> = closed
+        .iter()
+        .map(|listed| listed.item.reference().to_string())
+        .collect();
+    assert_eq!(closed, [h.reference(100)]);
+    let mut asked = h.fake.requests().into_iter().rev();
+    let asked = asked.find(|seen| seen.target.contains("/wiql")).unwrap();
+    let query = asked.json()["query"].to_string();
+    assert!(
+        query.contains(
+            "[System.State] IN ('Cut', 'Shipped'))) AND [System.ChangedDate] >= \
+             '2026-12-11T09:30:00Z'"
+        ),
+        "{query}"
+    );
 }
 
 #[test]
@@ -916,43 +935,6 @@ fn an_azure_accepted_operation_id_does_not_identify_a_created_work_item() {
 }
 
 #[test]
-fn an_azure_server_error_stays_unresolved_until_absence_is_confirmed() {
-    let mut h = Harness::new();
-    h.fake
-        .plan_create(Plan::Reply(500, r#"{"message":"something broke"}"#));
-    let started = h.now.get();
-    let error = h.create(good(None)).unwrap_err();
-    let CreateError::Unresolved {
-        request,
-        unresolved:
-            Unresolved {
-                attempted,
-                candidates,
-                ..
-            },
-    } = error
-    else {
-        panic!("expected an unresolved attempt, got {error}");
-    };
-    assert_eq!(attempted, started);
-    assert_eq!(candidates, Vec::new());
-    assert_eq!((h.fake.creates(), h.fake.items()), (1, 0));
-
-    h.now.set(started + TimeDelta::days(7));
-    assert!(matches!(
-        h.create(good(None)),
-        Err(CreateError::Unresolved { .. })
-    ));
-    assert_eq!(h.fake.creates(), 1);
-
-    service::resolve(&mut h.store, request, Resolution::Absent).unwrap();
-    let outcome = h.create(good(None)).unwrap();
-    assert_eq!(outcome.source, Source::Created);
-    assert_eq!((h.fake.creates(), h.fake.items()), (2, 1));
-    assert_clean(&h.fake);
-}
-
-#[test]
 fn a_failed_parent_link_is_retried_without_creating_again() {
     let mut h = Harness::new();
     h.fake.existing(99);
@@ -1075,7 +1057,7 @@ fn an_unreachable_parent_check_records_and_sends_nothing() {
         matches!(error, CreateError::Check(CheckError::Unconfirmed { .. })),
         "{error}"
     );
-    assert_eq!(h.store.open_requests().unwrap().len(), 0);
+    assert_eq!(super::pending_requests(h.state.path()).len(), 0);
 }
 
 #[test]

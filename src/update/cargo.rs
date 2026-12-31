@@ -14,7 +14,7 @@ use crate::{
     domain::forge::Oid,
     processes::signals::{Endings, EndingsError, Work},
     sqlite::Store,
-    worktree::REPOSITORY_VARIABLES,
+    worktree::CommandExt as _,
 };
 
 /// The rebuild failed.
@@ -117,9 +117,7 @@ impl Build<'_> {
                 .stdin(Stdio::null());
             // A `tj` started from a Git hook would otherwise have `build.rs` read the hooked
             // repository's commit.
-            for variable in REPOSITORY_VARIABLES {
-                command.env_remove(variable);
-            }
+            command.without_repository();
             environment.apply(&mut command);
             command
         };

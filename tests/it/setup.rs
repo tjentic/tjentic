@@ -10,7 +10,7 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::{Reaper, local_github::GitHub, output_of_a_copy, say_yes, scratch, state};
+use crate::{Reaper, local_github::GitHub, output_of_a_copy, say_yes, scratch, stand_in, state};
 
 struct Machine {
     #[cfg(target_os = "macos")]
@@ -55,15 +55,9 @@ impl Machine {
 
     fn clients(&self) {
         // The stand-in records its arguments and exits without opening a session.
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/setup.rs");
-        let status = Command::new("rustc")
-            .arg(source)
-            .args(["--edition", "2024", "-o"])
-            .arg(self.program("codex"))
-            .status()
-            .unwrap();
-        assert!(status.success());
-        fs::copy(self.program("codex"), self.program("claude")).unwrap();
+        for client in ["codex", "claude"] {
+            stand_in("setup", &self.program(client));
+        }
     }
 
     fn command(&self) -> Command {
@@ -330,6 +324,7 @@ fn an_agent_cannot_run_setup_and_a_broken_client_never_becomes_a_provider() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("terminal of your own"));
     assert!(!machine.settings.exists());
 
+    fs::remove_file(machine.program("claude")).unwrap();
     fs::copy(machine.program("tj-agent"), machine.program("claude")).unwrap();
     let result = machine.run();
     assert!(!result.status.success());
@@ -520,18 +515,69 @@ fn a_personal_plugin_needs_a_local_install_even_with_no_pins() {
 }
 
 #[test]
-fn a_development_build_beside_an_installed_tj_reports_no_path_problem() {
+fn a_development_build_needs_an_installed_tj_on_path_and_not_itself() {
     let machine = Machine::new();
     // Cargo leaves this folder beside the programs it builds.
     fs::create_dir(machine.programs.join("examples")).unwrap();
     let git = which::which("git").unwrap();
+    let git = git.parent().unwrap();
+    let other = machine.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::copy(machine.program("tj"), other.join(format!("tj{EXE_SUFFIX}"))).unwrap();
 
-    let result = output_of_a_copy(machine.command().env("PATH", git.parent().unwrap()));
+    for (path, installed) in [(vec![other.as_path(), git], true), (vec![git], false)] {
+        let path = env::join_paths(path).unwrap();
+        let result = output_of_a_copy(machine.command().env("PATH", path));
 
-    assert!(result.status.success(), "{result:?}");
-    let said = String::from_utf8_lossy(&result.stdout);
-    assert!(said.contains("Development build"), "{said}");
-    assert!(!said.contains("first on PATH"), "{said}");
+        assert_eq!(result.status.success(), installed, "{result:?}");
+        let said = String::from_utf8_lossy(&result.stdout);
+        assert!(said.contains("Development build"), "{said}");
+        assert!(!said.contains("first on PATH"), "{said}");
+        assert_eq!(said.contains("No installed tj"), !installed, "{said}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_offers_one_yes_for_every_project_and_otherwise_asks_about_this_one() {
+    use crate::launch::on_terminal;
+
+    let every = "Do you trust every project on this computer?";
+    let machine = Machine::new();
+    machine.clients();
+    let project = fs::canonicalize(machine.root.path().join("project")).unwrap();
+    fs::create_dir_all(project.join(".git/refs")).unwrap();
+    fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let this = format!("Do you trust {}?", project.display());
+    let setup = |typed: &str| {
+        let output = on_terminal(&mut machine.command(), typed);
+        [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap())
+    };
+    let trust = machine.root.path().join("state/tjentic/trust.json");
+
+    let inside = on_terminal(machine.command().env("CLAUDECODE", "1"), "y\ny\n");
+    assert!(!inside.status.success());
+    assert!(!String::from_utf8_lossy(&inside.stderr).contains(every));
+    assert!(!trust.exists());
+
+    for no in ["n\nn\n", "\nn\n"] {
+        let [said, asked] = setup(no);
+        assert!(asked.contains(every) && asked.contains(&this), "{asked}");
+        assert!(said.contains("you haven't trusted"), "{said}");
+        assert!(!trust.exists());
+    }
+
+    let [said, asked] = setup("y\nn\n");
+    assert!(asked.contains(every) && !asked.contains(&this), "{asked}");
+    assert!(
+        said.contains("You trust every project on this computer"),
+        "{said}"
+    );
+    assert!(!said.contains("you haven't trusted"), "{said}");
+
+    // The answers end any question that comes back.
+    let [_, asked] = setup("n\nn\n");
+    assert_eq!(asked, "");
 }
 
 #[test]

@@ -1811,9 +1811,6 @@ impl Opened {
         let since = Utc::now();
         let mut child = Child::start(command, Seat::Terminal)?;
         self.settle_held(runtime, true);
-        if let Some(restart) = self.restart {
-            tab.end_restart(restart, restarts::State::Done);
-        }
         if let (Some((id, handle)), None) = (recipient, &taking) {
             self.take(runtime, id, handle);
         }
@@ -1821,6 +1818,12 @@ impl Opened {
         let group = child.group();
         let stopped = AtomicBool::new(false);
         let (waited, (closed, ended), renamed) = std::thread::scope(|scope| {
+            if let Some(restart) = self.restart {
+                let worker = &self.worker;
+                scope.spawn(move || {
+                    Tab::end_restart(runtime, worker, restart, &restarts::State::Done, REOPENS);
+                });
+            }
             if let Some((id, handle, profile, before)) = taking {
                 let stopped = &stopped;
                 scope.spawn(move || {

@@ -12,7 +12,7 @@ use crate::{
     domain::{
         client::Client,
         plugin::{Identity, Marketplace, replica::Place},
-        session::{Caller, Session, Start, Wrapper},
+        session::{Caller, Session, Start, State, Wrapper},
         standards::{Skills, coverage::Covered},
     },
     escape::StrExt as _,
@@ -306,8 +306,12 @@ pub fn runs(process: Wrapper) -> bool {
     })
 }
 
-/// Whether an app shows `session`, or showed it last: its relay may have ended with the app.
+/// Whether an app shows `session`, or showed it last: its relay may have ended with the app. One
+/// whose `tj` was killed before it recorded an end is taken for that too.
 pub fn shows(session: &Session) -> bool {
+    if matches!(session.state(), State::Ended { .. }) {
+        return session.detached_from_relay();
+    }
     session.host().is_some()
         && session
             .wrapper()

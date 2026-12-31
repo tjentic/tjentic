@@ -158,7 +158,7 @@ impl Session {
         // A Claude that the tab's agent runs without a screen records nothing, so the nearest that
         // does is the tab's own, which never had its conversation.
         let is_tab_s = match session.own_launch() {
-            Some(launch) => store.has_had(launch.wrapper(), named)?,
+            Some(launch) => store.had(launch.wrapper())?.contains(&named),
             None => true,
         };
         if let Some(open) = open.filter(|_| is_tab_s) {
@@ -170,38 +170,46 @@ impl Session {
 
     /// Note that its tab has its conversation, unless that belongs to another tab. Where that
     /// can't be told now, a later call notes it.
-    fn note(&self, folders: &Folders, store: &mut Store) -> Result<(), StorageError> {
+    fn note(&self, folders: &Folders, store: &mut Store) -> Result<(), FindError> {
         let Some(launch) = self.own_launch() else {
             return Ok(());
         };
         let tab = launch.wrapper();
         // Most calls aren't the first, and those needn't wait for whoever writes.
-        if store.has_had(tab, self.conversation)?
+        if store.had(tab)?.contains(&self.conversation)
             || !self.is_shown(launch, folders).unwrap_or(false)
         {
             return Ok(());
         }
-        store.note_caller(tab, self.conversation)
+        Ok(store.note_caller(tab, self.conversation)?)
     }
 
-    /// Whether it goes on with what `conversation` began: that is its own, or one that its tab had
-    /// before and that no client is seen to have open any more, as after `/clear`. One in a client
-    /// that was started inside the tab's goes on with none but its own.
+    /// The conversations its tab has had, before a restart too, whose work and notices are its
+    /// own while no client is seen to have them open, as after `/clear`. A client that was started
+    /// inside the tab's has none of them, nor has an app's chat, whose relay may serve others.
+    pub fn had(&self, folders: &Folders, store: &mut Store) -> Result<Vec<Handle>, FindError> {
+        let Some(launch) = self.own_launch().filter(|_| !self.is_relayed()) else {
+            return Ok(Vec::new());
+        };
+        let mut had = store.had(launch.wrapper())?;
+        // Asked only where the tab had another, since Codex takes a moment to answer.
+        if had.iter().any(|&had| had != self.conversation) && !self.is_shown(launch, folders)? {
+            had.clear();
+        }
+        Ok(had)
+    }
+
+    /// Whether it goes on with what `conversation` began: that is its own, or one that its tab
+    /// [had](Self::had) before and that no client is seen to have open any more.
     pub fn follows(
         &self,
         conversation: Handle,
         folders: &Folders,
         store: &mut Store,
     ) -> Result<bool, FindError> {
-        if conversation == self.conversation {
-            return Ok(true);
-        }
-        let Some(launch) = self.own_launch() else {
-            return Ok(false);
-        };
-        Ok(store.has_had(launch.wrapper(), conversation)?
-            && self.is_shown(launch, folders)?
-            && Self::showing(conversation, folders, store)?.is_none())
+        Ok(conversation == self.conversation
+            || self.had(folders, store)?.contains(&conversation)
+                && Self::showing(conversation, folders, store)?.is_none())
     }
 
     /// Whether the client that `launch`, its own, opened shows its conversation, rather than one

@@ -61,7 +61,7 @@ use tj::{
     ipc::{link::Failure, runtime::Runtime},
     processes::{Ancestor, Table as Processes, signals::refuse_other_agents},
     session::{
-        open::Session,
+        open::{FindError, Session},
         startup::{self, Opening, RecipientClaim},
     },
     sqlite::{
@@ -473,6 +473,22 @@ impl Showing {
         self.profile.conversation_of(&self.above, &Processes)
     }
 
+    /// The conversations that the tab with `conversation` open now has had, that one included, or
+    /// `None` while Claude's records can't tell.
+    fn had(
+        conversation: Uuid,
+        folders: &Folders,
+        db: &mut Store,
+    ) -> Result<Option<Vec<Handle>>, FindError> {
+        let now = Handle::new(Client::Claude, conversation);
+        let had = Session::calling(now, folders, db).and_then(|session| session.had(folders, db));
+        match had {
+            Ok(had) => Ok(Some(had)),
+            Err(FindError::Records(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Whether a Claude has `owner`'s conversation open.
     fn is_elsewhere(&self, owner: &Owner) -> bool {
         let running = self.profile.running(owner.thread(), &Processes);
@@ -695,25 +711,41 @@ impl Service {
         Ok(subscription)
     }
 
-    /// Give `owner`'s session its notices and messages, and those of each conversation that its
-    /// client opens while this runs, as `/clear` does.
+    /// Give `owner`'s session its notices and messages, and those of each other conversation that
+    /// its tab has had, before a restart too, or opens while this runs, as `/clear` does.
     fn watch<T: Transport>(
         &self,
         db: &mut Store,
         adapter: &T,
         owner: &Owner,
+        folders: &Folders,
         once: bool,
     ) -> Result<()> {
         let mut watched = vec![(owner.clone(), self.subscribe(owner)?)];
         let client = (owner.client() == Client::Claude).then(|| Showing::under(owner.profile()));
+        let mut known = None;
         let mut round = || -> Result<bool> {
             let now = client.as_ref().and_then(Showing::conversation);
-            if let Some(now) = now
-                && watched.iter().all(|(owner, _)| owner.thread() != now)
+            if let Some(open) = now
+                && known != now
             {
-                let next = Owner::new(owner.client(), owner.profile().to_path_buf(), now)?;
-                let subscription = self.subscribe(&next)?;
-                watched.push((next, subscription));
+                let had = Showing::had(open, folders, db)?;
+                let told = had.is_some();
+                let had = had.unwrap_or_default().into_iter().map(Handle::native_id);
+                for conversation in had.chain([open]) {
+                    if watched
+                        .iter()
+                        .all(|(owner, _)| owner.thread() != conversation)
+                    {
+                        let profile = owner.profile().to_path_buf();
+                        let next = Owner::new(owner.client(), profile, conversation)?;
+                        let subscription = self.subscribe(&next)?;
+                        watched.push((next, subscription));
+                    }
+                }
+                if told {
+                    known = now;
+                }
             }
             for (owner, _) in &watched {
                 // One the client left may be open in another tab, whose own watch serves it.
@@ -845,10 +877,11 @@ impl Service {
             .transpose()?;
         let owner = live.as_ref().unwrap_or(owner);
         let issue = IssueRef::parse(issue)?;
+        // The issue's own form, since a tracker's reference takes fewer spellings of a URL.
+        let reference = Reference::parse(&issue.to_string(), None)?;
         let name = ItemName::parse(item)?;
         if let Some(caller) = &caller {
-            let item = Reference::parse(issue.as_str(), None)?;
-            caller.may_have(folders, db, &item)?;
+            caller.may_have(folders, db, &reference)?;
         }
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
@@ -861,8 +894,6 @@ impl Service {
         // The gate that reads GitHub goes first, so who owns the item is still true at the write.
         let unrecorded = overlap::on_wait(&tree, &candidate)?;
         let own = Handle::new(owner.client(), owner.thread());
-        // The issue's own form, since a tracker's reference takes fewer spellings of a URL.
-        let reference = Reference::parse(&issue.to_string(), None)?;
         let asks = match &caller {
             Some(caller) => Some(caller.acts_as(&reference, folders, db)?),
             None => None,
@@ -1026,8 +1057,10 @@ impl Service {
                     .ensure()
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
                 match owner.client() {
-                    Client::Claude => self.watch(&mut db, &Monitor, &owner, once),
-                    Client::Codex => self.watch(&mut db, &Queue, &owner, once),
+                    Client::Claude => {
+                        self.watch(&mut db, &Monitor, &owner, &invocation.folders, once)
+                    }
+                    Client::Codex => self.watch(&mut db, &Queue, &owner, &invocation.folders, once),
                 }
             }
         }

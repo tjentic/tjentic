@@ -8,9 +8,9 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use diesel::{
-    BoolExpressionMethods, ExpressionMethods, JoinOnDsl, NullableExpressionMethods,
-    OptionalExtension, QueryDsl, RunQueryDsl, SelectableHelper,
-    dsl::{auto_type, exists, select},
+    CombineDsl, ExpressionMethods, JoinOnDsl, NullableExpressionMethods, OptionalExtension,
+    QueryDsl, RunQueryDsl, SelectableHelper,
+    dsl::auto_type,
     expression_methods::SqliteExpressionMethods,
     result::Error as DieselError,
     sqlite::{Sqlite, SqliteConnection},
@@ -1154,20 +1154,26 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the tab of the `tj` process `tab` has had `conversation` open: a launch there opened
-    /// with it, before a restart too, or it called TJ from there.
-    pub fn has_had(&mut self, tab: Wrapper, conversation: Handle) -> Result<bool, StorageError> {
+    /// The conversations that the tab of the `tj` process `tab` has had open: those a launch there
+    /// opened with, before a restart too, and those that called TJ from there.
+    pub fn had(&mut self, tab: Wrapper) -> Result<Vec<Handle>, ReadError> {
         let (pid, started) = (i64::from(tab.pid()), tab.started_at().stamp());
-        let host = conversation.client().as_str();
-        let native_id = conversation.native_id().to_string();
-        let called = callers::table.find((pid, &started, host, &native_id));
+        let called = callers::table
+            .filter(callers::tab.eq(pid))
+            .filter(callers::tab_started_at.eq(&started))
+            .select((callers::host, callers::native_id));
         let opened = launches::table
             .inner_join(sessions::table.on(launches::session.eq(sessions::id.nullable())))
             .filter(launches::wrapper_pid.eq(pid))
             .filter(launches::wrapper_started_at.eq(&started))
-            .filter(sessions::host.eq(host))
-            .filter(sessions::native_id.eq(&native_id));
-        Ok(select(exists(called).or(exists(opened))).get_result(&mut self.connection)?)
+            .select((sessions::host, sessions::native_id));
+        let had: Vec<(String, String)> = called
+            .union(opened)
+            .load(&mut self.connection)
+            .map_err(StorageError::from)?;
+        had.iter()
+            .map(|(host, native_id)| HandleColumns::parse(host, native_id))
+            .collect()
     }
 
     /// Every launch that hasn't recorded its end and was recorded before the store was last

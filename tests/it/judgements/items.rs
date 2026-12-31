@@ -3,7 +3,7 @@
 
 use std::{fs, process::Command};
 
-use diesel::{RunQueryDsl as _, dsl, sql_types::Text};
+use diesel::{RunQueryDsl as _, connection::SimpleConnection as _, dsl, sql_types::Text};
 use serde_json::{Value, json};
 use tj::{
     domain::{client::Client, session::Handle},
@@ -19,7 +19,7 @@ use super::{
         github::SELECTION,
         read_only,
         restarts::Open,
-        stand_in, state, store_file,
+        sql, stand_in, state, store_file,
         subagents::{ASKS, worker, working},
     },
     agent, agent_command, configure, said, session, stderr, tabs,
@@ -74,7 +74,12 @@ fn created(rig: &Rig) -> usize {
 
 /// The session that owns the item.
 fn owner(rig: &Rig) -> Option<String> {
-    let item = tj::domain::tracker::Reference::parse(ITEM, None).unwrap();
+    owner_of(rig, ITEM)
+}
+
+/// The session that owns `item`.
+fn owner_of(rig: &Rig, item: &str) -> Option<String> {
+    let item = tj::domain::tracker::Reference::parse(item, None).unwrap();
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     let owner = store.item_owner(&item).unwrap();
     owner.map(|owner| owner.to_string())
@@ -546,7 +551,8 @@ fn an_item_handed_to_a_tab_is_the_conversation_s_after_clear_though_none_called_
             sleep 0.1
         done
         {clear}
-        "$TJ" register --item '{TASK}' --issue https://github.com/paper/widget/issues/1
+        # Spelled as a tracker's own reference isn't.
+        "$TJ" register --item '{TASK}' --issue https://github.com/paper/widget/issues/+1
         "#,
         project = rig.project,
         clear = clear(&now),
@@ -598,4 +604,134 @@ fn a_tab_that_restarted_goes_on_with_the_conversation_it_opened_with() {
     let told = fs::read_to_string(rig.path("agent")).unwrap();
     assert_eq!(waiting(&rig), [now], "{told}");
     session.end();
+}
+
+/// Links the item `number` to `conversation` by hand, as the user does, so TJ knows it.
+fn known(rig: &Rig, number: &str, conversation: &str) {
+    let link = ["sessions", "link", "--item", number, "--session"];
+    let linked = rig.tj_in_kitty(&[], &[&link[..], &[conversation]].concat());
+    assert!(linked.status.success(), "{}", stderr(&linked));
+}
+
+/// The judgement that `told`, the notice of a given item, names.
+fn judgement_in(told: &str) -> String {
+    let (_, rest) = told.split_once("with the judgement ").expect(told);
+    rest.split(',').next().unwrap().to_owned()
+}
+
+#[test]
+fn a_tab_that_restarted_hears_and_judges_what_each_conversation_it_had_was_given() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let (between, now) = (saved(&rig, &rig.project), saved(&rig, &rig.project));
+    let script = format!(
+        r#"
+        if [ -e "$out/opened" ]; then
+            {shows}
+        fi
+        : > "$out/opened"
+        "$TJ" watch > "$out/watched" &
+        # It stays the client's own, so the client is up now.
+        printf '%s\n' "$CLIENT" > "$out/up" && mv "$out/up" "$out/pid"
+        for ask in first again; do
+            until [ -e "$out/$ask" ]; do sleep 0.1; done
+            "$TJ" lane --judgement "$(cat "$out/$ask")" > "$out/$ask-told" 2>&1
+            : > "$out/$ask-done"
+        done
+        wait
+        "#,
+        shows = opens("$CLIENT", &now),
+    );
+    let session = Open::with_agent(&rig, &script);
+    let watched = || fs::read_to_string(rig.path("watched")).unwrap_or_default();
+    let hears = |conversation: &str, title: &str| {
+        let handle = format!("claude:{conversation}");
+        let mut filed = create(&handle);
+        filed[3] = title;
+        said(&rig.tj_in_kitty(&[], &filed));
+        eventually(title, || watched().contains(title));
+    };
+    known(&rig, "#9", &format!("claude:{between}"));
+    session.shows(&between, "idle");
+    hears(&between, "While it was open");
+    session.shows(&now, "idle");
+    let restarted = session.tj(&["restart", &now]).output().unwrap();
+    assert!(restarted.status.success(), "{}", stderr(&restarted));
+    eventually("it never restarted", || session.restarted());
+
+    hears(&between, "After the restart");
+    hears(&session.id, "For the first");
+
+    let judgement = judgement_in(watched().split("For the first").nth(1).unwrap());
+    let ask = |name: &str| {
+        fs::write(rig.path(name), &judgement).unwrap();
+        eventually(name, || rig.path(&format!("{name}-done")).exists());
+        fs::read_to_string(rig.path(&format!("{name}-told"))).unwrap()
+    };
+    // The item can't move to the conversation, which a later call makes good.
+    let mut store = sql(&state(rig.root.path()));
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON session_links \
+                  BEGIN SELECT RAISE(ABORT, 'refused'); END";
+    store.batch_execute(refuse).unwrap();
+    let failed = ask("first");
+    assert!(!failed.contains("L6 for clerical"), "{failed}");
+    store.batch_execute("DROP TRIGGER refuse").unwrap();
+    let asked = ask("again");
+    assert!(asked.contains("L6 for clerical"), "{asked}");
+    let third = "github:github.com/paper/widget:3";
+    assert_eq!(owner_of(&rig, third), Some(format!("claude:{now}")));
+    session.end();
+}
+
+#[test]
+fn an_item_given_to_a_closed_session_of_an_app_s_terminal_asks_for_a_judgement() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let mut tab = agent_command(&rig, &rig.project, "");
+    let closed = tab.env("T3CODE_THREAD_ID", "terminal").output().unwrap();
+    assert_eq!(closed.status.code(), Some(EXIT), "{}", stderr(&closed));
+    let id = after(&rig.arguments(), "--session-id").to_owned();
+
+    said(&rig.tj_in_kitty(&[], &create(&format!("claude:{id}"))));
+
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    let told = store
+        .pending_messages(Handle::new(Client::Claude, id.parse().unwrap()))
+        .unwrap();
+    judgement_in(told[0].body().as_str());
+}
+
+/// A copy says what it may do, which its original's history tells.
+#[test]
+#[cfg(unix)]
+fn a_copy_whose_original_can_t_be_read_is_not_opened() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let own = saved(&rig, &rig.project);
+    let markers = session(&own);
+    let history = rig.path(&format!("claude/projects/saved/{own}.jsonl"));
+    let readable = |mode| fs::set_permissions(&history, fs::Permissions::from_mode(mode)).unwrap();
+    let asked = said(&rig.tj_in_kitty(&markers, &["lane", "Read the parser"]));
+    let judgement = asked["judgement"].as_str().unwrap();
+    let copy = [
+        "--place",
+        "tab",
+        "--lane",
+        "L6",
+        "--tab-title",
+        "Parser",
+        "--fork",
+    ];
+    let answer = answering(&["lane"], judgement, &copy);
+
+    readable(0o000);
+    let failed = rig.tj_in_kitty(&markers, &answer);
+    readable(0o600);
+
+    assert!(!failed.status.success());
+    assert_eq!(tabs(&rig), 0, "{}", stderr(&failed));
+    let opened = rig.tj_in_kitty(&markers, &answer);
+    assert!(opened.status.success(), "{}", stderr(&opened));
+    assert_eq!(tabs(&rig), 1);
 }

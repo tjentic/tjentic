@@ -50,7 +50,7 @@ impl HandleColumns {
     }
 
     /// The handle stored as `host` and `native_id`.
-    fn parse(host: &str, native_id: &str) -> Result<Handle, ReadError> {
+    pub(super) fn parse(host: &str, native_id: &str) -> Result<Handle, ReadError> {
         Ok(Handle::new(
             Client::parse(host).map_err(|e| ReadError::invalid("host", e))?,
             Uuid::parse_str(native_id).map_err(|e| ReadError::invalid("native_id", e))?,

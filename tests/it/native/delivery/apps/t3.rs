@@ -247,6 +247,46 @@ fn a_chat_that_ends_during_its_handoff_holds_up_no_other_chat() {
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_cannot_cancel_what_a_closed_chat_of_the_same_server_handed_off() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let other = app.call(
+        "thread/start",
+        &json!({"cwd":folder,"approvalPolicy":"never","sandbox":"danger-full-access"}),
+    )["thread"]["id"]
+        .clone();
+    app.turn(&other, "opened before the sender");
+    let (config, opened) = endpoint();
+    let sender =
+        app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
+    app.turn(&sender, "sender ready");
+    let receipt = handoff(&profile, &folder, &sender, &["Check the sender"]);
+    opened.recv_timeout(Duration::from_secs(2)).unwrap();
+    app.call("thread/unsubscribe", &json!({"threadId":sender}));
+    let limit = Instant::now() + Duration::from_secs(15);
+    while !has_ended(&profile, &sender) {
+        assert!(Instant::now() < limit, "the chat never closed");
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let tj = profile.folder("program/tj");
+    let transfer = receipt["transfer"].as_str().unwrap();
+    let cancel = format!("{} handoff --cancel {transfer}", tj.display());
+    let call = model.call_codex(None, "exec_command", json!({"cmd": cancel}));
+    model.only_when_asked("Cancel it.");
+    app.turn(&other, "Cancel it.");
+
+    let answer = model.output(&call).expect("an answer to the call");
+    assert!(answer.contains("only the session that offered"), "{answer}");
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
 fn a_relay_waiting_for_its_last_handoff_ends_when_asked() {
     let model = Model::start();
     let profile = Profile::new(&model);

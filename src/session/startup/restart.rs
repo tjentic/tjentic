@@ -5,11 +5,12 @@ use std::{
 
 use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::TypedUuid;
+use tokio::runtime::Runtime;
 
 use super::{
     Child, Conversation, Driver, ENDED, ExitCode, Handle, LOOK, Launch, OpenError, Opened, Opening,
-    Ran, Ready, RunError, Running, Screen, Start, Tab, Utc, WaitError, Waited, exit_code, notes,
-    report, settled,
+    REOPENS, Ran, Ready, RunError, Running, Screen, Start, Tab, Utc, WaitError, Waited, Worker,
+    exit_code, lock, notes, report, settled,
 };
 use crate::domain::{
     lane::Setting,
@@ -103,7 +104,7 @@ impl Tab<'_> {
                 return None;
             }
             Ok(Activity::Unfit(why)) => {
-                self.end_restart(restart.id(), State::Failed(why.to_owned()));
+                self.fail(restart.id(), why.to_owned(), Duration::ZERO);
                 return None;
             }
             Err(error) => {
@@ -112,7 +113,7 @@ impl Tab<'_> {
                         "TJ couldn't tell what the client was doing: {}",
                         error.display_full()
                     );
-                    self.end_restart(restart.id(), State::Failed(why));
+                    self.fail(restart.id(), why, Duration::ZERO);
                 }
                 return None;
             }
@@ -122,7 +123,7 @@ impl Tab<'_> {
             Ok(next) => next?,
             Err(error) => {
                 let why = error.display_full().to_string();
-                self.end_restart(restart.id(), State::Failed(why));
+                self.fail(restart.id(), why, Duration::ZERO);
                 return None;
             }
         };
@@ -200,14 +201,28 @@ impl Tab<'_> {
         }
     }
 
-    /// Record that `restart` ended as `state`. The client goes on either way, so what can't be
-    /// recorded is only reported.
-    pub(super) fn end_restart(&self, restart: TypedUuid<Restart>, state: State) {
-        let ended = self.runtime.block_on(
-            self.worker
-                .run(move |store| store.end(restart, &state, Utc::now())),
-        );
-        if let Err(error) = settled(ended) {
+    /// Record that `restart` failed, and `why`, as [`Tab::end_restart`] does.
+    fn fail(&self, restart: TypedUuid<Restart>, why: String, patience: Duration) {
+        let failed = State::Failed(why);
+        Self::end_restart(&self.runtime, &self.worker, restart, &failed, patience);
+    }
+
+    /// Record that `restart` ended as `state`, waiting `patience` for a store that another process
+    /// holds. The client goes on either way, so what can't be recorded is only reported.
+    pub(super) fn end_restart(
+        runtime: &Runtime,
+        worker: &Worker,
+        restart: TypedUuid<Restart>,
+        state: &State,
+        patience: Duration,
+    ) {
+        let ended = lock::outlast(Some(patience), || {
+            let state = state.clone();
+            settled(
+                runtime.block_on(worker.run(move |store| store.end(restart, &state, Utc::now()))),
+            )
+        });
+        if let Err(error) = ended {
             report(&format!(
                 "recording what became of a restart: {}",
                 error.display_full()
@@ -225,7 +240,7 @@ impl Ready {
         else {
             return;
         };
-        tab.end_restart(restart, State::Failed(error.display_full().to_string()));
+        tab.fail(restart, error.display_full().to_string(), REOPENS);
         report(&format!(
             "the session closed to restart and couldn't open again: run tj recover {}",
             conversation.native_id()

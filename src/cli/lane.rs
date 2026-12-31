@@ -13,10 +13,7 @@ use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde::Deserialize;
 use serde_json::json;
 use tj::{
-    agents::{
-        records::{Last, ReadError},
-        usage::Accounts,
-    },
+    agents::{records::Last, usage::Accounts},
     config,
     domain::{
         client::Client,
@@ -87,18 +84,19 @@ pub(super) impl Session {
         let (by, now) = (self.conversation(), Utc::now());
         let asker = Judgements::find(store, judgement)?.map(|found| found.asker());
         let left = match asker {
-            Some(asker) if asker != by && self.left(asker, folders, store)? => Some(asker),
+            Some(asker) if asker != by && self.follows(asker, folders, store)? => Some(asker),
             _ => None,
         };
         let guide = self.guide(folders)?;
         let (judged, asked) = service::show(store, &guide, judgement, by, left, now)?;
         if let Work::Given(item) = judged.work() {
-            let owner = store.item_owner(item)?;
-            if owner.is_none() || ![Some(by), left].contains(&owner) {
+            let owner = self.acts_as(item, folders, store)?;
+            if store.item_owner(item)? != Some(owner) {
                 bail!("this session doesn't own {item} any more, so there is nothing to judge");
             }
-            if owner != Some(by) {
-                let change = Change::check(store, folders, by, item.clone(), Role::owner(), owner)?;
+            if owner != by {
+                let change =
+                    Change::check(store, folders, by, item.clone(), Role::owner(), Some(owner))?;
                 store.register_in_host(
                     by,
                     invocation.directory()?,
@@ -109,22 +107,6 @@ pub(super) impl Session {
             }
         }
         self.told(store, &asked, &next(judged.work()))
-    }
-
-    /// Whether its tab had `conversation`, whose notice its agent read, open before: its client
-    /// opened with that one, or opened it itself since, as `/clear` does, which TJ knows by having
-    /// opened it in no tab, and by no client having it open now.
-    fn left(&self, conversation: Handle, folders: &Folders, store: &mut Store) -> Result<bool> {
-        let Some(launch) = self.launch() else {
-            return Ok(false);
-        };
-        if launch.session() != Some(conversation) {
-            let recorded = store.session(conversation)?;
-            if recorded.is_some_and(|session| session.launch().is_some()) {
-                return Ok(false);
-            }
-        }
-        Ok(Self::showing(conversation, folders, store)?.is_none())
     }
 
     /// Where its launch loaded what it judges by.
@@ -405,18 +387,16 @@ impl Taken {
             setting,
             reason: reason.as_str().to_owned(),
         };
-        let copied = |context| match context {
-            Context::Conversation => {
-                let permissions = Last::of(conversation, folders)?.permissions;
-                Ok::<_, ReadError>(format!(
-                    " It may do without asking what this one may: {permissions}."
-                ))
-            }
-            Context::Task => Ok(String::new()),
-        };
         let mut notes = self.notes;
         let said = match self.outcome {
             Outcome::Tab { context, .. } => {
+                let copied = match context {
+                    Context::Conversation => format!(
+                        " It may do without asking what this one may: {}.",
+                        Last::of(conversation, folders)?.permissions
+                    ),
+                    Context::Task => String::new(),
+                };
                 let offer = session.offer(invocation, &answer.place, task, next)?;
                 let offer = offer.context("the answer isn't a tab")?;
                 let terms = Terms {
@@ -427,7 +407,7 @@ impl Taken {
                 let opener = self.opener.context("no way to open the tab was found")?;
                 let opened = opener.offer_judged(folders, store, offer, judgement, &terms)?;
                 notes.extend_from_slice(opened.notes());
-                format!("{opened}{}", copied(context)?)
+                format!("{opened}{copied}")
             }
             Outcome::Stay(setting) => format!(
                 "Go on: this conversation is already on {}",

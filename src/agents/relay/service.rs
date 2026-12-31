@@ -23,6 +23,7 @@ use crate::{
         tab::Items,
     },
     folders::Folders,
+    gates::pull_requests::overlap,
     ipc::runtime::{Runtime, tokio},
     processes::{
         self, Table,
@@ -235,6 +236,19 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 return Ok(Value::Bool(kept));
             }
         }
+        Action::Assignment { transfer } => {
+            let session = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .and_then(|l| l.session())
+                .ok_or("the conversation is no longer open")?;
+            match transfer {
+                Some(transfer) => {
+                    store.assign_transfer(TypedUuid::from_untyped_uuid(transfer), session)?;
+                }
+                None => store.forget_assignment(session)?,
+            }
+        }
         Action::Offer { transfer } => {
             let sender = store
                 .launch(id)?
@@ -253,7 +267,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 )
                 .into());
             }
-            let offer = offer(&mut store, &handoff)?;
+            let offer = offer(&mut store, handoff)?;
             return Ok(serde_json::to_value(offer)?);
         }
         Action::Close => {
@@ -316,7 +330,7 @@ fn offer_folder(handoff: &Handoff) -> std::io::Result<PathBuf> {
 }
 
 /// What the host opens for `handoff`, unless a session has its item or its recipient open.
-fn offer(store: &mut Store, handoff: &Handoff) -> Result<app::Open> {
+fn offer(store: &mut Store, mut handoff: Handoff) -> Result<app::Open> {
     let item = &handoff.item;
     let tracked = items::offered(&handoff.transfer, item);
     let tracker = items::tracker(item.worktree());
@@ -347,7 +361,15 @@ fn offer(store: &mut Store, handoff: &Handoff) -> Result<app::Open> {
     let named = Items::new(&tracked, tracker.as_ref());
     let title = item.title().map_or(item.name(), TabTitle::as_str);
     let title = named.name(title, &named, &Items::default());
-    Ok(app::Open::new(handoff, title, recipient.as_ref())?)
+    let folder = handoff.directory.as_deref();
+    let folder = folder
+        .unwrap_or_else(|| handoff.item.worktree())
+        .to_path_buf();
+    if let Some(mut prompt) = handoff.prompt.take() {
+        overlap::tell(&mut prompt, &folder, &handoff, &tracked, None);
+        handoff.prompt = Some(prompt);
+    }
+    Ok(app::Open::new(&handoff, title, recipient.as_ref())?)
 }
 
 fn wait(store: &mut Store, thread: Handle, owner: Wrapper) -> Result<()> {

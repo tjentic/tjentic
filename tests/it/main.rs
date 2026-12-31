@@ -15,6 +15,8 @@ mod development;
 #[cfg(test)]
 mod dispatch;
 #[cfg(test)]
+mod duplicates;
+#[cfg(test)]
 mod github;
 #[cfg(all(test, unix))]
 mod install;
@@ -38,6 +40,8 @@ mod names;
 mod native;
 #[cfg(all(test, unix))]
 mod notes;
+#[cfg(test)]
+mod overlaps;
 #[cfg(test)]
 mod owners;
 #[cfg(test)]

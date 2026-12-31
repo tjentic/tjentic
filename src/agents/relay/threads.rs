@@ -26,7 +26,7 @@ impl Origin {
         }
     }
 
-    fn resume(self) -> Option<Uuid> {
+    pub(in crate::agents) fn resume(self) -> Option<Uuid> {
         match self {
             Self::Resume(id) => Some(id),
             Self::New | Self::Fork(_) => None,
@@ -288,6 +288,15 @@ impl<'a> Threads<'a> {
             eprintln!("tj: recording this chat's standards: {error}");
         }
         Ok(())
+    }
+
+    /// Take `update` back, whose message the client dropped before any turn ran it.
+    pub(in crate::agents) fn withdraw(&mut self, update: &Update) {
+        if let Some(running) = self.live.get_mut(&update.thread)
+            && let Some(first) = &update.first
+        {
+            running.chat.withdraw(first);
+        }
     }
 
     pub(in crate::agents) fn close(&mut self, id: Uuid) {

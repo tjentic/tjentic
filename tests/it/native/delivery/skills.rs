@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::{
     super::{client::Client, model::Model, profile::Profile},
-    occurrences,
+    launch, occurrences,
 };
 use crate::local_github::GitHub;
 
@@ -25,10 +25,10 @@ const DEADLINE: Duration = Duration::from_mins(1);
 
 /// The last line of the covering skill, whose text is far longer than either client passes on
 /// from a hook without being told to.
-const LAST: &str = "Marker: the last line of the pages skill.";
+pub(super) const LAST: &str = "Marker: the last line of the pages skill.";
 
 /// A local GitHub whose marketplace pins `notes`, with a skill for pages.
-fn github() -> GitHub {
+pub(super) fn github() -> GitHub {
     let github = GitHub::start();
     github.marketplace(MARKETPLACE, &[("notes", NOTES)]);
     let skill = format!(
@@ -50,8 +50,9 @@ fn github() -> GitHub {
     github
 }
 
-/// A project that selects `notes` and has a `docs` folder. Its own Claude hook records each call.
-fn project(profile: &Profile) -> PathBuf {
+/// A trusted project that selects `notes` and has a `docs` folder. Its own Claude hook records each
+/// call.
+pub(super) fn project(profile: &Profile) -> PathBuf {
     let settings = json!({
         "enabledPlugins": {"notes@tommystandards": true},
         "permissions": {"allow": ["Write", "Edit"]},
@@ -59,7 +60,7 @@ fn project(profile: &Profile) -> PathBuf {
             {"type": "command", "command": "echo call >> \"$CLAUDE_PROJECT_DIR/seen\""},
         ]}]},
     });
-    profile.project(
+    let project = profile.project(
         "project",
         &[
             (".claude/settings.json", &settings.to_string()),
@@ -69,11 +70,13 @@ fn project(profile: &Profile) -> PathBuf {
             ),
             (
                 ".tjentic/config.toml",
-                "[gates]\nunread-skills = \"refuse\"\n",
+                "[gates.skills.unread]\nmode = \"refuse\"\n",
             ),
             ("docs/first.md", "x\n"),
         ],
-    )
+    );
+    launch::say_yes(profile, &project);
+    project
 }
 
 /// A client's own screen, as `tj claude` or `tj codex` opens it, in a `tmux` server of the case's own.
@@ -84,19 +87,15 @@ struct Screen {
 impl Screen {
     /// The screen of `client` in `folder`, whose first questions the user has answered.
     fn open(client: Client, profile: &Profile, github: &GitHub, folder: &Path) -> Self {
-        let trusted = fs::canonicalize(folder).unwrap();
-        let trusted = trusted.to_str().unwrap();
         let answers = json!({
             "hasCompletedOnboarding": true,
             "customApiKeyResponses": {"approved": ["fixture-only"], "rejected": []},
-            "projects": {trusted: {"hasTrustDialogAccepted": true}},
         });
         fs::create_dir_all(profile.folder("claude")).unwrap();
         fs::write(profile.folder("claude/.claude.json"), answers.to_string()).unwrap();
         let config = profile.folder("codex/config.toml");
         let settings = format!(
-            "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n{}\
-             [projects.\"{trusted}\"]\ntrust_level = \"trusted\"\n",
+            "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n{}",
             fs::read_to_string(&config).unwrap()
         );
         fs::write(config, settings).unwrap();
@@ -215,7 +214,8 @@ fn stops_a_covered_step_once_with_the_whole_skill_until_a_compaction(client: Cli
 
     // The hook keeps what each agent has had in the launch's folder, and forgets it there.
     let had = || {
-        let launches = fs::read_dir(profile.folder("state/tjentic/launches")).unwrap();
+        let state = crate::state(&profile.folder(""));
+        let launches = fs::read_dir(state.join("launches")).unwrap();
         launches.flatten().any(|launch| {
             let files = fs::read_dir(launch.path()).unwrap().flatten();
             files

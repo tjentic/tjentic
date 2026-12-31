@@ -1,0 +1,21 @@
+name: Save the Cargo cache
+description: Saves the crates tj depends on, without tj's own build, for the action in the folder above to restore.
+inputs:
+  key:
+    description: The key the `cargo-cache` action gave.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Leave tj's own build out of the cache
+      shell: bash
+      run: cargo clean --locked -p tj
+    - name: Save the built dependencies
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # As restored. The version of a cache includes these paths.
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          target
+        key: ${{ inputs.key }}

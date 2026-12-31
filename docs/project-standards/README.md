@@ -1,8 +1,8 @@
 # Set up contributor plugins
 
-A project selects its contributor plugins in its own settings, and every `tj claude` or `tj codex` session loads them. Nothing needs installing or updating by hand. Run `tj selection` to see what this project's sessions load and the commit each is pinned to.
+A project selects its contributor plugins in its own settings, and every `tj claude`, `tj codex` or [app chat started through TJ](../sessions/README.md#start-a-chat-in-t3-code) loads them. Nothing needs installing or updating by hand. Run `tj selection` to see what this project's sessions load and the commit each is pinned to.
 
-- **What loads.** TJ loads what the project and your clone's [personal layer](#personal-standards) select, and adds no standards plugin of its own: where neither selects one, a session gets none, and a Codex session in a folder Codex doesn't trust gets none from either. A Claude session still gets TJ's monitor plugin, which runs `tj watch` and holds no standards.
+- **What loads.** TJ loads what the project and your clone's [personal layer](#personal-standards) select, and adds no standards plugin of its own: where neither selects one, a session gets none. No session starts in a repository you haven't [trusted](../sessions/README.md#trust-a-folder). A terminal Claude session also gets TJ's monitor plugin, which runs `tj watch` and holds no standards.
 - **At their pins.** As the session starts, TJ reads the `tommystandards` marketplace's pins from GitHub and loads each selected plugin from a copy it downloads at its pin. A session that selects no plugin reads no marketplace and doesn't ask `gh` for a token.
 - **Checked copies.** A copy that changed on disk is replaced from the pin, and a plugin that can't be had at its pin stops the start, naming it.
 - **Skills to every agent.** Each plugin's skills reach every agent through the client's own skill list, as [how standards reach agents](#how-standards-reach-agents) says.
@@ -43,7 +43,7 @@ A session loads the plugins selected on the project's default branch, plus any t
 - When TJ can't read what the branch selected where it left the default branch, the session keeps every plugin the checkout names. The checkout's marketplace declaration then applies only to a marketplace it takes a plugin from that the default branch doesn't.
 - A [replaced marketplace](#replaced-marketplaces) is never selected.
 
-Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session. It does so only in a folder Codex trusts, directly or through the repository's main worktree. Two cases get no selection:
+Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session in a terminal. In an app, one Codex process can hold chats from several projects, so TJ puts the selection in the `config` of each request that starts, resumes or forks a thread, and takes the app's own choices for those plugins out of the request and the process's arguments. Two cases get no selection:
 
 - A pull-request notice for a Codex session waits, pending, until TJ can check a Codex thread before waking it.
 - Codex asks you to review a plugin's hooks only in a folder whose own settings enable the plugin.
@@ -96,7 +96,7 @@ metadata:
   - Two skills of one plugin in folders of one name, when each is always on or [covers something](#skills-before-a-step).
 - **What doesn't stop it.** A skill with none of the keys TJ reads is read only for its size: its file needn't be UTF-8, and its frontmatter needn't be YAML unless a line opens with one of those keys. The clients read it as usual, and a description that merely says "always-on" marks nothing. Nor does a folder, link or `SKILL.md` that can't be read, which no client lists either.
 
-Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. A subagent gets the always-on texts alone, without TJ's handoff hint, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list.
+In a terminal, Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. In an app, TJ adds them to the `appendSystemPrompt` of the message that initializes the chat, and to a Codex thread's `developerInstructions` as it opens. When the standards changed since a Codex chat last had them, its next turn carries the new text once. A subagent gets the always-on texts alone, without TJ's handoff hint, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list.
 
 Codex takes them in `developer_instructions`, after your own developer instructions and the launch's label.
 
@@ -124,8 +124,8 @@ An always-on skill needs neither, since every agent starts with its text. A patt
 A repository chooses what happens when an agent is about to take a step that such a skill covers and hasn't had the skill. Set it in `.tjentic/config.toml` and merge it: TJ reads it from the main branch of the repository the session was launched in, so a branch can't change it.
 
 ```toml
-[gates]
-unread-skills = "refuse"
+[gates.skills.unread]
+mode = "refuse"
 ```
 
 | Value | What TJ does |
@@ -141,11 +141,11 @@ unread-skills = "refuse"
 - **When TJ can't tell:** what it can't read stops nothing, the rest of the step is still checked, and `tj report` lists the first reason in each launch, once a call goes ahead. When only the `[gates]` table can't be read, TJ warns.
 - **What it can't stop:** it catches mistakes. Of several calls an agent makes at once, only the first to be covered by a skill is stopped. Turning off every hook in Claude's settings turns this one off too.
 
-TJ asks through a hook that each client runs before such a call, given for that launch alone and beside your own hooks. A session whose skills cover nothing gets no hook. Claude notes in its screen that the hook ran after a compaction.
+TJ asks through a hook that each client runs before such a call, in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A hook that fails, or takes longer than 20 seconds, lets the call through. A session whose skills cover nothing gets no hook. Claude notes in its screen that the hook ran after a compaction.
 
 ### Running sessions
 
-A running session keeps the pins it started with. TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj recover` reopens it. A reopened Codex thread keeps its first always-on text until its next compaction.
+A running session keeps the pins it started with. TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj recover` reopens it. Codex keeps the original instructions in the thread history until its next compaction. When an app resumes or forks a thread whose standards have changed, TJ gives Codex the current text once on the next turn. After compaction only the current instructions remain.
 
 ## Replaced marketplaces
 

@@ -5,6 +5,8 @@
 
 use serde_json::Value;
 
+#[cfg(unix)]
+mod apps;
 /// TJ's hook from a folder whose name a shell would split, on both platforms.
 mod hook;
 /// The Claude launcher's cases, through `tj claude`.
@@ -13,6 +15,8 @@ mod launch;
 /// The skill that covers a step, in each client's own screen.
 #[cfg(unix)]
 mod skills;
+#[cfg(unix)]
+mod trust;
 
 use super::{client::Client, model::Model, profile::Profile};
 

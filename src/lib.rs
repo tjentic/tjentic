@@ -3,6 +3,7 @@
 
 /// The agents TJ starts, and what gives a running session its notices.
 pub mod agents;
+pub mod app;
 /// Keeping the computer from idle-sleeping while a review runs.
 pub mod awake;
 /// Azure Boards work items through the Azure DevOps REST API.
@@ -10,6 +11,7 @@ pub mod azure;
 /// Child processes the tracker adapters run to completion.
 mod command;
 pub mod config;
+pub mod development;
 /// Values and transitions shared by the native adapters.
 pub mod domain;
 /// Text from files and other programs, made safe to show on the developer's terminal.
@@ -34,11 +36,12 @@ pub mod processes;
 pub mod project;
 /// The clients' headless modes, as a review runs them.
 pub mod review;
+pub mod session;
+pub mod setup;
 /// A Bash command, read without running it: the files it writes and the commands it runs.
 pub mod shell;
 /// TJ's store, one `SQLite` file in its state folder.
 pub mod sqlite;
-/// The terminal a handoff opens its recipient's tab in, and how each one opens it.
 pub mod terminal;
 /// The update check: an installed `tj` whose branch moved rebuilds itself before a session starts.
 pub mod update;

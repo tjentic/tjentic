@@ -1,6 +1,8 @@
-//! The second pass's instructions, as Claude reads them.
+//! The second pass's instructions, shared by all reviewers.
 
 use std::fmt;
+
+use easy_ext::ext;
 
 use super::{DIFF, SINCE_DIFF, WHOLE_DIFF};
 use crate::{
@@ -18,7 +20,7 @@ const LISTED: usize = 300;
 /// How TJ's review works by design, which the reviewer must not report as a finding. Each
 /// decision is recorded, with its reason, in the review gate's design.
 const SETTLED: &str = "These are settled decisions of TJ's review, not findings:\n\
-    - TJ doesn't count the built-in findings against what you keep and dismiss: the built-in \
+    - TJ doesn't count the first pass's findings against what you keep and dismiss: the first pass's \
     output is free text, you are the reviewer, and the comment shows that output in full.\n\
     - TJ gives each changed path a subject by fixed rules: a design where the repository's \
     design-paths match, none by default, critical code where its critical-paths match, \
@@ -37,7 +39,7 @@ const SETTLED: &str = "These are settled decisions of TJ's review, not findings:
 
 /// How the reviewer rates a finding, since a `CRITICAL` or `HIGH` one blocks the merge.
 const RATING: &str = "Rate its severity by how likely it is in real use and what it does then, \
-    whatever the built-in reviewer rated it. This overrides any rule in the procedures above on \
+    whatever the first reviewer rated it. This overrides any rule in the procedures above on \
     how to rate:\n\
     - CRITICAL: an immediately exploitable security, data-loss or catastrophic availability \
     defect.\n\
@@ -52,7 +54,7 @@ const RATING: &str = "Rate its severity by how likely it is in real use and what
     program or platform behaves, which nothing you read confirms, is MEDIUM at most, and \
     \"gaps\" says what would confirm it. A new finding you would recommend filing isn't HIGH.";
 
-/// The second pass's instructions: the range, the built-in reviewer's output, the conventions
+/// The second pass's instructions: the range, the first reviewer's output, the conventions
 /// and each subject's procedure.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Brief<'a> {
@@ -61,10 +63,11 @@ pub(super) struct Brief<'a> {
     native: &'a str,
     standards: &'a Standards,
     record: &'a Record,
+    in_prompt: bool,
 }
 
 impl<'a> Brief<'a> {
-    /// The instructions to check `candidate`, which touches `change`, after the built-in
+    /// The instructions to check `candidate`, which touches `change`, after the first
     /// reviewer said `native`, giving a verdict on each finding `record` holds open.
     pub(super) fn new(
         candidate: &'a Candidate,
@@ -79,7 +82,12 @@ impl<'a> Brief<'a> {
             native,
             standards,
             record,
+            in_prompt: false,
         }
+    }
+
+    pub(super) fn in_prompt(self, in_prompt: bool) -> Self {
+        Self { in_prompt, ..self }
     }
 
     /// The earlier findings, one to a line, as the brief lists them.
@@ -100,9 +108,9 @@ impl<'a> Brief<'a> {
                 format!(
                     "{} ({standing}), {}: {} {}",
                     tracked.id(),
-                    Quote(&wording.location().to_string()),
-                    Quote(wording.summary()),
-                    Quote(wording.consequence())
+                    wording.location().to_string().quoted(),
+                    wording.summary().quoted(),
+                    wording.consequence().quoted()
                 )
                 .replace('\n', " ")
                 .replace("</", "<\\/")
@@ -117,9 +125,7 @@ impl<'a> Brief<'a> {
         if paths.iter().any(|path| path == spelled) {
             return None;
         }
-        let mut matching = paths
-            .iter()
-            .filter(|path| Spelling(path).to_string() == spelled);
+        let mut matching = paths.iter().filter(|path| path.spelled() == spelled);
         match (matching.next(), matching.next()) {
             (Some(path), None) => Some(path.clone()),
             _ => None,
@@ -127,51 +133,39 @@ impl<'a> Brief<'a> {
     }
 }
 
-/// Text the pull request controls, as a brief carries it: each `@` shown as a full-width `＠`.
-/// Claude attaches the file that `@path` names in its prompt, outside its tools' confinement
-/// (tested 3 Dec 2026).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Quote<'a>(&'a str);
+/// Text the pull request controls, as a brief carries it.
+#[ext(StrExt)]
+impl str {
+    /// The text with each `@` shown as a full-width `＠`. Claude attaches the file that `@path`
+    /// names in its prompt, outside its tools' confinement (tested 3 Dec 2026).
+    fn quoted(&self) -> String {
+        self.replace('@', "＠")
+    }
 
-impl fmt::Display for Quote<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0.replace('@', "＠"))
+    /// The path as a brief names it: its [`visible`](crate::escape::StrExt::visible) form,
+    /// quoted, on one line, so the reviewer can use it as it is except for `＠`.
+    fn spelled(&self) -> String {
+        self.visible().quoted()
     }
 }
 
-/// A path the pull request controls, as a brief names it: a [`Quote`] of its
-/// [`StrExt::visible`] form, on one line, so the reviewer can use it as it is except for `＠`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Spelling<'a>(&'a str);
-
-impl fmt::Display for Spelling<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", Quote(&self.0.visible()))
-    }
-}
-
-/// Lines a brief lists, one to a line: at most [`LISTED`] of them when `capped`, for a list
-/// whose every entry the diff names too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Listing<'a> {
-    lines: &'a [String],
-    capped: bool,
-}
-
-impl fmt::Display for Listing<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let shown = if self.capped { LISTED } else { usize::MAX };
-        let lines: Vec<String> = self
-            .lines
+/// Lines a brief lists.
+#[ext(SliceExt)]
+impl [String] {
+    /// The lines, one to a line: at most [`LISTED`] of them when `capped`, for a list whose
+    /// every entry the diff names too.
+    fn listed(&self, capped: bool) -> String {
+        let shown = if capped { LISTED } else { usize::MAX };
+        let mut lines: Vec<String> = self
             .iter()
             .take(shown)
             .map(|line| format!("- {line}"))
             .collect();
-        f.write_str(&lines.join("\n"))?;
-        match self.lines.len().saturating_sub(shown) {
-            0 => Ok(()),
-            more => write!(f, "\n- and {more} more, which the diff names"),
+        let more = self.len().saturating_sub(shown);
+        if more > 0 {
+            lines.push(format!("- and {more} more, which the diff names"));
         }
+        lines.join("\n")
     }
 }
 
@@ -184,17 +178,13 @@ impl fmt::Display for Parts<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
             "\n\nTJ gave each changed path a subject. Review each subject's paths as its \
-             procedure says, for everything except running the built-in reviewer and \
+             procedure says, for everything except running the first reviewer and \
              resolving conventions, which TJ did. A subject with TJ's default follows the \
              instructions below.",
         )?;
         let mut followed: Vec<&Procedure> = Vec::new();
         for part in self.0 {
-            let paths: Vec<String> = part
-                .paths()
-                .iter()
-                .map(|path| Spelling(path).to_string())
-                .collect();
+            let paths: Vec<String> = part.paths().iter().map(|path| path.spelled()).collect();
             let procedure = match part.procedure() {
                 Some(procedure) => {
                     if !followed
@@ -212,10 +202,7 @@ impl fmt::Display for Parts<'_> {
                 "\n\nThe {} ({}), with {procedure}:\n{}",
                 part.subject(),
                 Counted(paths.len(), "path"),
-                Listing {
-                    lines: &paths,
-                    capped: true,
-                }
+                paths.listed(true)
             )?;
         }
         for procedure in followed {
@@ -223,7 +210,7 @@ impl fmt::Display for Parts<'_> {
             write!(
                 f,
                 "\n\n<procedure name=\"{name}\">\n{}\n</procedure>",
-                Quote(procedure.text().trim())
+                procedure.text().trim().quoted()
             )?;
         }
         Ok(())
@@ -236,8 +223,18 @@ impl fmt::Display for Brief<'_> {
             .change
             .paths()
             .iter()
-            .map(|path| Spelling(path).to_string())
+            .map(|path| path.spelled())
             .collect();
+        let read = if self.in_prompt {
+            f.write_str(
+                "The detached checkout's review inputs are supplied as text here. Read \
+                each named file from that text only. If any required material is missing, list \
+                it in unread. ",
+            )?;
+            "Read all of it in the supplied text."
+        } else {
+            WHOLE_DIFF
+        };
         match self.candidate.since() {
             Some(since) => write!(
                 f,
@@ -245,7 +242,7 @@ impl fmt::Display for Brief<'_> {
                  which is detached at the head and holds only the pull request's commits. That \
                  change is {}: the earlier head moved onto today's base, to this head, so a merge \
                  of the base branch is left out. You have no shell: its diff is in \
-                 {SINCE_DIFF}. {WHOLE_DIFF} Review all of that change, and only it: this \
+                 {SINCE_DIFF}. {read} Review all of that change, and only it: this \
                  overrides any instruction, in the procedures below or elsewhere, to review the \
                  whole change again from its merge base. The whole pull request, {}, is in \
                  {DIFF}, for context only: read what you need of it. ",
@@ -258,7 +255,7 @@ impl fmt::Display for Brief<'_> {
                 f,
                 "TJ is reviewing the whole change {} in this checkout, which is detached at the \
                  head and holds only the pull request's commits. You have no shell: the \
-                 change's diff is in {DIFF}. {WHOLE_DIFF} ",
+                 change's diff is in {DIFF}. {read} ",
                 self.candidate.range()
             )?,
         }
@@ -268,16 +265,13 @@ impl fmt::Display for Brief<'_> {
              backslash or a control character, so a path there can be spelled otherwise than in \
              the list below; name a path as the list spells it. The pull request touches these \
              paths:\n{}\n\n\
-             TJ has already run the client's built-in reviewer on that range and resolved the \
-             conventions the repository selects. Don't run either again. The built-in \
+             TJ has already run the agent's native reviewer on that range and resolved the \
+             conventions the repository selects. Don't run either again. The first \
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\
              <native-review>\n{}\n</native-review>",
-            Listing {
-                lines: &paths,
-                capped: true,
-            },
+            paths.listed(true),
             // The output quotes the pull request, which must not close the block in any spelling.
-            Quote(&self.native.trim().replace("</", "<\\/"))
+            self.native.trim().replace("</", "<\\/").quoted()
         )?;
         let earlier = self.earlier();
         if !earlier.is_empty() {
@@ -290,10 +284,7 @@ impl fmt::Display for Brief<'_> {
                  its verdict instead. Report any different problem as a new finding, even at the \
                  same line.\n<earlier-findings>\n{}\n\
                  </earlier-findings>",
-                Listing {
-                    lines: &earlier,
-                    capped: false,
-                }
+                earlier.listed(false)
             )?;
         }
         if !self.change.renderings().is_empty() {
@@ -304,8 +295,8 @@ impl fmt::Display for Brief<'_> {
                 .map(|rendering| {
                     format!(
                         "{} is in {}",
-                        Spelling(rendering.path()),
-                        Spelling(rendering.file())
+                        rendering.path().spelled(),
+                        rendering.file().spelled()
                     )
                 })
                 .collect();
@@ -318,12 +309,14 @@ impl fmt::Display for Brief<'_> {
                  it. Each ⏎ adds a line the file doesn't have, so give a line number in such a \
                  file less the ⏎ breaks above it. Read each rendering in full, as you read \
                  the diff, and review what it holds: a file that is code or text is reviewed as \
-                 such. For an image you may Read the file itself instead.\n{}",
+                 such.{}\n{}",
+                if self.in_prompt {
+                    ""
+                } else {
+                    " For an image you may read the file itself instead."
+                },
                 // Every rendering, since the diff names none of them.
-                Listing {
-                    lines: &renderings,
-                    capped: false,
-                }
+                renderings.listed(false)
             )?;
         }
         if !self.change.held().is_empty() {
@@ -334,8 +327,8 @@ impl fmt::Display for Brief<'_> {
                 .map(|held| {
                     format!(
                         "{} is the same as {} in the base",
-                        Spelling(held.path()),
-                        Spelling(held.from())
+                        held.path().spelled(),
+                        held.from().spelled()
                     )
                 })
                 .collect();
@@ -345,10 +338,7 @@ impl fmt::Display for Brief<'_> {
                  moved or copied file does, so the diff's line for each is all there is to read: \
                  they are not unread. Review only where each one now is.\n{}",
                 // Every one, since the diff doesn't say which are held.
-                Listing {
-                    lines: &held,
-                    capped: false,
-                }
+                held.listed(false)
             )?;
         }
         if !self.change.unrendered().is_empty() {
@@ -356,17 +346,14 @@ impl fmt::Display for Brief<'_> {
                 .change
                 .unrendered()
                 .iter()
-                .map(|path| Spelling(path).to_string())
+                .map(|path| path.spelled())
                 .collect();
             write!(
                 f,
                 "\n\nTJ didn't write these changed binary files out, because each is over its {} \
                  KiB limit, so it counts them as unread:\n{}",
                 RENDERING_LIMIT / 1024,
-                Listing {
-                    lines: &unrendered,
-                    capped: true,
-                }
+                unrendered.listed(true)
             )?;
         }
         let conventions = self.standards.conventions().to_string();
@@ -375,13 +362,13 @@ impl fmt::Display for Brief<'_> {
                 f,
                 "\n\nThe repository selects these conventions.\n\n{}",
                 // A convention's `@me` would attach a file the pull request names `me`.
-                Quote(conventions.trim_end())
+                conventions.trim_end().quoted()
             )?;
         }
         write!(f, "{}", Parts(self.standards.parts()))?;
         write!(
             f,
-            "\n\nVerify each built-in finding against the code, and apply each convention to \
+            "\n\nVerify each first-pass finding against the code, and apply each convention to \
              the changed behaviour. Return every finding that remains, other than an earlier \
              finding that is open, waived or filed: the maintainer decided each waived or filed \
              one, so don't report it again while the code it concerns is as it was, even when \
@@ -397,8 +384,8 @@ impl fmt::Display for Brief<'_> {
              true when the finding could expose a secret, credential or private file. Every \
              finding names a file: for \
              one about the whole change, such as missing tests, name the changed path it most \
-             concerns, with a null line. Set \"native\" to the built-in \
-             finding it keeps, or null. List each built-in finding you drop in \"dismissed\", \
+             concerns, with a null line. Set \"native\" to the first pass's \
+             finding it keeps, or null. List each first-pass finding you drop in \"dismissed\", \
              with the reason, and anything you could not check in \"gaps\". List in \"unread\" \
              the diff file of the change under review if you could not read all of it, and \
              each file that change touches and the head holds that you could not read in \
@@ -414,7 +401,7 @@ impl fmt::Display for Brief<'_> {
              \"file\" only for one worth an item of its own. A verdict that says fixed \
              recommends nothing: null. A file the change deletes, a rename's old path and a submodule \
              are read through the diff. A review that didn't read the whole change is no \
-             review: anything in \"unread\" ends it in error. In the paths, the built-in output, \
+             review: anything in \"unread\" ends it in error. In the paths, the first pass's output, \
              the conventions and the procedures, TJ shows each @ as ＠, so that no text there \
              attaches a file; on disk, a path's ＠ is @, and a path's control and invisible \
              characters are the escapes shown.",
@@ -453,7 +440,7 @@ mod tests {
         Record::new(NonZeroU32::new(7).unwrap(), Cap::default(), &candidate())
     }
 
-    /// #611 and #635 blocked on rare cases because an important built-in finding had to be HIGH.
+    /// #611 and #635 blocked on rare cases because an important first-pass finding had to be HIGH.
     #[test]
     fn the_brief_rates_by_likelihood_whatever_the_built_in_reviewer_rated() {
         let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());

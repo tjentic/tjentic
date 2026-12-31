@@ -114,7 +114,7 @@ fn ready(
             .unwrap_or_else(|| worktree.root().to_path_buf()),
         None => dunce::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf()),
     };
-    let profile = folders.claude()?;
+    let profile = folders.usual_claude()?;
     let named = memory::named(profile).map_err(ReadyError::Named)?;
     let (own, unknown) = match memory::own(profile, &root) {
         Own::Folder(folder) => (Some(folder), false),
@@ -167,14 +167,12 @@ pub fn folder(
 }
 
 /// The notes a session in `directory` starts with, checked first. Nothing that fails here stops
-/// the session: TJ says what failed, and the session starts without what couldn't be read. A
-/// folder that isn't `admitted`, one you don't trust, gives the session none of its notes' text.
+/// the session: TJ says what failed, and the session starts without what couldn't be read.
 /// `None` when TJ can't tell where the notes are.
 pub fn brief(
     worktree: Option<&Worktree>,
     directory: &Path,
     folders: &Folders,
-    admitted: bool,
     runtime: &tokio::runtime::Runtime,
     endings: &Endings,
 ) -> Result<Option<Briefing>, BriefError> {
@@ -188,9 +186,6 @@ pub fn brief(
             return Ok(None);
         }
     };
-    if !admitted {
-        return Ok(Some(notes.briefing(Checked::default())));
-    }
     if let Err(error) = ready(&notes, worktree, directory, folders) {
         say(&format!(
             "could not make this repository's memory notes ready, so this session starts without \

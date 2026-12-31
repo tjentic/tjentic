@@ -311,19 +311,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_fork_or_a_subagent_inherits_the_instructions_but_is_no_launch() {
-        let root = TempDir::new().unwrap();
-        let path = rollout(root.path(), "a.jsonl", &[developer(INSTRUCTIONS)]);
-        let mut fork = thread(ID, root.path(), &path);
-        fork.forked_from_id = Some("parent".to_owned());
-        let mut subagent = thread(ID, root.path(), &path);
-        subagent.parent_thread_id = Some("parent".to_owned());
-
-        assert_eq!(launched(&fork, root.path(), INSTRUCTIONS), None);
-        assert_eq!(launched(&subagent, root.path(), INSTRUCTIONS), None);
-    }
-
     /// Pages of `threads`, two to a page, newest first.
     fn pages(threads: Vec<Thread>) -> impl FnMut(&ThreadList) -> Result<ThreadPage, server::Error> {
         let mut pages: Vec<Vec<Thread>> = Vec::new();

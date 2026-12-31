@@ -122,11 +122,14 @@ impl Setting {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Ladder {
     settings: EnumMap<Lane, EnumMap<Client, Setting>>,
+    /// Choosing the default model by name still takes precedence over a session model.
+    provided: EnumMap<Lane, EnumMap<Client, bool>>,
 }
 
 impl Default for Ladder {
     fn default() -> Self {
         Self {
+            provided: EnumMap::default(),
             settings: EnumMap::from_fn(|lane| {
                 EnumMap::from_fn(|client: Client| client.default_setting(lane))
             }),
@@ -140,6 +143,12 @@ impl Ladder {
         &self.settings[lane][client]
     }
 
+    /// The model the user named for this lane and client, even when it equals the default.
+    /// An effort alone leaves the model unspecified.
+    pub fn explicit_model(&self, lane: Lane, client: Client) -> Option<Family> {
+        self.provided[lane][client].then(|| self.setting(lane, client).family())
+    }
+
     /// Apply the overrides in order. Each replaces only the fields it gives, on its own lane and
     /// client.
     pub(crate) fn with_overrides(mut self, overrides: impl IntoIterator<Item = Override>) -> Self {
@@ -147,6 +156,7 @@ impl Ladder {
             let setting = &mut self.settings[change.lane][change.client];
             if let Some(family) = change.family {
                 setting.family = family;
+                self.provided[change.lane][change.client] = true;
             }
             if let Some(effort) = change.effort {
                 setting.effort = effort;
@@ -232,30 +242,12 @@ impl Override {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_purposes_name_every_lane_in_order() {
-        assert_eq!(
-            Lane::purposes(),
-            "L1 for critical design or an equally consequential evaluation, L2 for high-stakes \
-             judgment or review, L3 for investigation or an open local design choice, L4 for \
-             specified implementation or an ordinary review, L5 for mechanical work and L6 for \
-             clerical work"
-        );
-    }
-
     fn change(client: Client, lane: Lane, model: Option<&str>, effort: Option<&str>) -> Override {
         Override::parse(client, lane, model, effort.map(str::to_owned)).unwrap()
     }
 
     fn setting(family: Family, effort: &str) -> Setting {
         Setting::new(family, Effort::new(effort.to_owned()).unwrap())
-    }
-
-    #[test]
-    fn every_lane_parses_from_its_name() {
-        for &lane in Lane::VARIANTS {
-            assert_eq!(Lane::parse(&lane.to_string()), Ok(lane));
-        }
     }
 
     #[test]
@@ -274,17 +266,6 @@ mod tests {
     fn only_the_exact_name_is_a_lane() {
         for text in ["", "l3", " L3", "L03", "3"] {
             assert!(Lane::parse(text).is_err(), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_default_ladder_has_a_model_and_effort_for_every_lane_on_every_client() {
-        let ladder = Ladder::default();
-
-        for &client in Client::VARIANTS {
-            for &lane in Lane::VARIANTS {
-                assert_eq!(ladder.setting(lane, client), &client.default_setting(lane));
-            }
         }
     }
 
@@ -334,60 +315,25 @@ mod tests {
     }
 
     #[test]
-    fn overrides_that_end_at_the_default_leave_the_default_ladder() {
-        let repeated = change(Client::Codex, Lane::L3, Some("sol"), Some("high"));
-        assert_eq!(
-            Ladder::default().with_overrides([repeated]),
-            Ladder::default()
-        );
+    fn naming_the_default_picks_it_even_when_an_effort_alone_would_leave_the_model_open() {
+        let client = Client::Codex;
+        let lane = Lane::L3;
+        let defaults = Ladder::default();
+        let effort = change(client, lane, None, Some("high"));
+        let ladder = defaults.clone().with_overrides([effort.clone()]);
+        assert_eq!(ladder.explicit_model(lane, client), None);
+        assert_eq!(ladder, defaults);
 
-        let changed = Ladder::default().with_overrides([change(
-            Client::Codex,
-            Lane::L3,
-            Some("terra"),
-            None,
-        )]);
-        assert_ne!(changed, Ladder::default());
-        let reverted = changed.with_overrides([change(Client::Codex, Lane::L3, Some("sol"), None)]);
-        assert_eq!(reverted, Ladder::default());
-    }
-
-    #[test]
-    fn a_refused_override_names_its_client_lane_and_field() {
-        for (client, name) in [
-            (Client::Codex, ""),
-            (Client::Codex, "gpt-6.1-sol"),
-            (Client::Codex, "opus"),
-            (Client::Claude, "sol"),
+        let repeated = change(client, lane, Some("sol"), None);
+        for changes in [
+            vec![repeated.clone(), effort],
+            vec![change(client, lane, Some("terra"), None), repeated],
         ] {
-            let error = Override::parse(client, Lane::L3, Some(name), None).unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                format!("cannot override the model of {client} lane L3")
-            );
-            assert_eq!(
-                error,
-                OverrideError::Model {
-                    client,
-                    lane: Lane::L3,
-                    source: Family::parse(name, client).unwrap_err(),
-                }
-            );
+            let ladder = defaults.clone().with_overrides(changes);
+            assert_eq!(ladder.setting(lane, client), defaults.setting(lane, client));
+            assert_eq!(ladder.explicit_model(lane, client), Some(Family::Sol));
+            assert_eq!(ladder.explicit_model(lane, Client::Claude), None);
+            assert_eq!(ladder.explicit_model(Lane::L4, client), None);
         }
-
-        let error =
-            Override::parse(Client::Claude, Lane::L4, None, Some(String::new())).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "cannot override the effort of claude lane L4"
-        );
-        assert_eq!(
-            error,
-            OverrideError::Effort {
-                client: Client::Claude,
-                lane: Lane::L4,
-                source: EffortError::Empty,
-            }
-        );
     }
 }

@@ -1,20 +1,21 @@
 [package]
 name = "tj"
+default-run = "tj"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 
 [dependencies]
 anyhow = "1"
 atomic-write-file = "0.3"
 # Only for this feature: ureq's TLS builds it, and on Windows that otherwise needs NASM installed.
 aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
+backon = { version = "1.7", default-features = false, features = ["std"] }
 base64 = "0.23"
 brush-parser = "0.5"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive"] }
 comfy-table = { version = "8", default-features = false }
-ctrlc = { version = "3.5", features = ["termination"] }
 diesel = { version = "2.4", features = ["returning_clauses_for_sqlite_3_35", "sqlite"] }
 diesel_migrations = { version = "2.4", features = ["sqlite"] }
 display_full_error = { version = "1.1", features = ["alloc"] }
@@ -25,6 +26,7 @@ file-id = "0.2.3"
 flate2 = "1.1.11"
 glob = "0.3.4"
 http = "1"
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 interprocess = { version = "2", features = ["tokio"] }
 json-patch = { version = "6", default-features = false }
@@ -38,9 +40,10 @@ petgraph = { version = "0.8", default-features = false, features = ["std", "grap
 process-wrap = { version = "11", default-features = false, features = ["std", "process-group", "process-session", "job-object", "creation-flags", "kill-on-drop", "propagate-thread-death"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 serde_with = "3"
 sha2 = "0.11"
 shlex = "2"
@@ -59,6 +62,8 @@ wait-timeout = "0.2"
 which = "8"
 
 [target.'cfg(windows)'.dependencies]
+# Check a settings file's hard links without unstable Windows metadata APIs.
+winapi-util = "0.1.11"
 # Standard handles that children don't inherit (#391).
 filedescriptor = "0.8.3"
 # What `interprocess` takes a security descriptor's string in.
@@ -67,6 +72,11 @@ widestring = "1"
 [target.'cfg(target_os = "linux")'.dependencies]
 # GNOME's hold on suspend: a workaround `src/awake/gnome.rs` describes.
 zbus = "5"
+# Which process sent a signal, which `ctrlc` doesn't say (#643).
+signal-hook = { version = "0.4.6", default-features = false, features = ["extended-siginfo"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+ctrlc = { version = "3.5", features = ["termination"] }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -86,4 +96,4 @@ mod_module_files = "warn"
 module_name_repetitions = "warn"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", default-features = false, features = ["process", "signal", "term"] }
+nix = { version = "0.32", default-features = false, features = ["poll", "process", "signal", "term", "user"] }

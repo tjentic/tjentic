@@ -1,3 +1,6 @@
+//! Stores and retrieves sessions and coordinates changes to their launches, ownership and state
+//! in SQLite.
+
 /// Rows of the session tables and their conversion to the session model.
 pub(super) mod rows;
 
@@ -53,6 +56,17 @@ impl WriteError {
     fn storage(error: DieselError) -> Self {
         Self::Storage(StorageError::from(error))
     }
+}
+
+/// A conversation could not be registered in its current host.
+#[derive(Debug, Error)]
+pub enum RegisterError {
+    /// The existing conversation could not be restored.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// The conversation or its claims could not be saved.
+    #[error(transparent)]
+    Write(#[from] WriteError),
 }
 
 /// A launch could not be recorded.
@@ -416,17 +430,22 @@ impl Tables<'_> {
         Ok(())
     }
 
-    /// Move the session's claims from the launch that held it to the one that took it over.
-    fn transfer_claims(&mut self, resume: &Resume) -> Result<(), StorageError> {
-        let (host, native_id) = Some(resume.session).columns();
+    /// Move only the claims belonging to the previous binding, including unmanaged sessions.
+    fn transfer_claims(
+        &mut self,
+        session: Handle,
+        source: Option<TypedUuid<Launch>>,
+        destination: Option<TypedUuid<Launch>>,
+    ) -> Result<(), StorageError> {
+        let (host, native_id) = Some(session).columns();
         diesel::update(worktree_claims::table)
             .filter(
                 worktree_claims::session
                     .nullable()
                     .eq(session_row(host, native_id)),
             )
-            .filter(worktree_claims::launch_id.eq(resume.source.to_string()))
-            .set(worktree_claims::launch_id.eq(resume.destination.to_string()))
+            .filter(worktree_claims::launch_id.is(source.map(|id| id.to_string())))
+            .set(worktree_claims::launch_id.eq(destination.map(|id| id.to_string())))
             .execute(self.0)?;
         Ok(())
     }
@@ -626,6 +645,22 @@ impl Tables<'_> {
         }))
     }
 
+    /// The latest launch not recorded as ended whose client the `tj` with the process ID `tj`
+    /// runs.
+    pub(super) fn running_launch(&mut self, tj: u32) -> Result<Option<Launch>, ReadError> {
+        launches::table
+            .left_join(tracker_references::table)
+            .left_join(sessions::table)
+            .filter(launches::wrapper_pid.eq(i64::from(tj)))
+            .filter(launches::ended_at.is_null())
+            .order_by(launches::id.desc())
+            .select(rows::Launch::as_select())
+            .first(self.0)
+            .optional()?
+            .map(Launch::try_from)
+            .transpose()
+    }
+
     /// The running launches whose conversation isn't known yet, oldest first.
     fn unnamed_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
         launches::table
@@ -685,6 +720,30 @@ impl Tables<'_> {
     }
 }
 
+impl session::ports::Ownership for Store {
+    type ReadError = ReadError;
+    type WriteError = RelinkError;
+
+    fn item_owner(&mut self, item: &Reference) -> Result<Option<Handle>, ReadError> {
+        Store::item_owner(self, item)
+    }
+
+    fn session(&mut self, handle: Handle) -> Result<Option<Session>, ReadError> {
+        Store::session(self, handle)
+    }
+
+    fn record_role(
+        &mut self,
+        handle: Handle,
+        item: Reference,
+        role: Role,
+        expected: Option<Handle>,
+        now: DateTime<Utc>,
+    ) -> Result<(), RelinkError> {
+        self.relink(handle, item, role, expected, now).map(|_| ())
+    }
+}
+
 impl Store {
     /// Record a TJ launch and, for a known native session, bind it in one write transaction.
     ///
@@ -734,16 +793,17 @@ impl Store {
                 };
                 tables.save_session(&session).map_err(OpenError::Write)?;
                 tables.insert_launch(&launch).map_err(OpenError::Write)?;
-                if let Some(resume) = resume {
-                    let write = |e| OpenError::Write(WriteError::Storage(e));
-                    tables.transfer_claims(&resume).map_err(write)?;
-                    if let Some(mut previous) =
+                let write = |e| OpenError::Write(WriteError::Storage(e));
+                tables
+                    .transfer_claims(handle, resume.as_ref().map(|r| r.source), Some(launch.id()))
+                    .map_err(write)?;
+                if let Some(resume) = resume
+                    && let Some(mut previous) =
                         tables.launch(resume.source).map_err(OpenError::Read)?
-                    {
-                        previous.detach();
-                        tables.save_launch(&previous).map_err(write)?;
-                        tables.record_resume(&resume).map_err(write)?;
-                    }
+                {
+                    previous.detach();
+                    tables.save_launch(&previous).map_err(write)?;
+                    tables.record_resume(&resume).map_err(write)?;
                 }
                 Ok(Opened {
                     launch,
@@ -779,6 +839,9 @@ impl Store {
                 let session = match tables.session(handle).map_err(BindError::Read)? {
                     Some(mut current) => {
                         current.adopt(&launch, processes)?;
+                        tables
+                            .transfer_claims(handle, None, Some(id))
+                            .map_err(|e| BindError::Write(WriteError::Storage(e)))?;
                         current
                     }
                     None => Session::started_by(handle, &launch),
@@ -908,6 +971,39 @@ impl Store {
             .map(|_| ())
     }
 
+    /// Discover a conversation or fill in its missing host when it identifies itself.
+    /// A conversation resumed in an app keeps its links and title. The previous launch
+    /// stays ended and no longer owns the conversation.
+    pub fn register_in_host(
+        &mut self,
+        handle: Handle,
+        cwd: &Path,
+        host: Option<&session::Host>,
+        now: DateTime<Utc>,
+    ) -> Result<(), RegisterError> {
+        self.connection.write(
+            |e| RegisterError::Write(WriteError::storage(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                let inserted = tables.insert_session(
+                    &Session::discover(handle, cwd.to_path_buf(), now).in_host(host.cloned()),
+                )?;
+                if !inserted
+                    && let Some(host) = host
+                    && let Some(mut current) = tables.session(handle)?
+                {
+                    if let Some(previous) = current.resume_in_host(cwd, host) {
+                        tables
+                            .transfer_claims(handle, Some(previous), None)
+                            .map_err(WriteError::Storage)?;
+                    }
+                    tables.save_session(&current)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
     /// Claim an existing worktree for an active session and its exact launch binding.
     /// Repeating a claim by the same owner keeps the original claim time.
     pub fn claim(
@@ -1025,6 +1121,12 @@ impl Store {
         Tables(&mut self.connection).items()
     }
 
+    /// Every launch not recorded as ended, oldest first. One whose `tj` was killed stays among
+    /// them.
+    pub fn open_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        Tables(&mut self.connection).open_launches()
+    }
+
     /// The launches not recorded as ended whose conversation isn't known yet, such as a new Codex
     /// session's until its screen exits, oldest first.
     pub fn unnamed_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
@@ -1034,5 +1136,113 @@ impl Store {
     /// One recorded launch.
     pub fn launch(&mut self, id: TypedUuid<Launch>) -> Result<Option<Launch>, ReadError> {
         Tables(&mut self.connection).launch(id)
+    }
+}
+
+impl Store {
+    /// Which standards are already in the history a resumed or forked conversation inherits.
+    pub(crate) fn standards_seen(&mut self, handle: Handle) -> Result<Option<Vec<u8>>, ReadError> {
+        use super::schema::session_standards as seen;
+        Ok(seen::table
+            .find((handle.client().as_str(), handle.native_id().to_string()))
+            .select(seen::digest)
+            .first(&mut self.connection)
+            .optional()?)
+    }
+
+    /// Keep only the confirmed fingerprint. An unanswered replacement makes history uncertain.
+    pub(crate) fn record_standards(
+        &mut self,
+        handle: Handle,
+        digest: Option<&[u8]>,
+    ) -> Result<(), StorageError> {
+        use super::schema::session_standards as seen;
+        self.connection.write(StorageError::from, |tx| {
+            let Some(digest) = digest else {
+                diesel::delete(
+                    seen::table.find((handle.client().as_str(), handle.native_id().to_string())),
+                )
+                .execute(tx)?;
+                return Ok(());
+            };
+            diesel::insert_into(seen::table)
+                .values((
+                    seen::host.eq(handle.client().as_str()),
+                    seen::native_id.eq(handle.native_id().to_string()),
+                    seen::digest.eq(digest),
+                ))
+                .on_conflict((seen::host, seen::native_id))
+                .do_update()
+                .set(seen::digest.eq(digest))
+                .execute(tx)?;
+            Ok(())
+        })
+    }
+
+    /// Move only the conversation this relay still owns, atomically with its launch.
+    pub(crate) fn move_chat(
+        &mut self,
+        id: TypedUuid<Launch>,
+        owner: session::Wrapper,
+        cwd: &Path,
+        worktree: Option<&Path>,
+        resume: Option<uuid::Uuid>,
+        host: Option<&session::Host>,
+    ) -> Result<(), StorageError> {
+        use crate::folders::PathExt as _;
+        let cwd = cwd.text().map_err(|e| StorageError::Constraint(e.into()))?;
+        let root = worktree
+            .map(|p| p.text())
+            .transpose()
+            .map_err(|e| StorageError::Constraint(e.into()))?;
+        self.connection.write(StorageError::from, |tx| {
+            let moved = diesel::update(
+                launches::table
+                    .filter(launches::launch_id.eq(id.to_string()))
+                    .filter(launches::wrapper_pid.eq(i64::from(owner.pid())))
+                    .filter(launches::wrapper_started_at.eq(owner.started_at().stamp()))
+                    .filter(launches::open.eq(true)),
+            )
+            .set((launches::cwd.eq(cwd), launches::worktree.eq(root)))
+            .execute(tx)?;
+            let bound = diesel::update(
+                sessions::table
+                    .filter(sessions::launch_id.eq(id.to_string()))
+                    .filter(sessions::ended_at.is_null()),
+            )
+            .set((sessions::cwd.eq(cwd), sessions::worktree.eq(root)))
+            .execute(tx)?;
+            if moved != 1 || bound != 1 {
+                return Err(StorageError::Constraint("chat is no longer open".into()));
+            }
+            if let Some(prepared) = resume {
+                use super::schema::loaded;
+                diesel::delete(loaded::table.filter(loaded::launch.eq(id.to_string())))
+                    .execute(tx)?;
+                diesel::update(
+                    loaded::table
+                        .filter(loaded::launch.eq(prepared.to_string()))
+                        .filter(loaded::process.eq(i64::from(owner.pid())))
+                        .filter(loaded::started.eq(owner.started_at().timestamp())),
+                )
+                .set(loaded::launch.eq(id.to_string()))
+                .execute(tx)?;
+            }
+            if let Some(host) = host {
+                diesel::update(launches::table.filter(launches::launch_id.eq(id.to_string())))
+                    .set((
+                        launches::terminal_kind.eq(host.kind()),
+                        launches::terminal_id.eq(host.id()),
+                    ))
+                    .execute(tx)?;
+                diesel::update(sessions::table.filter(sessions::launch_id.eq(id.to_string())))
+                    .set((
+                        sessions::terminal_kind.eq(host.kind()),
+                        sessions::terminal_id.eq(host.id()),
+                    ))
+                    .execute(tx)?;
+            }
+            Ok(())
+        })
     }
 }

@@ -1,5 +1,5 @@
-//! Codex's side of a session TJ starts: whether a folder's selection may load, the screen's
-//! command line, and the thread a new launch started.
+//! Codex's side of a session TJ starts: the screen's command line, and the thread a new launch
+//! started.
 
 use easy_ext::ext;
 use std::{
@@ -18,8 +18,7 @@ use super::{
     binding::{self, Found, SearchError},
     instructions::{self, TooLongError},
     server::{self, Server},
-    settings::{self, Hook, Loading, Screen as Settings, Trust},
-    trust::{self, ReadError},
+    settings::{self, Hook, Loading, Screen as Settings},
     wire::{ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadResume},
 };
 use crate::{
@@ -35,37 +34,10 @@ use crate::{
         },
     },
     escape::StrExt as _,
-    folders::{NotUnicodeError, PathExt as _},
+    folders::NotUnicodeError,
     plugins::revisions::{Skills, SkillsError},
-    sqlite::{Store, worker::Worker},
-    worktree::{GitError, Worktree},
+    sqlite::worker::Worker,
 };
-
-/// Asks the user whether Codex may trust a folder, as Codex's own screen would: `Some` with the
-/// answer, or `None` when no one can be asked, as when standard input isn't a terminal.
-pub type Question = Box<dyn FnMut(&Path) -> Option<bool>>;
-
-/// Whether a folder's repository selection may load couldn't be told.
-#[derive(Debug, Error)]
-pub enum AdmitError {
-    /// Codex's settings couldn't be read.
-    #[error(transparent)]
-    Settings(#[from] ReadError),
-    /// The folder's repository couldn't be read.
-    #[error("cannot read the repository of {}", folder.display())]
-    Repository {
-        /// The folder.
-        folder: PathBuf,
-        /// Why.
-        source: GitError,
-    },
-    /// TJ's store couldn't be reached.
-    #[error("cannot reach TJ's store")]
-    Store(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A folder can't be recorded, since TJ's store holds paths as text.
-    #[error("TJ can't record a folder that isn't Unicode text")]
-    Text(#[from] NotUnicodeError),
-}
 
 /// Codex couldn't be started as TJ starts it.
 #[derive(Debug, Error)]
@@ -132,7 +104,16 @@ pub enum StartError {
     "Codex doesn't list the hook TJ gave it, so this session's agents aren't told which skills \
      cover a step"
 )]
-struct UnhookedError;
+pub(super) struct UnhookedError;
+
+/// What a Codex conversation gets of the project it opens in.
+pub(super) struct Project {
+    pub(super) loading: Loading,
+    pub(super) instructions: String,
+    /// The always-on skills, which the instructions hold too.
+    pub(super) skills: standards::Skills,
+    pub(super) unhooked: Option<UnhookedError>,
+}
 
 /// The newest model of a lane's family couldn't be chosen.
 #[derive(Debug, Error)]
@@ -176,84 +157,20 @@ pub struct Driver {
     home: PathBuf,
     tj: PathBuf,
     worker: Arc<Worker>,
-    question: Question,
-    /// The trust `admits` decided, which every Codex process for the folder gets.
-    trust: Option<(PathBuf, Trust)>,
     launched: Option<Launched>,
 }
 
 impl Driver {
-    /// `program`, with its profile at `home`, serving TJ's tools from `tj`, keeping the trust
-    /// answers in the store `worker` holds and asking for them with `question`.
-    pub fn new(
-        program: Program,
-        home: PathBuf,
-        tj: PathBuf,
-        worker: Arc<Worker>,
-        question: Question,
-    ) -> Self {
+    /// `program`, with its profile at `home`, serving TJ's tools from `tj`, recording a start it
+    /// refuses in the store `worker` holds.
+    pub fn new(program: Program, home: PathBuf, tj: PathBuf, worker: Arc<Worker>) -> Self {
         Self {
             program,
             home,
             tj,
             worker,
-            question,
-            trust: None,
             launched: None,
         }
-    }
-
-    /// Where the folder's trust is asked and recorded: its worktree's root, which Codex records
-    /// when trusted, or the folder outside Git. And the folders whose record Codex takes, nearest
-    /// first: the folder, its worktree's root and the main worktree's.
-    fn places(folder: &Path) -> Result<(PathBuf, Vec<PathBuf>), AdmitError> {
-        let Ok(worktree) = Worktree::discover(folder) else {
-            return Ok((folder.to_path_buf(), vec![folder.to_path_buf()]));
-        };
-        let main = worktree
-            .main_root()
-            .map_err(|source| AdmitError::Repository {
-                folder: folder.to_path_buf(),
-                source,
-            })?;
-        let root = worktree.root().to_path_buf();
-        let candidates = [Some(folder.to_path_buf()), Some(root.clone()), main]
-            .into_iter()
-            .flatten()
-            .collect();
-        Ok((root, candidates))
-    }
-
-    /// Whether the profile `home` trusts `folder`, without asking: Codex's own settings do, or
-    /// the user told TJ to, as [`Port::admits`] takes them.
-    pub fn trusts(home: &Path, store: &mut Store, folder: &Path) -> Result<bool, AdmitError> {
-        let (asked, candidates) = Self::places(folder)?;
-        if trust::recorded(home, &candidates)? == Some(Trust::Trusted) {
-            return Ok(true);
-        }
-        let answer = store
-            .trust(home.text()?, asked.text()?)
-            .map_err(|error| AdmitError::Store(Box::new(error)))?;
-        Ok(answer == Some(true))
-    }
-
-    /// The answer the user last gave TJ for `place` in the profile `profile`.
-    async fn answered(&self, profile: String, place: String) -> Result<Option<bool>, AdmitError> {
-        self.worker
-            .run(move |store| store.trust(&profile, &place))
-            .await
-            .map_err(|stopped| AdmitError::Store(Box::new(stopped)))?
-            .map_err(|error| AdmitError::Store(Box::new(error)))
-    }
-
-    /// Record the user's `answer` for `place` in the profile `profile`.
-    async fn answer(&self, profile: String, place: String, answer: bool) -> Result<(), AdmitError> {
-        let at = Utc::now();
-        self.worker
-            .run(move |store| store.record_trust(&profile, &place, answer, at))
-            .await
-            .map_err(|stopped| AdmitError::Store(Box::new(stopped)))?
-            .map_err(|error| AdmitError::Store(Box::new(error)))
     }
 
     /// Start an app-server that loads what `loading` says.
@@ -296,41 +213,11 @@ impl Driver {
 
 impl Port for Driver {
     const CLIENT: Client = Client::Codex;
-    type AdmitError = AdmitError;
     type StartError = StartError;
     type BindError = BindError;
 
     fn place(&self) -> Place {
         Place::Codex(self.home.clone())
-    }
-
-    /// Whether Codex loads the folder's repository's selection: when Codex's own settings trust
-    /// it, or the user told TJ to; otherwise TJ asks, records the answer and keeps asking each
-    /// start until the answer is yes ([R14]). A folder TJ didn't get a yes for is passed to
-    /// Codex as untrusted, so Codex doesn't ask again.
-    async fn admits(&mut self, folder: &Path) -> Result<bool, AdmitError> {
-        let (asked, candidates) = Self::places(folder)?;
-        if trust::recorded(&self.home, &candidates)? == Some(Trust::Trusted) {
-            self.trust = None;
-            return Ok(true);
-        }
-        let profile = self.home.text()?.to_owned();
-        let place = asked.text()?.to_owned();
-        let trusted = if self.answered(profile.clone(), place.clone()).await? == Some(true) {
-            true
-        } else if let Some(answer) = (self.question)(&asked) {
-            self.answer(profile, place, answer).await?;
-            answer
-        } else {
-            false
-        };
-        let trust = if trusted {
-            Trust::Trusted
-        } else {
-            Trust::Untrusted
-        };
-        self.trust = Some((folder.to_path_buf(), trust));
-        Ok(trusted)
     }
 
     /// Codex's screen: TJ's copies on and every other copy of theirs off, their hooks trusted,
@@ -410,19 +297,22 @@ impl Driver {
         Ok((always_on, covered))
     }
 
-    /// Codex's screen for `start`, as [`Port::start`] gives it, and whether Codex leaves out the
-    /// hook its skills need.
-    fn screen(&mut self, start: &Start) -> Result<(Screen, Option<UnhookedError>), StartError> {
-        let since = Utc::now().timestamp();
-        let mut first = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
-        // Before a personal plugin's skills are listed, any may cover something.
+    /// What Codex loads for `start` before it says what else it has, from `tj`. TJ's hook is in it
+    /// wherever a skill may cover something, as any of a personal plugin's may.
+    pub(super) fn first(tj: &Path, start: &Start) -> Result<Loading, StartError> {
+        let mut first = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
         if !(start.covered.is_empty() && start.personal.is_empty()) {
-            first.hook = Some(Hook::new(&self.tj, &start.scratch)?);
+            first.hook = Some(Hook::new(tj, &start.scratch)?);
         }
-        if let Conversation::Resume(handle) = start.conversation {
-            self.check_free(&first, handle.native_id(), &start.folder)?;
-        }
-        let mut server = self.server(&first)?;
+        Ok(first)
+    }
+
+    /// What a conversation of `start` gets, as `server`, which loads what `first` says, lists it.
+    pub(super) fn project(
+        start: &Start,
+        server: &mut Server,
+        first: Loading,
+    ) -> Result<Project, StartError> {
         let config = server.call(&ConfigRead {
             cwd: start.folder.clone(),
         })?;
@@ -441,16 +331,9 @@ impl Driver {
                 .flat_map(|entry| entry.skills)
                 .collect()
         };
-        let model = match &start.setting {
-            Some(setting) => Some((
-                newest(&mut server, setting.family())?,
-                setting.effort().as_str(),
-            )),
-            None => None,
-        };
-        server.close();
-        let mut loading = Loading::new(self.trust.clone(), &start.plugins, &config.config.plugins);
-        let (always_on, covered) = Self::skills(start, &listed)?;
+        let mut loading =
+            Loading::new(start.folder.clone(), &start.plugins, &config.config.plugins);
+        let (skills, covered) = Self::skills(start, &listed)?;
         if !covered.is_empty() {
             let launch = Launch {
                 client: Client::Codex,
@@ -466,8 +349,39 @@ impl Driver {
             config.config.developer_instructions.as_deref(),
             start.launch,
             start.notes.as_ref(),
-            &always_on,
+            &skills,
         );
+        Ok(Project {
+            loading,
+            instructions,
+            skills,
+            unhooked,
+        })
+    }
+
+    /// Codex's screen for `start`, as [`Port::start`] gives it, and whether Codex leaves out the
+    /// hook its skills need.
+    fn screen(&mut self, start: &Start) -> Result<(Screen, Option<UnhookedError>), StartError> {
+        let since = Utc::now().timestamp();
+        let first = Self::first(&self.tj, start)?;
+        if let Conversation::Resume(handle) = start.conversation {
+            self.check_free(&first, handle.native_id(), &start.folder)?;
+        }
+        let mut server = self.server(&first)?;
+        let Project {
+            loading,
+            instructions,
+            unhooked,
+            ..
+        } = Self::project(start, &mut server, first)?;
+        let model = match &start.setting {
+            Some(setting) => Some((
+                newest(&mut server, setting.family())?,
+                setting.effort().as_str(),
+            )),
+            None => None,
+        };
+        server.close();
         let screen = Settings {
             tj: self.tj.clone(),
             instructions: instructions.clone(),

@@ -1,4 +1,4 @@
-//! The `unread-skills` gate: an agent doesn't take a step that a selected skill covers before it
+//! The `[gates.skills.unread]` gate: an agent doesn't take a step that a selected skill covers before it
 //! has that skill's text.
 //!
 //! TJ's hook asks it before each call that may write a file or run a command, as
@@ -6,11 +6,13 @@
 
 use std::{fmt, path::Path};
 
-use super::{
-    Settings,
-    owned_items::{ModeError, settings},
+use crate::{
+    domain::standards::{coverage::Covered, step::Step},
+    gates::{
+        Mode, Settings,
+        items::ownership::{ModeError, settings},
+    },
 };
-use crate::domain::standards::{coverage::Covered, step::Step};
 
 /// How many of the files a skill covers are named, since a commit can hold hundreds.
 const NAMED: usize = 5;
@@ -56,7 +58,7 @@ impl<'a> Unread<'a> {
     ) -> (Result<Option<Warning<'a>>, Refusal<'a>>, Option<ModeError>) {
         let (mode, failure) = match settings(launched) {
             Ok(settings) => (Settings::unread_skills(settings), None),
-            Err(error) => (super::Mode::Warn, Some(error)),
+            Err(error) => (Mode::Warn, Some(error)),
         };
         let held = mode
             .hold(self)

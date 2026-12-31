@@ -1,6 +1,6 @@
 //! TJ's hook, `tj hook`, which a client runs before each call of a tool that may write a file or
 //! run a command, and after it compacts a conversation. It puts the text of the selected skills
-//! that cover a step in front of the agent before that step, as the `unread-skills` gate says.
+//! that cover a step in front of the agent before that step, as the `[gates.skills.unread]` gate says.
 //!
 //! Each client's driver writes the [`Launch`] file and gives its client the hook at launch, only
 //! where a skill says what it covers.
@@ -43,8 +43,8 @@ use crate::{
         },
     },
     gates::{
-        owned_items::ModeError,
-        unread_skills::{Refusal, Unread},
+        items::ownership::ModeError,
+        skills::unread::{Refusal, Unread},
     },
     ipc::runtime::{Runtime, tokio},
     plugins::revisions::{self, TextError},

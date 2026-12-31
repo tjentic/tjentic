@@ -281,7 +281,9 @@ fn a_personal_selection_applies_to_its_repository_and_worktrees_only() {
         .join("config.toml")
         .put("plugins = [\"zeta@tommystandards\"]\n");
     profile
-        .path(".config/tjentic/config.toml")
+        .path(".config")
+        .join(super::OWN)
+        .join("config.toml")
         .put("plugins = [\"omega@tommystandards\"]\n[plugins.\"omega@tommystandards\"]\n");
 
     assert_eq!(profile.selected(&mine), ["example", "zeta"]);

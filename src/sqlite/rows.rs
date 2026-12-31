@@ -1,19 +1,16 @@
-use std::{num::TryFromIntError, path::PathBuf};
+use std::path::PathBuf;
 
 use diesel::{
     BoolExpressionMethods, ExpressionMethods, JoinOnDsl, NullableExpressionMethods, QueryDsl,
     Queryable, RunQueryDsl, Selectable, SelectableHelper,
-    dsl::{self, Nullable, exists, not, sql},
-    expression::SqlLiteral,
+    dsl::{self, Nullable, exists, not},
     query_source::AliasedField,
-    sql_types::BigInt,
     sqlite::{Sqlite, SqliteConnection},
 };
-use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    ReadError,
+    Malformed, ReadError,
     schema::{items, pr_decisions, pr_waits, receipts, tracker_references, transfers},
 };
 use crate::domain::{
@@ -36,36 +33,7 @@ diesel::alias! {
 }
 
 /// A foreign key names a row that does not exist.
-#[derive(Debug, Error)]
-#[error("the referenced row does not exist")]
-pub(super) struct MissingRow;
-
-/// A stored process ID outside the range process IDs take.
-#[derive(Debug, Error)]
-#[error("process ID {stored} is out of range")]
-struct ProcessIdError {
-    stored: i64,
-    source: TryFromIntError,
-}
-
-/// A process ID as a column holds it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct ProcessId(pub(super) i64);
-
-impl ProcessId {
-    /// The process ID, read from `column`.
-    pub(super) fn get(self, column: &'static str) -> Result<u32, ReadError> {
-        u32::try_from(self.0).map_err(|source| {
-            ReadError::invalid(
-                column,
-                ProcessIdError {
-                    stored: self.0,
-                    source,
-                },
-            )
-        })
-    }
-}
+pub(super) const MISSING_ROW: Malformed = Malformed("the referenced row does not exist");
 
 /// A tracker reference stored as provider, scope and native id columns, which are NULL together
 /// when an outer join finds no reference. Selected from a joined `tracker_references`.
@@ -216,41 +184,29 @@ impl TryFrom<WaitRow> for Wait {
     type Error = ReadError;
 
     fn try_from(row: WaitRow) -> Result<Self, Self::Error> {
-        let WaitRow {
-            item,
-            issue,
-            pr,
-            revision,
-            generation,
-            state,
-            condition,
-            review_requested,
-            merge_oid,
-        } = row;
-        if condition != Condition::Merged.as_str() {
-            return Err(ReadError::Condition(condition));
+        if row.condition != Condition::Merged.as_str() {
+            return Err(ReadError::Condition(row.condition));
         }
-        let progress = match merge_oid {
-            Some(merge) if state == wait::State::Decided.as_str() => Progress::Closed(
+        let progress = match row.merge_oid {
+            Some(merge) if row.state == wait::State::Decided.as_str() => Progress::Closed(
                 Oid::parse(&merge).map_err(|e| ReadError::invalid("merge_oid", e))?,
             ),
-            None if state == wait::State::Pending.as_str() && review_requested => {
+            None if row.state == wait::State::Pending.as_str() && row.review_requested => {
                 Progress::ReviewRequested
             }
-            None if state == wait::State::Pending.as_str() => Progress::Pending,
+            None if row.state == wait::State::Pending.as_str() => Progress::Pending,
             _ => return Err(ReadError::Lifecycle),
         };
-        Wait::restore(
-            ItemKey::parse(&item).map_err(|e| ReadError::invalid("item", e))?,
-            IssueRef::parse(&issue).map_err(|e| ReadError::invalid("issue", e))?,
+        Ok(Wait::restore(
+            ItemKey::parse(&row.item).map_err(|e| ReadError::invalid("item", e))?,
+            IssueRef::parse(&row.issue).map_err(|e| ReadError::invalid("issue", e))?,
             Candidate::restore(
-                PullRef::parse(&pr).map_err(|e| ReadError::invalid("pr", e))?,
-                Oid::parse(&revision).map_err(|e| ReadError::invalid("revision", e))?,
+                PullRef::parse(&row.pr).map_err(|e| ReadError::invalid("pr", e))?,
+                Oid::parse(&row.revision).map_err(|e| ReadError::invalid("revision", e))?,
             ),
-            u64::try_from(generation).map_err(|e| ReadError::invalid("generation", e))?,
+            u64::try_from(row.generation).map_err(|e| ReadError::invalid("generation", e))?,
             progress,
-        )
-        .map_err(|e| ReadError::invalid("generation", e))
+        ))
     }
 }
 
@@ -299,7 +255,7 @@ impl TryFrom<PendingRow> for Pending {
         let notice = if let Some(id) = row.notice_id {
             let name = row
                 .display_name
-                .ok_or_else(|| ReadError::invalid("notice item name", MissingRow))?;
+                .ok_or_else(|| ReadError::invalid("notice item name", MISSING_ROW))?;
             Some(Notice::new(
                 Id::new(u64::try_from(id).map_err(|e| ReadError::invalid("notice id", e))?)
                     .map_err(|e| ReadError::invalid("notice id", e))?,
@@ -308,7 +264,7 @@ impl TryFrom<PendingRow> for Pending {
                 wait.pr().clone(),
                 wait.revision().clone(),
                 row.reason
-                    .ok_or_else(|| ReadError::invalid("reason", MissingRow))?,
+                    .ok_or_else(|| ReadError::invalid("reason", MISSING_ROW))?,
                 owner,
             ))
         } else {
@@ -322,28 +278,18 @@ impl TryFrom<PendingRow> for Pending {
 #[derive(Queryable, Selectable)]
 #[diesel(check_for_backend(Sqlite))]
 pub(super) struct ScanRow {
-    #[diesel(
-        select_expression = ScanRow::wait_id(),
-        select_expression_type = SqlLiteral<BigInt>
-    )]
-    wait_id: i64,
+    /// The wait's key as stored, which identifies the row even when it is not a valid key.
+    #[diesel(select_expression = pr_waits::item)]
+    item: String,
     #[diesel(select_expression = pr_waits::last_error)]
     last_error: Option<String>,
     #[diesel(embed)]
     pending: PendingRow,
 }
 
-impl ScanRow {
-    /// The `pr_waits` row id, which identifies a row even when its `item` key is invalid. The
-    /// schema does not declare it, so Diesel has no column for it.
-    pub(super) fn wait_id() -> SqlLiteral<BigInt> {
-        sql::<BigInt>("pr_waits.rowid")
-    }
-}
-
 pub(super) struct Scan {
     pub(super) pending: Vec<Pending>,
-    pub(super) errors: Vec<(i64, String)>,
+    pub(super) errors: Vec<(String, String)>,
 }
 
 impl Scan {
@@ -408,7 +354,7 @@ impl Scan {
                 Err(error) => {
                     let diagnostic = error.to_string();
                     if row.last_error.as_ref() != Some(&diagnostic) {
-                        errors.push((row.wait_id, diagnostic));
+                        errors.push((row.item, diagnostic));
                     }
                 }
             }

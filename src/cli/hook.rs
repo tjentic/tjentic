@@ -26,7 +26,8 @@ impl Hook {
         // client waiting for them. A hook that can't withhold them still answers.
         #[cfg(windows)]
         let _ = tj::processes::withhold_standard_handles();
-        let folders = Folders::from_environment();
+        // Without them a failure can't be recorded, and the call is answered all the same.
+        let folders = Folders::from_environment().ok();
         let mut input = Vec::new();
         if let [carrier, launch] = self.arguments.as_slice()
             && let Some(Ok(carrier)) = carrier.to_str().map(str::parse)
@@ -36,7 +37,7 @@ impl Hook {
                 Path::new(launch),
                 input,
                 std::env::home_dir(),
-                folders.state().ok(),
+                folders.as_ref().and_then(|folders| folders.state().ok()),
             )
         {
             // A client that stopped reading takes no answer.

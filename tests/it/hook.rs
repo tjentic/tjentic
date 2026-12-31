@@ -38,7 +38,7 @@ impl Session {
         fs::create_dir_all(session.scratch()).unwrap();
         session.write(
             ".tjentic/config.toml",
-            &format!("[gates]\nunread-skills = \"{gate}\"\n"),
+            &format!("[gates.skills.unread]\nmode = \"{gate}\"\n"),
         );
         session.git(&["init", "--quiet", "--initial-branch=main"]);
         session.git(&["add", "."]);
@@ -525,7 +525,10 @@ fn a_gate_set_to_warn_names_the_skill_once_and_off_says_nothing() {
 #[test]
 fn an_edited_working_copy_of_the_settings_loosens_nothing() {
     let session = Session::new("refuse");
-    session.write(".tjentic/config.toml", "[gates]\nunread-skills = \"off\"\n");
+    session.write(
+        ".tjentic/config.toml",
+        "[gates.skills.unread]\nmode = \"off\"\n",
+    );
 
     assert_eq!(session.stopped("Write", &session.page()), ["pages"]);
 }

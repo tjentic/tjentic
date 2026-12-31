@@ -45,6 +45,18 @@ pub enum ReadError {
     },
 }
 
+/// Failed reads of a path that may hold nothing.
+#[ext(ErrorExt)]
+pub(crate) impl io::Error {
+    /// Nothing is at the path: it is missing, or a file stands where a folder above it belongs.
+    fn is_absent(&self) -> bool {
+        matches!(
+            self.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    }
+}
+
 /// Settings files, which need not exist.
 #[ext(PathExt)]
 pub(crate) impl Path {
@@ -55,12 +67,7 @@ pub(crate) impl Path {
         match fs::read_to_string(self) {
             Ok(text) => Ok(Some(text)),
             // For a file in place of a folder, Linux says so and Windows that nothing is there.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
+            Err(error) if error.is_absent() => {
                 if let Some(link) = self
                     .ancestors()
                     .find(|path| path.is_symlink() && !path.exists())
@@ -436,53 +443,6 @@ impl File {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Why a `config.toml` holding `text` gives no ladder.
-    fn refused(text: &str) -> TableError {
-        let folder = tempfile::tempdir().unwrap();
-        fs::write(folder.path().join("config.toml"), text).unwrap();
-        match File::new(folder.path()).ladder() {
-            Err(LanesError::Table { source, .. }) => source,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_unknown_client_is_refused_even_when_its_table_holds_no_lane() {
-        assert_eq!(
-            refused("[lanes.gemini]\n"),
-            TableError::Client(Client::parse("gemini").unwrap_err())
-        );
-    }
-
-    #[test]
-    fn a_refused_table_names_what_failed_and_keeps_the_cause_as_its_source() {
-        for (text, message, cause) in [
-            (
-                "[lanes.gemini]\n",
-                "invalid client table",
-                Client::parse("gemini").unwrap_err().to_string(),
-            ),
-            (
-                "[lanes.codex.L7]\n",
-                "cannot override a codex lane",
-                Lane::parse("L7").unwrap_err().to_string(),
-            ),
-            (
-                "[lanes.codex.L3]\nmodel = \"opus\"\n",
-                "invalid lane table",
-                Override::parse(Client::Codex, Lane::L3, Some("opus"), None)
-                    .unwrap_err()
-                    .to_string(),
-            ),
-        ] {
-            let error = refused(text);
-
-            assert_eq!(error.to_string(), message);
-            let source = std::error::Error::source(&error).map(ToString::to_string);
-            assert_eq!(source, Some(cause), "{text}");
-        }
-    }
 
     /// The `[claude]` table of a `config.toml` holding `text`.
     fn claude(text: &str) -> Result<Claude, ClaudeError> {

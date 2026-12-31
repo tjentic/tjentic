@@ -2,17 +2,19 @@
 //! the repository's `.tjentic/config.toml`:
 //!
 //! ```toml
-//! [gates]
-//! owned-items = "refuse"   # or "warn", the default, or "off"
-//! unread-skills = "refuse"
+//! [gates.items.ownership]
+//! mode = "refuse"   # or "warn", the default, or "off"
+//!
+//! [gates.skills.unread]
+//! mode = "refuse"
 //! ```
 //!
 //! They are read from the main branch, so a branch can't loosen what it is held to. A new gate is
-//! a key of [`Settings`] and a file here of the same name, which finds what breaks the rule and
+//! a table under its feature in [`Settings`] and a file here that finds what breaks the rule and
 //! gives it to [`Mode::hold`].
 
-pub mod owned_items;
-pub mod unread_skills;
+pub mod items;
+pub mod skills;
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -52,10 +54,17 @@ impl Mode {
 
 /// How a repository sets each gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    owned_items: Mode,
-    unread_skills: Mode,
+    items: items::Settings,
+    skills: skills::Settings,
+}
+
+/// The settings shared by gates that only need a mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Gate {
+    mode: Mode,
 }
 
 /// The keys this module reads; the file's other keys belong to other settings.
@@ -103,13 +112,13 @@ impl Settings {
     }
 
     /// Whether a session may take an item another open session owns.
-    pub fn owned_items(self) -> Mode {
-        self.owned_items
+    pub fn item_ownership(self) -> Mode {
+        self.items.ownership.mode
     }
 
     /// Whether an agent may take a step before it has the skills that cover it.
     pub fn unread_skills(self) -> Mode {
-        self.unread_skills
+        self.skills.unread.mode
     }
 }
 
@@ -119,15 +128,23 @@ mod tests {
 
     #[test]
     fn a_gate_warns_until_the_repository_sets_it() {
-        let gates = |text| Settings::parse(text, "main").unwrap();
-        let mode = |text| gates(text).owned_items();
+        let mode = |text| Settings::parse(text, "main").unwrap().item_ownership();
         assert_eq!(mode("merge = \"agents\"\n"), Mode::Warn);
         assert_eq!(mode("[gates]\n"), Mode::Warn);
-        assert_eq!(mode("[gates]\nowned-items = \"refuse\"\n"), Mode::Refuse);
-        assert_eq!(mode("[gates]\nowned-items = \"off\"\n"), Mode::Off);
-        let one = gates("[gates]\nunread-skills = \"refuse\"\n");
+        assert_eq!(mode("[gates.items]\n"), Mode::Warn);
+        assert_eq!(mode("[gates.items.ownership]\n"), Mode::Warn);
         assert_eq!(
-            (one.unread_skills(), one.owned_items()),
+            mode("items = \"required\"\n[gates.items]\nownership = { mode = \"warn\" }"),
+            Mode::Warn
+        );
+        assert_eq!(
+            mode("[gates.items.ownership]\nmode = \"refuse\"\n"),
+            Mode::Refuse
+        );
+        assert_eq!(mode("[gates.items.ownership]\nmode = \"off\"\n"), Mode::Off);
+        let one = Settings::parse("[gates.skills.unread]\nmode = \"refuse\"\n", "main").unwrap();
+        assert_eq!(
+            (one.unread_skills(), one.item_ownership()),
             (Mode::Refuse, Mode::Warn)
         );
     }
@@ -135,8 +152,11 @@ mod tests {
     #[test]
     fn a_gate_or_mode_there_is_not_is_refused_naming_the_file() {
         for text in [
-            "[gates]\nowned-item = \"refuse\"\n",
-            "[gates]\nowned-items = \"block\"\n",
+            "[gates]\nowned-items = \"refuse\"\n",
+            "[gates.item.ownership]\nmode = \"refuse\"\n",
+            "[gates.items.owner]\nmode = \"refuse\"\n",
+            "[gates.items.ownership]\nmod = \"refuse\"\n",
+            "[gates.items.ownership]\nmode = \"block\"\n",
         ] {
             let error = Settings::parse(text, "main").unwrap_err();
             assert!(matches!(error, ReadError::Parse { .. }), "{error}");
@@ -149,7 +169,7 @@ mod tests {
     fn this_repository_s_own_gates_are_valid() {
         let text = include_str!("../.tjentic/config.toml");
         let gates = Settings::parse(text, "the checkout").unwrap();
-        assert_eq!(gates.owned_items(), Mode::Refuse);
+        assert_eq!(gates.item_ownership(), Mode::Refuse);
         assert_eq!(gates.unread_skills(), Mode::Refuse);
     }
 }

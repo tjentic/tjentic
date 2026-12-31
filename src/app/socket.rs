@@ -127,13 +127,15 @@ async fn answer(stream: Stream, access: Option<Access>, read: Arc<Read>) {
         let mut line = String::new();
         timeout(ASK, (&mut stream).take(LONGEST).read_line(&mut line)).await??;
         let ask = serde_json::from_str(&line)?;
-        let mut access = access.ok_or("this chat's app gave TJ no access to its chats")?;
+        let closed = "this chat's app gave TJ no access to its chats";
         if ask == Ask::Access {
-            return Ok(String::new());
+            return access.map(|_| String::new()).ok_or(closed.into());
         }
-        spawn_blocking(move || match read(ask)? {
-            Step::Open(open) => access.0.open(&open),
-            Step::GoOn(go_on) => access.0.go_on(&go_on),
+        spawn_blocking(move || match (read(ask)?, access) {
+            (Step::Done, _) => Ok(String::new()),
+            (Step::Open(open), Some(mut access)) => access.0.open(&open),
+            (Step::GoOn(go_on), Some(mut access)) => access.0.go_on(&go_on),
+            (Step::Open(_) | Step::GoOn(_), None) => Err(closed.into()),
         })
         .await?
     }

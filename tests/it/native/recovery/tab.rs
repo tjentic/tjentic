@@ -317,22 +317,4 @@ impl Client {
             }
         }
     }
-
-    /// The model and effort `request` asks for.
-    pub(super) fn runs_on(self, request: &Value) -> (String, String) {
-        let effort = match self {
-            Self::Claude => &request["output_config"]["effort"],
-            Self::Codex => &request["reasoning"]["effort"],
-        };
-        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-        (text(&request["model"]), text(effort))
-    }
-
-    /// The model family and effort of L6 on this client.
-    pub(super) fn clerical(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Claude => ("sonnet", "low"),
-            Self::Codex => ("luna", "medium"),
-        }
-    }
 }

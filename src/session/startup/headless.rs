@@ -11,8 +11,8 @@ use url::Url;
 
 use super::{
     Awake, Cause, Child, Endings, Folders, LOOK, Launch, OpenError, Opened, Opening, Ready,
-    RunError, Screen, Seat, Store, Tab, Title, Waited, Worker, ending, lock, report, settled,
-    signals,
+    RunError, Screen, Seat, Store, Tab, Table, Title, Waited, Worker, Wrapper, ending, lock,
+    report, settled, signals,
 };
 #[cfg(unix)]
 use crate::terminal::tmux::ServerFolder;
@@ -46,10 +46,12 @@ enum Ran {
 
 /// Run the subagent `id` to its end in the client of the driver `make` builds, and save what came
 /// of it. It has its lane's model and effort, the permissions of the conversation that asked for
-/// it, and whatever a session in its folder starts with.
+/// it, and whatever a session in its folder starts with. One that a chat of `app` asked for ends
+/// when that app closes, and one that a tab asked for when its `tj` says so.
 pub fn subagent<D: Runner, E: Into<Cause>>(
     make: impl FnOnce(Arc<Worker>) -> Result<D, E>,
     id: TypedUuid<Subagent>,
+    app: Option<Wrapper>,
     folders: &Folders,
     api: Option<&Url>,
 ) -> Result<(), OpenError> {
@@ -58,7 +60,13 @@ pub fn subagent<D: Runner, E: Into<Cause>>(
     let store = Store::open(state)?;
     let context = Host::apart();
     let (mut tab, link) = Tab::reach(&context, folders, api, endings, store)?;
-    let state = match tab.run_subagent(make, id) {
+    let ran = match tab.begin(id, app) {
+        // It was stopped, or another process runs it and records how it ends.
+        Ok(None) => return Ok(()),
+        Ok(Some(begun)) => tab.run_subagent(make, &begun),
+        Err(error) => Err(error),
+    };
+    let state = match ran {
         Ok(Some(finished)) => State::Finished(finished),
         Ok(None) => State::Stopped,
         Err(error) => State::Failed(error.display_full().to_string()),
@@ -75,14 +83,43 @@ pub fn subagent<D: Runner, E: Into<Cause>>(
     Ok(())
 }
 
+/// A subagent that this process has begun.
+struct Begun {
+    subagent: Subagent,
+    judgement: Judgement,
+    /// The app whose chat asked for it.
+    app: Option<Wrapper>,
+}
+
 impl Tab<'_> {
-    /// What the subagent `id` came back with, or `None` when it was stopped.
+    /// Take on the subagent `id`, for a chat of `app` where one asked: `None` when it no longer
+    /// waits.
+    fn begin(&self, id: TypedUuid<Subagent>, app: Option<Wrapper>) -> Result<Option<Begun>, Cause> {
+        let (subagent, judgement) = self.saved(id)?;
+        let tab = app.map_or(subagent.tab(), |_| self.wrapper);
+        let begun = settled(
+            self.runtime
+                .block_on(self.worker.run(move |store| store.begin(id, tab))),
+        )?;
+        Ok(begun.then_some(Begun {
+            subagent,
+            judgement,
+            app,
+        }))
+    }
+
+    /// What the subagent `begun` came back with, or `None` when it was stopped.
     fn run_subagent<D: Runner, E: Into<Cause>>(
         &mut self,
         make: impl FnOnce(Arc<Worker>) -> Result<D, E>,
-        id: TypedUuid<Subagent>,
+        begun: &Begun,
     ) -> Result<Option<Finished>, Cause> {
-        let (subagent, judgement) = self.saved(id)?;
+        let Begun {
+            subagent,
+            judgement,
+            ..
+        } = begun;
+        let id = subagent.id();
         let (
             Judged::Answered {
                 answer, outcome, ..
@@ -95,12 +132,6 @@ impl Tab<'_> {
         let Outcome::Subagent { setting, context } = outcome else {
             return Err(UnknownError(id).into());
         };
-        if !settled(
-            self.runtime
-                .block_on(self.worker.run(move |store| store.begin(id))),
-        )? {
-            return Ok(None);
-        }
         let folder = subagent.folder();
         let mut driver = make(Arc::clone(&self.worker)).map_err(Into::into)?;
         let admitted = self.trust.admit_unasked(folder)?;
@@ -135,7 +166,7 @@ impl Tab<'_> {
             ready
                 .opened
                 .recorded(self, &mut driver, &screen, &ready, Some(asker), |_| {
-                    let ran = ready.opened.headless(self, &screen, &ready, id)?;
+                    let ran = ready.opened.headless(self, &screen, &ready, begun)?;
                     Ok((ran, "closed"))
                 })?;
         if matches!(ran, Ran::Stopped) {
@@ -163,8 +194,15 @@ impl Tab<'_> {
         Ok((subagent, settled(judgement)?.ok_or(UnknownError(id))?))
     }
 
-    /// Whether the subagent `id` still runs, as far as the store can be read now.
-    fn runs(&self, id: TypedUuid<Subagent>) -> bool {
+    /// Whether the subagent `begun` still has to run, as far as the store can be read now.
+    fn runs(&self, begun: &Begun) -> bool {
+        if begun
+            .app
+            .is_some_and(|app| matches!(app.is_running(&Table), Ok(false)))
+        {
+            return false;
+        }
+        let id = begun.subagent.id();
         let found = self
             .runtime
             .block_on(self.worker.run(move |store| Subagents::find(store, id)));
@@ -179,14 +217,14 @@ struct Printed {
 }
 
 impl Opened {
-    /// Run `screen` for the subagent `id`, apart from any terminal, until it exits, the subagent
-    /// is stopped or this process is asked to end; then end everything it started.
+    /// Run `screen` for the subagent `begun`, apart from any terminal, until it exits, the subagent
+    /// is stopped, its app closes or this process is asked to end; then end everything it started.
     fn headless(
         &self,
         tab: &Tab<'_>,
         screen: &Screen,
         ready: &Ready,
-        id: TypedUuid<Subagent>,
+        begun: &Begun,
     ) -> Result<(Ran, Printed), RunError> {
         let [out, errors] = ["printed", "errors"].map(|name| self.scratch.join(name));
         let create = |path| File::create(path).map_err(RunError::Output);
@@ -215,7 +253,7 @@ impl Opened {
         let ran = loop {
             match child.wait_for(LOOK, &tab.endings) {
                 Ok(Waited::Exited(_)) => break Ok(Ran::Exited),
-                Ok(Waited::Running) if tab.runs(id) => {}
+                Ok(Waited::Running) if tab.runs(begun) => {}
                 Ok(Waited::Asked | Waited::Running) => break Ok(Ran::Stopped),
                 Err(error) => break Err(error),
             }

@@ -185,13 +185,17 @@ impl Subagents for Store {
             .map_err(|error| FindError(Box::new(error)))
     }
 
-    fn begin(&mut self, id: TypedUuid<Subagent>) -> Result<bool, SaveError> {
+    fn begin(&mut self, id: TypedUuid<Subagent>, tab: Wrapper) -> Result<bool, SaveError> {
         let begun = diesel::update(
             subagents::table
                 .find(id.to_string())
                 .filter(subagents::state.eq(WAITING)),
         )
-        .set(subagents::state.eq(RUNNING))
+        .set((
+            subagents::state.eq(RUNNING),
+            subagents::tab.eq(i64::from(tab.pid())),
+            subagents::tab_started_at.eq(tab.started_at().stamp()),
+        ))
         .execute(&mut self.connection)
         .map_err(unsaved)?;
         Ok(begun == 1)
@@ -292,7 +296,9 @@ mod tests {
         assert_eq!(moved.tab(), open);
         assert_eq!(store.waiting(closed).unwrap(), Vec::<Subagent>::new());
         assert_eq!(store.waiting(open).unwrap().len(), 1);
-        assert!(store.begin(moved.id()).unwrap());
+        assert!(store.begin(moved.id(), open).unwrap());
+        assert_eq!(asked(&mut store, later).tab(), open);
+        assert!(!store.begin(moved.id(), later).unwrap());
         assert_eq!(asked(&mut store, later).tab(), open);
     }
 }

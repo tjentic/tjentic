@@ -28,7 +28,7 @@ use tj::{
             Handle, Role,
             restart::{self, Restart, ports::Restarts},
         },
-        subagent::{Subagent, ports::Subagents},
+        subagent::{self, Subagent, ports::Subagents},
         usage,
     },
     folders::Folders,
@@ -435,8 +435,19 @@ impl Taken {
                 let tab = session.tab(store)?.wrapper();
                 let folder = invocation.directory()?.to_path_buf();
                 let subagent = Subagent::new(&self.judged, tab, folder);
-                let subagent = Subagents::add(store, &subagent, Utc::now())?;
+                let mut subagent = Subagents::add(store, &subagent, Utc::now())?;
                 let (lane, id) = (lane.subagent(), subagent.id());
+                // A tab's `tj` sees for itself that one waits.
+                if session.is_relayed() && *subagent.state() == subagent::State::Waiting {
+                    let launch = session.tab(store)?.id();
+                    if let Err(error) = app::start(folders.state()?, launch, id) {
+                        let why = error.display_full().to_string();
+                        let failed = subagent::State::Failed(why.clone());
+                        Subagents::end(store, id, &failed, Utc::now())?;
+                        bail!("{lane} didn't start: {why}");
+                    }
+                    subagent = Subagents::find(store, id)?.unwrap_or(subagent);
+                }
                 let copy = match context {
                     Context::Conversation => ", as a copy of this conversation",
                     Context::Task => "",

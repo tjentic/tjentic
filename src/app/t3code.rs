@@ -7,8 +7,8 @@ mod rpc;
 pub(super) mod setup;
 mod tools;
 
-use self::tools::{Call, Mode, Tool, Workspace};
-use super::{GoOn, Open, Result};
+use self::tools::{Call, Mode, Tool, Transfer, Workspace};
+use super::{GoOn, Open, Recipient, Result};
 use crate::{domain::session::Host, session::presence::Presence};
 use serde_json::Value;
 
@@ -73,30 +73,41 @@ impl Access {
             search: &request.on.model,
         })?;
         let model_selection = model::selection(&catalog, &request.on)?;
-        let result = if let Some(thread_id) = &request.recipient {
-            self.call(&Call::Configure {
-                thread_id,
-                model_selection,
-            })?;
-            self.call(&Call::Send {
-                thread_id,
-                message: &request.prompt,
-                client_request_id: request.id,
-                mode: Mode::Auto,
-            })?
-        } else {
-            // The caller's authenticated session supplies its project and local environment.
-            self.call(&Call::Launch {
-                title: &request.title,
-                message: &request.prompt,
-                client_request_id: request.id,
-                model_selection,
-                workspace_strategy: Workspace::ExistingWorktree {
-                    worktree_path: &request.folder,
-                },
-            })?
+        let thread_id = match &request.recipient {
+            Recipient::New => {
+                // The caller's authenticated session supplies its project and local environment.
+                let launched = self.call(&Call::Launch {
+                    title: &request.title,
+                    message: &request.prompt,
+                    client_request_id: request.id,
+                    model_selection,
+                    workspace_strategy: Workspace::ExistingWorktree {
+                        worktree_path: &request.folder,
+                    },
+                })?;
+                return Self::thread(&launched);
+            }
+            Recipient::Closed(thread) => thread.clone(),
+            Recipient::Copy => {
+                let copied = self.call(&Call::Transfer {
+                    action: Transfer::Fork,
+                    title: &request.title,
+                })?;
+                let copy = copied["targetThreadId"].as_str();
+                copy.ok_or("T3 Code returned no copy")?.to_owned()
+            }
         };
-        Self::thread(&result)
+        self.call(&Call::Configure {
+            thread_id: &thread_id,
+            model_selection,
+        })?;
+        let sent = self.call(&Call::Send {
+            thread_id: &thread_id,
+            message: &request.prompt,
+            client_request_id: request.id,
+            mode: Mode::Auto,
+        })?;
+        Self::thread(&sent)
     }
 
     /// Set the chat's model, which it runs on once its turn ends, and have its next turn go on. T3

@@ -266,11 +266,6 @@ impl Screen {
     pub fn settings(&self) -> Result<Vec<(String, Value)>, NotUnicodeError> {
         let mut settings = tools(&self.tj, Host::Terminal)?;
         settings.extend([
-            // A subagent starts only through TJ's `lane`, which has the work judged first and
-            // sets its model. Both settings are needed: either alone leaves some models Codex's
-            // own subagent tools (0.172.0).
-            ("agents.enabled".to_owned(), false.into()),
-            ("features.multi_agent_v2".to_owned(), false.into()),
             // WORKAROUND(codex 0.172.0,
             // https://learn.chatgpt.com/docs/config-file/config-reference): Codex's screen serves
             // a tool that starts threads on a model of the agent's choice, which no setting turns
@@ -319,6 +314,11 @@ pub(super) fn tools(
             // `wait`'s, for a subagent.
             3600.into(),
         ),
+        // A subagent starts only through TJ's `lane`, which has the work judged first and sets its
+        // model. Both settings are needed: either alone leaves some models Codex's own subagent
+        // tools (0.172.0).
+        ("agents.enabled".to_owned(), false.into()),
+        ("features.multi_agent_v2".to_owned(), false.into()),
         // Called by themselves, TJ's tools can wait and show who calls them.
         (
             "features.code_mode.direct_only_tool_namespaces".to_owned(),

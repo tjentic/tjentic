@@ -8,6 +8,7 @@ use crate::{
         item::handoff::Transfer,
         lane::Setting,
         session::{Host, Launch, restart::Restart},
+        subagent::Subagent,
     },
     session::presence::Presence,
     sqlite::handoffs::Handoff,
@@ -85,13 +86,16 @@ pub(crate) enum Ask {
     Open(Uuid),
     /// Go on after this restart, on the model it gives.
     GoOn(Uuid),
+    /// Start this subagent, which the relay does itself.
+    Start(Uuid),
 }
 
-/// The same, with all that the app is given.
+/// The same, with all that the app is given, or that nothing is left to do.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Step {
     Open(Open),
     GoOn(GoOn),
+    Done,
 }
 
 /// The model and effort a chat runs on, by the agent that has it.
@@ -147,24 +151,36 @@ pub(crate) struct Open {
     id: Uuid,
     on: Model,
     prompt: String,
-    recipient: Option<String>,
+    recipient: Recipient,
+}
+
+/// The chat a handoff opens.
+#[derive(Serialize, Deserialize)]
+enum Recipient {
+    New,
+    /// The closed one in this thread of the app.
+    Closed(String),
+    /// A new one with what was said in the sender's.
+    Copy,
 }
 
 impl Open {
-    /// What to open for `handoff` under `title`: a new chat, or the one `recipient` names.
+    /// What to open for `handoff` under `title`: a new chat, which can be a copy of its sender, or
+    /// the one `recipient` names.
     pub(crate) fn new(
         handoff: &Handoff,
         title: String,
         recipient: Option<&Host>,
     ) -> std::result::Result<Self, OpenError> {
         let decision = handoff.decision.as_ref().ok_or(OpenError::Incomplete)?;
-        let recipient = recipient
-            .map(|host| {
-                t3code::thread(host)
-                    .ok_or(OpenError::NoThread)
-                    .map(str::to_owned)
-            })
-            .transpose()?;
+        let recipient = match recipient {
+            Some(host) => {
+                let thread = t3code::thread(host).ok_or(OpenError::NoThread)?;
+                Recipient::Closed(thread.to_owned())
+            }
+            None if handoff.copy_of.is_some() => Recipient::Copy,
+            None => Recipient::New,
+        };
         Ok(Self {
             title,
             folder: handoff
@@ -225,6 +241,17 @@ pub fn go_on(
     restart: TypedUuid<Restart>,
 ) -> std::result::Result<String, OpenError> {
     let ask = Ask::GoOn(restart.into_untyped_uuid());
+    socket::send(state, launch.into_untyped_uuid(), ask)
+}
+
+/// Ask the live relay of the chat of `launch` to start `subagent`, which only it can do: it has the
+/// environment the app gives its agents. The app itself has no part in it.
+pub fn start(
+    state: &Path,
+    launch: TypedUuid<Launch>,
+    subagent: TypedUuid<Subagent>,
+) -> std::result::Result<String, OpenError> {
+    let ask = Ask::Start(subagent.into_untyped_uuid());
     socket::send(state, launch.into_untyped_uuid(), ask)
 }
 

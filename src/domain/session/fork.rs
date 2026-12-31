@@ -50,11 +50,22 @@ impl Fork {
     /// The first message of the copy that `launch` opens for `task`. It names the launch, which
     /// tells the copy's conversation from the original's.
     pub fn message(&self, launch: TypedUuid<Launch>, task: &str) -> String {
+        format!("{}\n{}\n\n{task}", self.notice(), Launch::label(launch))
+    }
+
+    /// The first message of the copy that an app opens for a handoff's `assignment`, whose first
+    /// line stays first: the chat takes the handoff by it.
+    pub fn assign(&self, assignment: &str) -> String {
+        let (handoff, task) = assignment.split_once('\n').unwrap_or((assignment, ""));
+        format!("{handoff}\n{}\n{task}", self.notice())
+    }
+
+    fn notice(&self) -> String {
         let place = match self.into {
             Destination::Tab => TAB,
             Destination::Subagent => SUBAGENT,
         };
-        format!("{COPY} {place}\n{}\n\n{task}", Launch::label(launch))
+        format!("{COPY} {place}")
     }
 
     /// Whether `message` is one that a copy starts with.

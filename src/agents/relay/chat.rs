@@ -150,6 +150,7 @@ impl<'a> Chat<'a> {
                         app::Ask::Access => return Err("nothing to read".into()),
                         app::Ask::Open(transfer) => Action::Offer { transfer },
                         app::Ask::GoOn(restart) => Action::GoOn { restart },
+                        app::Ask::Start(subagent) => Action::Start { subagent },
                     };
                     let step = serde_json::from_value(installed.request(id, action)?)?;
                     if matches!(step, app::Step::GoOn(_)) {

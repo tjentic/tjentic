@@ -51,7 +51,7 @@ pub(super) type Result<T> = std::result::Result<T, Failure>;
 // A relay must clear the previous standards record before sending a replacement.
 // The installed command reads a handoff's offer for the relay, and answers only its own parent.
 // It says whether a conversation keeps an assignment its client couldn't answer.
-// It says how a chat goes on after a restart, and hears that it did.
+// It says how a chat goes on after a restart, and hears that it did. It starts a chat's subagents.
 const VERSION: u32 = 6;
 const PROTOCOL_QUERY: &str = "--tj-relay-protocol";
 
@@ -151,6 +151,10 @@ enum Action {
     /// What to send the host for this chat to go on after a restart.
     GoOn {
         restart: Uuid,
+    },
+    /// Start a subagent this chat asked for.
+    Start {
+        subagent: Uuid,
     },
     /// The chat took its next message since, so it went on.
     WentOn,
@@ -423,13 +427,15 @@ impl Installed {
         command
             .arg("relay")
             .args(["--protocol", &VERSION.to_string()]);
-        if matches!(action, Action::Prepare { .. }) {
+        let prepares = matches!(action, Action::Prepare { .. });
+        if prepares {
             command.arg("--prepare");
-            if development::is_running()?
-                && let Some(api) = env::var_os("TJ_TEST_GITHUB_API")
-            {
-                command.arg("--github-api").arg(api);
-            }
+        }
+        if (prepares || matches!(action, Action::Start { .. }))
+            && development::is_running()?
+            && let Some(api) = env::var_os("TJ_TEST_GITHUB_API")
+        {
+            command.arg("--github-api").arg(api);
         }
         let mut helper = command
             .without_repository()

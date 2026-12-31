@@ -17,6 +17,7 @@ pub(super) enum Tool {
     T3ThreadLaunch,
     T3ThreadConfigure,
     T3ThreadSend,
+    T3ThreadTransfer,
     OrchestratorCapabilities,
     ScheduleTask,
 }
@@ -26,14 +27,16 @@ impl Tool {
         self.into()
     }
 
-    /// Agents could bypass TJ's lanes by choosing a model and effort directly.
+    /// Agents could bypass TJ's lanes by choosing a model and effort directly, or by copying their
+    /// chat.
     /// The relay can still launch or configure a thread with the lane's selection.
     fn reserved(self) -> bool {
         match self {
             Self::DelegateTask
             | Self::CreateThreads
             | Self::T3ThreadLaunch
-            | Self::T3ThreadConfigure => true,
+            | Self::T3ThreadConfigure
+            | Self::T3ThreadTransfer => true,
             Self::T3ThreadSend | Self::OrchestratorCapabilities | Self::ScheduleTask => false,
         }
     }
@@ -65,6 +68,11 @@ pub(super) enum Call<'a> {
         client_request_id: Uuid,
         mode: Mode,
     },
+    /// Its reply names the copy it made of the chat that asks.
+    Transfer {
+        action: Transfer,
+        title: &'a str,
+    },
     Launch {
         title: &'a str,
         message: &'a str,
@@ -72,6 +80,14 @@ pub(super) enum Call<'a> {
         model_selection: Selection<'a>,
         workspace_strategy: Workspace<'a>,
     },
+}
+
+/// What becomes of the chat that is transferred.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Transfer {
+    /// It stays as it is, and a new one starts with what was said in it.
+    Fork,
 }
 
 /// When a chat gets a message.
@@ -90,6 +106,7 @@ impl Call<'_> {
             Self::Catalog { .. } => Tool::OrchestratorCapabilities,
             Self::Configure { .. } => Tool::T3ThreadConfigure,
             Self::Send { .. } => Tool::T3ThreadSend,
+            Self::Transfer { .. } => Tool::T3ThreadTransfer,
             Self::Launch { .. } => Tool::T3ThreadLaunch,
         }
     }

@@ -24,6 +24,7 @@ use crate::{
         report::{Failure, ports::Reports as _},
         session::{
             EndReason, Handle, Launch, Placement, Wrapper,
+            fork::{Destination, Fork},
             restart::{self, Reason, ports::Restarts as _},
         },
         tab::Items,
@@ -33,13 +34,13 @@ use crate::{
     ipc::runtime::{Runtime, tokio},
     notes::session as notes,
     processes::{
-        self, Table,
+        self, Ancestor, Table,
         signals::{Endings, Work},
     },
     project::items,
     session::{
         context::Context,
-        startup::{Preparation, RecipientClaim, report_conflicts},
+        startup::{Preparation, RecipientClaim, report_conflicts, subagents},
     },
     sqlite::{Store, handoffs::Handoff, worker::Worker},
     worktree::Worktree,
@@ -229,7 +230,8 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             let assigned = store.assigned_to(recipient)? == Some(transfer);
             let intended = match offer.transfer.requested() {
                 Some(requested) => requested == recipient,
-                None => new_chat || assigned,
+                // The app opens a copy with what was said in the chat it copies.
+                None => new_chat || assigned || offer.copy_of.is_some(),
             };
             // An earlier commit may have reached the store though its answer was lost.
             if commit && offer.transfer.receiver() == Some(recipient) {
@@ -292,6 +294,9 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             if !handoff.transfer.sent_by(Some(sender)) {
                 return Err("only the chat that offered a handoff can open it".into());
             }
+            if handoff.copy_of.is_some_and(|original| original != sender) {
+                return Err("a chat can hand off only a copy of itself".into());
+            }
             if handoff.transfer.state() != State::Offered {
                 return Err(format!(
                     "transfer {transfer} is {}, not waiting for a recipient",
@@ -318,6 +323,20 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             let host = host.ok_or("this chat has no recorded app thread")?;
             let go_on = app::GoOn::new(&restart, setting, host, restart.prompt().unwrap_or(""))?;
             return Ok(serde_json::to_value(app::Step::GoOn(go_on))?);
+        }
+        Action::Start { subagent } => {
+            let asker = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .and_then(|l| l.session())
+                .ok_or("this chat is no longer open")?;
+            let above = Ancestor::of(owner.pid());
+            let app = above
+                .get(1)
+                .ok_or("the app that shows this chat isn't running")?;
+            let subagent = TypedUuid::from_untyped_uuid(subagent);
+            subagents::chat::start(subagent, asker, app.pid, state, api, &mut store)?;
+            return Ok(serde_json::to_value(app::Step::Done)?);
         }
         Action::WentOn => {
             if let Some(due) = store.due(id)? {
@@ -436,6 +455,10 @@ fn offer(store: &mut Store, mut handoff: Handoff) -> Result<app::Open> {
         .unwrap_or_else(|| handoff.item.worktree())
         .to_path_buf();
     if let Some(mut prompt) = handoff.prompt.take() {
+        if let Some(from) = handoff.copy_of {
+            let into = Destination::Tab;
+            prompt = Fork { from, into }.assign(&prompt);
+        }
         overlap::tell(&mut prompt, &folder, &handoff, &tracked, None);
         handoff.prompt = Some(prompt);
     }

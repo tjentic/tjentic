@@ -32,6 +32,7 @@ fn tools() -> Value {
         "create_threads",
         "t3_thread_launch",
         "t3_thread_configure",
+        "t3_thread_transfer",
         "schedule_task",
     ];
     json!({"tools":names.map(|name| json!({"name":name,"inputSchema":{"type":"object","properties":{}},"description":name}))})
@@ -99,6 +100,10 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>, release: Option<&Receiver
                 "t3_thread_configure" => {
                     calls.send(msg["params"]["arguments"].clone()).unwrap();
                     json!({})
+                }
+                "t3_thread_transfer" => {
+                    calls.send(msg["params"]["arguments"].clone()).unwrap();
+                    json!({"targetThreadId":"copy"})
                 }
                 "t3_thread_send" => {
                     let args = &msg["params"]["arguments"];

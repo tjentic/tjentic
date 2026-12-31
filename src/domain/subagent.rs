@@ -42,7 +42,7 @@ impl TypedUuidKind for Subagent {
 /// How far a subagent is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
-    /// Its tab's `tj` is about to start it.
+    /// Its tab's `tj`, or its chat's, is about to start it.
     Waiting,
     /// It works.
     Running,
@@ -50,7 +50,7 @@ pub enum State {
     Finished(Finished),
     /// It ended without an answer, for this reason.
     Failed(String),
-    /// It was stopped, or its tab closed.
+    /// It was stopped, or its tab or its chat's app closed.
     Stopped,
 }
 
@@ -113,7 +113,8 @@ impl Subagent {
         TypedUuid::from_untyped_uuid(self.id.into_untyped_uuid())
     }
 
-    /// The `tj` process whose tab it belongs to, which starts it and ends it with the tab.
+    /// The `tj` process whose tab it belongs to, which starts it and ends it with the tab. One that
+    /// an app's chat asked for is its own process's once that has begun it.
     pub fn tab(&self) -> Wrapper {
         self.tab
     }

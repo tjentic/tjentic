@@ -2,6 +2,8 @@
 pub mod asker;
 /// Children a session starts, each in a process group or job of its own.
 pub mod child;
+/// Processes that outlive whoever started them, such as TJ's background runtime.
+pub(crate) mod detached;
 /// Ending a session's process groups, and those of a session process that died.
 pub mod ending;
 /// The terminal's foreground, handed to the interactive client and taken back.

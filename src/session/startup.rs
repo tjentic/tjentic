@@ -6,7 +6,7 @@ pub mod headless;
 /// A session's restart, as its tab carries it out.
 mod restart;
 /// A tab's subagents, from its side: starting each, and seeing to those that ended.
-mod subagents;
+pub(crate) mod subagents;
 
 #[cfg(unix)]
 use std::io::IsTerminal as _;

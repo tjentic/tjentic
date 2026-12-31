@@ -95,6 +95,16 @@ pub(crate) enum Ask {
     Start(Uuid),
 }
 
+impl Ask {
+    /// Whether only the app can do it, so that a chat it gave no access can't.
+    fn is_for_app(self) -> bool {
+        match self {
+            Self::Access | Self::Open(_) | Self::GoOn(_) => true,
+            Self::Restart(_) | Self::Start(_) => false,
+        }
+    }
+}
+
 /// The same, with all that the app is given, or that nothing is left to do.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Step {

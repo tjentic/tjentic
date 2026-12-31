@@ -828,6 +828,7 @@ mod tests {
                 "delegate_task",
                 "t3_thread_launch",
                 "t3_thread_configure",
+                "t3_thread_transfer",
             ];
             assert_eq!(disabled.len(), expected.len());
             for name in expected {

@@ -72,7 +72,7 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 7. No command takes a state or settings folder, client profile or interpreter as a flag.
 8. Every shim the audit found is gone, each listed in the pull request.
 9. Every command but `tj claude` and `tj codex` runs, and is tested, from both clients.
-10. A review runs on the lane its caller states, and one without a lane and a reason is refused. Each kind of change follows its own procedure, or TJ's default where the project names none, and the review names the kinds, the lane and the reason.
+10. A review runs on the lane its caller states, and one without a lane and a reason is refused. Each kind of change follows its own procedure, or TJ's default for code and documents where the project names none, and the review names the kinds, the lane and the reason.
 
 ---
 
@@ -97,9 +97,11 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 Tommy, 4 Dec 2026, each recorded in the design's decisions:
 - `tj workflow` goes, and #334 replaces it. [#279](https://github.com/tjentic/tjentic/pull/279), [#285](https://github.com/tjentic/tjentic/pull/285) and [#287](https://github.com/tjentic/tjentic/pull/287) are closed; [#151](https://github.com/tjentic/tjentic/pull/151) stays open. `main` is frozen until the switch.
 - Done-when 4 and the data non-goal leave Python's database untouched (R13).
-- Stated review lanes join the switch (R9); every setting follows the configuration convention, [tommystandards/dev#38](https://github.com/tommystandards/dev/issues/38) (R10).
+- Every setting follows the configuration convention, [tommystandards/dev#38](https://github.com/tommystandards/dev/issues/38) (R10).
 - TJ asks Codex's trust question and trusts its own pinned hooks (R14). Stages design their own mechanisms (R15).
 - `tj recover <session id>` resumes, `--search` searches, and every `--resume` flag goes (R17); #151's other L13 forms come after the switch.
+
+Tommy, 14 Dec 2026: the caller of a review states its lane (R9, goal 7 and done-when 10), which replaces the lanes by kind he chose on 4 Dec 2026.
 
 ---
 

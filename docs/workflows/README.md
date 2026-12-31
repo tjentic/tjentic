@@ -235,7 +235,7 @@ Each key is optional:
   - one that ends in `/`, such as `designs/`: write `designs`, or `designs/**` for the files under it.
 - **Empty lists.** TJ refuses `design-paths = []` and `critical-paths = []`, since a list that names no path does nothing. Leave the key out instead.
 - **No paths by default.** Without `design-paths` no path is a design, and without `critical-paths` no path is critical. So TJ refuses a `design` or `critical` procedure set without its paths, since it could never apply.
-- **No paths without their procedure.** TJ refuses `design-paths` without `design`, and `critical-paths` without `critical`. Alone they only ever chose the review's lane, which `--lane` replaced.
+- **No paths without their procedure.** TJ refuses `design-paths` without `design`, and `critical-paths` without `critical`. Paths no longer choose the review's lane, which you state with `--lane`. Name the procedure, or remove the paths to have those files reviewed as any other.
 
 `tj review` needs Git 2.41 or newer. TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours). It fetches only those two commits and their history into a new, empty repository under `reviews/` in TJ's cache folder (`~/.cache/tjentic` on Linux, `%LOCALAPPDATA%\tjentic\cache` on Windows), checks the head out there, detached, and removes it afterwards; the next review removes a folder that a killed review left. None of your branches, stashes or work in progress is in it, and no git hook or filter of yours runs there. The first review of a pull request reads all of it, from its merge base with the base branch to its head; a later one reads only what changed since, as [re-reviews](#re-reviews) says. Your own folder and your other worktrees are never touched.
 
@@ -285,7 +285,7 @@ Ctrl-C, closing the terminal or a `SIGTERM`, unless [another session's agent](..
 
 When the connection to GitHub fails, TJ makes the same call again after 1, 2, 4 and 8 seconds before the review gives up. Ctrl-C ends the pauses. This covers reading the pull request, fetching its commits, setting the status and posting the comment, but not a call GitHub leaves unanswered for a minute.
 
-A finished review whose comment wasn't posted is kept in TJ's state folder on your machine, and the terminal says so. Run `tj review` again: TJ posts it and sets its status without running a reviewer.
+A finished review whose comment wasn't posted is kept in TJ's state folder on your machine, and the terminal says so. Run `tj review` again: TJ posts it and sets its status without running a reviewer. It keeps the lane stated for it, whatever lane the second run states.
 
 - It first deletes any part of that comment an earlier run left on the pull request, so none is there twice.
 - It files nothing more. A finding that can wait stays open, with a File box to tick.

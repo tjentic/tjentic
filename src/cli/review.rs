@@ -349,6 +349,11 @@ impl Review {
             Ok(Some(unposted)) if unposted.fits(candidate.head(), pull.base(), posted.as_ref()) => {
                 // Settings a new review would refuse refuse a kept one too.
                 let settings = project::review::settings(checkout.repository(), pull.base_head())?;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "tj review: posting the review an earlier run finished, on the lane stated for \
+                     it, not the one stated now"
+                );
                 return Ok(service::deliver(&pull, &keep, &unposted)
                     .transpose()
                     .map(|concluded| conclude(concluded, &backlog, &pull, &candidate, &settings)));

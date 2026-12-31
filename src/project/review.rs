@@ -119,11 +119,12 @@ pub enum ProceduresError {
         /// The line of `review.critical`, from 1.
         line: usize,
     },
-    /// The table names design or critical paths but not their procedure. Alone, the paths only
-    /// ever chose the review's lane, which whoever runs `tj review` now states.
+    /// The table names design or critical paths but not their procedure. Alone, the paths chose
+    /// the review's lane, which whoever runs `tj review` now states.
     #[error(
-        "{FILE}:{line}: {key} without {procedure} chose only the review's lane, which was \
-         replaced by tj review --lane: set {procedure} to name its paths' procedure, or remove {key}"
+        "{FILE}:{line}: {key} is set but {procedure} is not: paths no longer choose the review's \
+         lane, which tj review --lane states. Set {procedure} to name their procedure, or remove \
+         {key} to have them reviewed as any other file"
     )]
     PathsWithoutProcedure {
         /// The line of the paths' key, from 1.
@@ -384,15 +385,17 @@ mod tests {
         for (text, said) in [
             (
                 "[review]\ncode = \"x:review\"\ncritical-paths = [\"src/**\"]\n",
-                ".tjentic/config.toml:3: review.critical-paths without review.critical chose only \
-                 the review's lane, which was replaced by tj review --lane: set review.critical to \
-                 name its paths' procedure, or remove review.critical-paths",
+                ".tjentic/config.toml:3: review.critical-paths is set but review.critical is not: \
+                 paths no longer choose the review's lane, which tj review --lane states. Set \
+                 review.critical to name their procedure, or remove review.critical-paths to have \
+                 them reviewed as any other file",
             ),
             (
                 "[review]\ndesign-paths = [\"designs/**\"]\n",
-                ".tjentic/config.toml:2: review.design-paths without review.design chose only the \
-                 review's lane, which was replaced by tj review --lane: set review.design to name \
-                 its paths' procedure, or remove review.design-paths",
+                ".tjentic/config.toml:2: review.design-paths is set but review.design is not: \
+                 paths no longer choose the review's lane, which tj review --lane states. Set \
+                 review.design to name their procedure, or remove review.design-paths to have \
+                 them reviewed as any other file",
             ),
         ] {
             assert_eq!(refused(text).to_string(), said);

@@ -1281,7 +1281,7 @@ fn paths_that_only_chose_the_lane_are_refused_before_any_status() {
 
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("replaced by tj review --lane"),
+        stderr(&output).contains("which tj review --lane states"),
         "{}",
         stderr(&output)
     );
@@ -5081,6 +5081,24 @@ fn a_change_while_a_kept_review_is_fetched_starts_the_run_again_on_what_is_there
         "{}",
         forge.shown()
     );
+}
+
+#[test]
+fn a_kept_review_says_it_ran_on_its_own_lane_not_the_one_stated_now() {
+    let forge = Forge::new();
+    forge.keep_a_review();
+    let passes = forge.passes();
+
+    let output = forge.review(&CRITICAL_DESIGN);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes);
+    assert!(
+        stderr(&output).contains("not the one stated now"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(forge.shown().contains("(lane L4: "), "{}", forge.shown());
 }
 
 #[cfg(unix)]

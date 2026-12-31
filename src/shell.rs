@@ -36,7 +36,7 @@ pub struct Reading {
     /// Each command it runs, in order.
     pub runs: Vec<Run>,
     /// Each folder it runs `git commit` in, or the one it starts in where only the shell could
-    /// tell.
+    /// tell. Not one in a repository the text itself starts, which has no changes from before it.
     pub commits: Vec<PathBuf>,
     /// Whether it commits to a repository whose folder its text doesn't tell, which
     /// [`Self::commits`] leaves out.
@@ -94,6 +94,7 @@ impl Reading {
             home,
             started: folder,
             made: HashSet::new(),
+            begun: HashSet::new(),
             options: ParserOptions::default(),
             scope: Scope {
                 folder: Some(folder.to_path_buf()),
@@ -171,6 +172,8 @@ struct Reader<'a> {
     started: &'a Path,
     /// The folders the text makes.
     made: HashSet<PathBuf>,
+    /// The roots of the repositories the text starts with `git init`.
+    begun: HashSet<PathBuf>,
     options: ParserOptions,
     scope: Scope,
     /// How many more commands are read.
@@ -690,6 +693,8 @@ fn letters(word: &str) -> Option<&str> {
 struct Letters {
     /// Those before code or a file of it.
     code: &'static str,
+    /// Its long options before the same.
+    long: &'static [&'static str],
     /// The others that take the next word when nothing is written beside them.
     next: &'static str,
     /// The rest, whose value is only what is written beside them, or whose next word is the
@@ -699,14 +704,19 @@ struct Letters {
 
 impl Letters {
     fn of(program: &str) -> Self {
-        let (code, next, beside) = match program {
-            "sed" => ("ef", "", "i"),
-            "perl" => ("eE", "I", "CDFMimx"),
-            "ruby" => ("e", "CEIr", "FKTWix"),
-            "node" => ("e", "r", ""),
-            _ => ("c", "WX", "m"),
+        let (code, long, next, beside): (_, &[_], _, _) = match program {
+            "sed" => ("ef", &["--expression", "--file"], "", "i"),
+            "perl" => ("eE", &[], "I", "CDFMimx"),
+            "ruby" => ("e", &[], "CEIr", "FKTWix"),
+            "node" => ("e", &["--eval"], "r", ""),
+            _ => ("c", &[], "WX", "m"),
         };
-        Self { code, next, beside }
+        Self {
+            code,
+            long,
+            next,
+            beside,
+        }
     }
 
     /// The first option of the group `word` that holds a value, with what is written beside it,
@@ -733,12 +743,12 @@ impl Letters {
     /// The code after the option `word`, or `None` for another word: what is written beside it,
     /// or nothing where the next word holds it.
     fn code<'w>(&self, word: &'w str) -> Option<&'w str> {
-        if matches!(word, "--eval" | "--expression" | "--file") {
-            return Some("");
-        }
-        let long = ["--expression=", "--file="];
-        long.iter()
-            .find_map(|option| word.strip_prefix(option))
+        self.long
+            .iter()
+            .find_map(|option| match word.strip_prefix(option)? {
+                "" => Some(""),
+                rest => rest.strip_prefix('='),
+            })
             .or_else(|| {
                 let (letter, beside) = self.valued(word)?;
                 self.code.contains(letter).then_some(beside)
@@ -1062,6 +1072,26 @@ impl Reader<'_> {
                     self.commit(folder.as_deref().unwrap_or(self.started));
                     break;
                 }
+                Some("init") if directory.is_none() => {
+                    let named = operands(words.as_slice(), |option| {
+                        matches!(
+                            option,
+                            "-b" | "--initial-branch"
+                                | "--template"
+                                | "--separate-git-dir"
+                                | "--object-format"
+                                | "--ref-format"
+                        )
+                    });
+                    let folder = match named.first() {
+                        Some(named) => named.and_then(|named| self.scope.path(named)),
+                        None => self.scope.folder.clone(),
+                    };
+                    // One that is there already keeps what it has changed.
+                    self.begun
+                        .extend(folder.filter(|folder| !folder.join(".git").exists()));
+                    break;
+                }
                 Some("mv") => {
                     self.put(words.as_slice());
                     break;
@@ -1083,6 +1113,12 @@ impl Reader<'_> {
 
     /// Commit in the repository that holds `folder`.
     fn commit(&mut self, mut folder: &Path) {
+        let root = folder
+            .ancestors()
+            .find(|above| self.begun.contains(*above) || above.join(".git").exists());
+        if root.is_some_and(|root| self.begun.contains(root)) {
+            return;
+        }
         if self.made.contains(folder) {
             // One the text makes is in the repository of the folder it is made in.
             folder = folder
@@ -1097,20 +1133,25 @@ impl Reader<'_> {
     /// `None` where they put the files elsewhere, such as in a home whose repository is
     /// `~/.dotfiles`, since what a checkout has changed is asked of the checkout alone.
     fn repository(&self, directory: Option<Word>, tree: Option<Word>) -> Option<PathBuf> {
-        let root = match directory {
+        let folder = self.scope.folder.as_deref();
+        let tree = match tree {
+            Some(tree) => Some(self.scope.path(&tree?)?),
+            None => None,
+        };
+        let (root, tree) = match directory {
             Some(directory) => {
                 let directory = self.scope.path(&directory?)?;
                 if directory.file_name()? != ".git" {
                     return None;
                 }
-                directory.parent()?.to_path_buf()
+                // Without a work tree named, the folder Git runs in is the whole of it.
+                let tree = tree.or_else(|| folder.map(Path::to_path_buf))?;
+                (directory.parent()?.to_path_buf(), tree)
             }
-            None => self.scope.folder.as_deref()?.repository()?.to_path_buf(),
+            None => (folder?.repository()?.to_path_buf(), tree?),
         };
-        match tree {
-            Some(tree) => (self.scope.path(&tree?)? == root).then_some(root),
-            None => Some(root),
-        }
+        let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        (real(&root) == real(&tree)).then_some(root)
     }
 
     /// Write the files the unified diff `input` changes, named without Git's `a/` or `b/`.
@@ -1127,7 +1168,17 @@ impl Reader<'_> {
     /// Python, Node, Ruby or Perl: the code after `-c` or `-e`, or its input without a script.
     fn script(&mut self, program: &str, arguments: &[Word], input: Option<&str>) {
         let letters = Letters::of(program);
-        let given = arguments.iter().enumerate().find_map(|(at, word)| {
+        let mut before = "";
+        // Those after the script, or the `-` that stands for it, are the script's own.
+        let mut own = arguments.iter().enumerate().take_while(|(_, word)| {
+            let word = word.as_deref().unwrap_or_default();
+            let before = mem::replace(&mut before, word);
+            // A long option may take the word after it.
+            let long = before.starts_with("--") && !before.contains('=');
+            let value = long || letters.takes_next(before);
+            !matches!(word, "-" | "--") && (word.is_empty() || word.starts_with('-') || value)
+        });
+        let given = own.find_map(|(at, word)| {
             let beside = letters.code(word.as_deref()?)?;
             Some((at, beside))
         });
@@ -1263,6 +1314,18 @@ mod tests {
                 &["x.rs"],
             ),
             ("python3 tool.py <<'EOF'\n'x.rs' 'w'\nEOF", &[]),
+            (
+                "python3 - --file data.json <<'EOF'\nopen('x.rs', 'w')\nEOF",
+                &["x.rs"],
+            ),
+            (
+                "python3 - -source x <<'EOF'\nopen('x.rs', 'w')\nEOF",
+                &["x.rs"],
+            ),
+            (
+                "node --require m --eval \"fs.writeFileSync('x.js', '')\"",
+                &["x.js"],
+            ),
             ("python3 -E -Wignore -c \"open('x.rs', 'w')\"", &["x.rs"]),
             (
                 "perl -MFile::Basename -e 'open(F, \">\", \"x.pl\")'",
@@ -1460,6 +1523,19 @@ mod tests {
                 vec![work.join("sub")],
             ),
             ("git --git-dir .git -C sub commit", vec![work.join("sub")]),
+            // A repository the text starts has no changes from before it.
+            ("mkdir -p a/b && cd a && git init && git commit", vec![]),
+            ("git init && git add . && git commit", vec![]),
+            ("git init -b main a && cd a && git commit", vec![]),
+            ("git -C a init && git -C a commit", vec![]),
+            (
+                "git --git-dir ../other init && git commit",
+                vec![work.to_path_buf()],
+            ),
+            (
+                "git init a && git commit && mkdir a/b && cd a/b && git commit",
+                vec![work.to_path_buf()],
+            ),
         ] {
             let reading = read(command);
             assert_eq!(reading.commits, folders, "{command}");
@@ -1473,6 +1549,9 @@ mod tests {
             "git --git-dir=dotfiles --work-tree=. commit",
             "git --git-dir=sub/.git --work-tree=other commit",
             "git --work-tree=../other commit",
+            // Git takes the folder it runs in as the whole work tree.
+            "git --git-dir=../other/.git commit -a",
+            "cd sub && git --git-dir=../.git commit -a",
             "git --git-dir=\"$(ls)\" commit",
         ] {
             let reading = read(command);

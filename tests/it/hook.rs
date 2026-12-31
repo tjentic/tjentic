@@ -532,6 +532,33 @@ fn a_commit_to_another_repository_is_checked_there_or_reported() {
 
 #[cfg(unix)]
 #[test]
+fn a_commit_whose_options_name_one_checkout_through_a_link_is_checked_there() {
+    let session = Session::new("refuse");
+    session.write("docs/page.md", "x");
+    let link = session.root.path().join("link");
+    std::os::unix::fs::symlink(session.repository(), link).unwrap();
+
+    let commit = "git --git-dir=../link/.git --work-tree=../repository commit -am x";
+    let stopped = session.stopped("Bash", &json!({ "command": commit }));
+
+    assert_eq!(stopped, ["pages", "commits"]);
+}
+
+#[test]
+fn a_commit_to_a_repository_its_command_starts_writes_nothing_of_the_one_around_it() {
+    let session = Session::new("refuse");
+    session.write("docs/page.md", "x");
+    let started = "mkdir -p demo/src && cd demo && git init && git add . && git commit -m x";
+    let stopped = session.stopped("Bash", &json!({ "command": started }));
+    assert_eq!(stopped, ["commits"]);
+
+    let again = json!({ "command": "git init && git add . && git commit -m x" });
+    let stopped = session.stopped_for(Some("a1"), "Bash", &again);
+    assert_eq!(stopped, ["pages", "commits"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_file_s_name_adds_no_line_to_what_the_agent_is_told() {
     for (gate, field) in [
         ("refuse", "permissionDecisionReason"),

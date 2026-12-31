@@ -45,16 +45,19 @@ impl Checkout {
             &["commit", "--quiet", "--message", "A checkout"],
             &["update-ref", "refs/remotes/origin/main", "HEAD"],
         ] {
-            let output = checkout.command("git").args(arguments).output().unwrap();
+            let output = checkout
+                .isolated(Command::new("git"))
+                .args(arguments)
+                .output()
+                .unwrap();
             assert!(output.status.success(), "git {arguments:?}: {output:?}");
         }
         checkout
     }
 
-    /// `program` in the checkout, with nothing of the developer's own in its environment.
-    fn command(&self, program: &str) -> Command {
+    /// `command` in the checkout, with nothing of the developer's own in its environment.
+    fn isolated(&self, mut command: Command) -> Command {
         let root = self.folder.path();
-        let mut command = Command::new(program);
         command
             .current_dir(root)
             .env_clear()
@@ -73,7 +76,7 @@ impl Checkout {
     }
 
     fn check(&self) -> Output {
-        self.command("./check.sh")
+        self.isolated(Command::new("./check.sh"))
             .args(["--lib", "github::"])
             .output()
             .unwrap()

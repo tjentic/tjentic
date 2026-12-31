@@ -490,7 +490,7 @@ impl Store {
                         .set(schema::items::state.eq(ItemState::Closed.as_str()))
                         .execute(tx)?;
                     // Its work is done, so it is no session's any more.
-                    if let Ok(issue) = Reference::parse(wait.issue().as_str(), None) {
+                    if let Ok(issue) = Reference::parse(&wait.issue().to_string(), None) {
                         Tables(tx).finish_item(&issue)?;
                     }
                 }

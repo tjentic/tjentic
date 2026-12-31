@@ -348,23 +348,27 @@ fn a_forge_outage_preserves_the_wait_and_a_successful_read_clears_the_error() {
 
 #[test]
 fn a_finished_item_is_no_session_s_any_more() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
-    let mut wait = bind(&mut store, root, &owner(Client::Codex, root, THREAD));
-    let session = Handle::new(Client::Codex, Uuid::parse_str(THREAD).unwrap());
-    let item = Reference::parse(ISSUE, None).unwrap();
-    let now = chrono::Utc::now();
-    store.register_discovered(session, root, now).unwrap();
-    super::link(&mut store, session, item.clone(), Role::owner());
-    assert_eq!(store.item_owner(&item).unwrap(), Some(session));
+    // The second is a spelling that a tracker's own reference doesn't take.
+    for issue in [ISSUE, "https://github.com/paper/widget/issues/+7"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut store = Store::open(root).unwrap();
+        let owner = owner(Client::Codex, root, THREAD);
+        let mut wait = register(&mut store, root, &owner, issue, PR, SHA).unwrap();
+        let session = Handle::new(Client::Codex, Uuid::parse_str(THREAD).unwrap());
+        let item = Reference::parse(ISSUE, None).unwrap();
+        let now = chrono::Utc::now();
+        store.register_discovered(session, root, now).unwrap();
+        super::link(&mut store, session, item.clone(), Role::owner());
+        assert_eq!(store.item_owner(&item).unwrap(), Some(session));
 
-    wait.observe(&links(merged(), SHA)).unwrap();
-    store.save(&mut wait).unwrap();
+        wait.observe(&links(merged(), SHA)).unwrap();
+        store.save(&mut wait).unwrap();
 
-    assert_eq!(store.item_owner(&item).unwrap(), None);
-    let session = store.session(session).unwrap().unwrap();
-    assert_eq!(*session.links()[0].role(), Role::former_owner());
+        assert_eq!(store.item_owner(&item).unwrap(), None);
+        let session = store.session(session).unwrap().unwrap();
+        assert_eq!(*session.links()[0].role(), Role::former_owner());
+    }
 }
 
 #[test]

@@ -1,12 +1,16 @@
 //! Work items a session would own: creating or linking one asks first who does its work, and an
 //! item another session gives is judged before it starts.
 
-use std::{fs, process::Command};
+use std::{fs, process::Command, thread, time::Duration};
 
 use diesel::{RunQueryDsl as _, connection::SimpleConnection as _, dsl, sql_types::Text};
 use serde_json::{Value, json};
 use tj::{
-    domain::{client::Client, session::Handle},
+    domain::{
+        client::Client,
+        session::{Handle, Wrapper},
+    },
+    processes::Table,
     sqlite::Store,
 };
 use uuid::Uuid;
@@ -446,6 +450,93 @@ fn a_tab_hears_what_waits_for_each_conversation_it_has_had_open() {
             fs::read_to_string(rig.path("watched")).is_ok_and(|told| told.contains(title))
         });
     }
+    fs::write(rig.path("told"), "").unwrap();
+    running.wait().unwrap();
+}
+
+#[test]
+fn a_tab_leaves_what_waits_for_a_conversation_to_the_client_that_has_it_or_had_it_since() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let now = saved(&rig, &rig.project);
+    let script = format!(
+        r#"
+        "$TJ" watch > "$out/watched" & watch=$!
+        {clear}
+        until [ -e "$out/told" ]; do sleep 0.1; done
+        kill $watch
+        "#,
+        clear = clear(&now),
+    );
+    let mut command = agent_command(&rig, &rig.project, &script);
+    in_kitty(&mut command);
+    let mut running = command.spawn().unwrap();
+    let watched = || fs::read_to_string(rig.path("watched")).unwrap_or_default();
+    let own_record = || {
+        let mut records = fs::read_dir(rig.path("claude/sessions")).ok()?;
+        Some(records.next()?.unwrap().path())
+    };
+    eventually("the tab never cleared", || own_record().is_some());
+    let own_record = own_record().unwrap();
+    let first = after(&rig.arguments(), "--session-id").to_owned();
+    known(&rig, "#9", &format!("claude:{now}"));
+    let files = |conversation: &str, title: &str| {
+        let handle = format!("claude:{conversation}");
+        let mut filed = create(&handle);
+        filed[3] = title;
+        said(&rig.tj_in_kitty(&[], &filed)).to_string()
+    };
+    let hears = |conversation: &str, title: &str| {
+        let told = files(conversation, title);
+        eventually(title, || watched().contains(title));
+        told
+    };
+    let leaves = |title: &str| {
+        thread::sleep(Duration::from_secs(3));
+        let told = files(&first, title);
+        assert!(!told.contains("TJ shows it"), "{title}: {told}");
+        thread::sleep(Duration::from_secs(3));
+        assert!(!watched().contains(title), "{title}: {}", watched());
+    };
+    hears(&first, "Left by the clear");
+    // Its watch runs by now, and the reply says so.
+    let served = "TJ shows it in the running session";
+    let told = hears(&first, "Left by it too");
+    assert!(told.contains(served), "{told}");
+
+    // A Claude that TJ didn't start opens it, then closes.
+    let mut elsewhere = Command::new("sleep").arg("60").spawn().unwrap();
+    let record = rig.path(&format!("claude/sessions/{}.json", elsewhere.id()));
+    let open =
+        json!({"pid": elsewhere.id(), "sessionId": first, "startedAt": 32_503_680_000_000_u64});
+    fs::write(&record, open.to_string()).unwrap();
+    leaves("While it is open elsewhere");
+    // As while its own Claude writes its record.
+    let own = fs::read(&own_record).unwrap();
+    fs::write(&own_record, "{").unwrap();
+    thread::sleep(Duration::from_secs(3));
+    assert!(!watched().contains("While it is open elsewhere"));
+    fs::write(&own_record, own).unwrap();
+    elsewhere.kill().unwrap();
+    elsewhere.wait().unwrap();
+    eventually("nobody else has it now", || {
+        watched().contains("While it is open elsewhere")
+    });
+
+    // Another tab had it, and went on to a conversation of its own.
+    let mut other = Command::new("sleep").arg("60").spawn().unwrap();
+    let tab = Wrapper::running(other.id(), &Table).unwrap().unwrap();
+    let conversation = Handle::new(Client::Claude, first.parse().unwrap());
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    store
+        .note_caller(tab, conversation, chrono::Utc::now())
+        .unwrap();
+    leaves("After another tab had it");
+    let told = hears(&now, "For the one open now");
+    assert!(told.contains(served), "{told}");
+
+    other.kill().unwrap();
+    other.wait().unwrap();
     fs::write(rig.path("told"), "").unwrap();
     running.wait().unwrap();
 }

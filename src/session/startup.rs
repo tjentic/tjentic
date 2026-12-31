@@ -1819,9 +1819,11 @@ impl Opened {
         let stopped = AtomicBool::new(false);
         let (waited, (closed, ended), renamed) = std::thread::scope(|scope| {
             if let Some(restart) = self.restart {
-                let worker = &self.worker;
+                let (worker, stopped) = (&self.worker, &stopped);
+                let done = restarts::State::Done;
                 scope.spawn(move || {
-                    Tab::end_restart(runtime, worker, restart, &restarts::State::Done, REOPENS);
+                    let runs = || !stopped.load(Ordering::Acquire);
+                    Tab::end_restart(runtime, worker, restart, &done, runs);
                 });
             }
             if let Some((id, handle, profile, before)) = taking {

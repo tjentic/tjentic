@@ -6,6 +6,7 @@ diesel::table! {
         tab_started_at -> Text,
         host -> Text,
         native_id -> Text,
+        came_at -> Text,
     }
 }
 

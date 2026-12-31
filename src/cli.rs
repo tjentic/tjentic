@@ -473,22 +473,6 @@ impl Showing {
         self.profile.conversation_of(&self.above, &Processes)
     }
 
-    /// The conversations that the tab with `conversation` open now has had, that one included, or
-    /// `None` while Claude's records can't tell.
-    fn had(
-        conversation: Uuid,
-        folders: &Folders,
-        db: &mut Store,
-    ) -> Result<Option<Vec<Handle>>, FindError> {
-        let now = Handle::new(Client::Claude, conversation);
-        let had = Session::calling(now, folders, db).and_then(|session| session.had(folders, db));
-        match had {
-            Ok(had) => Ok(Some(had)),
-            Err(FindError::Records(_)) => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
     /// Whether a Claude has `owner`'s conversation open.
     fn is_elsewhere(&self, owner: &Owner) -> bool {
         let running = self.profile.running(owner.thread(), &Processes);
@@ -721,43 +705,53 @@ impl Service {
         folders: &Folders,
         once: bool,
     ) -> Result<()> {
-        let mut watched = vec![(owner.clone(), self.subscribe(owner)?)];
+        // Each with the subscription that says it is served, while it is.
+        let mut watched = vec![(owner.clone(), Some(self.subscribe(owner)?))];
         let client = (owner.client() == Client::Claude).then(|| Showing::under(owner.profile()));
-        let mut known = None;
+        let (mut known, mut tab) = (None, None);
         let mut round = || -> Result<bool> {
-            let now = client.as_ref().and_then(Showing::conversation);
+            // Claude's record can't be read while Claude writes it.
+            let now = client.as_ref().and_then(Showing::conversation).or(known);
             if let Some(open) = now
                 && known != now
             {
-                let had = Showing::had(open, folders, db)?;
-                let told = had.is_some();
-                let had = had.unwrap_or_default().into_iter().map(Handle::native_id);
-                for conversation in had.chain([open]) {
-                    if watched
-                        .iter()
-                        .all(|(owner, _)| owner.thread() != conversation)
-                    {
-                        let profile = owner.profile().to_path_buf();
-                        let next = Owner::new(owner.client(), profile, conversation)?;
-                        let subscription = self.subscribe(&next)?;
-                        watched.push((next, subscription));
-                    }
-                }
-                if told {
-                    known = now;
+                let session = Session::calling(Handle::new(owner.client(), open), folders, db);
+                match session.and_then(|session| Ok(session.own_tab(folders)?)) {
+                    Ok(own) => (known, tab) = (now, own),
+                    // Claude's records can't tell yet.
+                    Err(FindError::Records(_)) => {}
+                    Err(error) => return Err(error.into()),
                 }
             }
-            for (owner, _) in &watched {
-                // One the client left may be open in another tab, whose own watch serves it.
+            let had = match tab {
+                Some(tab) => db.had(tab)?,
+                None => Vec::new(),
+            };
+            for conversation in had.iter().map(|had| had.native_id()).chain(now) {
+                if watched.iter().all(|(o, _)| o.thread() != conversation) {
+                    let profile = owner.profile().to_path_buf();
+                    watched.push((Owner::new(owner.client(), profile, conversation)?, None));
+                }
+            }
+            for (owner, subscription) in &mut watched {
+                let session = Handle::new(owner.client(), owner.thread());
+                // One the client left may be open in another tab, or have been since, whose own
+                // watch serves it.
                 let left = now.is_some_and(|now| now != owner.thread());
-                if left && client.as_ref().is_some_and(|c| c.is_elsewhere(owner)) {
+                if left
+                    && (client.as_ref().is_some_and(|c| c.is_elsewhere(owner))
+                        || tab.is_some() && !had.contains(&session))
+                {
+                    *subscription = None;
                     continue;
+                }
+                if subscription.is_none() {
+                    *subscription = Some(self.subscribe(owner)?);
                 }
                 let given = deliver(db, adapter, Some(owner), once)?;
                 if once && given {
                     return Ok(true);
                 }
-                let session = Handle::new(owner.client(), owner.thread());
                 if tell(db, adapter, session, once)? && once {
                     return Ok(true);
                 }

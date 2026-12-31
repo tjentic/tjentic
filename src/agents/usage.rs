@@ -43,7 +43,7 @@ impl Accounts<'_> {
             .unwrap_or_default();
         let record = self.folders.claude_answers()?;
         // Claude's question still stands after a failure, which `stop` then reports.
-        let _ = Consent::new(record, trust).pass_on(self.folder);
+        let _ = Consent::new(self.folders.claude()?, record, trust).pass_on(self.folder);
         Ok(claude::questions::Session {
             profile: self.folders.claude()?,
             record,

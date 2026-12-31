@@ -1014,7 +1014,11 @@ fn claude(
         Ok(
             claude::Driver::locate(&program::installed()?, folders.claude()?, folders.cache()?)?
                 .with_permission_mode(settings.permission_mode)
-                .with_consent(Consent::new(folders.claude_answers()?, trust)),
+                .with_consent(Consent::new(
+                    folders.claude()?,
+                    folders.claude_answers()?,
+                    trust,
+                )),
         )
     };
     Ok(startup::open(

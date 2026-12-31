@@ -182,9 +182,16 @@ fn a_codex_session_s_tab_opens_on_claude_while_its_model_is_at_its_limit() {
     let why = "claude would first ask whether you trust";
     assert!(said(&refused).contains(why), "{}", said(&refused));
 
-    // With one, TJ gives Claude the user's yes.
+    // Nor can TJ answer where Claude reads its older file.
     fs::create_dir_all(rig.path("claude")).unwrap();
     fs::write(rig.path("claude/.claude.json"), "{}").unwrap();
+    let older = rig.path("claude/.config.json");
+    fs::write(&older, r#"{"theme": "dark"}"#).unwrap();
+    let refused = hand_off(TASK);
+    assert!(said(&refused).contains(why), "{}", said(&refused));
+    fs::remove_file(older).unwrap();
+
+    // With the newer one alone, TJ gives Claude the user's yes.
     let (receipt, script) = opened(&rig, &hand_off(TASK));
 
     assert!(script.contains(" claude --handoff "), "{script}");

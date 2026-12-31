@@ -5,15 +5,17 @@
 pub mod consent;
 
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use serde_json::Value;
 
 use super::SettingsFile;
 use crate::{
     domain::{client::Client, plugin::Identity, usage::ports::OpenError},
+    folders::{NotUnicodeError, PathExt as _},
     plugins::claude::{Installs, ReadError},
     worktree::{DiscoverError, GitError, Worktree},
 };
@@ -75,8 +77,8 @@ fn without_links(folder: &Path) -> Result<PathBuf, Error> {
 }
 
 /// Where Claude keeps the user's answer for `folder`, a path without links that `worktree` holds:
-/// the repository's main worktree, or the Git folder of a bare one. Outside Git, the folder
-/// itself.
+/// the repository's main worktree, or for a bare one its Git folder, or the folder that holds that
+/// as `.git`. Outside Git, the folder itself.
 fn root(folder: &Path, worktree: Option<&Worktree>) -> Result<PathBuf, Error> {
     let Some(worktree) = worktree else {
         return Ok(folder.to_path_buf());
@@ -89,6 +91,32 @@ fn root(folder: &Path, worktree: Option<&Worktree>) -> Result<PathBuf, Error> {
     Ok(worktree.main_root()?.unwrap_or(common))
 }
 
+/// Whether `git`, a Git folder that worktrees share, is one whose own path every Claude keeps the
+/// answer under. Claude Code 2.1.358 puts `worktrees:` before any other, and 2.1.332 doesn't.
+fn is_named_for_git(git: &Path) -> bool {
+    let name = git.file_name().unwrap_or_default();
+    let is_submodule = || git.iter().any(|part| part == ".git");
+    name == ".bare" || name.as_encoded_bytes().ends_with(b".git") || is_submodule()
+}
+
+/// How Claude names `folder` in its file: with `/` on every platform, and in composed characters.
+fn key(folder: &Path) -> Result<String, NotUnicodeError> {
+    let composed = ComposingNormalizerBorrowed::new_nfc().normalize(folder.text()?);
+    Ok(if cfg!(windows) {
+        composed.replace('\\', "/")
+    } else {
+        composed.into_owned()
+    })
+}
+
+/// The older file in `profile` that Claude reads in place of its record while it holds anything.
+fn older(profile: &Path) -> Option<PathBuf> {
+    let file = profile.join(".config.json");
+    fs::metadata(&file)
+        .is_ok_and(|found| found.is_file() && found.len() > 0)
+        .then_some(file)
+}
+
 impl Session<'_> {
     /// What stops it, once its clone's personal layer selects the plugins `personal`.
     ///
@@ -99,7 +127,7 @@ impl Session<'_> {
         &self,
         personal: impl IntoIterator<Item = &'a Identity>,
     ) -> Result<Option<OpenError>, Error> {
-        let answers = read(self.record.to_path_buf())?;
+        let answers = read(older(self.profile).unwrap_or_else(|| self.record.to_path_buf()))?;
         if !self.trusted(&answers)? {
             return Ok(Some(OpenError::Untrusted {
                 client: Client::Claude,
@@ -129,7 +157,7 @@ impl Session<'_> {
         let folder = without_links(self.folder)?;
         let worktree = Worktree::discover_if_in_git(&folder)?;
         let root = root(&folder, worktree.as_ref())?;
-        let candidates: Vec<&Path> = folder
+        let candidates: Vec<PathBuf> = folder
             .ancestors()
             .take_while(|folder| {
                 worktree
@@ -137,11 +165,13 @@ impl Session<'_> {
                     .is_none_or(|worktree| folder.starts_with(worktree.root()))
             })
             .chain([root.as_path()])
+            // Claude's file holds only text.
+            .filter_map(|folder| key(folder).ok().map(PathBuf::from))
             .collect();
         Ok(projects
             .iter()
             .filter(|(_, project)| project[TRUSTED] == true)
-            .any(|(trusted, _)| candidates.contains(&Path::new(trusted))))
+            .any(|(trusted, _)| candidates.iter().any(|folder| folder == Path::new(trusted))))
     }
 
     /// Whether it opens in the mode that skips every permission, which the user hasn't accepted.

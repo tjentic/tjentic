@@ -22,15 +22,14 @@ use std::{
 
 use atomic_write_file::AtomicWriteFile;
 use backon::{BlockingRetryable as _, ConstantBuilder};
-use icu_properties::{CodePointMapData, props::CanonicalCombiningClass};
 use serde_json::{json, value::RawValue};
 use thiserror::Error;
 
-use super::{TRUSTED, root, without_links};
+use super::{TRUSTED, is_named_for_git, key, older, root, without_links};
 use crate::{
     agents::trust::{CheckError, Trust},
     config::ErrorExt as _,
-    folders::{NotUnicodeError, PathExt as _},
+    folders::NotUnicodeError,
     worktree::Worktree,
 };
 
@@ -52,9 +51,6 @@ pub enum PassError {
     /// Claude's file holds paths as text.
     #[error(transparent)]
     Text(#[from] NotUnicodeError),
-    /// Claude composes a letter and its accent into one character, and TJ can't.
-    #[error("cannot tell how Claude writes {}", .0.display())]
-    Decomposed(PathBuf),
     /// Claude's file isn't in the form TJ knows.
     #[error("{} isn't as Claude writes it", .path.display())]
     Form {
@@ -79,28 +75,37 @@ pub enum PassError {
 /// Your yes to TJ, to pass on to Claude.
 #[derive(Debug, Clone)]
 pub struct Consent {
+    /// Claude's profile.
+    profile: PathBuf,
     /// The file where Claude records the user's answers.
     record: PathBuf,
     trust: Trust,
 }
 
 impl Consent {
-    /// What `trust` holds, for the Claude whose record is the file `record`.
-    pub fn new(record: &Path, trust: Trust) -> Self {
+    /// What `trust` holds, for the Claude whose profile is `profile` and whose record is the file
+    /// `record`.
+    pub fn new(profile: &Path, record: &Path, trust: Trust) -> Self {
         Self {
+            profile: profile.to_path_buf(),
             record: record.to_path_buf(),
             trust,
         }
     }
 
     /// Answer Claude's trust question for `folder`, where TJ may start an agent, when you said yes
-    /// to the repository or folder Claude would ask about. Nothing is written where Claude has the
-    /// answer or has no file yet.
+    /// to all that the answer covers. Nothing is written where Claude has the answer, has no file
+    /// yet or reads its older one.
     pub fn pass_on(&self, folder: &Path) -> Result<(), PassError> {
+        if older(&self.profile).is_some() {
+            return Ok(());
+        }
         let folder = without_links(folder)?;
         let worktree = Worktree::discover_if_in_git(&folder).map_err(super::Error::from)?;
         let root = root(&folder, worktree.as_ref())?;
-        if !self.trust.agreed(&folder, &root)? {
+        // Where Claude keeps the answer for another Git folder depends on its version.
+        let is_git_folder = worktree.is_some() && !root.join(".git").exists();
+        if is_git_folder && !is_named_for_git(&root) || !self.trust.agreed(&folder, &root)? {
             return Ok(());
         }
         let key = key(&root)?;
@@ -158,23 +163,6 @@ impl Consent {
             source,
         }
     }
-}
-
-/// How Claude names `root` in its file: with `/` on every platform, and in composed characters.
-fn key(root: &Path) -> Result<String, PassError> {
-    let text = root.text()?;
-    let class = CodePointMapData::<CanonicalCombiningClass>::new();
-    let jamo = '\u{1100}'..='\u{11ff}';
-    if text.chars().any(|letter| {
-        class.get(letter) != CanonicalCombiningClass::NotReordered || jamo.contains(&letter)
-    }) {
-        return Err(PassError::Decomposed(root.to_path_buf()));
-    }
-    Ok(if cfg!(windows) {
-        text.replace('\\', "/")
-    } else {
-        text.to_owned()
-    })
 }
 
 /// A new text for Claude's file, and the one it was made from.
@@ -286,7 +274,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::agents::claude::questions::Session;
+    use crate::agents::{claude::questions::Session, trust::Subject};
 
     /// What Claude's file holds besides its projects, with a field no TJ knows.
     const OTHER: &str =
@@ -329,6 +317,16 @@ mod tests {
             folder
         }
 
+        /// A bare repository at `git` with one worktree at `worktree`.
+        fn bare(&self, git: &str, worktree: &str) -> (PathBuf, PathBuf) {
+            let [git, worktree] = [git, worktree].map(|name| self.root.join(name));
+            let [bare, tree] = [&git, &worktree].map(|path| path.to_str().unwrap());
+            let source = self.repository("source");
+            self::git(&source, &["clone", "-q", "--bare", ".", bare]);
+            self::git(&git, &["worktree", "add", "-q", "-b", "tree", tree]);
+            (git, worktree)
+        }
+
         /// Say yes to each question a start in `folder` asks, as `tj claude` does.
         fn say_yes(&self, folder: &Path) {
             for subject in self.trust.outstanding(folder).unwrap() {
@@ -336,8 +334,26 @@ mod tests {
             }
         }
 
+        /// Say yes to everything in `folder`, as `tj trust <folder>` does.
+        fn say_yes_to_all(&self, folder: &Path) {
+            for subject in self.trust.standing(folder).unwrap().subjects {
+                self.trust.record(&subject).unwrap();
+            }
+        }
+
         fn pass_on(&self, folder: &Path) -> Result<(), PassError> {
-            Consent::new(&self.record, self.trust.clone()).pass_on(folder)
+            Consent::new(&self.root, &self.record, self.trust.clone()).pass_on(folder)
+        }
+
+        /// Whether TJ would open a Claude nobody watches in `folder`.
+        fn opens(&self, folder: &Path) -> bool {
+            let session = Session {
+                profile: &self.root,
+                record: &self.record,
+                folder,
+                permission_mode: None,
+            };
+            session.stop([]).unwrap().is_none()
         }
 
         fn text(&self) -> String {
@@ -392,23 +408,20 @@ mod tests {
     fn claude_gets_the_answer_for_the_path_it_looks_up() {
         let user = User::new();
         let main = user.repository("main");
-        let from = main.to_str().unwrap();
         git(&main, &["worktree", "add", "-q", "../linked"]);
-        git(&user.root, &["clone", "-q", "--bare", from, "app.git"]);
-        let bare = user.root.join("app.git");
-        git(&bare, &["worktree", "add", "-q", "-b", "f", "../of-bare"]);
+        let (app, of_app) = user.bare("app.git", "of-app");
+        let (hidden, of_hidden) = user.bare("work/.bare", "work/main");
         let outer = user.repository("outer");
+        let from = main.to_str().unwrap();
         git(&outer, &["submodule", "--quiet", "add", from, "module"]);
         let nested = user.repository("main/nested");
-        let plain = user.folder("plain");
-        fs::write(plain.join("CLAUDE.md"), "").unwrap();
         for (folder, asked) in [
             (&user.folder("main/src"), &main),
             (&user.root.join("linked"), &main),
-            (&user.root.join("of-bare"), &bare),
+            (&of_app, &app),
+            (&of_hidden, &hidden),
             (&outer.join("module"), &outer.join("module")),
             (&nested, &nested),
-            (&plain, &plain),
         ] {
             fs::write(&user.record, "{}").unwrap();
             user.say_yes(folder);
@@ -416,13 +429,70 @@ mod tests {
             user.pass_on(folder).unwrap();
 
             assert_eq!(user.trusted(), [written(asked)], "{}", folder.display());
-            let stop = Session {
-                profile: &user.root,
-                record: &user.record,
-                folder,
-                permission_mode: None,
-            };
-            assert!(stop.stop([]).unwrap().is_none(), "{}", folder.display());
+            assert!(user.opens(folder), "{}", folder.display());
+        }
+    }
+
+    /// What Claude's answer for the path covers was seen in Claude Code 2.1.332 and 2.1.358.
+    #[test]
+    fn a_yes_for_less_than_claude_s_answer_covers_is_not_passed_on() {
+        let user = User::new();
+        // Claude's answer is for every worktree.
+        let (app, of_app) = user.bare("app.git", "sandbox/app");
+        user.say_yes_to_all(&of_app);
+        user.pass_on(&of_app).unwrap();
+        assert_eq!(user.trusted(), [""; 0]);
+        user.say_yes_to_all(&app);
+        user.pass_on(&of_app).unwrap();
+        assert_eq!(user.trusted(), [written(&app)]);
+
+        // Claude's answer is for the folders below too, whatever is put there later.
+        let plain = user.folder("plain");
+        fs::write(plain.join("CLAUDE.md"), "").unwrap();
+        // Beside a bare `.git`, that is any folder that is no worktree.
+        let (_, beside) = user.bare("project/.git", "project/main");
+        // Nor does a repository that holds the home folder answer for the folders in it.
+        let above = user.repository("users");
+        let mut own = User::new();
+        own.trust = Trust::new(
+            &user.root.join("own"),
+            Some(&above.join("me")),
+            ["CLAUDE.md"],
+        );
+        for (user, folder, asked) in [
+            (&user, &plain, &plain),
+            (&user, &beside, &user.root.join("project")),
+            (&own, &above, &above),
+        ] {
+            fs::write(&user.record, "{}").unwrap();
+            user.say_yes(folder);
+
+            user.pass_on(folder).unwrap();
+
+            assert_eq!(user.trusted(), [""; 0], "{}", folder.display());
+            assert!(!user.opens(folder), "{}", folder.display());
+
+            user.say_yes_to_all(asked);
+            user.pass_on(folder).unwrap();
+
+            assert_eq!(user.trusted(), [written(asked)]);
+            assert!(user.opens(folder), "{}", folder.display());
+        }
+    }
+
+    /// Claude Code 2.1.332 keeps its answer under the Git folder's path, and 2.1.358 under another
+    /// name, unless the folder is named as Git folders are.
+    #[test]
+    fn a_git_folder_newer_claudes_name_otherwise_is_left_to_claude() {
+        let user = User::new();
+        user.trust.record(&Subject::computer()).unwrap();
+        for name in ["hidden", "app.git/inner", "app.git.old", "APP.GIT"] {
+            let (_, worktree) = user.bare(&format!("{name}/of/{name}"), &format!("{name}-tree"));
+
+            user.pass_on(&worktree).unwrap();
+
+            assert_eq!(user.trusted(), [""; 0], "{name}");
+            assert!(!user.opens(&worktree), "{name}");
         }
     }
 
@@ -436,7 +506,7 @@ mod tests {
         let borrowed = user.folder("borrowed");
         let link = format!("gitdir: {}\n", project.join(".git").display());
         fs::write(borrowed.join(".git"), link).unwrap();
-        user.say_yes(&borrowed);
+        user.say_yes_to_all(&borrowed);
         let before = user.text();
 
         for folder in [&project, &plain, &home] {
@@ -447,9 +517,7 @@ mod tests {
         user.pass_on(&borrowed).unwrap();
         assert!(!user.trusted().contains(&written(&project)));
 
-        user.trust
-            .record(&crate::agents::trust::Subject::computer())
-            .unwrap();
+        user.trust.record(&Subject::computer()).unwrap();
         for folder in [&home, &project, &plain] {
             user.pass_on(folder).unwrap();
         }
@@ -458,6 +526,33 @@ mod tests {
         for folder in [&project, &plain] {
             assert!(trusted.contains(&written(folder)), "{trusted:?}");
         }
+    }
+
+    /// Claude Code 2.1.332 and 2.1.358 read the older file while it holds anything.
+    #[test]
+    fn nothing_is_written_or_believed_where_claude_reads_its_older_file() {
+        let user = User::new();
+        let folder = user.repository("project");
+        user.say_yes(&folder);
+        let older = user.root.join(".config.json");
+        let before = user.text();
+        fs::write(&older, "{}").unwrap();
+
+        user.pass_on(&folder).unwrap();
+
+        assert_eq!(user.text(), before);
+        let answer = json!({"projects": {written(&folder): {TRUSTED: true}}}).to_string();
+        fs::write(&user.record, &answer).unwrap();
+        assert!(!user.opens(&folder));
+
+        fs::write(&older, &answer).unwrap();
+        assert!(user.opens(&folder));
+
+        fs::write(&older, "").unwrap();
+        fs::write(&user.record, before).unwrap();
+        user.pass_on(&folder).unwrap();
+        assert_eq!(user.trusted(), [written(&folder)]);
+        assert!(user.opens(&folder));
     }
 
     #[test]
@@ -560,7 +655,7 @@ mod tests {
     #[test]
     fn a_save_made_without_the_lock_is_kept() {
         let user = User::new();
-        let consent = Consent::new(&user.record, user.trust.clone());
+        let consent = Consent::new(&user.root, &user.record, user.trust.clone());
         let lock = Lock::take(&user.record).unwrap();
         let change = consent.unanswered("/work").unwrap().unwrap();
         let saved = "{\"saved\": \"meanwhile\"}";
@@ -588,8 +683,7 @@ mod tests {
         let folders: Vec<PathBuf> = (0..8)
             .map(|number| {
                 let folder = user.folder(&format!("plain-{number}"));
-                fs::write(folder.join("CLAUDE.md"), "").unwrap();
-                user.say_yes(&folder);
+                user.say_yes_to_all(&folder);
                 folder
             })
             .collect();
@@ -621,15 +715,29 @@ mod tests {
         assert_eq!(user.trusted().len(), folders.len());
     }
 
+    /// Claude Code 2.1.332 and 2.1.358 looked up and wrote these names so.
     #[test]
-    fn a_name_claude_would_compose_is_left_to_claude() {
+    fn a_name_is_written_as_claude_composes_it() {
         let user = User::new();
-        let before = user.text();
-        for (name, passes) in [("re\u{301}sume", false), ("caf\u{e9}", true)] {
+        for (name, composed) in [
+            ("re\u{301}sume", "r\u{e9}sume"),
+            ("\u{b95}\u{bc7}\u{bbe}", "\u{b95}\u{bcb}"),
+            ("x\u{212b}", "x\u{c5}"),
+            ("\u{f900}", "\u{8c48}"),
+            ("\u{1100}\u{1161}", "\u{ac00}"),
+            ("\u{958}", "\u{915}\u{93c}"),
+            ("caf\u{e9}", "caf\u{e9}"),
+            ("\u{e01}\u{e48}\u{e32}", "\u{e01}\u{e48}\u{e32}"),
+            ("\u{915}\u{94d}\u{937}", "\u{915}\u{94d}\u{937}"),
+        ] {
+            fs::write(&user.record, "{}").unwrap();
             let folder = user.repository(name);
             user.say_yes(&folder);
-            assert_eq!(user.pass_on(&folder).is_ok(), passes, "{name}");
-            assert_eq!(user.text() != before, passes, "{name}");
+
+            user.pass_on(&folder).unwrap();
+
+            assert_eq!(user.trusted(), [written(&user.root.join(composed))]);
+            assert!(user.opens(&folder), "{name}");
         }
     }
 

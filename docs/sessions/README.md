@@ -130,18 +130,22 @@ Your answers are in `trust.json` in TJ's state folder, so a store that starts ag
 
 ### The agents' own questions
 
-After your yes to TJ, neither agent asks again:
+Your yes to TJ answers the agents' own questions too:
 
 - **Codex** is told the folder is trusted, for that session only.
-- **Claude Code** keeps your answers in its own `.claude.json`. Before TJ opens it in a terminal, TJ adds your yes there for that repository, or for the folder outside Git.
+- **Claude Code** keeps your answers in its own `.claude.json`. Before TJ opens it in a terminal, TJ adds your yes there, where it covers all that Claude's own answer would.
   - Nothing else in the file changes, and TJ writes it under the lock Claude's own sessions use.
   - Claude started without TJ then doesn't ask there either.
 - **Claude Code still asks** in these cases:
-  - You haven't said yes to that repository or folder, as when you start in one that holds no agent's files.
-  - You start in your home folder, whose answer Claude never keeps.
-  - Claude has no `.claude.json` yet, or TJ can't read or lock it.
-  - The path holds letters built from combining marks, as some accented names do.
-  - Your profile still has the older `.config.json`, which Claude reads in place of `.claude.json`.
+  - **Outside Git, your yes was for one folder alone,** or none was needed because it holds no agent's files. Claude's answer also covers the folders inside, so TJ passes on only a yes from `tj trust <folder>` or `tj trust`.
+  - **A bare repository is kept as `.git`** in a folder with its worktrees. Claude's answer covers everything in that folder, so say `tj trust` for the folder, not only for the repository.
+  - **Your yes covers one worktree of a bare repository,** and not its Git folder. Claude's answer is for all of its worktrees.
+  - **A Git folder that worktrees share has a name of its own.** TJ passes on a yes for one named `.git`, `.bare` or `<name>.git`, or a submodule's. For any other, where Claude keeps the answer depends on its version.
+  - **You start in your home folder,** whose answer Claude never keeps.
+  - **Claude has no `.claude.json` yet,** or TJ can't read or lock it.
+  - **Your profile has the older `.config.json`** with anything in it, which Claude reads in place of `.claude.json`.
+
+`tj handoff` doesn't move work to Claude at a usage limit where Claude would still ask.
 
 ### Where you haven't said yes
 

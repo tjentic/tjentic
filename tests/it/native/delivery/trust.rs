@@ -117,3 +117,59 @@ fn claude_asks_its_own_trust_question_but_not_after_your_yes_to_tj() {
     let kept: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
     assert_eq!(kept["later"], known["later"], "{kept}");
 }
+
+/// The paths and the reach of Claude's own answers, which TJ goes by.
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn claude_asks_only_where_its_answer_would_cover_more_than_your_yes() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let record = profile.folder("claude").join(".claude.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let known = json!({"hasCompletedOnboarding": true, "theme": "dark"});
+    fs::write(&record, known.to_string()).unwrap();
+    let source = profile.project("source", &[("a", "")]);
+    let git = |folder: &Path, arguments: &[&str]| {
+        let mut command = profile.command("git");
+        command.args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]);
+        let output = command.args(arguments).current_dir(folder).output();
+        succeeded(&output.unwrap(), "git");
+    };
+    git(&source, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    for (bare, worktree) in [
+        ("app.git", "of-app"),
+        ("work/.bare", "work/main"),
+        ("beside/.git", "beside/main"),
+        ("hidden", "of-hidden"),
+    ] {
+        let [bare, worktree] = [bare, worktree].map(|name| profile.folder(name));
+        let from = source.to_str().unwrap();
+        git(
+            &source,
+            &["clone", "-q", "--bare", from, bare.to_str().unwrap()],
+        );
+        let tree = worktree.to_str().unwrap();
+        git(&bare, &["worktree", "add", "-q", "-b", "tree", tree]);
+    }
+    profile.project("re\u{301}sume\u{301}", &[]);
+    let alone = profile.folder("alone");
+    fs::create_dir_all(&alone).unwrap();
+    fs::write(alone.join("CLAUDE.md"), "").unwrap();
+
+    for (folder, asks) in [
+        ("of-app", false),
+        ("work/main", false),
+        ("re\u{301}sume\u{301}", false),
+        ("beside/main", true),
+        ("of-hidden", true),
+        ("alone", true),
+    ] {
+        let folder = profile.folder(folder);
+        say_yes(&profile, &folder);
+
+        let tj = Terminal::running(&profile, &folder, "tj claude");
+        let screen = tj.screen(&["trust", "Claude Code v"]);
+
+        assert_eq!(screen.contains("trust"), asks, "{screen}");
+    }
+}

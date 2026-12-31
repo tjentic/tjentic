@@ -371,22 +371,24 @@ impl Trust {
         self.missing(&ResolvedFolder::new(folder)?)
     }
 
-    /// Whether you said yes to `root`, where an agent keeps its own answer for `folder`, both
-    /// paths without links: `folder` itself, or its repository's main folder or bare Git folder.
-    /// A folder that needs no yes, as your home folder does, has none.
+    /// Whether you said yes to all that an agent's own answer kept for `root` covers, so that it may
+    /// be given one when it starts in `folder`, both paths without links. For a repository's main
+    /// folder or bare Git folder that is the whole repository, and for any other folder everything
+    /// in it. Your home folder needs no yes, so it has none.
     pub fn agreed(&self, folder: &Path, root: &Path) -> Result<bool, CheckError> {
         if self.home.as_deref() == Some(root) {
             return Ok(false);
         }
-        let place = |folder: &Path| {
-            self.repository(folder)
-                .unwrap_or_else(|| Place::Folder(folder.to_path_buf()))
-        };
-        let own = place(folder);
-        // A bare repository's Git folder, taken as a folder, is no checkout of the repository.
-        let place = match &own {
-            Place::Repository { git, .. } if git == root => own,
-            _ => place(root),
+        let place = match (self.repository(folder), self.repository(root)) {
+            (Some(Place::Repository { git, folder, .. }), _) if git == root => Place::Repository {
+                // Not the one worktree, which a yes for its own folder alone would cover.
+                checkout: git.clone(),
+                git,
+                folder,
+            },
+            // A repository's yes covers nothing else in a folder that holds your home folder.
+            (_, Some(main @ Place::Repository { .. })) if !self.holds_home(root) => main,
+            _ => Place::Everything(root.to_path_buf()),
         };
         Ok(self.yeses()?.trust(&place))
     }

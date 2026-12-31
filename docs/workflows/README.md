@@ -171,10 +171,15 @@ Claude’s session plugin runs `tj watch` to receive events. TJ doesn't wake a C
 
 Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. In a session, TJ uses that session's agent. In a plain shell, name a [registered agent](../architecture/README.md#adding-a-review-agent) with `--host`. A conflicting host stops the review.
 
+State the review's [lane](#choose-a-lane) and why, as for any delegated work. TJ refuses a review without `--lane` and `--reason` before it posts anything, and never picks the lane from the files changed. Rate the judgement the change needs:
+
+- **L4:** an ordinary review, or checking a change against a settled design.
+- **L2:** a high-stakes review.
+- **L1:** an independent evaluation of a consequential design.
+
 ```sh
-tj review 190
-tj review tjentic/tjentic#190 --host codex
-tj review tjentic/tjentic#190 --host claude
+tj review 190 --lane L4 --reason "Ordinary review of a specified change"
+tj review tjentic/tjentic#190 --host codex --lane L2 --reason "High-stakes change to the store"
 ```
 
 **Codex.** Use the [pinned client](../../clients.toml) with a managed ChatGPT login. TJ checks the active user and workspace, the model and effort, quota and isolation. In T3 Code or a terminal, TJ also matches the command to the open Codex turn. If that fails, retry from a new turn in the intended account. If the profile has a custom provider, extra instructions or tools TJ cannot disable, use a supported profile. TJ stops if it cannot verify the account or confine the reviewer. It never switches to Claude.
@@ -190,11 +195,11 @@ TJ finds the plugins itself.
 - **Checked copies.** A copy that doesn't hold exactly its pin's files is fetched again, once. A plugin the marketplace doesn't list, or that TJ can't fetch or check, stops the review before anything is posted.
 - **No plugins.** A review that applies no plugin doesn't read the marketplace or ask `gh` for a token.
 
-The lane comes from what the pull request changes:
+What the pull request changes chooses the procedures, not the lane:
 
 - **Subjects.** Each changed path gets one: a design where one of the base branch's `design-paths` patterns matches, critical code where one of its `critical-paths` patterns does, documents for a Markdown file, and code otherwise. A path both patterns match is a design.
-- **Lane.** The review runs once, on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents.
-- **Comment.** It names each subject with its paths' count, lane and procedure, and the agent, model, effort and lane used for both passes. If publication fails, TJ can post the saved review for the same head without running either pass again. It keeps the original reviewer and evidence even if your settings have changed.
+- **Lane.** The review runs once, on the lane you state, whatever its subjects.
+- **Comment.** It names each subject with its paths' count and procedure, and the agent, model, effort and lane used for both passes, with your reason for the lane. If publication fails, TJ can post the saved review for the same head without running either pass again. It keeps the original reviewer and evidence even if your settings have changed.
 - **A model at its limit.** When Claude says the lane's model reached a usage or spend limit, TJ runs both passes again on the next model, at the same effort:
 
   | The lane's model | Then |
@@ -222,7 +227,7 @@ critical-paths = ["src/**", "migrations/**"]
 
 Each key is optional:
 
-- **Procedures.** `critical` falls back to `code`'s procedure, because critical code is code. Any other subject without a key follows TJ's own instructions, never another subject's procedure. The second pass follows each subject's procedure for its paths.
+- **Procedures.** A subject without a key follows TJ's own instructions, never another subject's procedure. The second pass follows each subject's procedure for its paths.
 - **Patterns.** A pattern matches the whole path of a file, case-sensitively: `*` within one folder, `**` across any number. A pattern with no `*`, `?` or `[` matches that path and every path under it, so `migrations` covers `migrations/**`.
 - **Refused patterns.** TJ refuses a pattern that no file's path could match:
   - one that starts with `/` or `./`;
@@ -230,6 +235,7 @@ Each key is optional:
   - one that ends in `/`, such as `designs/`: write `designs`, or `designs/**` for the files under it.
 - **Empty lists.** TJ refuses `design-paths = []` and `critical-paths = []`, since a list that names no path does nothing. Leave the key out instead.
 - **No paths by default.** Without `design-paths` no path is a design, and without `critical-paths` no path is critical. So TJ refuses a `design` or `critical` procedure set without its paths, since it could never apply.
+- **No paths without their procedure.** TJ refuses `design-paths` without `design`, and `critical-paths` without `critical`. Alone they only ever chose the review's lane, which `--lane` replaced.
 
 `tj review` needs Git 2.41 or newer. TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours). It fetches only those two commits and their history into a new, empty repository under `reviews/` in TJ's cache folder (`~/.cache/tjentic` on Linux, `%LOCALAPPDATA%\tjentic\cache` on Windows), checks the head out there, detached, and removes it afterwards; the next review removes a folder that a killed review left. None of your branches, stashes or work in progress is in it, and no git hook or filter of yours runs there. The first review of a pull request reads all of it, from its merge base with the base branch to its head; a later one reads only what changed since, as [re-reviews](#re-reviews) says. Your own folder and your other worktrees are never touched.
 
@@ -306,7 +312,7 @@ TJ keeps a record of each pull request's findings in a hidden block that ends it
 
 - **Round 1** reads the whole pull request. Each finding about the pull request's change that blocks, or that sits on lines the round read, gets an ID, such as `R1-2`, and is tracked. A finding about code the pull request didn't change is filed as before; one TJ couldn't file is tracked, open and not blocking, until someone ticks to file or waive it.
 - **A later round** reads only what the author changed since the last reviewed commit: that commit moved onto today's base with `git merge-tree`, diffed with the head, so a merge of the base branch drops out.
-  - The whole pull request is there for context, and its subjects still choose the lane and the procedures, as for the first round. Both passes read the range.
+  - The whole pull request is there for context, and its subjects still choose the procedures, as for the first round. State the lane again: the round judges findings from the whole pull request. Both passes read the range.
   - **Verdicts:** the second pass gives a verdict on every open finding, fixed or not, with its evidence. A missing verdict ends the review in `error`, posting no record.
   - **New findings:** a new small finding on lines the round didn't read is shown folded away at the end of the comment, and not tracked, unless the reviewer recommends filing it and TJ can. Any other new finding is tracked under its own ID, even at an open one's file and line, so a repeat can only add a blocker, never hide one. The reviewer is told not to list an open finding again.
   - **Settled findings:** a finding that names a fixed one reopens it, taking the new finding's severity and wording. The reviewer is told not to report a waived or filed finding again while its code is unchanged. A finding that names one anyway, or names a reopened one a second time, is tracked as its own, and the earlier one stays as it was. TJ doesn't file such a repeat unless a later round recommends filing it again.

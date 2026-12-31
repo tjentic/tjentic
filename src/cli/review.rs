@@ -26,6 +26,7 @@ use tj::{
     domain::{
         forge::{Oid, Repository},
         item::PriorityPlace,
+        lane::{Lane, Reason, Stated},
         part::Parts,
         plugin::{self, Identity, Selection},
         review::{
@@ -70,6 +71,12 @@ pub(super) struct Review {
     /// The registered review agent. Required in a plain shell.
     #[arg(long)]
     host: Option<String>,
+    /// The review's lane, from L1, the most capable, to L6; TJ sets the model and effort.
+    #[arg(long, value_parser = Lane::parse, long_help = super::handoff::lane_help())]
+    lane: Lane,
+    /// Why the review has that lane: the judgement the change needs. The comment shows it.
+    #[arg(long, value_parser = Reason::new)]
+    reason: Reason,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
@@ -422,9 +429,6 @@ impl Review {
         // The base's, so the pull request can't choose its own review.
         let settings = project::review::settings(checkout.repository(), pull.base_head())?;
         let subjects = change.subjects(&settings.paths);
-        let lead = subjects
-            .lead()
-            .context("the pull request's change has no paths to review")?;
         let selection = Checkout::new(clone.clone())
             .proposed(
                 checkout.repository(),
@@ -436,8 +440,6 @@ impl Review {
         let upstream = Upstream::new(self.api.url(), &selection, &interrupted)?;
         let plugins = Plugins::hold(selection, state, &upstream, &interrupted)?;
         let standards = plugins.standards(&subjects, &settings.procedures)?;
-        // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
-        let lane = lead.lane();
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
@@ -450,16 +452,21 @@ impl Review {
             &change,
         )
         .listing(listed);
+        let stated = Stated {
+            lane: self.lane,
+            reason: self.reason.clone(),
+        };
         let passes = request
-            .prepare(lane, &ladder, &pass)
+            .prepare(stated, &ladder, &pass)
             .map_err(anyhow::Error::from_boxed)?;
         if let Some(reason) = passes.reason() {
             let reviewer = passes.reviewer();
             let notice = format!(
-                "tj review: {} {} at {} ({lane}), {reason}",
+                "tj review: {} {} at {} ({}), {reason}",
                 reviewer.agent(),
                 reviewer.model(),
-                reviewer.effort().as_str()
+                reviewer.effort().as_str(),
+                reviewer.lane()
             );
             let _ = writeln!(std::io::stderr().lock(), "{}", notice.for_terminal());
         }

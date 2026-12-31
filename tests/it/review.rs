@@ -403,8 +403,17 @@ impl Forge {
         command
     }
 
-    /// `tj review` with `args`, as an agent runs it.
+    /// `tj review` with `args`, as an agent runs it, on lane L4 unless they state a lane.
     pub(super) fn handing_over(&self, args: &[&str]) -> Command {
+        let mut command = self.unstated(args);
+        if !args.contains(&"--lane") {
+            command.args(["--lane", "L4", "--reason", "Ordinary review"]);
+        }
+        command
+    }
+
+    /// `tj review` with `args` alone.
+    fn unstated(&self, args: &[&str]) -> Command {
         let mut path = vec![self.path().join("bin")];
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         let bare = Url::from_file_path(self.path().join("github.git")).unwrap();
@@ -604,7 +613,7 @@ fn the_review_runs_in_a_new_checkout_of_the_head_from_another_worktree() {
     assert!(!brief.contains("<procedure"));
     assert!(brief.contains("<native-review>\nNo issues found.\n</native-review>"));
     assert!(
-        comment.contains("Procedures: code (2 paths, lane L4): TJ's default."),
+        comment.contains("Procedures: code (2 paths): TJ's default."),
         "{comment}"
     );
     // TJ applies no plugin of its own.
@@ -984,7 +993,7 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     assert!(brief.contains("<procedure name=\"example:review\">\nReview well.\n</procedure>"));
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains("Procedures: code (2 paths, lane L4): example:review."),
+        comment.contains("Procedures: code (2 paths): example:review."),
         "{comment}"
     );
     assert!(
@@ -1215,52 +1224,69 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
 }
 
 #[test]
-fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them() {
+fn a_design_is_reviewed_on_the_lane_the_caller_states_not_l1() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ndesign-paths = [\"designs/**\"]\ncritical-paths = [\"app.txt\"]\n");
-
-    // The pull request changes app.txt, which the base's settings make critical.
-    let critical = forge.review(&[]);
-
-    assert_eq!(code(&critical), 0, "{}", stderr(&critical));
-    let args = strings(&forge.calls()[1], "args");
-    assert_eq!(after(&args, "--model"), "opus");
-    assert_eq!(after(&args, "--effort"), "xhigh");
-    let comment = forge.comments().pop().unwrap();
-    assert!(
-        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L2, for its critical code)."),
-        "{comment}"
+    forge.plugin(
+        "example",
+        'a',
+        &[("skills/tasks/design/SKILL.md", "Check the design.")],
     );
-    assert!(
-        comment.contains(
-            "Procedures: critical code (1 path, lane L2): TJ's default; code (1 path, lane L4): \
-             TJ's default."
+    forge.configure("[review]\ndesign = \"example:design\"\ndesign-paths = [\"designs/**\"]\n");
+    forge.publish(&[("designs/lanes.md", "# Design\n\nOne more line.\n")]);
+
+    let output = forge.review(&["--lane", "L4", "--reason", "One line of a settled design"]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.ran(), ["native sonnet high", "judge sonnet high"]);
+    let comment = forge.comments().pop().unwrap();
+    for expected in [
+        "Reviewer: claude, `sonnet` at `high` (lane L4: ` One line of a settled design `).",
+        "Procedures: design (1 path): example:design;",
+    ] {
+        assert!(comment.contains(expected), "{expected}: {comment}");
+    }
+}
+
+#[test]
+fn a_review_without_a_lane_and_reason_is_refused_before_any_status() {
+    let forge = Forge::new();
+    for (stated, said) in [
+        (&[][..], "--lane <LANE>"),
+        (&["--lane", "L4"], "--reason <REASON>"),
+        (&["--reason", "Ordinary review"], "--lane <LANE>"),
+        (
+            &["--lane", "L7", "--reason", "Ordinary review"],
+            "expected one of L1, L2, L3, L4, L5, L6",
         ),
-        "{comment}"
-    );
+        (&["--lane", "L4", "--reason", " "], "it can't be empty"),
+    ] {
+        let output = forge
+            .unstated(&[&["7", "--host", "claude"], stated].concat())
+            .output()
+            .unwrap();
 
-    forge.publish(&[("designs/lanes.md", "# Design\n")]);
-    let design = forge.review(&[]);
+        assert_eq!(code(&output), 2, "{stated:?}");
+        assert!(stderr(&output).contains(said), "{}", stderr(&output));
+    }
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
+}
 
-    assert_eq!(code(&design), 0, "{}", stderr(&design));
-    let comment = forge.comments().pop().unwrap();
+#[test]
+fn paths_that_only_chose_the_lane_are_refused_before_any_status() {
+    let mut forge = Forge::new();
+    forge.configure("[review]\ndesign-paths = [\"designs/**\"]\n");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert!(
-        comment.contains("Reviewer: claude, `fable` at `xhigh` (lane L1, for its design)."),
-        "{comment}"
+        stderr(&output).contains("replaced by tj review --lane"),
+        "{}",
+        stderr(&output)
     );
-
-    // Without `design-paths`, no folder holds designs, `designs/` included.
-    forge.configure("[review]\ncritical-paths = [\"app.txt\"]\n");
-    forge.publish(&[("designs/lanes.md", "# Design\n\nMore.\n")]);
-    let undesigned = forge.review(&[]);
-
-    assert_eq!(code(&undesigned), 0, "{}", stderr(&undesigned));
-    let comment = forge.comments().pop().unwrap();
-    assert!(
-        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L2, for its critical code)."),
-        "{comment}"
-    );
-    assert!(comment.contains("documents (1 path, lane L4)"), "{comment}");
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]
@@ -1729,11 +1755,17 @@ fn a_blocking_finding_the_reviewer_recommends_filing_still_blocks_and_waits_for_
 #[test]
 fn a_failing_round_names_the_review_of_each_kind_of_file_a_fix_may_change() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"example:review\"\ncritical-paths = [\"app.txt\"]\n");
+    forge.configure(
+        "[review]\ncode = \"example:review\"\ncritical = \"example:critical\"\n\
+         critical-paths = [\"app.txt\"]\n",
+    );
     forge.plugin(
         "example",
         'a',
-        &[("skills/tasks/review/SKILL.md", "Code review.")],
+        &[
+            ("skills/tasks/review/SKILL.md", "Code review."),
+            ("skills/tasks/critical/SKILL.md", "Critical review."),
+        ],
     );
     forge.answer(
         "findings.json",
@@ -1743,12 +1775,12 @@ fn a_failing_round_names_the_review_of_each_kind_of_file_a_fix_may_change() {
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 1, "{}", stderr(&output));
-    // Critical code takes code's skill, and no path here is a design.
+    // No path here is a design.
     let said = format!(
         "check {}..HEAD, your fixes alone, and fix what that finds: a new blocker in a fix costs \
          another round. Check each kind of file the fixes change as follows, and run your client's \
          built-in review too where a skill doesn't run it:\n\
-         - critical code: example:review\n\
+         - critical code: example:critical\n\
          - code: example:review\n\
          - documents: your client's built-in review\n",
         &forge.head[..12]
@@ -2628,15 +2660,10 @@ fn a_failed_claude_pass_says_its_result_not_its_json() {
     );
 }
 
-impl Forge {
-    /// A pull request that changes a design, so its review runs on L1's Fable.
-    fn with_a_design() -> Self {
-        let mut forge = Self::new();
-        forge.configure("[review]\ndesign-paths = [\"designs/**\"]\n");
-        forge.publish(&[("designs/lanes.md", "# Design\n")]);
-        forge
-    }
+/// A review stated for L1, which runs on Fable.
+const CRITICAL_DESIGN: [&str; 4] = ["--lane", "L1", "--reason", "Critical design"];
 
+impl Forge {
     /// The pass, model and effort of each call, in order.
     fn ran(&self) -> Vec<String> {
         self.calls()
@@ -2677,10 +2704,10 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
             ],
         ),
     ] {
-        let mut forge = Forge::with_a_design();
+        let mut forge = Forge::new();
         forge.answer(pass, "limit fable");
 
-        let output = forge.review(&[]);
+        let output = forge.review(&CRITICAL_DESIGN);
 
         assert_eq!(code(&output), 0, "{pass}: {}", stderr(&output));
         assert_eq!(forge.ran(), ran);
@@ -2692,15 +2719,15 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
         );
         let [comment] = forge.comments().try_into().unwrap();
         assert!(
-            comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L1, for its design)."),
+            comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L1: ` Critical design `)."),
             "{comment}"
         );
         assert!(comment.contains(stood_in), "{comment}");
 
         // The next review tries Fable first, which has room again.
         forge.answer(pass, "answer");
-        forge.publish(&[("designs/lanes.md", "# Design\n\nMore.\n")]);
-        let next = forge.review(&[]);
+        forge.publish(&[("notes.md", "More.\n")]);
+        let next = forge.review(&CRITICAL_DESIGN);
 
         assert_eq!(code(&next), 0, "{pass}: {}", stderr(&next));
         assert_eq!(
@@ -2719,12 +2746,10 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
 
 #[test]
 fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
-    let design = "[review]\ndesign-paths = [\"app.txt\"]\n";
-    let critical = "[review]\ncritical-paths = [\"app.txt\"]\n";
     let haiku = "[lanes.claude.L4]\nmodel = \"haiku\"\n";
-    for (settings, lanes, limited, ran, exit, by, why) in [
+    for (lane, lanes, limited, ran, exit, by, why) in [
         (
-            critical,
+            "L2",
             "",
             "limit opus",
             &[
@@ -2737,7 +2762,7 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             "`sonnet` did this review because `opus`, the lane's model, reached a usage",
         ),
         (
-            "",
+            "L4",
             haiku,
             "limit haiku sonnet",
             &[
@@ -2751,7 +2776,7 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             "`opus` did this review because `haiku`, the lane's model, and `sonnet` reached a usage",
         ),
         (
-            "",
+            "L4",
             "",
             "limit sonnet",
             &["native sonnet high", "native opus high", "judge opus high"],
@@ -2760,7 +2785,7 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             "`opus` did this review because `sonnet`, the lane's model, reached a usage",
         ),
         (
-            design,
+            "L1",
             "",
             "limit fable opus sonnet",
             &[
@@ -2773,14 +2798,13 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             "`sonnet` did this review because `fable`, the lane's model, and `opus` reached a usage",
         ),
     ] {
-        let mut forge = Forge::new();
-        forge.configure(settings);
+        let forge = Forge::new();
         let own = super::settings(forge.path());
         fs::create_dir_all(&own).unwrap();
         fs::write(own.join("config.toml"), lanes).unwrap();
         forge.answer("native", limited);
 
-        let output = forge.review(&[]);
+        let output = forge.review(&["--lane", lane, "--reason", "Its judgement"]);
 
         assert_eq!(code(&output), exit, "{limited}: {}", stderr(&output));
         assert_eq!(forge.ran(), ran, "{limited}");
@@ -2808,15 +2832,14 @@ fn a_failure_other_than_a_limit_is_reported_on_the_model_that_failed() {
         ("throttle", "claude failed (exit "),
         ("hang", "claude did not finish within 2 seconds"),
     ] {
-        let forge = Forge::with_a_design();
+        let forge = Forge::new();
         forge.answer("native", behaviour);
 
-        let deadline: &[&str] = if behaviour == "hang" {
-            &["--pass-seconds", "2"]
-        } else {
-            &[]
-        };
-        let output = forge.review(deadline);
+        let mut stated = CRITICAL_DESIGN.to_vec();
+        if behaviour == "hang" {
+            stated.extend(["--pass-seconds", "2"]);
+        }
+        let output = forge.review(&stated);
 
         assert_eq!(code(&output), 2, "{behaviour}: {}", stderr(&output));
         assert_eq!(forge.ran(), ["native fable xhigh"]);
@@ -5038,7 +5061,12 @@ fn a_change_while_a_kept_review_is_fetched_starts_the_run_again_on_what_is_there
     forge.keep_a_review();
     let passes = forge.passes();
     let old = forge.base.clone();
-    forge.configure("[review]\ndesign-paths = [\"app.txt\"]\n");
+    forge.plugin(
+        "example",
+        'a',
+        &[("skills/tasks/design/SKILL.md", "Design review.")],
+    );
+    forge.configure("[review]\ndesign = \"example:design\"\ndesign-paths = [\"app.txt\"]\n");
     // The next run first reads the base branch where the kept review had it.
     fs::write(forge.path().join("gh/base-was"), format!("1 {old}")).unwrap();
 

@@ -8,13 +8,12 @@ parts = ["review", "ci", "items", "sessions", "handoff", "plugins", "store", "in
 needs = ["review", "ci"]
 
 # The procedure `tj review` follows for each kind of change: a selected plugin's task skill,
-# read from the base branch. Critical code takes `code`'s procedure, on a more capable lane, and
-# a design gets the most capable lane.
+# read from the base branch. Whoever runs the review states its lane.
 [review]
 code = "dev:review"
 documents = "documentation:review"
+design = "design:review"
 design-paths = ["designs/**"]
-critical-paths = ["src/**", "migrations/**"]
 
 # The rules TJ holds every session here to, read from `main`: "refuse", "warn", the default, or
 # "off".

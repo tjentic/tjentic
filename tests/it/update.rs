@@ -12,11 +12,15 @@ use tempfile::TempDir;
 use url::Url;
 
 /// The command the tests gate: `tj review` runs the check before anything else.
-const REVIEW: [&str; 4] = [
+const REVIEW: [&str; 8] = [
     "review",
     "https://github.com/paper/widget/pull/17",
     "--host",
     "claude",
+    "--lane",
+    "L4",
+    "--reason",
+    "Ordinary",
 ];
 
 /// The commit this `tj` was built from.

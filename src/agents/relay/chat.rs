@@ -79,7 +79,7 @@ impl<'a> Chat<'a> {
             locks,
             cwd,
             assigned,
-        } = serde_json::from_value(reply)?;
+        } = serde_json::from_value(reply).map_err(|source| relay.installed.unreadable(source))?;
         chat.seen = seen;
         chat.settings = settings;
         chat.cwd = cwd;

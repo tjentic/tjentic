@@ -347,7 +347,7 @@ pub fn serve(protocol: u32, prepare: bool, folders: &Folders, api: Option<&Url>)
     if protocol != VERSION {
         return Err("TJ was updated, restart the app".into());
     }
-    let request: Request = serde_json::from_reader(io::stdin().lock())?;
+    let request: Request = serde_json::from_reader(io::stdin().lock()).map_err(RequestError)?;
     if prepare != matches!(request.action, Action::Prepare { .. }) {
         return Err("invalid relay operation".into());
     }
@@ -368,6 +368,19 @@ pub(super) struct Relay {
     /// Set when this process is asked to end, from the start of its client on.
     ended: OnceLock<Arc<AtomicBool>>,
 }
+
+/// What the installed command printed isn't the answer the relay asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("can't read the answer {} relay gave this chat", tj.display())]
+struct AnswerError {
+    tj: PathBuf,
+    source: serde_json::Error,
+}
+
+/// What the relay sent the installed command isn't a request.
+#[derive(Debug, thiserror::Error)]
+#[error("can't read the request a chat's relay sent tj")]
+struct RequestError(#[source] serde_json::Error);
 
 /// The installed command, which alone opens the store. A chat's listener asks it from a thread
 /// of its own.
@@ -413,7 +426,14 @@ impl Installed {
             return Err(why.strip_prefix("tj: ").unwrap_or(why).to_owned().into());
         }
         io::stderr().write_all(&output.stderr)?;
-        Ok(serde_json::from_slice(&output.stdout)?)
+        serde_json::from_slice(&output.stdout).map_err(|source| self.unreadable(source).into())
+    }
+
+    fn unreadable(&self, source: serde_json::Error) -> AnswerError {
+        AnswerError {
+            tj: self.tj.clone(),
+            source,
+        }
     }
 }
 

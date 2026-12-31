@@ -365,9 +365,10 @@ TJ keeps a record of each pull request's findings in a hidden block that ends it
   - **Settled findings:** a finding that names a fixed one reopens it, taking the new finding's severity and wording. The reviewer is told not to report a waived or filed finding again while its code is unchanged. A finding that names one anyway, or names a reopened one a second time, is tracked as its own, and the earlier one stays as it was. TJ doesn't file such a repeat unless a later round recommends filing it again.
 - **The whole pull request is read again** after a rebase, a retarget to another base branch, even with nothing pushed, a merge of the base that needed conflicts resolved, or whenever the last reviewed commit isn't in the head's history.
 - **Only the base branch merged in** since the last round: no reviewer runs, and the record moves to the new head with its status.
-- **Nothing new**, at the same head, base branch and merge base, with nothing ticked: no reviewer runs, no comment is posted, and the status is set again. TJ still fetches, to compare the merge base, so a base branch force-pushed back is read again. The terminal says that the run repeats the earlier result, and on which lane that review ran.
+- **Nothing new**, at the same head, base branch and merge base, with nothing ticked: no reviewer runs, no comment is posted, and the status is set again. TJ still fetches, to compare the merge base, so a base branch force-pushed back is read again. The terminal says that the run repeats the earlier result, and the least capable lane any part was read on.
 - **A more capable lane** than any part of the change was reviewed on, with nothing new or only the base branch merged in: the whole pull request is read again on that lane, as the next round.
   - The record keeps the least capable lane any part was reviewed on, since a later round reads only what changed.
+  - When another model stood in for the lane's own at its limit, the review counts as one lane lower. State the same lane again to have its own model read the pull request.
   - A record from before TJ kept the lane counts as reviewed on a less capable one.
   - A run that applies ticked boxes, or a pull request that waits for fixes or a decision, still runs no reviewer. The terminal says the lane wasn't used.
 

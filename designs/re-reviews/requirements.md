@@ -28,7 +28,7 @@
 
 ## 2. Goals
 
-1. **Only the change.** A later round reads what the author changed since the last reviewed commit. After a rebase, a retarget or a conflicted merge of the base it reads the whole pull request again.
+1. **Only the change.** A later round reads what the author changed since the last reviewed commit. After a rebase, a retarget or a conflicted merge of the base it reads the whole pull request again. So it does with nothing new pushed, on a more capable lane than the change was reviewed on (proposed, [#982](https://github.com/tjentic/tjentic/issues/982)).
 2. **Findings are kept.** Each has an ID and stays open until it is fixed, waived or filed. Every round gives a verdict, with evidence, on each open one.
 3. **Rounds stop, and a person is asked only to decide.** After three failing rounds, or one that fixed nothing and raised something new, TJ reviews only a push that changes the file of every open blocking finding, or one it can't compare with the last review, such as a rebase or an amended commit, with no click. After six failing rounds it runs no reviewer until a person decides. TJ's code tells the cases apart, never the agent.
 4. **The decision is a click.** On a failing comment, someone with write access ticks to waive a finding or file it, and once TJ holds rounds back, to allow another. A small finding the reviewer recommends filing needs no click: TJ files it (Tommy, 24 Dec 2026). With nothing new pushed, the next run passes without a reviewer.

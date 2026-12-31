@@ -408,9 +408,11 @@ impl Review {
             _ => candidate,
         };
         if next == Next::Reread {
-            let before = ledger.record().lane().map_or_else(
+            // Whatever was merged in, the author changed nothing since.
+            ledger.carry(&candidate);
+            let before = ledger.record().reviewed_on().map_or_else(
                 || "before TJ recorded a review's lane".to_owned(),
-                |lane| format!("on lane {lane}"),
+                |lanes| format!("on {lanes}"),
             );
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -517,17 +519,18 @@ impl Review {
         let lane = self.lane;
         let why = match settled {
             Settled::Again => {
-                let on = record
-                    .lane()
-                    .map_or_else(String::new, |lane| format!(" on lane {lane}"));
-                let more = if lane == Lane::L1 {
-                    ""
-                } else {
-                    ". State a more capable lane to have the whole pull request reviewed again"
+                let on = record.reviewed_on().map_or_else(String::new, |lanes| {
+                    format!(", and all of it was read on {lanes}")
+                });
+                let more = match record.lane() {
+                    None | Some(Lane::L1) => String::new(),
+                    Some(lane) => format!(
+                        ". State a lane more capable than {lane} to have the whole pull request \
+                         reviewed again"
+                    ),
                 };
                 format!(
-                    "nothing has changed since round {} finished its review{on}, so this repeats \
-                     that result{more}",
+                    "nothing has changed since round {}{on}, so this repeats that result{more}",
                     record.round()
                 )
             }

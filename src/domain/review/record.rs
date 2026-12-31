@@ -817,6 +817,8 @@ pub struct Progress {
     stalled: bool,
     /// The blocking findings open when it began.
     started: Vec<FindingId>,
+    /// Whether the author had pushed nothing since the review before it.
+    unchanged: bool,
     /// Whether it raised a new blocking finding.
     raised_blocking: bool,
     /// The failing reviews before it.
@@ -1062,6 +1064,14 @@ impl Record {
         self.lane.is_none_or(|reviewed| lane < reviewed)
     }
 
+    /// The lanes that reviewed the change, in words, when the record holds the least capable.
+    pub fn reviewed_on(&self) -> Option<String> {
+        self.lane.map(|lane| match lane {
+            Lane::L1 => format!("lane {lane}"),
+            _ => format!("lane {lane} or a more capable one"),
+        })
+    }
+
     /// The reviews that ended with a blocking finding open.
     pub(crate) fn failing(&self) -> u32 {
         self.failing
@@ -1130,6 +1140,14 @@ impl Record {
         }
     }
 
+    /// Whether a round reviewed `candidate` as it is: the same head, base branch and merge base.
+    fn covers(&self, candidate: &Candidate) -> bool {
+        self.round > 0
+            && *candidate.head() == self.head
+            && candidate.base() == self.base
+            && *candidate.merge_base() == self.merge_base
+    }
+
     /// What a run of `candidate` on `lane` does once the ticked decisions are applied, given
     /// `since`, what its author changed since the record's head, when TJ could find it. A pull
     /// request that waits for fixes is reviewed once a push changes the file of every open blocker, or
@@ -1146,10 +1164,7 @@ impl Record {
         lane: Lane,
         changed: bool,
     ) -> Next {
-        let same = self.round > 0
-            && *candidate.head() == self.head
-            && candidate.base() == self.base
-            && *candidate.merge_base() == self.merge_base;
+        let same = self.covers(candidate);
         let next = match self.awaited() {
             Some(Awaited::Fixes)
                 if *candidate.head() != self.head
@@ -1249,7 +1264,7 @@ impl Record {
     /// it blocks, or is in the change and in what this round reviewed: the whole pull request,
     /// or the change since the last reviewed head. Each finding tracked gets its ID. The pull
     /// request then waits when this review fails at the limit, or fixed none of the blocking
-    /// findings it began with and raised a new one. A review of a pull request that was waiting
+    /// findings it began with, though something was pushed, and raised a new one. A review of a pull request that was waiting
     /// is one a push earned.
     ///
     /// # Errors
@@ -1277,6 +1292,7 @@ impl Record {
         }
         let started: Vec<FindingId> = self.blockers().map(|tracked| tracked.id).collect();
         let round = self.round + 1;
+        let unchanged = self.covers(candidate);
         for (id, verdict) in &findings.verdicts {
             let Some(tracked) = self.tracked.iter_mut().find(|tracked| tracked.id == *id) else {
                 continue;
@@ -1349,6 +1365,7 @@ impl Record {
             earlier,
             stalled: false,
             started,
+            unchanged,
             raised_blocking,
             failing_before: self.failing,
             earned: self.handover,
@@ -1377,7 +1394,9 @@ impl Record {
             })
             .peekable();
         let settled = progress.earned && started.peek().is_none();
+        // With nothing pushed, no blocker could have been fixed.
         progress.stalled = failing
+            && !progress.unchanged
             && progress.raised_blocking
             && started.peek().is_some()
             && started.all(Tracked::is_open);
@@ -1845,9 +1864,9 @@ impl<'a> Settlement<'a> {
         let lead = match self.settled {
             Settled::Carry => "Only the base branch merged in since".to_owned(),
             Settled::Recount => "Decisions applied".to_owned(),
-            Settled::Wait | Settled::Again => record.lane.map_or_else(
+            Settled::Wait | Settled::Again => record.reviewed_on().map_or_else(
                 || "Already reviewed".to_owned(),
-                |lane| format!("Already reviewed on lane {lane}"),
+                |lanes| format!("Already reviewed on {lanes}"),
             ),
         };
         match blocking {
@@ -2473,6 +2492,18 @@ mod tests {
         // A later round can't say on which lane an older `tj` reviewed the rest.
         record.lane = None;
         assert_eq!(review(&mut record, pushed(), Lane::L1), None);
+    }
+
+    #[test]
+    fn a_second_review_of_the_same_change_is_not_one_without_progress() {
+        let mut record = record();
+        merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
+
+        let (progress, _) =
+            merge(&mut record, 'b', vec![high("b.rs", 1)], &[("R1-1", false)]).unwrap();
+
+        assert!(!progress.stalled() && !record.handover());
+        assert_eq!(record.failing(), 2);
     }
 
     #[test]

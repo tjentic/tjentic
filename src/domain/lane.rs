@@ -81,6 +81,15 @@ impl Lane {
         lanes.filter(move |lane| *lane >= self).chain(above)
     }
 
+    /// The next less capable lane, or this one when none is.
+    pub(crate) fn below(self) -> Self {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|lane| *lane > self)
+            .unwrap_or(self)
+    }
+
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.

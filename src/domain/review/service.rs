@@ -475,7 +475,7 @@ fn run(
     let progress = record
         .merge(
             candidate,
-            passes.reviewer().lane(),
+            passes.reviewer().counted_lane(),
             &mut findings,
             &checkout.folder(),
         )

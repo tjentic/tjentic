@@ -266,9 +266,10 @@ enum Action {
     ///
     /// The first review reads the whole pull request, from its merge base to its head, in a new
     /// detached checkout. A later one reads only what changed since the last review, and the
-    /// whole pull request again after a rebase, a retarget or a conflicted merge. It posts the
-    /// findings as a comment, which tracks them by ID until they're fixed, waived or filed, and
-    /// sets the head's `review` status. Run it from a clone of the pull request's repository.
+    /// whole pull request again after a rebase, a retarget or a conflicted merge, or on a more
+    /// capable lane than it was reviewed on when nothing new was pushed. It posts the findings
+    /// as a comment, which tracks them by ID until they're fixed, waived or filed, and sets the
+    /// head's `review` status. Run it from a clone of the pull request's repository.
     /// Exits 0 when nothing blocks, 1 when a finding does, and 2 when the review didn't finish.
     Review(review::Review),
     /// Serve TJ's tools to the client that starts it, over MCP on standard input and output.

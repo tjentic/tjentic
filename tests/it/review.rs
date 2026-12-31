@@ -2706,7 +2706,7 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
             ],
         ),
     ] {
-        let mut forge = Forge::new();
+        let forge = Forge::new();
         forge.answer(pass, "limit fable");
 
         let output = forge.review(&CRITICAL_DESIGN);
@@ -2726,9 +2726,8 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
         );
         assert!(comment.contains(stood_in), "{comment}");
 
-        // The next review tries Fable first, which has room again.
+        // The next review tries Fable first, which has room again, with nothing pushed.
         forge.answer(pass, "answer");
-        forge.publish(&[("notes.md", "More.\n")]);
         let next = forge.review(&CRITICAL_DESIGN);
 
         assert_eq!(code(&next), 0, "{pass}: {}", stderr(&next));
@@ -3768,7 +3767,8 @@ fn a_head_reviewed_on_one_lane_is_reviewed_whole_again_on_a_more_capable_one() {
     assert_eq!(code(&output), 1, "{}", stderr(&output));
     assert!(
         stderr(&output).contains(
-            "this change was reviewed on lane L4, so lane L2 reviews the whole pull request again"
+            "this change was reviewed on lane L4 or a more capable one, so lane L2 reviews the \
+             whole pull request again"
         ),
         "{}",
         stderr(&output)
@@ -3786,7 +3786,7 @@ fn a_head_reviewed_on_one_lane_is_reviewed_whole_again_on_a_more_capable_one() {
         let output = forge.review(lane);
         assert_eq!(code(&output), 1, "{}", stderr(&output));
         assert!(
-            stdout(&output).starts_with("Already reviewed on lane L2: "),
+            stdout(&output).starts_with("Already reviewed on lane L2 or a more capable one: "),
             "{}",
             stdout(&output)
         );
@@ -3803,6 +3803,15 @@ fn a_head_reviewed_on_one_lane_is_reviewed_whole_again_on_a_more_capable_one() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert!(forge.passes() > passes, "a reviewer ran");
     assert_eq!(forge.since(), None);
+    // Nothing is more capable than L1.
+    let output = forge.review(&[]);
+    assert!(
+        stdout(&output).starts_with("Already reviewed on lane L1: ")
+            && !stderr(&output).contains("more capable"),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
 }
 
 #[test]
@@ -3983,14 +3992,15 @@ fn nothing_new_sets_the_status_again_with_no_reviewer_or_comment() {
     assert_eq!(forge.states(), ["pending", "failure", "failure"]);
     assert!(
         stderr(&output).contains(
-            "no reviewer ran, because nothing has changed since round 1 finished its review on \
-             lane L4, so this repeats that result"
+            "no reviewer ran, because nothing has changed since round 1, and all of it was read \
+             on lane L4 or a more capable one, so this repeats that result. State a lane more \
+             capable than L4 to"
         ),
         "{}",
         stderr(&output)
     );
     assert!(
-        stdout(&output).starts_with("Already reviewed on lane L4: "),
+        stdout(&output).starts_with("Already reviewed on lane L4 or a more capable one: "),
         "{}",
         stdout(&output)
     );

@@ -32,9 +32,11 @@ use std::{
 };
 use tj::{
     agents::{
-        claude::watch::Monitor,
+        self,
+        claude::{self, questions::consent::Consent, watch::Monitor},
         codex::watch::{PrepareError, Queue},
         notices::Transport,
+        trust::Trust,
     },
     domain::{
         client::Client,
@@ -1006,13 +1008,14 @@ fn claude(
     api: &arguments::GitHubApi,
 ) -> Result<ExitCode> {
     let make = |_| -> Result<_> {
-        let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
-        Ok(tj::agents::claude::Driver::locate(
-            &program::installed()?,
-            invocation.folders.claude()?,
-            invocation.folders.cache()?,
-        )?
-        .with_permission_mode(settings.permission_mode))
+        let folders = &invocation.folders;
+        let settings = tj::config::File::new(folders.config()?).claude()?;
+        let trust = Trust::new(folders.state()?, folders.home(), agents::files());
+        Ok(
+            claude::Driver::locate(&program::installed()?, folders.claude()?, folders.cache()?)?
+                .with_permission_mode(settings.permission_mode)
+                .with_consent(Consent::new(folders.claude_answers()?, trust)),
+        )
     };
     Ok(startup::open(
         make,

@@ -13,7 +13,7 @@ use std::{
 use chrono::Utc;
 use newtype_uuid::TypedUuid;
 use nix::sys::signal::Signal;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tj::{
     domain::{
@@ -1309,6 +1309,42 @@ fn a_clone_s_settings_cannot_set_the_permission_mode_or_the_terminal() {
         assert!(said.contains(table), "{said}");
         assert!(said.contains("your TJ settings folder"), "{said}");
     }
+}
+
+#[test]
+fn claude_finds_your_yes_to_tj_as_the_answer_to_its_own_trust_question() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    let record = rig.path("claude/.claude.json");
+    fs::create_dir_all(rig.path("claude")).unwrap();
+    let before = r#"{"oauthAccount": {"name": "you"}, "projects": {"/other": {}}}"#;
+    fs::write(&record, before).unwrap();
+
+    let refused = rig.claude(&rig.project, None);
+
+    assert_ne!(refused.status.code(), Some(EXIT));
+    assert_eq!(fs::read_to_string(&record).unwrap(), before);
+
+    rig.trust(&rig.project);
+    let ran = rig.claude(&rig.project, None);
+
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(EXIT), "{said}");
+    assert!(!said.contains("trust"), "{said}");
+    let project = fs::canonicalize(&rig.project).unwrap();
+    let after: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    let answered =
+        json!({project.to_str().unwrap(): {"hasTrustDialogAccepted": true}, "/other": {}});
+    assert_eq!(
+        after,
+        json!({"oauthAccount": {"name": "you"}, "projects": answered})
+    );
+
+    // One Claude can't read is Claude's to deal with.
+    fs::write(&record, "{").unwrap();
+    let ran = rig.claude(&rig.project, None);
+    assert_eq!(ran.status.code(), Some(EXIT));
+    assert_eq!(fs::read_to_string(&record).unwrap(), "{");
 }
 
 #[test]

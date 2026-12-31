@@ -344,6 +344,26 @@ impl Trust {
         self.missing(&ResolvedFolder::new(folder)?)
     }
 
+    /// Whether you said yes to `root`, where an agent keeps its own answer for `folder`, both
+    /// paths without links: `folder` itself, or its repository's main folder or bare Git folder.
+    /// A folder that needs no yes, as your home folder does, has none.
+    pub fn agreed(&self, folder: &Path, root: &Path) -> Result<bool, CheckError> {
+        if self.home.as_deref() == Some(root) {
+            return Ok(false);
+        }
+        let place = |folder: &Path| {
+            self.repository(folder)
+                .unwrap_or_else(|| Place::Folder(folder.to_path_buf()))
+        };
+        let own = place(folder);
+        // A bare repository's Git folder, taken as a folder, is no checkout of the repository.
+        let place = match &own {
+            Place::Repository { git, .. } if git == root => own,
+            _ => place(root),
+        };
+        Ok(self.yeses()?.trust(&place))
+    }
+
     /// How `folder`, a full path, stands for `tj trust`. Once a yes named the folder, it is asked
     /// about even when the folder is gone.
     pub fn standing(&self, folder: &Path) -> Result<Standing, CheckError> {

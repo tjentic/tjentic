@@ -126,7 +126,22 @@ Either yes holds for every agent and app, and for projects you add later. With t
 
 `tj trust` refuses to run inside an agent's session, and `tj claude` or `tj codex` run by an agent refuses instead of asking.
 
-Your answers are in `trust.json` in TJ's state folder, so a store that starts again keeps them. An agent's own record of trust doesn't count. Claude Code still asks its own question once in a folder new to it. TJ tells Codex the folder is trusted, for that session only.
+Your answers are in `trust.json` in TJ's state folder, so a store that starts again keeps them. An agent's own record of trust doesn't count.
+
+### The agents' own questions
+
+After your yes to TJ, neither agent asks again:
+
+- **Codex** is told the folder is trusted, for that session only.
+- **Claude Code** keeps your answers in its own `.claude.json`. Before TJ opens it in a terminal, TJ adds your yes there for that repository, or for the folder outside Git.
+  - Nothing else in the file changes, and TJ writes it under the lock Claude's own sessions use.
+  - Claude started without TJ then doesn't ask there either.
+- **Claude Code still asks** in these cases:
+  - You haven't said yes to that repository or folder, as when you start in one that holds no agent's files.
+  - You start in your home folder, whose answer Claude never keeps.
+  - Claude has no `.claude.json` yet, or TJ can't read or lock it.
+  - The path holds letters built from combining marks, as some accented names do.
+  - Your profile still has the older `.config.json`, which Claude reads in place of `.claude.json`.
 
 ### Where you haven't said yes
 
@@ -147,6 +162,7 @@ Run the same command again and answer no. Conversations already open go on until
 
 - **`tj trust`** takes back the yes for every project. TJ lists the yeses you gave to folders and repositories, which stay.
 - **`tj trust <folder>`** takes back every yes that named that folder, also the one you gave when `tj claude` asked, and even once the folder is gone. TJ lists the yeses inside it, which stay.
+- **Claude Code's own answer stays,** so Claude started without TJ still opens there without asking. To take it back, remove `hasTrustDialogAccepted` from that folder's entry in Claude's `.claude.json`.
 - **Where a wider yes covers the folder,** `tj trust <folder>` names it and the command that takes it back.
 
 An older `tj` that doesn't know these yeses starts nothing until you update it. Neither does a chat it opened in an app, so reopen that chat.

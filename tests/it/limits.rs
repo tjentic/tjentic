@@ -175,16 +175,16 @@ fn a_codex_session_s_tab_opens_on_claude_while_its_model_is_at_its_limit() {
         rig.handoff_as(&[("CODEX_THREAD_ID", &sender)], &asked)
     };
 
-    // Claude would ask about the folder first, and every Codex model is at the limit.
+    // Claude has no file yet, so it would ask about the folder first, and every Codex model is at
+    // the limit.
     let refused = hand_off(TASK);
     assert!(!refused.status.success());
     let why = "claude would first ask whether you trust";
     assert!(said(&refused).contains(why), "{}", said(&refused));
 
-    let trusted = fs::canonicalize(&rig.project).unwrap();
-    let record = json!({"projects": {trusted.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
+    // With one, TJ gives Claude the user's yes.
     fs::create_dir_all(rig.path("claude")).unwrap();
-    fs::write(rig.path("claude/.claude.json"), record.to_string()).unwrap();
+    fs::write(rig.path("claude/.claude.json"), "{}").unwrap();
     let (receipt, script) = opened(&rig, &hand_off(TASK));
 
     assert!(script.contains(" claude --handoff "), "{script}");

@@ -137,6 +137,15 @@ impl Settings {
         Self::parse(file.text(), file.place())
     }
 
+    /// Whether this `tj` knows every gate and mode the repository of `folder` sets. A repository
+    /// or file that can't be read says nothing of that: the gate that reads it says why.
+    pub(crate) fn known(folder: &Path) -> bool {
+        !matches!(
+            settings(folder),
+            Err(ModeError::Settings(ReadError::Parse { .. }))
+        )
+    }
+
     fn parse(text: &str, at: &str) -> Result<Self, ReadError> {
         toml::from_str(text)
             .map(|document: Document| document.gates)

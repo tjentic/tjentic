@@ -315,8 +315,9 @@ pub(super) fn tools(
     let longest_call = match host {
         // `wait`'s, for a subagent.
         Host::Terminal => 3600,
-        // Creating an item can wait for another caller's create, then for each tracker.
-        Host::App => 300,
+        // A tool may first build a new `tj`, for up to ten minutes. Creating an item can then wait
+        // for another caller's create and for each tracker.
+        Host::App => 900,
     };
     Ok(vec![
         ("mcp_servers.tj.command".to_owned(), tj.text()?.into()),

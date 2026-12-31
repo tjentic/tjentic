@@ -84,11 +84,17 @@ impl Server {
         self.input.flush().unwrap();
     }
 
-    /// The reply to a request.
-    fn request(&mut self, method: &str, params: &Value) -> Value {
+    /// Send a request, and its ID.
+    fn send_request(&mut self, method: &str, params: &Value) -> u64 {
         self.next += 1;
         let id = self.next;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        id
+    }
+
+    /// The reply to a request.
+    fn request(&mut self, method: &str, params: &Value) -> Value {
+        let id = self.send_request(method, params);
         loop {
             let reply = self.replies.recv_timeout(REPLY).expect("a reply in time");
             if reply["id"] == id {
@@ -115,6 +121,40 @@ impl Server {
             result["isError"] == true,
             result["content"][0]["text"].as_str().unwrap().to_owned(),
         )
+    }
+}
+
+/// How a client leaves a call without waiting for its answer, for a server the test started.
+#[cfg(unix)]
+impl Server {
+    /// Call `tool` without waiting for its answer: the call's ID.
+    pub(super) fn begin(&mut self, tool: &str, arguments: &Value) -> u64 {
+        self.send_request("tools/call", &json!({"name": tool, "arguments": arguments}))
+    }
+
+    /// Cancel the call `id`.
+    pub(super) fn cancel(&mut self, id: u64) {
+        let params = json!({"requestId": id});
+        self.send(
+            &json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}),
+        );
+    }
+
+    /// Close its input, as a session that ends does.
+    pub(super) fn close(&mut self) {
+        self.input = Box::new(std::io::sink());
+    }
+
+    /// Whether it still runs.
+    pub(super) fn is_running(&mut self) -> bool {
+        self.child.as_mut().unwrap().try_wait().unwrap().is_none()
+    }
+
+    /// Whether a program answers a call for it.
+    pub(super) fn is_answering(&self) -> bool {
+        let pid = self.child.as_ref().unwrap().id().to_string();
+        let children = Command::new("pgrep").args(["-P", &pid]).status();
+        children.unwrap().success()
     }
 }
 

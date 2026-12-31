@@ -1324,6 +1324,11 @@ fn owners(
 }
 
 impl Items {
+    /// Whether this creates an item, which asks the repository's gates.
+    pub(super) fn creates(&self) -> bool {
+        matches!(self.command, Command::Create { .. })
+    }
+
     /// Run the command against TJ's store, from the folder the invocation runs in.
     pub(crate) fn run(
         self,

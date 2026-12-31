@@ -5,10 +5,14 @@
 
 use std::{
     collections::BTreeMap,
+    io::{self, Write as _},
+    pin::pin,
+    process::ChildStdin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    thread,
 };
 
 use anyhow::{Context, Result, bail};
@@ -36,14 +40,16 @@ use tj::{
         priority::Priority,
         session::{self, Caller, Handle},
     },
-    folders::Folders,
     github::replacements::Replacements,
     ipc::runtime::{Runtime, tokio},
     notes,
     processes::signals::refuse_other_agents,
     project::parts::Settings,
     sqlite::Store,
-    update::gate,
+    update::{
+        Next, gate,
+        installed::{Answering, Installed},
+    },
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -66,39 +72,58 @@ pub(crate) struct Mcp {
     /// servers only the variables it is told to, and none of its session's markers.
     #[arg(long, value_parser = Client::parse)]
     host: Option<Client>,
+    /// Answer the one `tools/call` on standard input, for the server of a session that may have
+    /// been open since before an update.
+    #[arg(long)]
+    call: bool,
 }
 
 impl Mcp {
-    /// Serve TJ's tools until the client closes standard input.
+    /// Serve TJ's tools until the client closes standard input, or answer one call.
     pub(crate) fn run(self, service: Service, invocation: &Invocation) -> Result<()> {
+        if self.call {
+            // Whatever fails is the answer, since the server reads nothing else.
+            let answer = self
+                .tools(service, invocation)
+                .and_then(|tools| {
+                    let (call, gone) = asked()?;
+                    tools.run(&call, &gone)
+                })
+                .unwrap_or_else(failed);
+            let mut output = io::stdout().lock();
+            serde_json::to_writer(&mut output, &answer)?;
+            output.flush()?;
+            return Ok(());
+        }
+        let server = Server(Arc::new(self.tools(service, invocation)?));
+        tokio()?.block_on(async {
+            server
+                .serve(stdio())
+                .await
+                .context("cannot start the MCP session")?
+                .waiting()
+                .await
+                .context("the MCP session failed")?;
+            Ok(())
+        })
+    }
+
+    /// The tools of the session that starts this process.
+    fn tools(self, service: Service, invocation: &Invocation) -> Result<Tools> {
         // A server that can't tell its client fails here, where the client shows it, rather
         // than on the first call.
         let client = client(&invocation.caller, self.host)?;
         refuse_other_agents(Store::refusing(invocation.folders.state()?))?;
-        let server = Server(Arc::new(Tools {
+        Ok(Tools {
             host: if self.app { Host::App } else { Host::Terminal },
             client,
             service,
-            closed: AtomicBool::new(false),
             invocation: Invocation {
                 context: invocation.context.clone(),
                 caller: invocation.caller.clone(),
                 folders: invocation.folders.clone(),
                 directory: Ok(invocation.directory()?.to_path_buf()),
             },
-        }));
-        let tools = Arc::clone(&server.0);
-        tokio()?.block_on(async {
-            let served = server
-                .serve(stdio())
-                .await
-                .context("cannot start the MCP session")?
-                .waiting()
-                .await;
-            // A call that still waits would otherwise keep this process.
-            tools.closed.store(true, Ordering::Release);
-            served.context("the MCP session failed")?;
-            Ok(())
         })
     }
 }
@@ -114,8 +139,6 @@ struct Tools {
     client: Client,
     service: Service,
     invocation: Invocation,
-    /// Whether the client has closed the session.
-    closed: AtomicBool,
 }
 
 /// `watch_pull_request`'s description, which the model reads to decide when to call it.
@@ -189,23 +212,12 @@ enum Name {
 }
 
 impl Name {
-    /// The answer to a judgement among this tool's `arguments`, and the others. TJ is updated
-    /// before one that opens a tab.
-    fn reply(
-        self,
-        arguments: Option<JsonObject>,
-        folders: &Folders,
-    ) -> Result<(Reply, JsonObject)> {
+    /// The answer to a judgement among this tool's `arguments`, and the others.
+    fn reply(self, arguments: JsonObject) -> Result<(Reply, JsonObject)> {
         let (reply, others) = arguments
-            .unwrap_or_default()
             .into_iter()
             .partition(|(name, _)| Reply::FIELDS.contains(&name.as_str()));
-        let reply: Reply = self.decode(Some(reply))?;
-        if reply.opens_a_tab() {
-            let restart = "Run tj restart and end your turn";
-            gate::require_for_tool(folders, self.as_str(), restart).map_err(anyhow::Error::msg)?;
-        }
-        Ok((reply, others))
+        Ok((self.decode(Some(reply))?, others))
     }
 
     /// This tool's arguments, refusing any its schema doesn't name.
@@ -242,6 +254,20 @@ impl Name {
             Self::Note => "write_note",
             Self::Handoff => "handoff",
         }
+    }
+
+    /// Update TJ first where this tool needs the newest build: one that `starts` a session always
+    /// does, and one that asks the repository's gates does where this build doesn't know them all.
+    fn require_current(self, starts: bool, invocation: &Invocation) -> Result<Next> {
+        let folders = &invocation.folders;
+        let next = match self {
+            _ if starts => gate::require_for_tool(folders, self.as_str()),
+            Self::Lane | Self::Create | Self::Watch => {
+                gate::require_known_for_tool(folders, invocation.directory()?, self.as_str())
+            }
+            Self::Wait | Self::Stop | Self::Note | Self::Handoff => Ok(Next::Start),
+        };
+        next.map_err(anyhow::Error::msg)
     }
 
     fn parse(name: &str, host: Host) -> Option<Self> {
@@ -697,6 +723,40 @@ impl Tools {
         })
     }
 
+    /// Have the installed `tj` answer `call`. What comes with it is to stay open while its caller
+    /// listens for the answer.
+    fn ask(&self, call: &CallToolRequestParams) -> Result<(Answering, ChildStdin)> {
+        let installed = Installed {
+            folder: self.invocation.directory()?,
+            client: self.client,
+            host: self.host,
+        };
+        Ok(installed.ask(call)?)
+    }
+
+    /// Run the tool `call` names for the calling session, whose conversation Codex names in the
+    /// request's `_meta` and Claude in the server's environment, and say what happened. Its caller
+    /// stops listening once `gone` is set. Where the tool updates TJ first, the new build answers.
+    fn run(&self, call: &CallToolRequestParams, gone: &AtomicBool) -> Result<CallToolResult> {
+        let tool = Name::parse(&call.name, self.host)
+            .with_context(|| format!("TJ has no tool named {} any more", call.name))?;
+        let meta = call.meta.clone().unwrap_or_default().0;
+        let caller = self.conversation(&meta)?;
+        let invocation = self.invocation(caller)?;
+        let arguments = call.arguments.clone().unwrap_or_default();
+        let (reply, others) = match (tool, self.host) {
+            (Name::Lane, _) | (Name::Create, Host::Terminal) => tool.reply(arguments)?,
+            _ => (Reply::default(), arguments),
+        };
+        let starts = tool == Name::Handoff || reply.opens_a_tab();
+        if let Next::Restart(_) = tool.require_current(starts, &invocation)? {
+            let (answering, _open) = self.ask(call)?;
+            return Ok(answering.answer()?);
+        }
+        let text = self.call(tool, reply, Some(others), &meta, &invocation, gone)?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
     /// The calling conversation, which the client must name for work to be somebody's.
     fn worker(&self, meta: &JsonObject) -> Result<Handle> {
         self.conversation(meta)?.with_context(|| {
@@ -729,18 +789,16 @@ impl Tools {
         Ok(invocation)
     }
 
-    /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
-    /// the request's `_meta` and Claude in the server's environment, and say what happened. The
-    /// client stops listening for it once `gone` is set.
+    /// What `tool` says to `arguments` and to `reply`, the answer to a judgement.
     fn call(
         &self,
         tool: Name,
+        reply: Reply,
         arguments: Option<JsonObject>,
         meta: &JsonObject,
+        invocation: &Invocation,
         gone: &AtomicBool,
     ) -> Result<String> {
-        let caller = self.conversation(meta)?;
-        let invocation = self.invocation(caller)?;
         match tool {
             Name::Handoff => {
                 let HandoffArguments {
@@ -750,21 +808,21 @@ impl Tools {
                     reason,
                     next,
                 } = tool.decode(arguments)?;
-                Handoff::tool(&invocation, task, title, lane, reason, next)
+                Handoff::tool(invocation, task, title, lane, reason, next)
             }
             Name::Lane => {
-                let (reply, others) = tool.reply(arguments, &invocation.folders)?;
-                let LaneArguments { work } = tool.decode(Some(others))?;
-                lane::Arguments::new(work, reply).call(&invocation, self.worker(meta)?)
+                let LaneArguments { work } = tool.decode(arguments)?;
+                lane::Arguments::new(work, reply).call(invocation, self.worker(meta)?)
             }
             Name::Wait => {
                 let arguments: subagent::Wait = tool.decode(arguments)?;
-                let gone = || gone.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire);
-                arguments.call(&invocation, self.worker(meta)?, gone)
+                arguments.call(invocation, self.worker(meta)?, || {
+                    gone.load(Ordering::Acquire)
+                })
             }
             Name::Stop => {
                 let arguments: subagent::Stop = tool.decode(arguments)?;
-                arguments.call(&invocation, self.worker(meta)?)
+                arguments.call(invocation, self.worker(meta)?)
             }
             Name::Watch => {
                 let WatchArguments { issue, item } = tool.decode(arguments)?;
@@ -786,24 +844,18 @@ impl Tools {
                     host: Some(self.client),
                     thread,
                 }
-                .owner(&invocation)?;
+                .owner(invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
                 let mut store = Runtime::of(invocation.folders.state()?).store()?;
                 let named = Handle::new(owner.client(), owner.thread());
                 self.service
-                    .register(&mut store, &owner, item, &issue, &invocation, Some(named))
+                    .register(&mut store, &owner, item, &issue, invocation, Some(named))
             }
             Name::Create => {
-                let (reply, others) = match self.host {
-                    Host::Terminal => tool.reply(arguments, &invocation.folders)?,
-                    Host::App => (Reply::default(), arguments.unwrap_or_default()),
-                };
-                let arguments: CreateArguments = tool.decode(Some(others))?;
-                arguments.into_creation(caller, reply)?.create(
-                    &invocation,
-                    credential(),
-                    chrono::Utc::now,
-                )
+                let arguments: CreateArguments = tool.decode(arguments)?;
+                arguments
+                    .into_creation(self.conversation(meta)?, reply)?
+                    .create(invocation, credential(), chrono::Utc::now)
             }
             Name::Note => {
                 let arguments: NoteArguments = tool.decode(arguments)?;
@@ -866,34 +918,69 @@ impl ServerHandler for Server {
 
     async fn call_tool(
         &self,
-        request: CallToolRequestParams,
+        mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let tool = Name::parse(&request.name, self.0.host).ok_or_else(|| {
-            ErrorData::invalid_params(format!("TJ has no tool named {}", request.name), None)
-        })?;
+        if Name::parse(&request.name, self.0.host).is_none() {
+            return Err(ErrorData::invalid_params(
+                format!("TJ has no tool named {}", request.name),
+                None,
+            ));
+        }
         let tools = Arc::clone(&self.0);
-        let meta = context.meta.0;
+        request.meta = Some(context.meta);
         // The tools wait on the store, Git and the trackers, so they run off the server's
         // thread, which keeps reading requests meanwhile.
-        let gone = Arc::new(AtomicBool::new(false));
-        let mut call = tokio::task::spawn_blocking({
-            let gone = Arc::clone(&gone);
-            move || tools.call(tool, request.arguments, &meta, &gone)
-        });
-        let outcome = tokio::select! {
-            outcome = &mut call => outcome,
+        let asked = blocking(move || tools.ask(&request)).await?;
+        let (answering, open) = match asked {
+            Ok(asked) => asked,
+            Err(error) => return Ok(failed(error).into()),
+        };
+        let mut answer = pin!(blocking(move || answering.answer()));
+        let answer = tokio::select! {
+            answer = &mut answer => answer,
             () = context.ct.cancelled() => {
-                gone.store(true, Ordering::Release);
-                call.await
+                drop(open);
+                answer.await
             }
-        }
-        .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-        // A failure is the tool's answer, so the model reads why, as `tj` would print it.
-        Ok(match outcome {
-            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),
-        }
-        .into())
+        }?;
+        Ok(answer.unwrap_or_else(|error| failed(error.into())).into())
     }
+}
+
+/// The call on standard input, and whether its caller has stopped listening for the answer, which
+/// the end of the input says.
+fn asked() -> Result<(CallToolRequestParams, Arc<AtomicBool>)> {
+    let call = serde_json::Deserializer::from_reader(io::stdin().lock())
+        .into_iter()
+        .next()
+        .context("no tool was named")?
+        .context("cannot read which tool to run")?;
+    let gone = Arc::new(AtomicBool::new(false));
+    thread::spawn({
+        let gone = Arc::clone(&gone);
+        move || {
+            let _ = io::copy(&mut io::stdin(), &mut io::sink());
+            gone.store(true, Ordering::Release);
+        }
+    });
+    Ok((call, gone))
+}
+
+/// What `work` returns, off the server's thread, which keeps reading requests meanwhile.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ErrorData> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| ErrorData::internal_error(error.to_string(), None))
+}
+
+/// The answer of a tool that failed with `error`: the model reads why, as `tj` would print it.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "`unwrap_or_else` passes the error"
+)]
+fn failed(error: anyhow::Error) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))])
 }

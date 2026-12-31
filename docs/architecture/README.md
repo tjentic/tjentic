@@ -238,7 +238,7 @@ The [Codex adapter](../../src/review/codex.rs) verifies two complete inputs.
 
 - The native reviewer receives one request.
 - Codex 0.172.0 accepts 1,048,576 Unicode characters in a standards turn. TJ sends any earlier text as [ordered messages](../../src/review/codex/server/history.rs) in a private thread. TJ verifies the earlier messages and acknowledgment, compares the instructions with a separate local thread, then checks the final input before accepting the answer.
-- Each prompt has a 4 MiB UTF-8 limit. A smaller model context can still force compaction. If either limit prevents complete delivery, split the change and retry.
+- Each prompt has a 4 MiB UTF-8 limit. TJ runs the model at the largest context Codex lists for it. A change that exceeds it still forces compaction. If either limit prevents complete delivery, split the change and retry.
 
 ---
 

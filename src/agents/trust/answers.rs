@@ -17,15 +17,69 @@ use crate::folders::{NotUnicodeError, PathExt as _};
 /// The version of the file's layout this build writes, and the only one it reads.
 const VERSION: u32 = 1;
 
-/// What a yes is recorded for.
+/// What a yes is for. Every folder is a path without links.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Place {
-    /// A repository, by its Git folder: its main folder and every worktree it names.
-    Repository(PathBuf),
-    /// One folder, by its path without links.
-    Folder(PathBuf),
-    /// Everything in one folder, now and later, by its path without links.
+    /// Every project on this computer, now and later. It has no path, so it holds on every drive.
+    Computer,
+    /// A folder and everything in it, now and later.
     Everything(PathBuf),
+    /// A repository, by its Git folder: its main folder and every worktree it names.
+    Repository {
+        /// Its Git folder.
+        git: PathBuf,
+        /// The checkout the question names.
+        folder: PathBuf,
+    },
+    /// One folder alone.
+    Folder(PathBuf),
+}
+
+impl Place {
+    /// The folder the question names, or none for the whole computer.
+    pub(super) fn folder(&self) -> Option<&Path> {
+        match self {
+            Self::Computer => None,
+            Self::Everything(folder) | Self::Folder(folder) | Self::Repository { folder, .. } => {
+                Some(folder)
+            }
+        }
+    }
+
+    /// Whether one yes is for both: a repository's is, whichever of its checkouts was asked about.
+    pub(super) fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Repository { git, .. }, Self::Repository { git: other, .. }) => git == other,
+            _ => self == other,
+        }
+    }
+
+    /// Whether it is more than one repository or folder alone.
+    pub(super) fn is_wide(&self) -> bool {
+        matches!(self, Self::Computer | Self::Everything(_))
+    }
+
+    /// Whether a yes for this, besides itself, is one for `other`: a repository counts as in the
+    /// folder that holds its Git folder too, since its yes covers its worktrees wherever they are.
+    pub(super) fn covers(&self, other: &Self) -> bool {
+        match self {
+            Self::Computer => !self.is_same(other),
+            Self::Everything(folder) if !self.is_same(other) => {
+                other
+                    .folder()
+                    .is_some_and(|other| other.starts_with(folder))
+                    || matches!(other, Self::Repository { git, .. } if git.starts_with(folder))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether "No" to this takes back the yes for `other`: for a folder, every yes whose question
+    /// named it.
+    pub(super) fn takes_back(&self, other: &Self) -> bool {
+        self.is_same(other)
+            || matches!(self, Self::Everything(folder) if other.folder() == Some(folder))
+    }
 }
 
 /// The answers couldn't be read.
@@ -98,11 +152,21 @@ struct Saved {
     trusted: Vec<Yes>,
 }
 
-/// One yes, as the file holds it.
+/// One yes, as the file holds it. A `tj` from before a kind refuses the whole file, so adding one
+/// needs no new [`VERSION`]: files without it stay readable to both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Yes {
+    Computer { answered_at: DateTime<Utc> },
+    Everything(Located),
+    Repository(Located),
+    Folder(Located),
+}
+
+/// Where a [`Yes`] that is for less than the whole computer is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Yes {
-    kind: Kind,
+struct Located {
     /// The repository's Git folder, or the folder.
     path: String,
     /// The folder the question named.
@@ -110,57 +174,49 @@ struct Yes {
     answered_at: DateTime<Utc>,
 }
 
-/// What a [`Yes`] is for. A `tj` from before a kind refuses the whole file, so adding one needs no new
-/// [`VERSION`]: files without it stay readable to both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Repository,
-    Folder,
-    Everything,
-}
-
 impl Yes {
-    fn is_for(&self, place: &Place) -> bool {
-        let (kind, path) = place.parts();
-        self.kind == kind && Path::new(&self.path) == path
+    fn new(place: &Place, answered_at: DateTime<Utc>) -> Result<Self, NotUnicodeError> {
+        let located = |path: &Path, folder: &Path| {
+            Ok(Located {
+                path: path.text()?.to_owned(),
+                folder: folder.text()?.to_owned(),
+                answered_at,
+            })
+        };
+        Ok(match place {
+            Place::Computer => Self::Computer { answered_at },
+            Place::Everything(folder) => Self::Everything(located(folder, folder)?),
+            Place::Repository { git, folder } => Self::Repository(located(git, folder)?),
+            Place::Folder(folder) => Self::Folder(located(folder, folder)?),
+        })
     }
 
     fn place(&self) -> Place {
-        let path = PathBuf::from(&self.path);
-        match self.kind {
-            Kind::Repository => Place::Repository(path),
-            Kind::Folder => Place::Folder(path),
-            Kind::Everything => Place::Everything(path),
-        }
-    }
-}
-
-impl Place {
-    fn parts(&self) -> (Kind, &Path) {
         match self {
-            Self::Repository(path) => (Kind::Repository, path),
-            Self::Folder(path) => (Kind::Folder, path),
-            Self::Everything(path) => (Kind::Everything, path),
+            Self::Computer { .. } => Place::Computer,
+            Self::Everything(at) => Place::Everything(PathBuf::from(&at.path)),
+            Self::Repository(at) => Place::Repository {
+                git: PathBuf::from(&at.path),
+                folder: PathBuf::from(&at.folder),
+            },
+            Self::Folder(at) => Place::Folder(PathBuf::from(&at.path)),
         }
     }
 }
 
-/// Every yes read from the file at one moment.
+/// What every yes in the file was for at one moment.
 #[derive(Debug, Default)]
-pub(super) struct Yeses(Vec<Yes>);
+pub(super) struct Yeses(Vec<Place>);
 
 impl Yeses {
-    /// Whether one is for `place`.
-    pub(super) fn hold(&self, place: &Place) -> bool {
-        self.0.iter().any(|yes| yes.is_for(place))
+    /// Whether one is for `place` or covers it.
+    pub(super) fn trust(&self, place: &Place) -> bool {
+        self.iter()
+            .any(|yes| yes.is_same(place) || yes.covers(place))
     }
 
-    /// What each is for, with the folder its question named.
-    pub(super) fn places(&self) -> impl Iterator<Item = (Place, &Path)> {
-        self.0
-            .iter()
-            .map(|yes| (yes.place(), Path::new(&yes.folder)))
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Place> {
+        self.0.iter()
     }
 }
 
@@ -180,9 +236,13 @@ impl Answers {
 
     /// Every yes now. There is none before the first.
     pub(super) fn read(&self) -> Result<Yeses, ReadError> {
+        Ok(Yeses(self.saved()?.iter().map(Yes::place).collect()))
+    }
+
+    fn saved(&self) -> Result<Vec<Yes>, ReadError> {
         let text = match fs::read_to_string(&self.file) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Yeses::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(source) => {
                 return Err(ReadError::Read {
                     file: self.file.clone(),
@@ -202,32 +262,21 @@ impl Answers {
             });
         }
         let saved: Saved = serde_json::from_str(&text).map_err(unreadable)?;
-        Ok(Yeses(saved.trusted))
+        Ok(saved.trusted)
     }
 
-    /// Record a yes, given at `at` to a question that named `folder`, for `place`.
-    pub(super) fn record(
-        &self,
-        place: &Place,
-        folder: &Path,
-        at: DateTime<Utc>,
-    ) -> Result<(), RecordError> {
-        let (kind, path) = place.parts();
-        let yes = Yes {
-            kind,
-            path: path.text().map_err(RecordError::Text)?.to_owned(),
-            folder: folder.text().map_err(RecordError::Text)?.to_owned(),
-            answered_at: at,
-        };
+    /// Record a yes for `place`, given at `at`.
+    pub(super) fn record(&self, place: &Place, at: DateTime<Utc>) -> Result<(), RecordError> {
+        let yes = Yes::new(place, at).map_err(RecordError::Text)?;
         self.change(|trusted| {
-            trusted.retain(|other| !other.is_for(place));
+            trusted.retain(|other| !other.place().is_same(place));
             trusted.push(yes);
         })
     }
 
-    /// Take back the yes for `place`.
+    /// Take back every yes that "No" to `place` does.
     pub(super) fn forget(&self, place: &Place) -> Result<(), RecordError> {
-        self.change(|trusted| trusted.retain(|yes| !yes.is_for(place)))
+        self.change(|trusted| trusted.retain(|yes| !place.takes_back(&yes.place())))
     }
 
     /// Replace the file with what `change` makes of it. Changes made at the same time wait for
@@ -248,7 +297,7 @@ impl Answers {
             .open(&lock)
             .and_then(|held| held.lock().map(|()| held))
             .map_err(|source| RecordError::Lock { file: lock, source })?;
-        let Yeses(mut trusted) = self.read()?;
+        let mut trusted = self.saved()?;
         change(&mut trusted);
         let saved = Saved {
             version: VERSION,
@@ -266,66 +315,59 @@ impl Answers {
 mod tests {
     use super::*;
 
-    fn places() -> [Place; 3] {
-        // One path, so only the kind tells them apart.
-        let path = PathBuf::from("/work/widget/.git");
-        [
-            Place::Repository(path.clone()),
-            Place::Folder(path.clone()),
-            Place::Everything(path),
-        ]
+    fn repository() -> Place {
+        Place::Repository {
+            git: "/work/widget/.git".into(),
+            folder: "/work/widget".into(),
+        }
     }
 
     #[test]
     fn a_yes_holds_for_its_place_alone_until_it_is_taken_back() {
         let state = tempfile::tempdir().unwrap();
         let answers = Answers::new(&state.path().join("tjentic"));
-        let [repository, folder, everything] = places();
-        let asked = Path::new("/work/widget");
-        assert!(!answers.read().unwrap().hold(&repository));
+        // One path, so only the kind tells them apart.
+        let git = PathBuf::from("/work/widget/.git");
+        let others = [
+            Place::Computer,
+            Place::Everything(git.clone()),
+            Place::Folder(git),
+        ];
+        assert!(!answers.read().unwrap().trust(&repository()));
 
         for _ in 0..2 {
-            answers.record(&repository, asked, Utc::now()).unwrap();
+            answers.record(&repository(), Utc::now()).unwrap();
         }
 
         let yeses = answers.read().unwrap();
-        assert!(yeses.hold(&repository));
-        assert!(!yeses.hold(&folder) && !yeses.hold(&everything));
-        assert_eq!(
-            yeses.places().collect::<Vec<_>>(),
-            [(repository.clone(), asked)]
-        );
+        assert_eq!(yeses.iter().collect::<Vec<_>>(), [&repository()]);
+        assert!(others.iter().all(|other| !yeses.trust(other)));
 
-        answers.forget(&repository).unwrap();
+        answers.forget(&repository()).unwrap();
 
-        assert!(!answers.read().unwrap().hold(&repository));
+        assert!(!answers.read().unwrap().trust(&repository()));
     }
 
     #[test]
     fn answers_given_at_once_are_all_kept() {
         let state = tempfile::tempdir().unwrap();
         let answers = &Answers::new(state.path());
-        let folders: Vec<PathBuf> = (0..8)
-            .map(|number| PathBuf::from(format!("/work/{number}")))
+        let places: Vec<Place> = (0..8)
+            .map(|number| Place::Folder(format!("/work/{number}").into()))
             .collect();
 
         std::thread::scope(|scope| {
-            for folder in &folders {
-                scope.spawn(move || {
-                    let place = Place::Folder(folder.clone());
-                    answers.record(&place, folder, Utc::now()).unwrap();
-                });
+            for place in &places {
+                scope.spawn(move || answers.record(place, Utc::now()).unwrap());
             }
         });
 
         let yeses = answers.read().unwrap();
-        for folder in folders {
-            assert!(yeses.hold(&Place::Folder(folder)));
-        }
+        assert!(places.iter().all(|place| yeses.trust(place)));
     }
 
     #[test]
-    fn a_file_from_before_a_whole_folder_could_be_trusted_keeps_its_yeses_beside_a_new_one() {
+    fn a_file_with_every_earlier_kind_keeps_its_yeses_beside_a_new_one() {
         let state = tempfile::tempdir().unwrap();
         let answers = Answers::new(state.path());
         let file = state.path().join("trust.json");
@@ -333,23 +375,30 @@ mod tests {
             {"kind": "repository", "path": "/work/widget/.git", "folder": "/work/widget",
              "answered_at": "2026-12-24T09:00:00Z"},
             {"kind": "folder", "path": "/tools", "folder": "/tools",
-             "answered_at": "2026-12-24T09:00:00Z"}]}"#;
+             "answered_at": "2026-12-24T09:00:00Z"},
+            {"kind": "everything", "path": "/projects", "folder": "/projects",
+             "answered_at": "2026-12-31T09:00:00Z"}]}"#;
         fs::write(&file, earlier).unwrap();
-        let [repository, _, _] = places();
-        let everything = Place::Everything("/projects".into());
 
-        answers
-            .record(&everything, Path::new("/projects"), Utc::now())
-            .unwrap();
+        answers.record(&Place::Computer, Utc::now()).unwrap();
 
         let yeses = answers.read().unwrap();
-        for place in [&repository, &Place::Folder("/tools".into()), &everything] {
-            assert!(yeses.hold(place), "{place:?}");
-        }
-        let saved: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            yeses.iter().collect::<Vec<_>>(),
+            [
+                &repository(),
+                &Place::Folder("/tools".into()),
+                &Place::Everything("/projects".into()),
+                &Place::Computer,
+            ]
+        );
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let (saved, earlier) = (json(&fs::read_to_string(&file).unwrap()), json(earlier));
         assert_eq!(saved["version"], 1);
-        assert_eq!(saved["trusted"][2]["kind"], "everything");
+        for index in 0..3 {
+            assert_eq!(saved["trusted"][index], earlier["trusted"][index]);
+        }
+        assert_eq!(saved["trusted"][3]["kind"], "computer");
     }
 
     #[test]
@@ -359,12 +408,15 @@ mod tests {
         let file = state.path().join("trust.json");
         for (text, why) in [
             ("[]", "as TJ writes them"),
+            (
+                r#"{"version": 1, "trusted": [{"kind": "computer", "path": "/", "answered_at": "2026-12-31T09:00:00Z"}]}"#,
+                "as TJ writes them",
+            ),
             (r#"{"version": 2, "answers": []}"#, "layout 2"),
         ] {
             fs::write(&file, text).unwrap();
-            let [place, ..] = places();
 
-            let refused = answers.record(&place, Path::new("/work"), Utc::now());
+            let refused = answers.record(&repository(), Utc::now());
 
             let error = refused.unwrap_err().to_string();
             assert!(

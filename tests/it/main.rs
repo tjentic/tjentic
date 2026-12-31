@@ -92,7 +92,10 @@ use std::{
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tj::{
-    agents::{self, trust::Trust},
+    agents::{
+        self,
+        trust::{Subject, Trust},
+    },
     domain::{
         item::{
             Created, Item, Kind, Request, Saved, Title,
@@ -260,14 +263,21 @@ fn shallow_temp() -> tempfile::TempDir {
     tempfile::tempdir_in("/tmp").expect("create a folder in /tmp")
 }
 
-/// Say yes to everything `tj trust` asks about for `folder`, as the user whose home folder is
+/// Say yes to everything a start in `folder` asks about, as the user whose home folder is
 /// `root/home`, in TJ's state folder `state`.
 fn say_yes(root: &Path, state: &Path, folder: &Path) {
     let trust = Trust::new(state, Some(&root.join("home")), agents::files());
-    let standing = trust.standing(folder).expect("the folder can be checked");
-    for subject in standing.subjects {
+    let outstanding = trust.outstanding(folder);
+    for subject in outstanding.expect("the folder can be checked") {
         trust.record(&subject).expect("the yes is recorded");
     }
+}
+
+/// Say yes to every project on this computer, as `tj trust` does, in TJ's state folder `state`.
+fn trust_every_project(state: &Path) {
+    Trust::new(state, None, agents::files())
+        .record(&Subject::computer())
+        .expect("the yes is recorded");
 }
 
 /// TJ's settings folder under a scratch `root`.

@@ -472,6 +472,19 @@ fn two_projects_in_one_server() {
     let request = model.request_with("Read from the saved directory").unwrap();
     assert!(occurrences(&request, &format!("notes: {ALWAYS}")) > 0);
     assert_eq!(occurrences(&request, &format!("unpicked: {ALWAYS}")), 0);
+
+    // One yes for every project lets a chat start in the project refused above, or move there.
+    crate::trust_every_project(&crate::state(&profile.folder("")));
+    let untrusted = dunce::canonicalize(&untrusted).unwrap();
+    let started = again.call("thread/start", &json!({"cwd":untrusted}));
+    let started = started["thread"]["id"].clone();
+    again.turn(&started, "Started by the yes for every project");
+    assert_eq!(session(&started), untrusted);
+    again.call(
+        "thread/settings/update",
+        &json!({"threadId":id,"cwd":untrusted}),
+    );
+    assert_eq!(session(&id), untrusted);
 }
 
 #[test]

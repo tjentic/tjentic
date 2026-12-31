@@ -449,6 +449,48 @@ fn a_marketplace_only_the_branch_declares_is_named_as_unvouched_for() {
 }
 
 #[test]
+fn a_branch_in_a_clone_whose_main_worktree_has_no_commit_vouches_for_nothing() {
+    for remote in [true, false] {
+        let profile = Profile::new();
+        let upstream = profile.repository("upstream");
+        upstream.enable(&["example@acme"]);
+        profile.commit(&upstream);
+        let clone = profile.repository("clone");
+        if remote {
+            profile.git(&clone, &["remote", "add", "origin", "../upstream"]);
+        }
+        // By its path, so that no version of Git records the remote's default branch.
+        profile.git(&clone, &["fetch", "-q", "../upstream", "main:feature"]);
+        let branch = profile.path("feature");
+        profile.git(
+            &clone,
+            &["worktree", "add", "-q", branch.to_str().unwrap(), "feature"],
+        );
+
+        let (table, notes) = profile.printed(&branch);
+
+        assert!(table.contains("example"), "{table}");
+        assert!(
+            notes.contains("Codex runs none of its plugins' hooks"),
+            "remote: {remote}: {notes}"
+        );
+    }
+}
+
+#[test]
+fn a_project_whose_only_plugin_has_a_name_tj_cannot_hold_reads_no_marketplace() {
+    let profile = Profile::new();
+    let root = profile.repository("project");
+    root.enable(&["my_tool@acme"]);
+
+    let (table, notes) = profile.printed(&root);
+
+    assert!(table.contains("selects no plugins"), "{table}");
+    assert!(notes.contains("can't pin my_tool@acme"), "{notes}");
+    assert_eq!(profile.github.requests("/"), [0; 0]);
+}
+
+#[test]
 fn a_plugin_the_marketplace_gives_no_pin_is_left_to_the_client_and_named() {
     let profile = Profile::new();
     let root = profile.repository("project");

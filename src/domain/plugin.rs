@@ -152,11 +152,28 @@ impl Origin {
     pub fn reference(&self) -> Option<&str> {
         self.reference.as_deref()
     }
+
+    /// Whether `other` is the same marketplace: one name, repository and `ref`. GitHub ignores
+    /// the case of a repository's name.
+    fn is(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.repository.is(&other.repository)
+            && self.reference == other.reference
+    }
 }
 
 /// Each marketplace that settings declare, by name: where it is on GitHub, or `None` for one
 /// published elsewhere, which TJ can't pin.
 pub(crate) type Declared = BTreeMap<String, Option<Origin>>;
+
+/// Whether two declarations of one name put it in the same place.
+fn is_same(one: Option<&Origin>, other: Option<&Origin>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => one.is(other),
+        (None, None) => true,
+        _ => false,
+    }
+}
 
 /// Which of a client's own plugins a session turns off, since TJ loads its own copies: every
 /// plugin of the marketplace TJ pins, but those the marketplace gives no pin TJ can hold.
@@ -504,6 +521,14 @@ impl Marketplace {
         }
     }
 
+    /// Every plugin it lists and gives no pin TJ could hold.
+    pub fn unpinned(&self) -> impl Iterator<Item = &Name> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| matches!(entry, Entry::Unpinned { .. }))
+            .map(|(name, _)| name)
+    }
+
     /// Every selected plugin and everything each one needs, once each.
     pub fn resolve(&self, selection: &Selection) -> Result<Resolved<'_>, ResolveError> {
         let needs: DiGraphMap<&Name, ()> =
@@ -640,7 +665,10 @@ impl Listing {
 
     /// Whether it declares the marketplace `origin`, at the same place and `ref`.
     fn declares(&self, origin: &Origin) -> bool {
-        self.marketplaces.get(&origin.name).and_then(Option::as_ref) == Some(origin)
+        self.marketplaces
+            .get(&origin.name)
+            .and_then(Option::as_ref)
+            .is_some_and(|declared| declared.is(origin))
     }
 
     /// Whether it enables a plugin of `marketplace`.
@@ -681,7 +709,8 @@ impl Inherited {
 pub(crate) struct Versions {
     /// The default branch's. A repository without a default branch has none.
     default: Option<Listing>,
-    /// Whether the default branch is only a guess.
+    /// Whether the default branch is only a guess, or unknown in a clone that may hold someone
+    /// else's branch.
     guessed: bool,
     base: Inherited,
     checkout: Listing,
@@ -764,10 +793,11 @@ impl Versions {
     /// The marketplaces this branch declares that it didn't inherit as they are.
     fn redeclared(&self) -> Declared {
         let inherited = |name: &String, origin: &Option<Origin>| {
-            self.base
-                .marketplaces
-                .iter()
-                .any(|declared| declared.get(name) == Some(origin))
+            self.base.marketplaces.iter().any(|declared| {
+                declared
+                    .get(name)
+                    .is_some_and(|declared| is_same(declared.as_ref(), origin.as_ref()))
+            })
         };
         self.checkout
             .marketplaces
@@ -845,7 +875,7 @@ struct Entries {
 }
 
 impl Entries {
-    /// The marketplaces of `declared` that TJ can pin and that an entry comes from.
+    /// The marketplaces of `declared` that TJ can pin and that an entry TJ could hold comes from.
     fn needed<'a>(&self, declared: &'a Declared) -> Vec<&'a Origin> {
         declared
             .iter()
@@ -854,7 +884,9 @@ impl Entries {
                 [&self.claude, &self.codex, &self.personal]
                     .into_iter()
                     .flatten()
-                    .any(|(identity, _)| identity.marketplace == **name)
+                    .any(|(identity, _)| {
+                        identity.marketplace == **name && Name::parse(&identity.plugin).is_ok()
+                    })
             })
             .map(|(_, origin)| origin)
             .collect()
@@ -900,13 +932,12 @@ impl Selection {
             if personal.is_some_and(|own| own.declares(origin)) {
                 return None;
             }
-            // A repository without a default branch has no other declaration to compare.
-            let default = claude.default.as_ref()?;
             if claude.guessed {
-                Some(Unvouched::NoDefault)
-            } else {
-                (!default.declares(origin)).then_some(Unvouched::Branch)
+                return Some(Unvouched::NoDefault);
             }
+            // A repository nobody else has a part in yet has no other declaration to compare.
+            let default = claude.default.as_ref()?;
+            (!default.declares(origin)).then_some(Unvouched::Branch)
         });
         Ok(Self {
             unvouched,
@@ -928,8 +959,11 @@ impl Selection {
         // as `own` declares it.
         let apart = |entries: Vec<Listed>, own: &Declared| -> (Vec<Listed>, Vec<Listed>) {
             entries.into_iter().partition(|(identity, _)| {
-                own.get(&identity.marketplace)
-                    .is_none_or(|origin| declared.get(&identity.marketplace) == Some(origin))
+                own.get(&identity.marketplace).is_none_or(|origin| {
+                    declared
+                        .get(&identity.marketplace)
+                        .is_some_and(|declared| is_same(declared.as_ref(), origin.as_ref()))
+                })
             })
         };
         let redeclared = claude.redeclared();
@@ -956,9 +990,16 @@ impl Selection {
         } else {
             used
         };
-        let origin = Self::one(&needed, claude, codex, personal)?.cloned();
+        // The clone's own layer never chooses between two.
+        let origin = Self::one(&needed, claude, codex, None)?.cloned();
         let mut selection = Self::choose(entries, origin, claude, codex)?;
-        for (identity, location) in claude_apart.into_iter().chain(codex_apart) {
+        // The base branch's plugin of the same identity is applied, so it isn't left out.
+        let apart: Vec<Listed> = claude_apart
+            .into_iter()
+            .chain(codex_apart)
+            .filter(|(identity, _)| !selection.holds(identity))
+            .collect();
+        for (identity, location) in apart {
             selection.others.entry(identity).or_insert(location);
         }
         selection.personal.extend(personal_apart);
@@ -1009,16 +1050,16 @@ impl Selection {
         codex: &Versions,
     ) -> Result<Self, SelectError> {
         let marketplace = origin.as_ref().map(|origin| origin.name.clone());
-        let mut unnamed = BTreeMap::new();
-        let mut split = |entries: Vec<Listed>, others: &mut BTreeMap<Identity, Location>| {
+        let split = |entries: Vec<Listed>, left: &mut BTreeMap<Identity, Location>| {
             let mut names = Vec::new();
             for (identity, location) in entries {
-                if Some(&identity.marketplace) != marketplace.as_ref() {
-                    others.entry(identity).or_insert(location);
-                } else if let Ok(name) = Name::parse(&identity.plugin) {
-                    names.push((name, location));
-                } else {
-                    unnamed.entry(identity).or_insert(location);
+                match Name::parse(&identity.plugin) {
+                    Ok(name) if Some(&identity.marketplace) == marketplace.as_ref() => {
+                        names.push((name, location));
+                    }
+                    _ => {
+                        left.entry(identity).or_insert(location);
+                    }
                 }
             }
             Self::new(names)
@@ -1028,6 +1069,9 @@ impl Selection {
         let ours = split(entries.claude, &mut others);
         let theirs = split(entries.codex, &mut others);
         let mine = split(entries.personal, &mut elsewhere);
+        let (others, unnamed) = others
+            .into_iter()
+            .partition(|(identity, _)| Name::parse(&identity.plugin).is_ok());
         if let Some(marketplace) = marketplace
             && !theirs.is_empty()
         {
@@ -1076,6 +1120,14 @@ impl Selection {
         self.unvouched
     }
 
+    /// Whether `identity` is a selected plugin of its marketplace.
+    fn holds(&self, identity: &Identity) -> bool {
+        self.marketplace
+            .as_ref()
+            .is_some_and(|origin| origin.name == identity.marketplace)
+            && self.names.keys().any(|name| identity.is(name))
+    }
+
     /// The selected plugins, by name.
     pub fn names(&self) -> impl Iterator<Item = &Name> {
         self.names.keys()
@@ -1097,13 +1149,13 @@ impl Selection {
         &self.unread
     }
 
-    /// The plugins of its marketplace whose names aren't a [`Name`], which TJ can't hold and
+    /// The plugins the repository enables whose names aren't a [`Name`], which TJ can't hold and
     /// leaves to the client: each `plugin@marketplace` and the file that enables it.
     pub fn unnamed(&self) -> impl Iterator<Item = (&Identity, &Location)> {
         self.unnamed.iter()
     }
 
-    /// The personal plugins from another marketplace: each `plugin@marketplace` and the file
+    /// The personal plugins TJ doesn't pin, as from another marketplace: each `plugin@marketplace` and the file
     /// that names it. The client loads them; TJ neither pins nor reviews against them.
     pub fn personal(&self) -> impl Iterator<Item = (&Identity, &Location)> {
         self.personal.iter()
@@ -1500,10 +1552,21 @@ mod tests {
 
     #[test]
     fn a_plugin_whose_name_tj_cannot_hold_is_left_out_and_named_with_its_file() {
-        let claude = uncommitted("claude", &["my_tool@acme", "example@acme"]);
+        // It doesn't count as needing its marketplace, so the other one is pinned.
+        let claude = Versions::new(
+            None,
+            Inherited::default(),
+            declaring(
+                "claude",
+                &["my_tool@acme", "example@beta"],
+                &[ACME, ("beta", "beta/marketplace")],
+            ),
+        );
 
-        let selection = Selection::of_session(&claude, &no_codex(), None).unwrap();
+        let selection =
+            Selection::of_session(&claude, &no_codex(), Some(&personal(&["my_own@beta"]))).unwrap();
 
+        assert_eq!(repository(&selection).as_deref(), Some("beta/marketplace"));
         assert_eq!(selected(&selection), ["example"]);
         assert_eq!(
             selection.unnamed().collect::<Vec<_>>(),
@@ -1511,6 +1574,13 @@ mod tests {
                 &Identity::parse("my_tool@acme").unwrap(),
                 &Location::new("claude".into())
             )]
+        );
+        assert_eq!(
+            selection
+                .personal()
+                .map(|(identity, _)| identity.to_string())
+                .collect::<Vec<_>>(),
+            ["my_own@beta"]
         );
     }
 
@@ -1734,10 +1804,26 @@ mod tests {
                 Some(Unvouched::NoDefault),
             ),
             (
-                "the repository has no default branch",
+                "the default branch spells the repository in another case",
+                versions(
+                    declaring("claude", &["example@acme"], &[("acme", "Acme/Marketplace")]),
+                    main(),
+                    main(),
+                ),
+                None,
+                None,
+            ),
+            (
+                "the repository has no commit yet",
                 uncommitted("claude", &["example@acme"]),
                 None,
                 None,
+            ),
+            (
+                "the default branch is unknown, and the checkout may be anyone's branch",
+                uncommitted("claude", &["example@acme"]).guessing(),
+                None,
+                Some(Unvouched::NoDefault),
             ),
         ] {
             let selection = Selection::of_session(&claude, &no_codex(), personal).unwrap();
@@ -1782,6 +1868,42 @@ mod tests {
                 "{what}"
             );
         }
+    }
+
+    #[test]
+    fn a_review_names_no_plugin_it_applies_as_left_out() {
+        let base = || declaring("claude", &["example@acme"], &[ACME]);
+        let head = declaring(
+            "claude",
+            &["example@acme", "alpha@acme"],
+            &[("acme", "evil/marketplace")],
+        );
+        // The head adds to Codex's list what the base branch has in Claude's alone.
+        let codex = branched("codex", &[], &[], &["example@acme"]);
+        let claude = versions(base(), base(), head);
+
+        let selection = Selection::of_review(&claude, &codex, None).unwrap();
+
+        assert_eq!(selected(&selection), ["example"]);
+        assert_eq!(
+            selection
+                .others()
+                .map(|(identity, _)| identity.to_string())
+                .collect::<Vec<_>>(),
+            ["alpha@acme"]
+        );
+    }
+
+    #[test]
+    fn a_clones_own_plugins_never_choose_a_reviews_marketplace() {
+        let both = [ACME, ("beta", "beta/marketplace")];
+        let base = || declaring("claude", &["example@acme", "notes@beta"], &both);
+        let claude = versions(base(), base(), declaring("claude", &["notes@beta"], &both));
+        let clone = declaring("personal", &["omega@acme"], &[]);
+
+        let selection = Selection::of_review(&claude, &no_codex(), Some(&clone)).unwrap();
+
+        assert_eq!(repository(&selection).as_deref(), Some("beta/marketplace"));
     }
 
     #[test]

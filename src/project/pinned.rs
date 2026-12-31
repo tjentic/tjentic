@@ -126,10 +126,15 @@ pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
             "could not read {location}, where this branch left the default branch: it counts as holding nothing there"
         )
     });
+    let pinned = match selection.marketplace() {
+        Some(origin) => format!(
+            "TJ pins one marketplace per session, {} here",
+            origin.name()
+        ),
+        None => "TJ pins only a marketplace that .claude/settings.json declares on GitHub, under extraKnownMarketplaces".to_owned(),
+    };
     let others = selection.others().map(|(identity, location)| {
-        format!(
-            "left out {identity}, which {location} enables: it comes from another marketplace, which TJ's pins don't cover"
-        )
+        format!("left out {identity}, which {location} enables: {pinned}")
     });
     let unnamed = selection.unnamed().map(|(identity, location)| {
         format!(
@@ -138,7 +143,7 @@ pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
     });
     let personal = selection.personal().map(|(identity, location)| {
         format!(
-            "{identity}, which {location} names, comes from its own marketplace: TJ neither pins it nor reviews against it, and the client loads it as its own settings say"
+            "TJ neither pins {identity}, which {location} names, nor reviews against it: the client loads it as its own settings say"
         )
     });
     let unvouched = selection
@@ -151,7 +156,7 @@ pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
                     "only this branch takes the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until the default branch declares it there, and Claude runs them in a folder you trust"
                 ),
                 Unvouched::NoDefault => format!(
-                    "TJ can't tell whether the default branch declares the marketplace {name} from {repository}, since this clone records no default branch of a remote called origin: Codex runs none of its plugins' hooks, and Claude runs them in a folder you trust. For Codex to run them, record the branch with `git remote set-head origin --auto`, or declare the marketplace in the clone's own tjentic/config.toml"
+                    "TJ can't tell whether the default branch declares the marketplace {name} from {repository}, since this clone records no default branch of a remote called origin: Codex runs none of its plugins' hooks, and Claude runs them in a folder you trust. For Codex to run them, record the branch with `git remote set-head origin --auto` where there is such a remote, or declare the marketplace in the clone's own tjentic/config.toml"
                 ),
             }
         });

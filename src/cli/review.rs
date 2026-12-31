@@ -674,6 +674,7 @@ impl Plugins {
             );
         }
         others.sort();
+        others.dedup();
         Ok(Self {
             trees,
             others,

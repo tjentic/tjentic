@@ -507,6 +507,11 @@ impl Worktree {
         }))
     }
 
+    /// Whether a commit is checked out here, rather than a branch with none yet.
+    pub(crate) fn has_commit(&self) -> Result<bool, QueryError> {
+        Ok(self.commit("HEAD")?.is_some())
+    }
+
     /// Where the clone's remotes are.
     pub(crate) fn remotes(&self) -> Result<Remotes, GitError> {
         let listed = self.git(&["remote", "-v"]).and_then(Answer::printed)?;

@@ -372,7 +372,16 @@ impl Checkout {
             None => Vec::new(),
         };
         let mut claude = self.versions(&CLAUDE, default.as_ref(), &bases)?;
-        if default.as_ref().is_some_and(Branch::is_guessed) {
+        let guessed = match &default {
+            Some(branch) => branch.is_guessed(),
+            // The main worktree has no commit, so one here is a linked worktree's, and may be
+            // anyone's branch.
+            None => self
+                .0
+                .has_commit()
+                .map_err(|source| ReadError::DefaultBranch(DefaultBranchError::Query(source)))?,
+        };
+        if guessed {
             claude = claude.guessing();
         }
         let codex = self.versions(&CODEX, default.as_ref(), &bases)?;

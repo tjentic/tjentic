@@ -83,22 +83,39 @@ struct Entry {
 #[serde(rename_all = "camelCase")]
 struct Components {
     agents: Option<IgnoredAny>,
+    channels: Option<IgnoredAny>,
     commands: Option<IgnoredAny>,
+    /// Holds themes and monitors, which Claude also reads outside it.
+    experimental: Option<IgnoredAny>,
     hooks: Option<IgnoredAny>,
     lsp_servers: Option<IgnoredAny>,
     mcp_servers: Option<IgnoredAny>,
+    monitors: Option<IgnoredAny>,
+    output_styles: Option<IgnoredAny>,
+    settings: Option<IgnoredAny>,
     skills: Option<IgnoredAny>,
+    themes: Option<IgnoredAny>,
+    user_config: Option<IgnoredAny>,
+    workflows: Option<IgnoredAny>,
 }
 
 impl Components {
     fn any(&self) -> bool {
         [
             &self.agents,
+            &self.channels,
             &self.commands,
+            &self.experimental,
             &self.hooks,
             &self.lsp_servers,
             &self.mcp_servers,
+            &self.monitors,
+            &self.output_styles,
+            &self.settings,
             &self.skills,
+            &self.themes,
+            &self.user_config,
+            &self.workflows,
         ]
         .into_iter()
         .any(Option::is_some)
@@ -398,6 +415,14 @@ mod tests {
             (format!(r#"{pinned}, "strict": false"#), Unpinned::Inline),
             (
                 format!(r#"{pinned}, "mcpServers": "./x.json""#),
+                Unpinned::Inline,
+            ),
+            (
+                format!(r#"{pinned}, "outputStyles": "./styles""#),
+                Unpinned::Inline,
+            ),
+            (
+                format!(r#"{pinned}, "settings": {{"agent": "x"}}"#),
                 Unpinned::Inline,
             ),
             (

@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
 use super::{
-    Identity, Managed, Name, Plugin, ResolveError, Resolved, Revision, Selection, Unpinned,
+    Identity, Managed, Name, Plugin, ResolveError, Revision, Selection, Unpinned,
     ports::{FetchError, HoldError, Pins, PinsError, Revisions, Shelf},
     replica::{Place, Replica},
 };
@@ -151,6 +151,7 @@ pub async fn prepare(
     };
     let mut plugins: Vec<Plugin> = Vec::new();
     let mut unpinned = BTreeMap::new();
+    let mut left = BTreeSet::new();
     let mut stale = None;
     if let Some(origin) = selection.marketplace() {
         let reading = match ports.pins.read(origin).await {
@@ -176,14 +177,15 @@ pub async fn prepare(
             ))
             .await;
         }
+        left = reading
+            .marketplace
+            .unpinned()
+            .map(ToString::to_string)
+            .collect();
         match reading.marketplace.resolve(&selection) {
-            Ok(Resolved {
-                plugins: pinned,
-                unpinned: left,
-                ..
-            }) => {
-                plugins = pinned.into_iter().cloned().collect();
-                unpinned = left;
+            Ok(resolved) => {
+                plugins = resolved.plugins.into_iter().cloned().collect();
+                unpinned = resolved.unpinned;
             }
             Err(error) => {
                 report(error.display_full().to_string()).await;
@@ -195,7 +197,7 @@ pub async fn prepare(
         selection
             .marketplace()
             .map(|origin| origin.name().to_owned()),
-        unpinned.keys().map(ToString::to_string).collect(),
+        left,
     );
     // Held even when empty, so the copies no session needs are cleared as usual.
     match ports.revisions.hold(place, &plugins).await {
@@ -418,7 +420,14 @@ mod tests {
                 marketplace: Marketplace::new(
                     self.1
                         .iter()
-                        .map(|plugin| (plugin.name().clone(), Entry::Pinned(plugin.clone()))),
+                        .map(|plugin| (plugin.name().clone(), Entry::Pinned(plugin.clone())))
+                        .chain([(
+                            Name::parse("loose").unwrap(),
+                            Entry::Unpinned {
+                                reason: Unpinned::Commit,
+                                dependencies: BTreeSet::new(),
+                            },
+                        )]),
                 )
                 .unwrap(),
                 stale: self.0.clone(),
@@ -513,9 +522,13 @@ mod tests {
     fn a_session_holds_only_what_the_repository_selects() {
         let (prepared, asked, reports) = prepared(None, false);
 
+        let prepared = prepared.unwrap();
         assert_eq!(asked, ["example"]);
-        assert_eq!(prepared.unwrap().replicas.len(), 1);
+        assert_eq!(prepared.replicas.len(), 1);
         assert_eq!(reports, []);
+        // One without a pin stays as the client's own settings have it, selected or not.
+        assert!(prepared.managed.covers("other@acme"));
+        assert!(!prepared.managed.covers("loose@acme"));
     }
 
     #[test]

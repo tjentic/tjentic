@@ -78,9 +78,12 @@ TJ pins one marketplace per session, from any owner: the declared one whose plug
 A repository chooses whose plugins load, and a plugin can run hooks, so no plugin loads before you [trust](../sessions/README.md#trust-a-folder) the repository. Codex then runs the hooks of TJ's copies without asking about each, except where nothing accepted into the repository names their marketplace:
 
 - only the checked-out branch declares it where it is, and neither the default branch nor your personal layer does; or
-- the clone doesn't record its remote's default branch, or records only that of a remote other than `origin` among several.
+- the clone doesn't record its remote's default branch, or records only that of a remote other than `origin` among several; or
+- the clone's main worktree has no commit yet, and the session starts in another worktree that has one.
 
 TJ says so as the session starts, and how to change it. The plugins still load, and Claude runs their hooks as it runs those in the branch's own `.claude/settings.json`.
+
+A clone with no commit yet holds nobody else's work, so there Codex runs the hooks.
 
 ## What a session loads
 

@@ -109,9 +109,7 @@ impl Upstream {
         };
         Ok(Self {
             api,
-            token: (!selection.is_empty())
-                .then(|| github::token(stop))
-                .flatten(),
+            token: selection.marketplace().and_then(|_| github::token(stop)),
             stop: Arc::clone(stop),
         })
     }

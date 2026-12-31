@@ -124,7 +124,14 @@ A handoff asks that conversation's relay to open a chat over a private socket:
 - TJ holds what the user sends next until Claude has started on the handoff, or has ended the turn that failed to. The first message it then sends takes the transfer. If TJ has to end the chat first, it says that Claude never got those messages.
 - When you withdraw the message that carries a handoff before Claude starts on it, the chat goes on without that work, and another chat can take it. An interrupt that clears Claude's queue also drops the messages TJ holds, and its answer names them.
 
-An open chat keeps the plugins and standards it started with until it is resumed:
+An open chat keeps the plugins and standards it started with until it is resumed or [restarted](../sessions/README.md#restart-a-session). Its relay does a restart once no turn runs, behind the same connection to the app, and holds what the app sends until then:
+
+| Client | What the relay does |
+| --- | --- |
+| Claude | Ends the client and starts another on the same conversation. It then gets what the app had set in the first: its model, permission mode, tool servers and settings |
+| Codex | Has Codex unload the one thread and load it again, because the app-server can serve other chats. Codex saved the thread's model, effort and permissions itself |
+
+An open chat's folder and plugins change only in these ways:
 
 - A Codex chat can move to any folder you trust. An app can't add plugin or skill folders to it.
 - An app can't give an open Claude chat another project folder, whose files nobody checked.
@@ -133,7 +140,7 @@ An open chat keeps the plugins and standards it started with until it is resumed
 
 The host and client determine the arguments for `tj mcp`. In T3 Code, `app/t3code/tools.rs` names the tools TJ knows and says which ones would let an agent choose a model outside its lane. Claude's adapter turns those restrictions into command-line flags. Codex's adapter applies them to the chat's tool settings. Scheduling and ordinary messages remain available.
 
-The relay can ask T3 Code for its catalog, launch a chat, configure a thread or send a message. The Rust request types require a verified model selection to launch or configure a thread. TJ checks the provider, model and effort against the live catalog before it can build that selection. The T3 Code tests check the names and arguments that actually reach the server.
+The relay can ask T3 Code for its catalog, launch or copy a chat, configure a thread or send a message. The Rust request types require a verified model selection to launch or configure a thread. TJ checks the provider, model and effort against the live catalog before it can build that selection. The T3 Code tests check the names and arguments that actually reach the server.
 
 ## Where state lives
 

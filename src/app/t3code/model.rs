@@ -59,7 +59,7 @@ pub(super) fn selection<'a>(catalog: &'a Value, wanted: &'a Wanted) -> Result<Se
     let models = provider["models"]
         .as_array()
         .ok_or("T3 Code returned no models")?;
-    let family = Family::parse(&wanted.model, Client::parse(&wanted.agent)?)?;
+    let family = Family::parse(&wanted.family, Client::parse(&wanted.agent)?)?;
     let (id, model) = models
         .iter()
         .filter_map(|m| {
@@ -68,7 +68,7 @@ pub(super) fn selection<'a>(catalog: &'a Value, wanted: &'a Wanted) -> Result<Se
         })
         .max_by(|(left, _), (right, _)| left.cmp(right))
         .map(|(_, model)| model)
-        .ok_or_else(|| format!("T3 Code offers no {}", wanted.model))?;
+        .ok_or_else(|| format!("T3 Code offers no {}", wanted.family))?;
     let options = model["options"]
         .as_array()
         .and_then(|opts| {
@@ -122,7 +122,7 @@ mod tests {
     fn a_selection_requires_a_named_provider_offering_the_lanes_effort() {
         let wanted = Wanted {
             agent: "claude".into(),
-            model: "opus".into(),
+            family: "opus".into(),
             effort: "high".into(),
         };
         let mut catalog = json!({"providers":[{

@@ -196,6 +196,6 @@ mod tests {
         assert_eq!(given, [&set[..], &[plan]].concat());
         // It starts in the mode the app's own arguments give, so nothing puts it there again.
         hears(&mut state, &in_mode("default"));
-        assert!(state.take().is_empty());
+        assert_eq!(state.take(), [Value::Null; 0]);
     }
 }

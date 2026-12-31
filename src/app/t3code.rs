@@ -70,7 +70,7 @@ impl Access {
     pub(super) fn open(&mut self, request: &Open) -> Result<String> {
         self.initialize()?;
         let catalog = self.call(&Call::Catalog {
-            search: &request.on.model,
+            search: &request.on.family,
         })?;
         let model_selection = model::selection(&catalog, &request.on)?;
         let thread_id = match &request.recipient {
@@ -116,7 +116,7 @@ impl Access {
         self.initialize()?;
         let thread_id = &request.chat;
         if let Some(on) = &request.on {
-            let catalog = self.call(&Call::Catalog { search: &on.model })?;
+            let catalog = self.call(&Call::Catalog { search: &on.family })?;
             self.call(&Call::Configure {
                 thread_id,
                 model_selection: model::selection(&catalog, on)?,
@@ -131,7 +131,7 @@ impl Access {
         let sent = sent.map_err(|why| match &request.on {
             Some(on) => format!(
                 "{why}. This chat is on {} at {} effort now, from its next message on",
-                on.model, on.effort
+                on.family, on.effort
             )
             .into(),
             None => why,

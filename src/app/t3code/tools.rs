@@ -28,7 +28,8 @@ impl Tool {
     }
 
     /// Agents could bypass TJ's lanes by choosing a model and effort directly, or by copying their
-    /// chat.
+    /// chat and sending the copy work. The tool that copies one also merges it back, which only the
+    /// user can then do.
     /// The relay can still launch or configure a thread with the lane's selection.
     fn reserved(self) -> bool {
         match self {

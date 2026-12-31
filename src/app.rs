@@ -107,7 +107,7 @@ pub(crate) enum Step {
 #[derive(Serialize, Deserialize)]
 struct Model {
     agent: String,
-    model: String,
+    family: String,
     effort: String,
 }
 
@@ -115,7 +115,7 @@ impl From<&Setting> for Model {
     fn from(setting: &Setting) -> Self {
         Self {
             agent: setting.family().client().to_string(),
-            model: setting.family().to_string(),
+            family: setting.family().to_string(),
             effort: setting.effort().as_str().to_owned(),
         }
     }

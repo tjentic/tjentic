@@ -492,8 +492,9 @@ fn reply_properties(subagents: impl IntoIterator<Item = String>, place: &str) ->
         "fork": {
             "type": "boolean",
             "description": "For a subagent or `tab`: start it as a copy of this conversation, \
-                            when the work needs what was said here. Without it, it knows only the \
-                            work",
+                            when the work needs what was said here. In an app, such as T3 Code, a \
+                            `tab` copy lacks the turn that runs now, so put what it needs of that \
+                            in the work. Without `fork`, it knows only the work",
         },
     })
 }

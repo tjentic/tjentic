@@ -605,7 +605,7 @@ T3 Code keeps each chat's model itself and shows it above the message box. So TJ
 | `agents:l1` to `agents:l6` | The tab's `tj` starts and ends it | A `tj` of its own does, beside the chat |
 | `tab` | A new terminal tab | A new chat on the lane's model |
 | `tab`, as a copy | A new terminal tab | T3 Code forks the chat. TJ sets the copy's model and sends it the task |
-| Nothing: `tj restart` | TJ restarts the tab once the turn ends | TJ opens the client again, behind the same chat, before it passes on the next message |
+| Nothing: `tj restart` | TJ restarts the tab once the turn ends | TJ opens the client again once the turn ends, behind the same chat, and T3 Code sends "go on" |
 
 **What TJ sends for `here`**
 
@@ -622,11 +622,11 @@ What T3 Code does with these, tried on 0.1.18 with both clients and a fake model
 - **The running turn ends on the old model.** `queue` makes the message the next turn. T3 Code's usual way would put it into the running one.
 - **The same `clientRequestId` is delivered once.** TJ uses the restart's own ID, so a repeated answer sends nothing twice.
 - **A copy leaves out the turn that is running.** The `fork` argument says so there, so that the agent puts what it needs from that turn into the task.
-- **A client that ends while a message is queued fails that turn.** So for `tj restart` TJ keeps the chat's connection open, and changes only the client behind it.
+- **A client that ends while a message is queued fails that turn.** So for `tj restart` TJ keeps the chat's connection open, and changes only what is behind it: Claude's process, or the one thread in Codex's, which can serve other chats.
 
 T3 Code closes a chat's client and opens it again by itself, as `here` makes it. So a subagent there runs until it finishes, `stop` ends it or T3 Code closes, not until the chat's client does. Its agent calls `wait` for the answer, as in Codex: a chat gets no notice.
 
-An app that gives TJ no such tools keeps its chats' models to itself. There `here` on another model and `tab` are refused, saying why, and the rest works.
+An app that gives TJ no such tools keeps its chats' models to itself. There `here` on another model is refused, saying why. After an agent's own `tj restart`, the chat goes on with your next message.
 
 ---
 
@@ -680,7 +680,7 @@ An app that gives TJ no such tools keeps its chats' models to itself. There `her
 | `here` in an app | During the turn that answers, the app is asked once to set the chat's model and once to queue the message, whatever is answered again. A refusal is told to the agent, and the chat can answer again. The next message ends the wait, whoever sends it | Native, both clients, against a stand-in for T3 Code's tools |
 | A copy in an app | The app is asked to fork the chat, set the copy's model and send it the task, and the copy takes the handoff. The original keeps its item | As above |
 | A subagent in an app | It gets the lane's model and its parent's permissions, finishes after the chat's client was closed and opened again, and ends with the app. `wait` returns what it said | Native, both clients |
-| `tj restart` in an app | The next message reaches a new client with the same history, a skill selected since and what the app had set, and the app sees no break | Native, both clients |
+| `tj restart` in an app | The next message reaches a client opened since with the same history, a skill selected since and what the app had set, and the app sees no break. When preparing fails, the client stays open | Native, both clients |
 | Ways round | Each one section 4 leaves open has a work item naming the client, its version and the case that would close it | By hand: [#794](https://github.com/tjentic/tjentic/issues/794) to [#799](https://github.com/tjentic/tjentic/issues/799) | 10 |
 | Shown | `tj lane` lists each judgement, and what each session's own turns spent. A copy's start at nothing | Integration | 9 |
 

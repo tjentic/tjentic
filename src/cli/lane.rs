@@ -527,6 +527,9 @@ pub(crate) struct Reply {
 }
 
 impl Reply {
+    /// The place that is a tab.
+    const TAB: &str = "tab";
+
     /// What a tool calls each of its fields.
     pub(super) const FIELDS: [&str; 6] =
         ["judgement", "place", "lane", "reason", "tab_title", "fork"];
@@ -534,6 +537,11 @@ impl Reply {
     /// The judgement it answers.
     pub(super) fn judgement(&self) -> Option<TypedUuid<Judgement>> {
         self.judgement.map(TypedUuid::from_untyped_uuid)
+    }
+
+    /// Whether it opens a tab, which waits for an update of TJ as a handoff does.
+    pub(super) fn opens_a_tab(&self) -> bool {
+        self.place.as_deref() == Some(Self::TAB)
     }
 
     /// Whether it holds nothing beside the judgement, so its agent wants what to judge by.
@@ -565,7 +573,7 @@ impl Reply {
         let who = match place {
             "here" if self.fork => bail!("`here` is this conversation itself, so it takes no fork"),
             "here" => Place::Here,
-            "tab" => Place::Tab {
+            Self::TAB => Place::Tab {
                 title: TabTitle::new(
                     self.tab_title
                         .as_deref()
@@ -594,7 +602,7 @@ pub(crate) struct Arguments {
     #[arg(value_name = "WORK", conflicts_with = "judgement")]
     work: Option<String>,
     #[command(flatten)]
-    reply: Reply,
+    pub(super) reply: Reply,
     /// How far back the list goes that `tj lane` prints without WORK or a judgement.
     #[arg(long, default_value_t = Self::DAYS, conflicts_with_all = ["work", "judgement"])]
     days: u16,

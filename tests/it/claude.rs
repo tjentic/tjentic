@@ -753,11 +753,16 @@ impl Rig {
         command
     }
 
+    /// The program that runs a command as an agent does, [`JUDGED`].
+    pub(super) fn judged(&self) -> PathBuf {
+        self.path_with(&["judged"], JUDGED);
+        self.path("bin/judged")
+    }
+
     /// [`Self::plain_handoff`] from a Claude session, which answers the judgement TJ asks for.
     fn session_handoff(&self) -> Command {
-        self.path_with(&["judged"], JUDGED);
         let plain = self.plain_handoff();
-        let mut command = Command::new(self.path("bin/judged"));
+        let mut command = Command::new(self.judged());
         scratch(&mut command, self.root.path());
         command
             .arg(plain.get_program())

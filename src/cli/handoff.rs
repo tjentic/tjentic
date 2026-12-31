@@ -246,7 +246,9 @@ impl Handoff {
         reason: String,
         next: Option<String>,
     ) -> Result<String> {
-        gate::require_for_tool(&invocation.folders, "handoff").map_err(anyhow::Error::msg)?;
+        let restart = "Please restart the TJ tool server";
+        gate::require_for_tool(&invocation.folders, "handoff", restart)
+            .map_err(anyhow::Error::msg)?;
         Self {
             item: Some(task),
             retry: None,

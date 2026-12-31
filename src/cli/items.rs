@@ -67,6 +67,16 @@ pub(crate) struct Items {
     command: Command,
 }
 
+impl Items {
+    /// The answer to a judgement that a create gives.
+    pub(super) fn reply(&self) -> Option<&Reply> {
+        match &self.command {
+            Command::Create { reply, .. } => Some(reply),
+            _ => None,
+        }
+    }
+}
+
 /// A work item's fields, as `item create` and `item edit` take them. Each is checked where it
 /// is read; the parts are checked against the repository's, on its main branch.
 #[derive(Args)]

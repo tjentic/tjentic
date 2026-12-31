@@ -1062,8 +1062,29 @@ impl Cli {
         }
     }
 
-    /// Run the command, with what `main` resolved.
+    /// The answer to a judgement that this command gives, and the command's name.
+    fn reply(&self) -> Option<(&'static str, &lane::Reply)> {
+        match &self.command {
+            Action::Lane(lane) => Some(("lane", &lane.reply)),
+            Action::Items(items) => Some(("item create", items.reply()?)),
+            Action::Sessions(command) => Some(("sessions link", command.reply()?)),
+            _ => None,
+        }
+    }
+
+    /// Run the command, with what `main` resolved. TJ is updated before an answer that opens a tab.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
+        if let Some((command, reply)) = self.reply()
+            && reply.opens_a_tab()
+            && let std::ops::ControlFlow::Break(code) = tj::update::gate::require_current(
+                &invocation.caller,
+                &invocation.folders,
+                command,
+                ExitCode::FAILURE,
+            )
+        {
+            return Ok(code);
+        }
         let state = || invocation.folders.state();
         let service = || -> Result<Service> { Ok(Service::at(state()?)) };
         let done = |()| ExitCode::SUCCESS;

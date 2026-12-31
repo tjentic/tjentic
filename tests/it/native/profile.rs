@@ -153,7 +153,7 @@ impl Profile {
             ("XDG_STATE_HOME", self.folder("state")),
             ("XDG_CONFIG_HOME", self.folder("config")),
             ("XDG_CACHE_HOME", self.folder("cache")),
-            ("LOCALAPPDATA", self.folder("local")),
+            ("LOCALAPPDATA", self.folder("state")),
             ("APPDATA", self.folder("roaming")),
             ("CLAUDE_CONFIG_DIR", self.folder("claude")),
             ("CODEX_HOME", self.folder("codex")),

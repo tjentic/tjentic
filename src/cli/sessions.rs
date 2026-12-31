@@ -103,6 +103,16 @@ pub(crate) enum Command {
     },
 }
 
+impl Command {
+    /// The answer to a judgement that a link gives.
+    pub(super) fn reply(&self) -> Option<&Reply> {
+        match self {
+            Self::Link { reply, .. } => Some(reply),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Args)]
 pub(crate) struct Owner {
     #[arg(long)]

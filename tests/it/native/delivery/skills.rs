@@ -155,6 +155,15 @@ impl Screen {
         }
     }
 
+    /// Wait until the turn has ended, since a client refuses a command of its own before.
+    fn rests(&self) {
+        self.wait("the turn never ended", || {
+            let shown = self.shown();
+            thread::sleep(Duration::from_millis(700));
+            !shown.contains("to interrupt") && self.shown() == shown
+        });
+    }
+
     /// Type `prompt` and send it.
     fn send(&self, model: &Model, prompt: &str) {
         model.only_when_asked(prompt);
@@ -224,6 +233,7 @@ fn stops_a_covered_step_once_with_the_whole_skill_until_a_compaction(client: Cli
         })
     };
     assert!(had());
+    screen.rests();
     screen.send(&model, "/compact");
     screen.wait("nothing is forgotten", || !had());
     // Claude refuses to write over a file whose text the compaction dropped, before any hook.

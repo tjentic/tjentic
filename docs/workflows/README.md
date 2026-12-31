@@ -84,7 +84,7 @@ closes before receiving the task, use `tj handoff --retry TRANSFER_ID`. A retry
 reuses the recorded lane, and asks again which model has room. Repeating the original command with a different lane,
 reason or `--own-model` is refused.
 
-A handoff with a task, `--retry` or `--to` first updates a build that is behind. If it can't, it starts nothing and tells the agent to report the refusal to you.
+A handoff with a task, `--retry` or `--to` first updates a build that is behind. So does an agent's [answer that opens a tab](../lanes/README.md#1-the-agent-asks-then-answers), however it judged the work. If TJ can't update, it starts nothing and tells the agent to report the refusal to you.
 
 ### When a model is at its limit
 

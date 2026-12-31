@@ -36,12 +36,14 @@ use tj::{
         priority::Priority,
         session::{self, Caller, Handle},
     },
+    folders::Folders,
     github::replacements::Replacements,
     ipc::runtime::{Runtime, tokio},
     notes,
     processes::signals::refuse_other_agents,
     project::parts::Settings,
     sqlite::Store,
+    update::gate,
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -187,13 +189,23 @@ enum Name {
 }
 
 impl Name {
-    /// The answer to a judgement among this tool's `arguments`, and the others.
-    fn reply(self, arguments: Option<JsonObject>) -> Result<(Reply, JsonObject)> {
+    /// The answer to a judgement among this tool's `arguments`, and the others. TJ is updated
+    /// before one that opens a tab.
+    fn reply(
+        self,
+        arguments: Option<JsonObject>,
+        folders: &Folders,
+    ) -> Result<(Reply, JsonObject)> {
         let (reply, others) = arguments
             .unwrap_or_default()
             .into_iter()
             .partition(|(name, _)| Reply::FIELDS.contains(&name.as_str()));
-        Ok((self.decode(Some(reply))?, others))
+        let reply: Reply = self.decode(Some(reply))?;
+        if reply.opens_a_tab() {
+            let restart = "Run tj restart and end your turn";
+            gate::require_for_tool(folders, self.as_str(), restart).map_err(anyhow::Error::msg)?;
+        }
+        Ok((reply, others))
     }
 
     /// This tool's arguments, refusing any its schema doesn't name.
@@ -741,7 +753,7 @@ impl Tools {
                 Handoff::tool(&invocation, task, title, lane, reason, next)
             }
             Name::Lane => {
-                let (reply, others) = tool.reply(arguments)?;
+                let (reply, others) = tool.reply(arguments, &invocation.folders)?;
                 let LaneArguments { work } = tool.decode(Some(others))?;
                 lane::Arguments::new(work, reply).call(&invocation, self.worker(meta)?)
             }
@@ -783,7 +795,7 @@ impl Tools {
             }
             Name::Create => {
                 let (reply, others) = match self.host {
-                    Host::Terminal => tool.reply(arguments)?,
+                    Host::Terminal => tool.reply(arguments, &invocation.folders)?,
                     Host::App => (Reply::default(), arguments.unwrap_or_default()),
                 };
                 let arguments: CreateArguments = tool.decode(Some(others))?;

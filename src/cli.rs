@@ -969,7 +969,6 @@ impl Cli {
                 &invocation.folders,
                 directory,
                 command,
-                ExitCode::FAILURE,
             )
         {
             return Ok(code);

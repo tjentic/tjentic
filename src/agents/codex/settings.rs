@@ -300,8 +300,9 @@ pub(super) fn tools(
             "mcp_servers.tj.env_vars".to_owned(),
             Value::Array(variables),
         ),
-        // Creating an item can wait for another caller's create, then for each tracker.
-        ("mcp_servers.tj.tool_timeout_sec".to_owned(), 300.into()),
+        // A tool may first build a new `tj`, for up to ten minutes. Creating an item can then wait
+        // for another caller's create and for each tracker.
+        ("mcp_servers.tj.tool_timeout_sec".to_owned(), 900.into()),
         // Codex alone knows when its turns run, and holds off idle sleep for each.
         ("features.prevent_idle_sleep".to_owned(), true.into()),
     ])
@@ -513,7 +514,7 @@ mod tests {
         assert!(variables.contains(&Value::from("GH_TOKEN")));
         assert_eq!(
             settings["mcp_servers.tj.tool_timeout_sec"].as_integer(),
-            Some(300)
+            Some(900)
         );
         assert_eq!(
             settings["developer_instructions"].as_str(),

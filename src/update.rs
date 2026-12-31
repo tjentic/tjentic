@@ -4,6 +4,7 @@
 pub mod cargo;
 pub mod gate;
 pub mod git;
+pub mod installed;
 pub mod outdated;
 pub mod program;
 pub mod record;

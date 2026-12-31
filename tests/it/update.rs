@@ -157,6 +157,7 @@ impl Install {
             "cargo",
             &format!(
                 "printf '%s|%s|%s|%s|%s\\n' \"$*\" \"$PWD\" \"$TMPDIR\" \"$CARGO_TARGET_DIR\" \"$TJ_EXPECTED_COMMIT\" >> '{log}'\n\
+                 echo 'Built tj'\n\
                  sleep {pause}\n\
                  printf '#!/bin/sh\\nif [ \"$1\" = --version ]; then echo \"tj 0.1.0 {new}\"; exit 0; fi\\necho \"$*\" >> {started}\\nif [ \"$1 $2\" = \"mcp --call\" ]; then cat >> {calls}; echo >> {calls}; cat {answer}; exit 0; fi\\nexit 7\\n' > '{program}.new'\n\
                  chmod +x '{program}.new' && mv '{program}.new' '{program}'\n\
@@ -168,6 +169,7 @@ impl Install {
             &format!(
                 "if [ \"$1\" = --version ]; then printf '%s|%s\\n' \"$PWD\" \"$RUSTUP_AUTO_INSTALL\" >> '{probe}'; exit 0; fi\n\
                  echo \"rustup $*\" >> '{log}'\n\
+                 echo 'Installed the toolchain'\n\
                  if [ \"$1\" = run ]; then shift 2; exec \"$@\"; fi"
             ),
         );
@@ -259,7 +261,6 @@ impl Install {
     }
 
     /// The state folder `tj` uses here.
-    #[cfg(unix)]
     fn state(&self) -> PathBuf {
         self.path("state/tjentic")
     }
@@ -358,6 +359,34 @@ fn a_gate_only_a_newer_tj_knows_updates_tj_first() {
     let (failed, text) = server.call("create_item", &super::mcp::item(), None);
     assert!(failed && !text.contains("new build"), "{text}");
     assert_eq!(install.installs(), 0);
+}
+
+/// A command that asks no gate after all goes on where the newer build can't be had.
+#[test]
+fn a_person_s_link_needs_no_newer_tj() {
+    let install = Install::new(1);
+    let missing = Url::from_directory_path(install.path("missing")).unwrap();
+    install.record(&format!("git+{missing}?branch=main#{BUILT}"));
+    install.gates(NEW_GATE);
+    let session = format!("claude:{}", super::THREAD);
+    tj::sqlite::Store::open(&install.state())
+        .unwrap()
+        .register_in_host(
+            tj::domain::session::Handle::parse(&session).unwrap(),
+            install.folder.path(),
+            None,
+            chrono::Utc::now(),
+        )
+        .unwrap();
+
+    let item = "https://github.com/paper/widget/issues/1";
+    let output = install.run(
+        &["sessions", "link", "--session", &session, "--item", item],
+        &[],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains("can't tell whether this build"));
 }
 
 /// A gate this build doesn't know is never skipped when a newer build can't be had.

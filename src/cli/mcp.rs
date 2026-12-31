@@ -1,12 +1,9 @@
 //! Serves TJ tools over standard input and output in the calling session's project and host
 //! context.
 
-mod installed;
-
 use std::{
     collections::BTreeMap,
     io::{self, Write as _},
-    path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -40,12 +37,10 @@ use tj::{
     processes::signals::refuse_other_agents,
     project::parts::Settings,
     sqlite::Store,
-    update::{Next, gate, program},
+    update::{Next, gate, installed::Installed},
     worktree::Worktree,
 };
 use uuid::Uuid;
-
-use installed::Installed;
 
 use super::{
     Address, Invocation, Service, client, credential,
@@ -70,30 +65,22 @@ pub(crate) struct Mcp {
 impl Mcp {
     /// Serve TJ's tools until the client closes standard input, or answer one call.
     pub(crate) fn run(self, service: Service, invocation: &Invocation) -> Result<()> {
-        // A server that can't tell its client fails here, where the client shows it, rather
-        // than on the first call.
-        let client = client(&invocation.caller, self.host)?;
-        refuse_other_agents(Store::refusing(invocation.folders.state()?))?;
-        let tools = Tools {
-            app: self.app,
-            client,
-            service,
-            invocation: Invocation {
-                context: invocation.context.clone(),
-                caller: invocation.caller.clone(),
-                folders: invocation.folders.clone(),
-                directory: Ok(invocation.directory()?.to_path_buf()),
-            },
-        };
         if self.call {
-            let call = serde_json::from_reader(io::stdin().lock())
-                .context("cannot read which tool to run")?;
+            // Whatever fails is the answer, since the server reads nothing else.
+            let answer = self
+                .tools(service, invocation)
+                .and_then(|tools| {
+                    let call = serde_json::from_reader(io::stdin().lock())
+                        .context("cannot read which tool to run")?;
+                    tools.run(call)
+                })
+                .unwrap_or_else(failed);
             let mut output = io::stdout().lock();
-            serde_json::to_writer(&mut output, &tools.answer(call))?;
+            serde_json::to_writer(&mut output, &answer)?;
             output.flush()?;
             return Ok(());
         }
-        let server = Server(Arc::new(tools));
+        let server = Server(Arc::new(self.tools(service, invocation)?));
         tokio()?.block_on(async {
             server
                 .serve(stdio())
@@ -103,6 +90,25 @@ impl Mcp {
                 .await
                 .context("the MCP session failed")?;
             Ok(())
+        })
+    }
+
+    /// The tools of the session that starts this process.
+    fn tools(self, service: Service, invocation: &Invocation) -> Result<Tools> {
+        // A server that can't tell its client fails here, where the client shows it, rather
+        // than on the first call.
+        let client = client(&invocation.caller, self.host)?;
+        refuse_other_agents(Store::refusing(invocation.folders.state()?))?;
+        Ok(Tools {
+            app: self.app,
+            client,
+            service,
+            invocation: Invocation {
+                context: invocation.context.clone(),
+                caller: invocation.caller.clone(),
+                folders: invocation.folders.clone(),
+                directory: Ok(invocation.directory()?.to_path_buf()),
+            },
         })
     }
 }
@@ -506,36 +512,30 @@ impl Tools {
         })
     }
 
-    /// The `tj` installed at `program`, to answer this session's calls.
-    fn installed(&self, program: PathBuf) -> Installed {
-        Installed {
-            program,
-            app: self.app,
-            client: self.client,
-        }
-    }
-
     /// What the installed `tj` answers to `call`.
     fn forward(&self, call: &CallToolRequestParams) -> Result<CallToolResult> {
-        Ok(self.installed(program::installed()?).answer(call)?)
-    }
-
-    /// Answer `call` in this process, or from the new build where the tool updates TJ first. A
-    /// failure is the tool's answer, so the model reads why, as `tj` would print it.
-    fn answer(&self, call: CallToolRequestParams) -> CallToolResult {
-        self.run(call).unwrap_or_else(failed)
+        let installed = Installed {
+            folder: self.invocation.directory()?,
+            client: self.client,
+            app: self.app,
+        };
+        Ok(installed.answer(call)?)
     }
 
     /// Run the tool `call` names for the calling session, whose conversation Codex names in the
-    /// request's `_meta` and Claude in the server's environment, and say what happened.
+    /// request's `_meta` and Claude in the server's environment, and say what happened. Where the
+    /// tool updates TJ first, the new build answers.
     fn run(&self, call: CallToolRequestParams) -> Result<CallToolResult> {
         let tool = Name::parse(&call.name)
             .with_context(|| format!("TJ has no tool named {} any more", call.name))?;
         let meta = call.meta.clone().unwrap_or_default().0;
         let handle = self.conversation(&meta)?;
+        if tool == Name::Handoff {
+            handle.context("missing conversation ID for handoff")?;
+        }
         let invocation = self.invocation(handle)?;
-        if let Next::Restart(program) = tool.require_current(&invocation)? {
-            return Ok(self.installed(program).answer(&call)?);
+        if let Next::Restart(_) = tool.require_current(&invocation)? {
+            return self.forward(&call);
         }
         let text = self.call(tool, call.arguments, &meta, handle, &invocation)?;
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
@@ -573,7 +573,6 @@ impl Tools {
     ) -> Result<String> {
         match tool {
             Name::Handoff => {
-                handle.context("missing conversation ID for handoff")?;
                 let Assignment {
                     task,
                     title,
@@ -698,7 +697,7 @@ impl ServerHandler for Server {
     }
 }
 
-/// The answer of a tool that failed with `error`.
+/// The answer of a tool that failed with `error`: the model reads why, as `tj` would print it.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "`unwrap_or_else` passes the error"

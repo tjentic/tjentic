@@ -3,37 +3,55 @@
 
 use std::{
     io::{self, Write as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
 };
 
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde::Deserialize as _;
 use thiserror::Error;
-use tj::domain::client::Client;
 
-/// The program at the path `tj` is installed at, which an update replaces.
-pub(super) struct Installed {
-    pub(super) program: PathBuf,
-    /// Whether an app runs the session, as [`super::Mcp`] has it.
-    pub(super) app: bool,
-    pub(super) client: Client,
+use super::program::{self, UnknownError};
+use crate::domain::client::Client;
+
+/// The program at the path `tj` is installed at, which an update replaces, as one session's tools
+/// run it.
+#[derive(Debug, Clone, Copy)]
+pub struct Installed<'a> {
+    /// The folder the session's tool server started in.
+    pub folder: &'a Path,
+    /// The session's client.
+    pub client: Client,
+    /// Whether an app runs the session.
+    pub app: bool,
 }
 
 /// The installed `tj` gave no answer to a call.
 #[derive(Debug, Error)]
-pub(super) enum CallError {
-    #[error("cannot start {}, the installed tj", .program.display())]
+pub enum CallError {
+    /// Its path isn't known.
+    #[error(transparent)]
+    Unknown(#[from] UnknownError),
+    /// It can't be run.
+    #[error("cannot start {}, the installed tj, in {}", .program.display(), .folder.display())]
     Start {
+        /// The program.
         program: PathBuf,
+        /// Where it was to run.
+        folder: PathBuf,
+        /// Why.
         #[source]
         source: io::Error,
     },
+    /// The call can't be written as JSON.
     #[error("cannot tell the installed tj which tool to run")]
     Send(#[source] serde_json::Error),
+    /// How it ended can't be told.
     #[error("lost {}, the installed tj, while it ran the tool", .program.display())]
     Wait {
+        /// The program.
         program: PathBuf,
+        /// Why.
         #[source]
         source: io::Error,
     },
@@ -45,25 +63,26 @@ pub(super) enum CallError {
         .program.display()
     )]
     Unanswered {
+        /// The program.
         program: PathBuf,
+        /// How it ended.
         status: ExitStatus,
+        /// What was wrong with what it printed, if it printed anything.
         #[source]
         source: Option<serde_json::Error>,
     },
 }
 
-impl Installed {
+impl Installed<'_> {
     /// The result of `call`, which it reads as MCP's `tools/call` has it and answers the same way,
     /// since the two builds share no other format.
-    pub(super) fn answer(self, call: &CallToolRequestParams) -> Result<CallToolResult, CallError> {
-        let Self {
-            program,
-            app,
-            client,
-        } = self;
+    pub fn answer(self, call: &CallToolRequestParams) -> Result<CallToolResult, CallError> {
+        let program = program::installed()?;
         let mut command = Command::new(&program);
-        command.args(["mcp", "--call", "--host", client.as_str()]);
-        if app {
+        command
+            .args(["mcp", "--call", "--host", self.client.as_str()])
+            .current_dir(self.folder);
+        if self.app {
             command.arg("--app");
         }
         let mut child = command
@@ -72,6 +91,7 @@ impl Installed {
             .spawn()
             .map_err(|source| CallError::Start {
                 program: program.clone(),
+                folder: self.folder.to_path_buf(),
                 source,
             })?;
         let request = serde_json::to_vec(call).map_err(CallError::Send)?;

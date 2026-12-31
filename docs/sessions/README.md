@@ -237,7 +237,15 @@ This doesn't stop an agent that uses `kill -9`, ends a client itself, looks up t
 
 ## Keep TJentic current
 
-Before a command that starts or resumes a session, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL Cargo's install record (`.crates2.json`, beside Cargo's `bin` folder) names. `tj claude`, `tj codex`, `tj review`, `tj recover` with a session and `tj handoff` with a task or `--retry` check. So does each chat an app starts or resumes through TJ, and TJ's `handoff` tool. `tj item create`, `tj register`, `tj sessions link` and the `create_item` and `watch_pull_request` tools check only when this `tj` can't use the repository's `[gates]`, as when `main` gains a gate that only a newer build knows. Other commands never check.
+`tj` checks that it is current before it starts or resumes a session, and before anything asks a gate it doesn't know:
+
+| Checks | What |
+| --- | --- |
+| Every time | `tj claude`, `tj codex`, `tj review`, `tj recover` with a session, `tj handoff` with a task or `--retry`, the `handoff` tool, and each chat an app starts or resumes through TJ |
+| Only when this `tj` can't use the repository's `[gates]`, as when `main` gains a gate only a newer build knows | `tj item create`, `tj register`, `tj sessions link`, and the `create_item` and `watch_pull_request` tools |
+| Never | Every other command and tool |
+
+To check, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL Cargo's install record (`.crates2.json`, beside Cargo's `bin` folder) names.
 
 An open session's tools keep working after an update: the installed `tj` answers each call, so nothing needs restarting. A tool that updates TJ itself has the new build answer that same call. When an app's chat updates TJ, restart the app if it says so. The next command that checks also brings the programs that apps start, `tj-claude` and `tj-codex`, to the new build, so an update that stopped halfway finishes then.
 
@@ -330,7 +338,7 @@ TJ keeps sessions, tracker links, managed launches, worktree claims, items, hand
 
 Restart each when it suits you. Until then:
 
-- Its conversation carries on, and `tj` commands in its shell work, but its built-in `tj` tools refuse, saying "tj was updated: restart this session with tj recover, or update this tj if it is older".
+- Its conversation carries on, and `tj` commands in its shell and its built-in `tj` tools work, since the installed `tj` answers them.
 - Its `tj watch` ends. Started again, it listens to the new store.
 - `tj sessions outdated` lists it, whichever project it is in.
 

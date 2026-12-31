@@ -279,20 +279,17 @@ fn files(folder: &Path, found: &mut Vec<PathBuf>) {
 }
 
 impl Client {
-    /// Have `profile` answered what the client asks on its first screen in `project`.
+    /// Have `profile` answered what TJ and the client ask before the client's first turn in
+    /// `project`. TJ passes its yes on to Claude, and Codex has its own.
     pub(super) fn admit(self, profile: &Profile, project: &Path) {
+        let root = profile.folder("");
+        crate::say_yes(&root, &crate::state(&root), project);
         match self {
             Self::Claude => {
-                // Claude names a folder with forward slashes on Windows.
-                let project = project.to_str().unwrap().replace('\\', "/");
                 let state = json!({
                     "hasCompletedOnboarding": true,
                     "theme": "dark",
                     "customApiKeyResponses": {"approved": ["fixture-only"], "rejected": []},
-                    "projects": {project: {
-                        "hasTrustDialogAccepted": true,
-                        "hasCompletedProjectOnboarding": true,
-                    }},
                 });
                 let folder = profile.folder("claude");
                 fs::create_dir_all(&folder).unwrap();

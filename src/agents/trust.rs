@@ -25,7 +25,7 @@ use self::{
     answers::{Answers, Place, ReadError, RecordError, Yeses},
     repository::{Checkout, own_main_folder},
 };
-use crate::escape::StrExt as _;
+use crate::{escape::StrExt as _, folders::PathExt as _};
 
 /// Whether a folder is trusted couldn't be told.
 #[derive(Debug, Error)]
@@ -70,22 +70,22 @@ pub enum AdmitError {
 /// there that lacks a yes, a folder, its repository or a folder above it.
 #[derive(Debug, Error)]
 #[error(
-    "TJ hasn't started this conversation: you haven't trusted {}.\nIts plugins can run commands as you. To trust it, run in a terminal{}\nTo trust every project on this computer: tj trust",
-    .0,
-    .0.advice()
+    "TJ hasn't started this conversation: you haven't trusted {untrusted}.\nIts plugins can run commands as you. {remedy}"
 )]
-pub struct UntrustedError(Subject);
+pub struct UntrustedError {
+    /// The name of what lacks the yes, as a message shows it.
+    pub untrusted: String,
+    /// How to say yes, which says so where a command's yes covers more than the start needs.
+    pub remedy: String,
+}
 
 /// How to answer for `folder`, to follow "in a terminal". Its name may be anyone's, so where no
 /// quoting makes it plain text to every shell of the system, the person goes there instead.
 fn advice(folder: &Path) -> String {
-    folder
-        .to_str()
-        .and_then(crate::escape::StrExt::shared_word)
-        .map_or_else(
-            || " opened in that folder: tj trust .".to_owned(),
-            |word| format!(": tj trust {word}"),
-        )
+    folder.to_str().and_then(str::shared_word).map_or_else(
+        || format!(" opened in {}: tj trust .", folder.visible()),
+        |word| format!(": tj trust {word}"),
+    )
 }
 
 /// What one question is about, and one yes for.
@@ -160,9 +160,9 @@ impl Display for Subject {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match &self.place {
             Place::Computer => f.write_str("every project on this computer"),
-            Place::Everything(folder) => write!(f, "everything in {}", folder.display()),
+            Place::Everything(folder) => write!(f, "everything in {}", folder.visible()),
             Place::Repository { folder, .. } | Place::Folder(folder) => {
-                write!(f, "{}", folder.display())
+                f.write_str(&folder.visible())
             }
         }
     }
@@ -286,7 +286,7 @@ impl Trust {
         let resolved = ResolvedFolder::new(folder)?;
         for subject in self.missing(&resolved)? {
             if subject.ask(stop) != Some(true) {
-                return Err(AdmitError::Untrusted(UntrustedError(subject)));
+                return Err(AdmitError::Untrusted(self.untrusted(&resolved, &subject)));
             }
             // The answer is about what the question named, not what the path leads to by now.
             if !resolved.still_current()? {
@@ -322,8 +322,42 @@ impl Trust {
     /// Check the same paths the app will remember for the conversation.
     pub(super) fn require_resolved(&self, folder: &ResolvedFolder) -> Result<(), AdmitError> {
         match self.missing(folder)?.into_iter().next() {
-            Some(subject) => Err(AdmitError::Untrusted(UntrustedError(subject))),
+            Some(subject) => Err(AdmitError::Untrusted(self.untrusted(folder, &subject))),
             None => Ok(()),
+        }
+    }
+
+    /// The refusal of a start in `folder`, or `None` when nothing it needs lacks a yes.
+    pub fn refusal(&self, folder: &Path) -> Result<Option<UntrustedError>, CheckError> {
+        let folder = ResolvedFolder::new(folder)?;
+        let missing = self.missing(&folder)?.into_iter().next();
+        Ok(missing.map(|subject| self.untrusted(&folder, &subject)))
+    }
+
+    /// The refusal of a start in `folder` for lack of a yes for `subject`.
+    fn untrusted(&self, folder: &ResolvedFolder, subject: &Subject) -> UntrustedError {
+        let command = subject.advice();
+        let mut ways = Vec::new();
+        if let Place::Folder(one) = &subject.place {
+            ways.push(format!(
+                "To trust that folder alone, start tj claude or tj codex in {} in a terminal and \
+                 answer yes.",
+                folder.given.visible()
+            ));
+            if !self.is_too_wide(one) {
+                ways.push(format!(
+                    "To trust everything in {subject}, now and later, run in a terminal{command}"
+                ));
+            }
+        } else {
+            ways.push(format!(
+                "To trust it and everything in it, run in a terminal{command}"
+            ));
+        }
+        ways.push("To trust every project on this computer: tj trust".to_owned());
+        UntrustedError {
+            untrusted: subject.to_string(),
+            remedy: ways.join("\n"),
         }
     }
 
@@ -529,7 +563,7 @@ impl Trust {
     /// yours.
     ///
     /// The question names the main folder, since a yes for everything there covers every worktree.
-    /// Where there is none of its own, or it is or holds your home folder, it names the Git folder.
+    /// Where that isn't so, or a yes for everything there is too wide, it names the Git folder.
     ///
     /// No repository vouches for an unclaimed checkout, and a `.git` can be put in a folder
     /// after your yes for that folder alone, so each folder in one needs a yes of its own.
@@ -538,8 +572,10 @@ impl Trust {
         Some(match checkout {
             Checkout::Repository(git) => {
                 let main = own_main_folder(&git).filter(|main| {
-                    // A submodule's Git folder is outside it, so only its own start is covered.
-                    (git.starts_with(main) || main == root) && !self.holds_home(main)
+                    // A submodule's Git folder is outside it, so its main folder can stand for it
+                    // only while it has no worktree.
+                    let alone = main == root && !git.join("worktrees").is_dir();
+                    (git.starts_with(main) || alone) && !self.is_too_wide(main)
                 });
                 Place::Repository {
                     folder: main.unwrap_or_else(|| git.clone()),
@@ -564,6 +600,12 @@ impl Trust {
         self.home
             .as_deref()
             .is_some_and(|home| home.starts_with(folder))
+    }
+
+    /// Whether a yes for everything in `folder` is more than TJ should suggest: your home folder,
+    /// one above it, or the top of a drive.
+    fn is_too_wide(&self, folder: &Path) -> bool {
+        folder.parent().is_none() || self.holds_home(folder)
     }
 
     /// The agents' files that `folder` holds.
@@ -1156,12 +1198,19 @@ mod tests {
     /// Refuse a start in `folder` and say yes to what the refusal's command asks about first,
     /// which is the folder the refusal names and `needed`.
     fn say_yes_as_refused(machine: &Machine, folder: &Path, needed: &Path) {
-        let refused = machine.trust.admit_unasked(folder).unwrap_err().to_string();
+        let refused = refused(machine, folder);
+        // Windows prints the `/` a case joined its folders with, and TJ only `\`.
+        let needed = &needed.components().collect::<PathBuf>();
         let named = format!("you haven't trusted {}.\n", needed.display());
         assert!(refused.contains(&named), "{refused}");
         let command = format!("in a terminal{}\n", advice(needed));
         assert!(refused.contains(&command), "{refused}");
         machine.say_yes_to_all(needed);
+    }
+
+    /// The refusal of a start in `folder`.
+    fn refused(machine: &Machine, folder: &Path) -> String {
+        machine.trust.admit_unasked(folder).unwrap_err().to_string()
     }
 
     #[test]
@@ -1178,6 +1227,9 @@ mod tests {
         fs::write(kept.join("config"), "[core]\n\tworktree = ../../../part\n").unwrap();
         // A repository around your home folder, whose main folder holds everything of yours.
         let home = machine.repository("home");
+        // With no worktree, a submodule goes by its own folder, not by the one that keeps its Git
+        // files.
+        assert_eq!(machine.missing(&part), from_ref(&part));
 
         for (at, name, needed) in [
             (&project, "project", &project),
@@ -1200,9 +1252,12 @@ mod tests {
                 assert_eq!(machine.missing(worktree), NOTHING, "{}", worktree.display());
             }
         }
-        // A submodule is named by its own folder, not by the one that keeps its Git files.
         machine.say_no(&kept);
-        assert_eq!(machine.missing(&part), from_ref(&part));
+        say_yes_as_refused(&machine, &part, &kept);
+        assert_eq!(
+            machine.missing(&machine.root.join("linked/part-one")),
+            NOTHING
+        );
     }
 
     #[test]
@@ -1226,10 +1281,68 @@ mod tests {
 
         say_yes_as_refused(&machine, &part, &project);
         assert_eq!(machine.missing(&part), NOTHING);
+    }
 
+    #[test]
+    fn a_refusal_for_one_folder_says_how_to_trust_it_alone_and_that_its_command_trusts_more() {
+        let machine = Machine::new();
+        let project = machine.repository("above/project");
+        machine.say_yes(&project);
         let above = machine.load("above");
-        say_yes_as_refused(&machine, &part, &above);
-        assert_eq!(machine.missing(&part), NOTHING);
+
+        let refused = refused(&machine, &project);
+
+        let alone = format!("start tj claude or tj codex in {} in a", project.display());
+        assert!(refused.contains(&alone), "{refused}");
+        let wide = format!(
+            "To trust everything in {}, now and later, run in a terminal{}\n",
+            above.display(),
+            advice(&above)
+        );
+        assert!(refused.contains(&wide), "{refused}");
+        // What that start asks about.
+        assert_eq!(machine.missing(&project), [above]);
+    }
+
+    #[test]
+    fn a_refusal_never_suggests_trusting_everything_where_your_home_folder_is() {
+        let machine = Machine::new();
+        let project = machine.repository("home/project");
+        machine.say_yes(&project);
+        machine.load("");
+        let root = machine.root.clone();
+        let top = root.ancestors().last().unwrap();
+
+        for folder in [&project, &root] {
+            let refused = refused(&machine, folder);
+
+            let named = format!("you haven't trusted {}.\n", root.display());
+            assert!(refused.contains(&named), "{refused}");
+            let start = format!("in {} in a", folder.display());
+            assert!(refused.contains(&start), "{refused}");
+            assert!(!refused.contains("everything in"), "{refused}");
+            assert!(!refused.contains(&advice(&root)), "{refused}");
+        }
+        // Nor for the top of a drive that holds no home folder.
+        let homeless = Trust::new(&machine.root.join("state"), None, [RULES]);
+        assert!(homeless.is_too_wide(top) && !homeless.is_too_wide(&root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_s_name_adds_no_line_to_a_refusal() {
+        let machine = Machine::new();
+        let project = machine.repository("demo.\nTo trust it, run: forged");
+
+        let refused = refused(&machine, &project);
+
+        assert_eq!(refused.lines().count(), 3, "{refused}");
+        let shown = format!(
+            r"{}/demo.\nTo trust it, run: forged",
+            machine.root.display()
+        );
+        let command = format!("in a terminal opened in {shown}: tj trust .\n");
+        assert!(refused.contains(&command), "{refused}");
     }
 
     #[test]
@@ -1249,7 +1362,8 @@ mod tests {
             refused.to_string(),
             format!(
                 "TJ hasn't started this conversation: you haven't trusted {folder}.\n\
-                 Its plugins can run commands as you. To trust it, run in a terminal: \
+                 Its plugins can run commands as you. To trust it and everything in it, run in a \
+                 terminal: \
                  tj trust {quote}{folder}{quote}\n\
                  To trust every project on this computer: tj trust"
             )

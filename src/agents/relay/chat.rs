@@ -241,6 +241,8 @@ impl<'a> Chat<'a> {
         if !self.is_first() {
             return Ok(None);
         }
+        // A withdrawal the store has yet to hear of would have it refuse this turn's handoff.
+        self.record_assignment();
         let assigned_before = self.assigned;
         let reservation = self.reserve(text)?;
         Ok(Some(FirstTurn {
@@ -281,8 +283,9 @@ impl<'a> Chat<'a> {
         self.record_assignment();
     }
 
-    /// Bring the store's assignment up to the conversation's. The open chat goes by its own, so
-    /// a failed write can wait until the chat closes.
+    /// Bring the store's assignment up to the conversation's. After a failed write, the store
+    /// refuses the handoff the conversation does have, and a chat reopened from there would take
+    /// the withdrawn one, so the next turn writes it again, and at the latest the chat's end.
     fn record_assignment(&mut self) {
         if self.recorded == self.assigned {
             return;

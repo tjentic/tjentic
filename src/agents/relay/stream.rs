@@ -41,7 +41,8 @@ pub(in crate::agents) trait Handler {
 pub(in crate::agents) enum Delivery {
     Pass,
     Replace(Value),
-    Prepend(Value),
+    /// The first message, then the second in place of the one that came.
+    Both(Value, Value),
     Consumed,
     Stop(ExitCode),
 }
@@ -51,9 +52,8 @@ impl Delivery {
         match self {
             Self::Pass => out.write_all(bytes)?,
             Self::Replace(message) => out.write_all(format!("{message}\n").as_bytes())?,
-            Self::Prepend(message) => {
-                out.write_all(format!("{message}\n").as_bytes())?;
-                out.write_all(bytes)?;
+            Self::Both(first, message) => {
+                out.write_all(format!("{first}\n{message}\n").as_bytes())?;
             }
             Self::Consumed => return Ok(None),
             Self::Stop(code) => return Ok(Some(code)),
@@ -71,11 +71,11 @@ pub(in crate::agents) fn run(
     let mut pipes = Pipes::start(command)?;
     let _ = relay.ended.set(pipes.endings.shared_flag());
     loop {
-        if let Some(delivery) = handler.ready()? {
-            let input = pipes.input.as_mut().ok_or("agent input is closed")?;
-            if let Some(code) = delivery.write(&[], input)? {
-                return Ok(code);
-            }
+        if let Some(input) = pipes.input.as_mut()
+            && let Some(delivery) = handler.ready()?
+            && let Some(code) = delivery.write(&[], input)?
+        {
+            return Ok(code);
         }
         let stop = match pipes.receive(handler.drain_limit(), handler.preparing())? {
             Event::Tick => continue,

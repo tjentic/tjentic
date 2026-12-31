@@ -540,7 +540,6 @@ while IFS= read -r line; do
     case "$line" in
         *'"id":"defer"'*) held=$line; continue ;;
         *'"method":"test/release"'*) line=$held ;;
-        *'"method":"turn/start"'*) printf '%s\n' "$line" > "$0.turn" ;;
     esac
     printf '%s\n' "$line"
 done | '{0}' "$@"
@@ -687,6 +686,57 @@ fn a_message_cannot_be_queued_while_its_chat_reopens() {
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_message_queued_before_a_resume_runs_with_the_changed_standards() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = launch::skills_github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let other = project(&profile, "unpicked");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    let independent = app.call("thread/start", &json!({"cwd":other}))["thread"]["id"].clone();
+    let release = "End the other turn";
+    model.call_codex(None, "exec_command", json!({"cmd":"true"}));
+    model.hold_until_asked(release);
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":"Take a while"}]}),
+    );
+    let queued = "Follow the current standards";
+    app.call(
+        "thread/queue/add",
+        &json!({"threadId":id,"clientUserMessageId":"queued",
+        "input":[{"type":"text","text":queued}]}),
+    );
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        std::fs::copy(other.join(file), folder.join(file)).unwrap();
+    }
+
+    app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
+
+    app.call(
+        "turn/start",
+        &json!({"threadId":independent,"input":[{"type":"text","text":release}]}),
+    );
+    crate::claude::eventually("the queued message never ran", || {
+        model.request_with(queued).is_some()
+    });
+    let request = model.request_with(queued).unwrap();
+    let current = format!("unpicked: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&request, &current), 1);
+    // They count as delivered, so no later turn brings them again.
+    for _ in 0..3 {
+        app.until(|m| m["method"] == "turn/completed");
+    }
+    app.turn(&id, "Go on");
+    let request = model.request_with("Go on").unwrap();
+    assert_eq!(super::occurrences(&request, &current), 1);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
 fn a_close_can_release_the_chat_before_the_standards_reply() {
     let model = Model::start();
     let profile = Profile::new(&model);
@@ -714,16 +764,11 @@ fn a_close_can_release_the_chat_before_the_standards_reply() {
     let done = app.until(|m| m["method"] == "turn/completed");
     assert_eq!(done["params"]["turn"]["status"], "completed", "{done}");
 
-    // The old reply cannot mark the new launch's standards delivered.
+    // The old reply cannot mark the new launch's standards delivered, so TJ gives them again.
     app.turn(id, "First turn after reopening");
-    let turn: Value =
-        serde_json::from_slice(&std::fs::read(profile.bin().join("codex.turn")).unwrap()).unwrap();
-    assert!(
-        turn["params"]["additionalContext"]
-            .to_string()
-            .contains(&format!("unpicked: {}", super::ALWAYS)),
-        "{turn}"
-    );
+    let request = model.request_with("First turn after reopening").unwrap();
+    let current = format!("unpicked: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&request, &current), 2);
 }
 
 #[test]

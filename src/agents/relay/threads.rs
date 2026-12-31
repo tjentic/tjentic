@@ -249,6 +249,19 @@ impl<'a> Threads<'a> {
         }))
     }
 
+    /// The changed standards of `id` to bring outside a turn of the app's, if any.
+    pub(in crate::agents) fn deliver(&mut self, id: Uuid) -> Result<Option<Update>> {
+        let Some(running) = self.live.get_mut(&id) else {
+            return Ok(None);
+        };
+        Ok(running.chat.begin_delivery()?.map(|standards| Update {
+            thread: id,
+            folder: None,
+            first: None,
+            standards: Some(standards),
+        }))
+    }
+
     pub(in crate::agents) fn confirm(&mut self, update: Update, reply: Result<()>) -> Result<()> {
         let Update {
             thread,

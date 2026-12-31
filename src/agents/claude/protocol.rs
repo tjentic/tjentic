@@ -20,6 +20,7 @@ use crate::{
         standards::Skills,
     },
     folders::Folders,
+    history::{Profiles, Query},
     update::program,
 };
 use display_full_error::DisplayFullErrorExt as _;
@@ -125,6 +126,11 @@ impl Protocol for StreamJson {
 
     fn keeps_unanswered(&self) -> bool {
         true
+    }
+
+    fn has_handoff(&self, folders: &Folders, thread: Uuid, transfer: Uuid) -> Result<bool> {
+        let named = Query::parse(&transfer.to_string()).expect("an ID has text");
+        Ok(Profiles::new(folders).claude()?.says(thread, &named)?)
     }
 
     fn login(&self) -> &'static str {

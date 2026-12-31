@@ -396,6 +396,16 @@ impl Profile {
         Ok(false)
     }
 
+    /// Whether a message of the conversation `id` contains `query`.
+    pub fn says(&self, id: Uuid, query: &Query) -> Result<bool, ReadError> {
+        for (found, path) in self.transcripts()? {
+            if found == id {
+                return Ok(Transcript::read(&path, id, Some(query))?.matched);
+            }
+        }
+        Ok(false)
+    }
+
     /// The conversations running Claude processes have open, each with whether its process could
     /// be read: one that couldn't may have ended.
     pub fn open(&self, processes: &impl Processes) -> Result<HashMap<Uuid, bool>, ReadError> {

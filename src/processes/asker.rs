@@ -299,9 +299,8 @@ pub(super) mod linux {
         /// process, or its line kept changing.
         fn of(pid: u32, read: &impl Fn(u32) -> Option<Program>) -> Option<Self> {
             let mut missing = None;
-            let mut first = read(pid)?;
             for _ in 0..READS {
-                let mut line = vec![first];
+                let mut line = vec![read(pid)?];
                 loop {
                     let parent = line.last()?.parent;
                     // A reused ID could name a process under itself.
@@ -319,8 +318,6 @@ pub(super) mod linux {
                         break;
                     }
                 }
-                // One that has gone meanwhile is known as it was.
-                first = read(pid).unwrap_or_else(|| line.swap_remove(0));
             }
             None
         }
@@ -751,7 +748,14 @@ pub(super) mod linux {
             // Linux hides those of a program whose file the user can't read.
             let folder = tempfile::tempdir().unwrap();
             let program = folder.path().join("sleep");
-            std::fs::copy(which::which("sleep").unwrap(), &program).unwrap();
+            // Not written here: a child another test starts meanwhile would hold it open, and
+            // Linux runs no file that is open for writing.
+            let copied = std::process::Command::new("cp")
+                .arg(which::which("sleep").unwrap())
+                .arg(&program)
+                .status()
+                .unwrap();
+            assert!(copied.success());
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o111)).unwrap();
             let mut hidden = std::process::Command::new(&program)
                 .arg("600")
@@ -766,21 +770,6 @@ pub(super) mod linux {
             assert_eq!(shown.unwrap_err().kind(), ErrorKind::PermissionDenied);
             assert!(!read.exited, "{read:?}");
             assert_eq!(read.marks, Marks::None);
-        }
-
-        #[test]
-        fn a_sender_known_before_a_hidden_parent_stays_known_once_it_has_gone() {
-            // With `hidepid`, no user can read the first process.
-            let reads = std::cell::Cell::new(0);
-            let read = |pid| {
-                if pid != 20 {
-                    return None;
-                }
-                reads.set(reads.get() + 1);
-                (reads.get() == 1).then(|| of(A, program(20, "kill", 1)))
-            };
-
-            assert_eq!(Asker::find(Some(20), &read), agent(Some(A), None));
         }
 
         #[test]

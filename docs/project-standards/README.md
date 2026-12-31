@@ -137,18 +137,29 @@ mode = "refuse"
 - **What a step is:** a call to edit, write or patch a file, a shell command, or one of TJ's own tools that does what a command does, such as `create_item` for `tj item create`.
 - **What a shell command writes:** TJ reads the command without running it: its redirections, and what `tee`, `cp`, `mv`, `sed -i`, a patch or a script in the command writes. It leaves out a file only the running shell could name, and doesn't read less common forms, such as a patch piped from another command, so only the commit catches their files. A write through a link to a file or folder counts under the link's name and its target's.
 - **What a commit writes:** `git commit` counts as writing every file its repository has changed, staged or not, so a file written in a way TJ couldn't read is still caught before it is committed. To list the files, TJ runs no monitor, filter or other program that the repository's settings name.
-- **Where a commit goes:** where only the running shell could name the commit's folder, the call's own stands for it. A folder that the same command adds as a worktree or clones counts as having no changes. A commit whose `--git-dir` and `--work-tree` name a checkout is checked there. One they put anywhere else, such as a home folder kept in `~/.dotfiles`, isn't checked, and `tj report` says so. TJ doesn't see a repository named by a variable such as `GIT_DIR`.
+- **Where a commit goes:** the folder the command runs it in. Where only the running shell could name that, the call's own folder stands for it.
+- **A repository the same command starts:** one it clones, adds as a worktree or makes with `git init` counts as having no changes. Running `git init` again in an existing one changes nothing.
+- **A commit with `--git-dir` or `--work-tree`:** it is checked where the two name one checkout. With `--git-dir` alone, that is where the command runs in the checkout's root, since Git takes that folder as the work tree.
+- **A repository apart from its files:** a commit to one, such as a home folder kept in `~/.dotfiles`, isn't checked, and `tj report` says so. TJ doesn't see a repository named by a variable such as `GIT_DIR`.
 - **What an agent has had:** a skill TJ gave or named to it, one it opened with Claude's `Skill` tool, and one whose `SKILL.md` a command of its named, once that command wasn't stopped. Each subagent has its own record, compacting a conversation clears that agent's, and each launch starts empty.
 - **When TJ can't tell:** what it can't read stops nothing, the rest of the step is still checked, and `tj report` lists the first reason in each launch, once a call goes ahead. When only the `[gates]` table can't be read, TJ warns.
 - **What it can't stop:** it catches mistakes. Of several calls an agent makes at once, only the first to be covered by a skill is stopped. Turning off every hook in Claude's settings turns this one off too.
 
-TJ asks through a hook that each client runs before such a call, in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A hook that fails, or takes longer than 20 seconds, lets the call through. A session whose skills cover nothing gets no hook. Hooks an app gives one Codex chat run beside TJ's, but those it gives Codex's app-server as `-c` arguments don't run in a chat that gets TJ's. Claude notes in its screen that the hook ran after a compaction.
+TJ asks through a hook that each client runs before such a call:
+
+- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session whose skills cover nothing gets no hook.
+- **When it fails:** a hook that fails, or takes longer than 20 seconds, lets the call through.
+- **An app's own Codex hooks:** those it gives one chat run beside TJ's. Those it gives Codex's app-server as `-c` arguments don't run in a chat that gets TJ's.
+- **What you see:** Claude notes in its screen that the hook ran after a compaction.
 
 ### Running sessions
 
 A running session keeps the pins it started with. TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj recover` reopens it. Codex keeps the original instructions in the thread history until its next compaction. When an app resumes or forks a thread whose standards have changed, TJ gives Codex the current text once on the next turn. After compaction only the current instructions remain.
 
-A Codex thread an app resumes while it is still open is held to the current [skills that cover a step](#skills-before-a-step) from then on. A new text of one the agent has had comes only after a compaction. A thread that opened when no skill covered a step gets none of them until the app closes and reopens it, and `tj report` says so.
+A Codex thread that an app resumes while it is still open also gets the current [skills that cover a step](#skills-before-a-step):
+
+- **From then on:** its steps are held to those skills. A new text of one the agent has had comes only after a compaction.
+- **Without a hook:** a thread that opened when no skill covered a step gets none of them until the app closes and reopens it, and `tj report` says so.
 
 ## Replaced marketplaces
 

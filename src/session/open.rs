@@ -7,7 +7,10 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    agents::records::{self, Last},
+    agents::{
+        records::{self, Last},
+        relay,
+    },
     domain::{
         client::Client,
         item::handoff::Transfer,
@@ -23,6 +26,7 @@ use crate::{
     },
     folders::Folders,
     processes::{Ancestor, Table},
+    session::context::Context,
     sqlite::{ReadError, StorageError, Store},
 };
 
@@ -62,6 +66,12 @@ pub enum TabError {
          start a subagent for it: close it, then run tj recover {0}"
     )]
     Outdated(Uuid),
+    /// An app shows it.
+    #[error(
+        "an app shows session {0}, which TJ can't restart or start a subagent for there yet: hand \
+         separate work on with tj handoff instead"
+    )]
+    App(Uuid),
     /// The launches couldn't be read.
     #[error(transparent)]
     Launches(#[from] ReadError),
@@ -358,6 +368,9 @@ impl Session {
     pub fn tab(&self, store: &mut Store) -> Result<&Launch, TabError> {
         let id = self.conversation.native_id();
         let launch = self.own_launch().ok_or(TabError::Unlaunched(id))?;
+        if self.is_relayed() {
+            return Err(TabError::App(id));
+        }
         let mut outdated = store.launches_before_update()?.into_iter();
         if outdated.any(|before| before.id() == launch.id()) {
             return Err(TabError::Outdated(id));
@@ -369,6 +382,20 @@ impl Session {
     fn own_launch(&self) -> Option<&Launch> {
         let launch = self.launch.as_ref();
         launch.filter(|launch| launch.placement().client == self.conversation.client())
+    }
+
+    /// Whether an app such as T3 Code shows it, as `context` tells for one TJ didn't open. A
+    /// session in a terminal inside an app has the app's markers too, but no relay opened it.
+    pub fn is_in_app(&self, context: &Context) -> bool {
+        self.own_launch()
+            .map_or(context.host().is_some(), |_| self.is_relayed())
+    }
+
+    /// Whether a relay opened it for an app, which can't yet restart it, copy it or start a
+    /// subagent for it.
+    pub fn is_relayed(&self) -> bool {
+        self.own_launch()
+            .is_some_and(|launch| relay::runs(launch.wrapper()))
     }
 
     /// Whether another session's agent started it.

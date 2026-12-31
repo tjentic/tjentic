@@ -1,5 +1,5 @@
-//! Who owns a filed item: TJ asks before it files one, tells the session that owns it, and
-//! lists the open items no session owns.
+//! Checks how TJ assigns work to sessions, tracks the owner across restarts and lists unclaimed
+//! items.
 
 use std::{
     fs,
@@ -93,7 +93,7 @@ fn launched(
         client,
         cwd: folder.to_path_buf(),
         worktree: Some(folder.to_path_buf()),
-        terminal: None,
+        host: None,
         title: Some(Title::parse(title).unwrap()),
         item: None,
         parent: None,
@@ -724,7 +724,6 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
     let original = store.session(owner).unwrap().unwrap();
     let launch = original.launch().unwrap();
     let path = ClaimPath::new(original.cwd()).unwrap();
-    runs_on_l3(root, OWNER);
     let mut claimant = ClaimOwner {
         session: owner,
         launch: Some(launch),
@@ -739,21 +738,19 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
         ("continued", original.cwd()),
         ("resumed", root),
     ] {
-        let linked = answered(|| {
-            let mut command = super::tj(root);
-            command
-                .args(["sessions", "link", "--item", ITEM])
-                .args(["--session", &owner.to_string()])
-                .current_dir(directory)
-                .env("T3CODE_THREAD_ID", thread)
-                .env("CLAUDE_CODE_SESSION_ID", OWNER);
-            command
-        });
+        let linked = super::tj(root)
+            .args(["sessions", "link", "--item", ITEM])
+            .args(["--session", &owner.to_string()])
+            .current_dir(directory)
+            .env("T3CODE_THREAD_ID", thread)
+            .env("CLAUDE_CODE_SESSION_ID", OWNER)
+            .output()
+            .unwrap();
         assert!(linked.status.success(), "{linked:?}");
         let session = store.session(owner).unwrap().unwrap();
         assert_eq!(*session.state(), State::Active);
         assert!(session.wrapper().is_none() && session.launch().is_none());
-        assert_eq!(session.terminal().unwrap().id(), Some(thread));
+        assert_eq!(session.host().unwrap().id(), Some(thread));
         assert_eq!(session.started_at(), original.started_at());
         assert_eq!(
             session.cwd().canonicalize().unwrap(),
@@ -780,7 +777,7 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
 #[test]
 fn a_codex_screen_that_might_show_any_session_does_not_override_a_settled_thread() {
     use std::os::unix::fs::PermissionsExt as _;
-    use tj::domain::session::Terminal;
+    use tj::domain::session::Host;
     let (project, _) = project();
     let root = project.root.path();
     let bench = Bench::new();
@@ -797,7 +794,7 @@ fn a_codex_screen_that_might_show_any_session_does_not_override_a_settled_thread
         .register_in_host(
             Handle::new(Client::Codex, id),
             &root.join("checkout"),
-            Some(&Terminal::new("t3", Some("done")).unwrap()),
+            Some(&Host::new("t3", Some("done")).unwrap()),
             Utc::now() + TimeDelta::seconds(5),
         )
         .unwrap();
@@ -836,16 +833,16 @@ fn a_t3_owner_can_give_its_item_to_a_fork_but_the_fork_cannot_take_it() {
         .unwrap()
         .register_discovered(known, &folder, Utc::now())
         .unwrap();
-    runs_on_l3(root, FILER);
     let mut args = FIELDS.to_vec();
     args.extend(["--owner", "self"]);
-    json(&answered(|| {
-        let mut command = project.command(&args);
-        command
+    json(
+        &project
+            .command(&args)
             .env("CLAUDE_CODE_SESSION_ID", FILER)
-            .env("T3CODE_THREAD_ID", "original");
-        command
-    }));
+            .env("T3CODE_THREAD_ID", "original")
+            .output()
+            .unwrap(),
+    );
     fs::write(
         folder.join(".tjentic/config.toml"),
         "[gates.items.ownership]\nmode = \"refuse\"\n",
@@ -917,7 +914,7 @@ printf '%s' "$THREAD_RESPONSE"
     // while the owner it gave the item back to still has its original thread.
     for (handle, thread) in [(fork, "fork"), (original, "original")] {
         let session = store.session(handle).unwrap().unwrap();
-        assert_eq!(session.terminal().unwrap().id(), Some(thread));
+        assert_eq!(session.host().unwrap().id(), Some(thread));
     }
     let settled =
         r#"{"thread":{"threadId":"original","settled":true,"archived":false,"activeRunId":null}}"#;
@@ -1256,7 +1253,7 @@ fn a_codex_session_is_told_of_an_item_in_its_first_prompt_when_next_opened() {
         &title,
         codex,
         None,
-        Utc::now(),
+        Some(Utc::now()),
     );
     let mut store = bench.store();
     store.register_discovered(codex, &work, Utc::now()).unwrap();

@@ -1,5 +1,5 @@
-//! Codex's side of a session TJ starts: whether a folder's selection may load, the screen's
-//! command line, and the thread a new launch started.
+//! Codex's side of a session TJ starts: the screen's command line, and the thread a new launch
+//! started.
 
 use easy_ext::ext;
 use std::{
@@ -20,8 +20,7 @@ use super::{
     permissions::Permissions,
     rollout::Rollout,
     server::{self, Server},
-    settings::{self, Loading, Screen as Settings, Trust},
-    trust::{self, ReadError},
+    settings::{self, Loading, Screen as Settings},
     wire::{ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadResume},
 };
 use crate::{
@@ -39,37 +38,11 @@ use crate::{
         subagent,
     },
     escape::StrExt as _,
-    folders::{NotUnicodeError, PathExt as _},
+    folders::NotUnicodeError,
     plugins::revisions::{Skills, SkillsError},
-    sqlite::{Store, worker::Worker},
-    worktree::{GitError, Worktree},
+    sqlite::worker::Worker,
+    worktree::Worktree,
 };
-
-/// Asks the user whether Codex may trust a folder, as Codex's own screen would: `Some` with the
-/// answer, or `None` when no one can be asked, as when standard input isn't a terminal.
-pub type Question = Box<dyn FnMut(&Path) -> Option<bool>>;
-
-/// Whether a folder's repository selection may load couldn't be told.
-#[derive(Debug, Error)]
-pub enum AdmitError {
-    /// Codex's settings couldn't be read.
-    #[error(transparent)]
-    Settings(#[from] ReadError),
-    /// The folder's repository couldn't be read.
-    #[error("cannot read the repository of {}", folder.display())]
-    Repository {
-        /// The folder.
-        folder: PathBuf,
-        /// Why.
-        source: GitError,
-    },
-    /// TJ's store couldn't be reached.
-    #[error("cannot reach TJ's store")]
-    Store(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A folder can't be recorded, since TJ's store holds paths as text.
-    #[error("TJ can't record a folder that isn't Unicode text")]
-    Text(#[from] NotUnicodeError),
-}
 
 /// Codex couldn't be started as TJ starts it.
 #[derive(Debug, Error)]
@@ -200,87 +173,23 @@ pub struct Driver {
     home: PathBuf,
     tj: PathBuf,
     worker: Arc<Worker>,
-    question: Question,
-    /// The trust `admits` decided, which every Codex process for the folder gets.
-    trust: Option<(PathBuf, Trust)>,
     launched: Option<Launched>,
     /// The rollout of the thread whose activity was last asked for.
     rollout: Option<(Uuid, Rollout)>,
 }
 
 impl Driver {
-    /// `program`, with its profile at `home`, serving TJ's tools from `tj`, keeping the trust
-    /// answers in the store `worker` holds and asking for them with `question`.
-    pub fn new(
-        program: Program,
-        home: PathBuf,
-        tj: PathBuf,
-        worker: Arc<Worker>,
-        question: Question,
-    ) -> Self {
+    /// `program`, with its profile at `home`, serving TJ's tools from `tj`, recording a start it
+    /// refuses in the store `worker` holds.
+    pub fn new(program: Program, home: PathBuf, tj: PathBuf, worker: Arc<Worker>) -> Self {
         Self {
             program,
             home,
             tj,
             worker,
-            question,
-            trust: None,
             launched: None,
             rollout: None,
         }
-    }
-
-    /// Where the folder's trust is asked and recorded: its worktree's root, which Codex records
-    /// when trusted, or the folder outside Git. And the folders whose record Codex takes, nearest
-    /// first: the folder, its worktree's root and the main worktree's.
-    fn places(folder: &Path) -> Result<(PathBuf, Vec<PathBuf>), AdmitError> {
-        let Ok(worktree) = Worktree::discover(folder) else {
-            return Ok((folder.to_path_buf(), vec![folder.to_path_buf()]));
-        };
-        let main = worktree
-            .main_root()
-            .map_err(|source| AdmitError::Repository {
-                folder: folder.to_path_buf(),
-                source,
-            })?;
-        let root = worktree.root().to_path_buf();
-        let candidates = [Some(folder.to_path_buf()), Some(root.clone()), main]
-            .into_iter()
-            .flatten()
-            .collect();
-        Ok((root, candidates))
-    }
-
-    /// Whether the profile `home` trusts `folder`, without asking: Codex's own settings do, or
-    /// the user told TJ to, as [`Port::admits`] takes them.
-    pub fn trusts(home: &Path, store: &mut Store, folder: &Path) -> Result<bool, AdmitError> {
-        let (asked, candidates) = Self::places(folder)?;
-        if trust::recorded(home, &candidates)? == Some(Trust::Trusted) {
-            return Ok(true);
-        }
-        let answer = store
-            .trust(home.text()?, asked.text()?)
-            .map_err(|error| AdmitError::Store(Box::new(error)))?;
-        Ok(answer == Some(true))
-    }
-
-    /// The answer the user last gave TJ for `place` in the profile `profile`.
-    async fn answered(&self, profile: String, place: String) -> Result<Option<bool>, AdmitError> {
-        self.worker
-            .run(move |store| store.trust(&profile, &place))
-            .await
-            .map_err(|stopped| AdmitError::Store(Box::new(stopped)))?
-            .map_err(|error| AdmitError::Store(Box::new(error)))
-    }
-
-    /// Record the user's `answer` for `place` in the profile `profile`.
-    async fn answer(&self, profile: String, place: String, answer: bool) -> Result<(), AdmitError> {
-        let at = Utc::now();
-        self.worker
-            .run(move |store| store.record_trust(&profile, &place, answer, at))
-            .await
-            .map_err(|stopped| AdmitError::Store(Box::new(stopped)))?
-            .map_err(|error| AdmitError::Store(Box::new(error)))
     }
 
     /// Start an app-server that loads what `loading` says.
@@ -323,7 +232,6 @@ impl Driver {
 
 impl Port for Driver {
     const CLIENT: Client = Client::Codex;
-    type AdmitError = AdmitError;
     type StartError = StartError;
     type BindError = BindError;
     type ActivityError = ActivityError;
@@ -332,42 +240,13 @@ impl Port for Driver {
         Place::Codex(self.home.clone())
     }
 
-    /// Whether Codex loads the folder's repository's selection: when Codex's own settings trust
-    /// it, or the user told TJ to; otherwise TJ asks, records the answer and keeps asking each
-    /// start until the answer is yes ([R14]). A folder TJ didn't get a yes for is passed to
-    /// Codex as untrusted, so Codex doesn't ask again.
-    async fn admits(&mut self, folder: &Path) -> Result<bool, AdmitError> {
-        let (asked, candidates) = Self::places(folder)?;
-        if trust::recorded(&self.home, &candidates)? == Some(Trust::Trusted) {
-            self.trust = None;
-            return Ok(true);
-        }
-        let profile = self.home.text()?.to_owned();
-        let place = asked.text()?.to_owned();
-        let trusted = if self.answered(profile.clone(), place.clone()).await? == Some(true) {
-            true
-        } else if let Some(answer) = (self.question)(&asked) {
-            self.answer(profile, place, answer).await?;
-            answer
-        } else {
-            false
-        };
-        let trust = if trusted {
-            Trust::Trusted
-        } else {
-            Trust::Untrusted
-        };
-        self.trust = Some((folder.to_path_buf(), trust));
-        Ok(trusted)
-    }
-
     /// Codex's screen: TJ's copies on and every other copy of theirs off, their hooks trusted,
     /// TJ's tools, and the user's developer instructions joined with the launch's label, the
     /// handoff hint and the always-on skills, read from an app-server loading the same plugins. A
     /// resume is refused while another process writes the thread.
     async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
         if let Conversation::Resume(handle) = start.conversation {
-            let loading = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
+            let loading = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
             self.check_free(&loading, handle.native_id(), &start.folder)?;
         }
         self.ready(start).await
@@ -453,12 +332,13 @@ impl Driver {
         &self.program
     }
 
-    /// Codex for `start`, `seen` as it says: its own screen, as [`Port::start`] gives it, or a
-    /// subagent without one.
-    pub(super) fn launch(&mut self, start: &Start, seen: &Seen) -> Result<Screen, StartError> {
-        let since = Utc::now().timestamp();
-        let first = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
-        let mut server = self.server(&first)?;
+    /// What an app server loads for `start`, and the instructions of its thread, with TJ's own
+    /// `hints` and the always-on skills, which are also given apart.
+    pub(super) fn project(
+        start: &Start,
+        hints: &str,
+        server: &mut Server,
+    ) -> Result<(Loading, String, standards::Skills), StartError> {
         let config = server.call(&ConfigRead {
             cwd: start.folder.clone(),
         })?;
@@ -477,6 +357,31 @@ impl Driver {
                 .flat_map(|entry| entry.skills)
                 .collect()
         };
+        let mut loading =
+            Loading::new(start.folder.clone(), &start.plugins, &config.config.plugins);
+        loading.trust_hooks(&hooks);
+        let skills = Self::always_on(start, &listed)?;
+        let instructions = instructions::compose(
+            config.config.developer_instructions.as_deref(),
+            start.launch,
+            hints,
+            start.notes.as_ref(),
+            &skills,
+        );
+        Ok((loading, instructions, skills))
+    }
+
+    /// Codex for `start`, `seen` as it says: its own screen, as [`Port::start`] gives it, or a
+    /// subagent without one.
+    pub(super) fn launch(&mut self, start: &Start, seen: &Seen) -> Result<Screen, StartError> {
+        let since = Utc::now().timestamp();
+        let first = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
+        let mut server = self.server(&first)?;
+        let hints = match seen {
+            Seen::Screen => format!("{}\n\n{}", handoff::hint(), restart::HINT),
+            Seen::Headless(_) => subagent::HINT.to_owned(),
+        };
+        let (loading, instructions, _) = Self::project(start, &hints, &mut server)?;
         let model = match &start.setting {
             Some(setting) => Some((
                 newest(&mut server, setting.family())?,
@@ -485,19 +390,6 @@ impl Driver {
             None => None,
         };
         server.close();
-        let mut loading = Loading::new(self.trust.clone(), &start.plugins, &config.config.plugins);
-        loading.trust_hooks(&hooks);
-        let hints = match seen {
-            Seen::Screen => format!("{}\n\n{}", handoff::hint(), restart::HINT),
-            Seen::Headless(_) => subagent::HINT.to_owned(),
-        };
-        let instructions = instructions::compose(
-            config.config.developer_instructions.as_deref(),
-            start.launch,
-            &hints,
-            start.notes.as_ref(),
-            &Self::always_on(start, &listed)?,
-        );
         let screen = Settings {
             tj: self.tj.clone(),
             instructions: instructions.clone(),

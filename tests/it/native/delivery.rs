@@ -3,6 +3,8 @@
 //! harness: a client's first request reaches the loopback model with the prompt and the
 //! project's instructions, once each.
 
+#[cfg(unix)]
+mod apps;
 /// The Claude launcher's cases, through `tj claude`.
 #[cfg(unix)]
 mod launch;

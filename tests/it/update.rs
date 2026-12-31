@@ -228,6 +228,37 @@ fn stderr(output: &Output) -> String {
 
 #[cfg(unix)]
 #[test]
+fn a_handoff_tool_updates_without_replacing_the_running_server() {
+    use serde_json::json;
+
+    let install = Install::new(1);
+    install.builds(0);
+    let mut server =
+        super::mcp::Server::start(&mut install.command(&["mcp", "--host", "codex"], &[]));
+    for _ in 0..2 {
+        let (failed, text) = server.call(
+            "handoff",
+            &json!({"task":"Verify the update","title":"Verify","lane":"L1","reason":"Startup"}),
+            Some(json!({"threadId":super::THREAD})),
+        );
+        assert!(
+            failed && text.contains("restart") && text.contains("handoff"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        install
+            .builds_run()
+            .iter()
+            .filter(|line| line.starts_with("install --locked "))
+            .count(),
+        1
+    );
+    assert_eq!(install.started(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     let install = Install::new(1);
     install.builds(0);
@@ -284,6 +315,22 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
         .filter(|name| name.ends_with(&format!(".{}.bak", &first[..12])))
         .collect();
     assert_eq!(copies.len(), 1, "{copies:?}");
+}
+
+/// Cargo had replaced `tj` when the update stopped, so nothing but the next check can tell.
+#[cfg(unix)]
+#[test]
+fn a_current_build_finishes_an_update_that_left_the_app_programs_behind() {
+    let install = Install::new(0);
+    install.builds(0);
+    let beside = |name| install.program().with_file_name(name);
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), beside("tj-agent")).unwrap();
+
+    install.run(&REVIEW, &[]);
+
+    for name in ["tj-claude", "tj-codex"] {
+        assert!(beside(name).is_file(), "{name}");
+    }
 }
 
 #[cfg(unix)]
@@ -723,19 +770,20 @@ fn windows_refuses_a_build_that_is_behind_with_the_command() {
     assert_eq!(output.status.code(), Some(2));
     let said = stderr(&output);
     assert!(
-        said.contains("and Windows can't replace tj while it runs. Close every tj, then run: "),
+        said.contains("and Windows can't replace tj while it runs. Close every tj, including chats in apps, then run "),
         "{said}"
     );
     // The toolchain the source pins, when rustup is there to provide it.
     let rustup = Command::new("rustup").arg("--version").output().is_ok();
     assert_eq!(
         said.contains(&format!(
-            "then run: rustup run {TOOLCHAIN} cargo install --locked --root "
+            "then run rustup run {TOOLCHAIN} cargo install --locked --root "
         )),
         rustup,
         "{said}"
     );
     assert!(said.contains("--branch main tj"), "{said}");
+    assert!(said.contains("and then tj agents"), "{said}");
 }
 
 #[test]

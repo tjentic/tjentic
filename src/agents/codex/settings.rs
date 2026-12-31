@@ -1,6 +1,5 @@
-//! The settings TJ gives Codex on its command line, each as `-c key=value` with the value in
-//! TOML. Codex splits a key on every dot, so a name that holds one, such as a folder or a
-//! plugin's marketplace, goes inside an inline table, which Codex merges with the user's own.
+//! Builds Codex settings for command-line overrides and app requests, including project
+//! plugins and TJ's tools.
 
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
@@ -8,35 +7,21 @@ use toml::{Table, Value};
 
 use super::wire::{HooksAnswer, PluginSetting};
 use crate::{
-    domain::plugin::{Marketplace, replica::Replica},
+    agents::mcp::Host,
+    domain::{
+        client::Client,
+        plugin::{Marketplace, replica::Replica},
+    },
     folders::{Folders, NotUnicodeError, PathExt as _},
 };
-
-/// Whether Codex loads a folder's own settings, hooks and the plugins its repository selects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Trust {
-    /// It does.
-    Trusted,
-    /// It doesn't, and doesn't ask.
-    Untrusted,
-}
-
-impl Trust {
-    /// Codex's name for it, as `trust_level` takes it.
-    fn level(self) -> &'static str {
-        match self {
-            Self::Trusted => "trusted",
-            Self::Untrusted => "untrusted",
-        }
-    }
-}
 
 /// What makes a Codex process load TJ's plugins in a folder: every process that starts or
 /// resumes a thread gets it, so none loads plugins TJ didn't choose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Loading {
-    /// The folder whose trust TJ decided, and how. `None` leaves it to Codex's own record.
-    pub trust: Option<(PathBuf, Trust)>,
+    /// The folder it starts in. TJ starts Codex only where the user said yes, so Codex loads the
+    /// folder's own settings and hooks and doesn't ask again, whatever its own record says.
+    pub folder: PathBuf,
     /// Each plugin, as `<plugin>@<marketplace>`, and whether it is on.
     pub plugins: BTreeMap<String, bool>,
     /// The hooks TJ trusts, by their key in `hooks.state`, with the hash Codex trusts them by.
@@ -44,11 +29,11 @@ pub struct Loading {
 }
 
 impl Loading {
-    /// TJ's `copies` on, as Codex knows them, and every other copy of a `@tommystandards`
+    /// What a start in `folder` loads: TJ's `copies` on, as Codex knows them, and every other copy of a `@tommystandards`
     /// plugin, and every plugin of a marketplace it replaced, that `configured` turns on, off. Plugins of
     /// other marketplaces stay as Codex's settings have them.
     pub fn new(
-        trust: Option<(PathBuf, Trust)>,
+        folder: PathBuf,
         copies: &[Replica],
         configured: &BTreeMap<String, PluginSetting>,
     ) -> Self {
@@ -65,7 +50,7 @@ impl Loading {
             }
         }
         Self {
-            trust,
+            folder,
             plugins,
             hooks: BTreeMap::new(),
         }
@@ -88,6 +73,11 @@ impl Loading {
 
     /// The `-c` settings, in order.
     pub fn settings(&self) -> Result<Vec<(String, Value)>, NotUnicodeError> {
+        let mut level = Table::new();
+        level.insert("trust_level".to_owned(), "trusted".into());
+        // Codex splits dotted command-line keys, so keep paths and plugin names inside inline tables.
+        let mut projects = Table::new();
+        projects.insert(self.folder.text()?.to_owned(), Value::Table(level));
         let mut settings = vec![
             // On whatever the user's settings say, for TJ's launch only (Tommy, 4 Dec 2026).
             ("features.plugins".to_owned(), Value::Boolean(true)),
@@ -95,14 +85,8 @@ impl Loading {
             // A background model writes Codex's own memories, with nothing to say what replaces
             // one, so a session gets TJ's notes alone.
             ("features.memories".to_owned(), Value::Boolean(false)),
+            ("projects".to_owned(), Value::Table(projects)),
         ];
-        if let Some((folder, trust)) = &self.trust {
-            let mut level = Table::new();
-            level.insert("trust_level".to_owned(), trust.level().into());
-            let mut projects = Table::new();
-            projects.insert(folder.text()?.to_owned(), Value::Table(level));
-            settings.push(("projects".to_owned(), Value::Table(projects)));
-        }
         if !self.plugins.is_empty() {
             let plugins = self
                 .plugins
@@ -180,23 +164,8 @@ pub struct Screen {
 impl Screen {
     /// The `-c` settings, in order: TJ's tools as dotted keys, so the user's own servers stay.
     pub fn settings(&self) -> Result<Vec<(String, Value)>, NotUnicodeError> {
-        let variables = Folders::VARIABLES
-            .into_iter()
-            .chain(TOOL_VARIABLES)
-            .map(Value::from)
-            .collect();
-        Ok(vec![
-            ("mcp_servers.tj.command".to_owned(), self.tj.text()?.into()),
-            (
-                "mcp_servers.tj.args".to_owned(),
-                Value::Array(vec!["mcp".into(), "--host".into(), "codex".into()]),
-            ),
-            (
-                "mcp_servers.tj.env_vars".to_owned(),
-                Value::Array(variables),
-            ),
-            // The longest a call waits is `wait`'s, for a subagent.
-            ("mcp_servers.tj.tool_timeout_sec".to_owned(), 3600.into()),
+        let mut settings = tools(&self.tj, Host::Terminal)?;
+        settings.extend([
             // A subagent starts only through TJ's `lane`, which has the work judged first and
             // sets its model. Both settings are needed: either alone leaves some models Codex's
             // own subagent tools (0.172.0).
@@ -216,16 +185,53 @@ impl Screen {
                 "features.code_mode.direct_only_tool_namespaces".to_owned(),
                 Value::Array(vec!["mcp__tj".into()]),
             ),
-            // Codex alone knows when its turns run, and holds off idle sleep for each.
-            ("features.prevent_idle_sleep".to_owned(), true.into()),
             // The tab keeps the title TJ gave it.
             ("tui.terminal_title".to_owned(), Value::Array(Vec::new())),
             (
                 "developer_instructions".to_owned(),
                 self.instructions.as_str().into(),
             ),
-        ])
+        ]);
+        Ok(settings)
     }
+}
+
+/// Session tools and behaviour shared by Codex's own screen and app conversations.
+pub(super) fn tools(
+    tj: &std::path::Path,
+    host: Host,
+) -> Result<Vec<(String, Value)>, NotUnicodeError> {
+    // Codex omits its session markers from the server environment.
+    let args = host
+        .arguments(Some(Client::Codex))
+        .into_iter()
+        .map(Value::from)
+        .collect();
+    let variables = Folders::VARIABLES
+        .into_iter()
+        .chain(TOOL_VARIABLES)
+        .map(Value::from)
+        .collect();
+    let longest_call = match host {
+        // `wait`'s, for a subagent.
+        Host::Terminal => 3600,
+        // Creating an item can wait for another caller's create, then for each tracker.
+        Host::App => 300,
+    };
+    Ok(vec![
+        ("mcp_servers.tj.command".to_owned(), tj.text()?.into()),
+        ("mcp_servers.tj.args".to_owned(), Value::Array(args)),
+        (
+            "mcp_servers.tj.env_vars".to_owned(),
+            Value::Array(variables),
+        ),
+        (
+            "mcp_servers.tj.tool_timeout_sec".to_owned(),
+            longest_call.into(),
+        ),
+        // Codex alone knows when its turns run, and holds off idle sleep for each.
+        ("features.prevent_idle_sleep".to_owned(), true.into()),
+    ])
 }
 
 /// `settings` as `-c` arguments.
@@ -257,6 +263,10 @@ mod tests {
         )
     }
 
+    fn folder() -> PathBuf {
+        PathBuf::from("/home/me/.cache/work")
+    }
+
     fn setting(enabled: Option<bool>) -> PluginSetting {
         PluginSetting { enabled }
     }
@@ -284,7 +294,7 @@ mod tests {
             ("tool@elsewhere".to_owned(), setting(Some(true))),
         ]);
 
-        let loading = Loading::new(None, &[copy("example", "tj-k-7")], &configured);
+        let loading = Loading::new(folder(), &[copy("example", "tj-k-7")], &configured);
 
         assert_eq!(
             loading.plugins,
@@ -299,7 +309,7 @@ mod tests {
 
     #[test]
     fn only_the_hooks_of_tj_s_copies_are_trusted_by_the_hash_before_the_slash() {
-        let mut loading = Loading::new(None, &[copy("example", "tj-k-7")], &BTreeMap::new());
+        let mut loading = Loading::new(folder(), &[copy("example", "tj-k-7")], &BTreeMap::new());
         let hooks: HooksAnswer = serde_json::from_value(serde_json::json!({"data": [{"hooks": [
             {"key": "example@tj-k-7:hooks/hooks.json:session_start:0:0",
              "currentHash": "sha256:ab/cd", "pluginId": "example@tj-k-7"},
@@ -323,7 +333,7 @@ mod tests {
     #[test]
     fn a_name_with_dots_stays_one_key_inside_its_inline_table() {
         let loading = Loading {
-            trust: Some((PathBuf::from("/home/me/.cache/work"), Trust::Trusted)),
+            folder: folder(),
             plugins: BTreeMap::from([("example.v2@tj-k-7".to_owned(), true)]),
             hooks: BTreeMap::from([(
                 "example.v2@tj-k-7:hooks/hooks.json:session_start:0:0".to_owned(),
@@ -349,6 +359,20 @@ mod tests {
         );
         assert_eq!(settings["features.hooks"].as_bool(), Some(true));
         assert_eq!(settings["features.memories"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn the_app_names_the_client_and_requests_app_tools() {
+        let settings = parsed(&tools(std::path::Path::new("/bin/tj"), Host::App).unwrap());
+        assert_eq!(
+            settings["mcp_servers.tj.args"],
+            Value::Array(vec![
+                "mcp".into(),
+                "--host".into(),
+                "codex".into(),
+                "--app".into()
+            ])
+        );
     }
 
     #[test]

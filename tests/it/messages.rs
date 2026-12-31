@@ -1,3 +1,6 @@
+//! Checks that sessions receive their own messages until acknowledged and that retries preserve
+//! message identity.
+
 use std::path::Path;
 
 use chrono::DateTime;
@@ -273,7 +276,7 @@ fn an_agent_is_told_once_a_minute_which_session_it_may_not_end() {
             client: conversation.map_or(Client::Codex, Handle::client),
             cwd: tmp.path().to_path_buf(),
             worktree: None,
-            terminal: None,
+            host: None,
             title: title.map(|title| Title::parse(title).unwrap()),
             item: None,
             parent: None,

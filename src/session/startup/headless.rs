@@ -11,8 +11,8 @@ use url::Url;
 
 use super::{
     Awake, Cause, Child, Endings, Folders, LOOK, Launch, OpenError, Opened, Opening, Ready,
-    RunError, Screen, Seat, Store, Tab, Title, Waited, Worker, Worktree, ending, lock, report,
-    settled, signals,
+    RunError, Screen, Seat, Store, Tab, Title, Waited, Worker, ending, lock, report, settled,
+    signals,
 };
 #[cfg(unix)]
 use crate::terminal::tmux::ServerFolder;
@@ -103,7 +103,7 @@ impl Tab<'_> {
         }
         let folder = subagent.folder();
         let mut driver = make(Arc::clone(&self.worker)).map_err(Into::into)?;
-        self.admitted = self.runtime.block_on(driver.admits(folder))?;
+        let admitted = self.trust.admit_unasked(folder)?;
         let opening = Opening {
             title: Title::parse(&answer.lane.subagent()).ok(),
             setting: Some(setting.clone()),
@@ -114,13 +114,12 @@ impl Tab<'_> {
             }),
             ..Opening::new(folder)
         };
-        let worktree = Worktree::discover_if_in_git(folder)?;
         let launch = TypedUuid::<Launch>::new_v4();
         let ready = self.ready(
             &driver,
             launch,
             opening,
-            worktree.as_ref(),
+            &admitted,
             None,
             // What a session's user would read says nothing about the task.
             &mut |_| Ok(()),

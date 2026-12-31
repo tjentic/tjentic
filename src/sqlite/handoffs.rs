@@ -15,7 +15,7 @@ use super::{
     ReadError, SqliteConnectionExt as _, StorageError, Store,
     schema::{
         items, lane_decisions, messages, offers, pr_decisions, pr_waits, receipts,
-        recipient_launches, transfers,
+        recipient_launches, transfer_assignments, transfers,
     },
     sessions::{LinkError, Tables},
 };
@@ -175,6 +175,14 @@ type ItemRow = (
     Option<String>,
     String,
 );
+
+fn delete_assignment(tx: &mut SqliteConnection, recipient: Handle) -> diesel::QueryResult<usize> {
+    diesel::delete(transfer_assignments::table.find((
+        recipient.client().as_str(),
+        recipient.native_id().to_string(),
+    )))
+    .execute(tx)
+}
 
 fn invalid(
     field: &'static str,
@@ -587,6 +595,54 @@ impl Store {
         })
     }
 
+    /// Record that `recipient` has the assignment of the waiting transfer `id`, though it hasn't
+    /// accepted it yet.
+    pub(crate) fn assign_transfer(
+        &mut self,
+        id: TypedUuid<Transfer>,
+        recipient: Handle,
+    ) -> Result<(), StorageError> {
+        self.connection.write(StorageError::from, |tx| {
+            diesel::replace_into(transfer_assignments::table)
+                .values((
+                    transfer_assignments::host.eq(recipient.client().as_str()),
+                    transfer_assignments::native_id.eq(recipient.native_id().to_string()),
+                    transfer_assignments::transfer.eq(id.to_string()),
+                ))
+                .execute(tx)?;
+            Ok(())
+        })
+    }
+
+    /// The transfer whose assignment `recipient` has though it never accepted it, whoever has the
+    /// transfer now.
+    pub(crate) fn assigned_to(
+        &mut self,
+        recipient: Handle,
+    ) -> Result<Option<TypedUuid<Transfer>>, ReadError> {
+        self.connection.read(ReadError::from, |tx| {
+            let id: Option<String> = transfer_assignments::table
+                .find((
+                    recipient.client().as_str(),
+                    recipient.native_id().to_string(),
+                ))
+                .select(transfer_assignments::transfer)
+                .first(tx)
+                .optional()
+                .map_err(StorageError::from)?;
+            id.map(|id| id.parse().map_err(|error| invalid("transfer", error)))
+                .transpose()
+        })
+    }
+
+    /// Let `recipient` go on without the assignment it has.
+    pub(crate) fn forget_assignment(&mut self, recipient: Handle) -> Result<(), StorageError> {
+        self.connection.write(StorageError::from, |tx| {
+            delete_assignment(tx, recipient)?;
+            Ok(())
+        })
+    }
+
     /// The recipient `receiver` took the transfer `id` at `now`: the item becomes its work, and it
     /// owns each of `tracked`, the tracker items the item names, in one write. Returns those
     /// another session came to own first, which stay its own.
@@ -637,6 +693,7 @@ impl Store {
                     ))
                     .execute(tx)
                     .map_err(StorageError::from)?;
+                delete_assignment(tx, receiver).map_err(StorageError::from)?;
                 diesel::update(lane_decisions::table.find(&key))
                     .set(lane_decisions::thread.eq(receiver.native_id().to_string()))
                     .execute(tx)

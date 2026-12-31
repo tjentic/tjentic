@@ -233,14 +233,15 @@ src/
 │   ├── subagent.rs            # the `wait` and `stop` tools, and the hidden command that runs one
 │   ├── mcp.rs                 # the lane, wait and stop tools; create_item asks first
 │   └── items.rs, sessions.rs, handoff.rs   # ask first when an agent calls them
-├── agents/
+├── session/
 │   ├── open.rs                # which open session a call comes from
+│   ├── startup.rs             # opens a client, and opens it again when a restart is due
+│   ├── startup/restart.rs     # the only code that ends a client to start it again
+│   ├── startup/subagents.rs   # a tab starts its subagents and sees to those that ended
+│   └── startup/headless.rs    # one subagent's own process: runs its client without a screen
+├── agents/
 │   ├── records.rs             # what a client's own records say of a conversation: its model,
 │   │                          # its permissions and what it spent
-│   ├── prepare.rs             # opens a client, and opens it again when a restart is due
-│   ├── prepare/restart.rs     # the only code that ends a client to start it again
-│   ├── prepare/subagents.rs   # a tab starts its subagents and sees to those that ended
-│   ├── prepare/headless.rs    # one subagent's own process: runs its client without a screen
 │   ├── claude/subagent.rs, claude/model.rs   # a headless Claude; the model it really gets
 │   ├── codex/subagent.rs, codex/permissions.rs   # the same for Codex
 │   └── claude/records.rs, codex/records.rs, codex/rollout.rs   # how each reads its records
@@ -249,7 +250,7 @@ src/
 ├── terminal/stay.rs, stay/unix.rs, stay/windows.rs   # starts a terminal under no session
 ├── project/lanes.rs           # reads `[lanes] skill` at the default branch's tip
 └── sqlite/judgements.rs, subagents.rs, restarts.rs   # a table each
-migrations/2026-12-25-000000_lanes/   # the three tables, which conversations called from a tab, and what a launch or a handoff copies
+migrations/2026-12-31-000000_lanes/   # the three tables, which conversations called from a tab, and what a launch or a handoff copies
 docs/lanes/README.md           # how it works, written from the code as built
 ```
 
@@ -489,7 +490,7 @@ pub trait Restarts {
 ```
 
 ```rust
-// src/agents/prepare/restart.rs, shortened: once a second while the client runs
+// src/session/startup/restart.rs, shortened: once a second while the client runs
 self.look_after_subagents(…);
 let Some(restart) = store.due(launch)? else { continue };
 let running = match driver.activity(client, restart.conversation()).await {

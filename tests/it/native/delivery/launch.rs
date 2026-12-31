@@ -21,6 +21,12 @@ const EXAMPLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// The prompt the wrapper gives Claude.
 const PROMPT: &str = "Check what the first request of this launch carries.";
 
+/// Say yes, as `profile`'s user, to an agent's start in `folder`.
+pub(super) fn say_yes(profile: &Profile, folder: &Path) {
+    let state = crate::state(&profile.folder(""));
+    crate::say_yes(&profile.folder(""), &state, folder);
+}
+
 /// `tj claude` in `folder` for `profile`, with plugins from `github`, through a wrapper that
 /// starts the real `claude` in print mode with TJ's arguments, and the init event it printed.
 fn launch(profile: &Profile, github: &GitHub, folder: &Path) -> Value {
@@ -40,6 +46,7 @@ fn launch_with(profile: &Profile, github: &GitHub, folder: &Path, more: &str) ->
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    say_yes(profile, folder);
     let mut command = profile.command(env!("CARGO_BIN_EXE_tj"));
     command
         .args(["claude", "--github-api", github.api().as_str()])
@@ -247,14 +254,7 @@ fn launch_codex(profile: &Profile, github: &GitHub, folder: &Path) {
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    // Codex loads a project's plugins only in a folder it trusts.
-    let config = profile.folder("codex").join("config.toml");
-    let settings = format!(
-        "{}[projects.'{}']\ntrust_level = \"trusted\"\n",
-        fs::read_to_string(&config).unwrap(),
-        fs::canonicalize(folder).unwrap().display()
-    );
-    fs::write(&config, settings).unwrap();
+    say_yes(profile, folder);
     let mut command = profile.command(env!("CARGO_BIN_EXE_tj"));
     command
         .args(["codex", "--github-api", github.api().as_str()])

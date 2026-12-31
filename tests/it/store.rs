@@ -22,7 +22,7 @@ use std::{
 use tj::sqlite::{OpenError, StorageError, Store};
 
 /// The baseline's tables, by name, with Diesel's record of the migrations it applied.
-const TABLES: [&str; 25] = [
+const TABLES: [&str; 26] = [
     "__diesel_schema_migrations",
     "copies",
     "copy_files",
@@ -42,10 +42,11 @@ const TABLES: [&str; 25] = [
     "reports",
     "session_links",
     "session_resumes",
+    "session_standards",
     "sessions",
     "tracker_references",
+    "transfer_assignments",
     "transfers",
-    "trusted_folders",
     "worktree_claims",
     "worktree_ids",
 ];
@@ -142,7 +143,7 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
     let mut db = sql(root);
     db.batch_execute(
         "INSERT INTO __diesel_schema_migrations(version) VALUES('99990101000000');
-         INSERT INTO trusted_folders VALUES('/profile','/folder',1,'2026-12-04T00:00:00Z');",
+         INSERT INTO process_groups VALUES(1,'2026-12-04T00:00:00Z',2,'2026-12-04T00:00:00Z',NULL);",
     )
     .unwrap();
 
@@ -151,7 +152,7 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
         matches!(&refused, OpenError::Newer(version) if version.to_string() == "99990101000000")
     );
     assert!(refused.to_string().contains("99990101000000"), "{refused}");
-    assert_eq!(count(&mut db, "SELECT count(*) FROM trusted_folders"), 1);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM process_groups"), 1);
     assert_eq!(copies(root), Vec::<PathBuf>::new());
     let output = init(root);
     assert!(!output.status.success());
@@ -195,13 +196,22 @@ fn assert_holds_every_row(root: &Path) {
         .unwrap();
     for table in TABLES
         .into_iter()
-        .filter(|table| !matches!(*table, "item_requests" | "__diesel_schema_migrations"))
+        .filter(|table| {
+            !matches!(
+                *table,
+                "item_requests"
+                    | "__diesel_schema_migrations"
+                    | "session_standards"
+                    | "transfer_assignments"
+            )
+        })
         .chain(["sqlite_sequence"])
     {
         assert!(
             count(&mut db, &format!("SELECT count(*) FROM old.{table}")) > 0,
             "{table} had no row to keep"
         );
+        // The columns the store had, but for one that was added to a key.
         let columns: Vec<String> = dsl::sql::<Text>(&format!(
             "SELECT name FROM pragma_table_info('{table}', 'old')"
         ))
@@ -221,6 +231,12 @@ fn assert_holds_every_row(root: &Path) {
             );
         }
     }
+    assert_eq!(
+        count(&mut db, "SELECT count(*) FROM loaded WHERE launch = ''"),
+        1
+    );
+    assert!(count(&mut db, "SELECT count(*) FROM old.trusted_folders") > 0);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM session_standards"), 0);
     assert_eq!(count(&mut db, "SELECT count(*) FROM old.item_requests"), 1);
     assert_eq!(count(&mut db, "SELECT count(*) FROM item_requests"), 0);
 }
@@ -249,6 +265,14 @@ fn a_store_of_5_dec_keeps_every_row_but_item_requests_while_a_session_has_it_ope
 
     assert!(store.was_updated());
     assert_holds_every_row(root);
+    assert_eq!(
+        count(
+            &mut open(&backup(root)),
+            "SELECT count(*) FROM trusted_folders WHERE path = '/log'"
+        ),
+        1,
+        "the row only the log held"
+    );
     assert_eq!(store.waits().unwrap().len(), 1);
     assert_eq!(versions(&mut read_only(&backup(root))), ["20261205000000"]);
     assert!(!Store::open(root).unwrap().was_updated());
@@ -282,14 +306,15 @@ fn a_connection_opened_before_the_update_is_refused_every_write_saying_why() {
     let root = &super::state(tmp.path());
     let mut older = Older::december_5(root);
     older.db.batch_execute(stores::ROWS).unwrap();
+    let before = tables(&mut older.db);
     Store::open(root).unwrap();
 
     // What a listening `tj watch` of that build reads every second.
     let refused = older.db.batch_execute("SELECT * FROM pr_waits");
     assert!(refused.unwrap_err().to_string().contains(MESSAGE));
-    for table in TABLES
+    for table in before
         .into_iter()
-        .filter(|table| *table != "__diesel_schema_migrations")
+        .filter(|table| table != "__diesel_schema_migrations")
     {
         for write in [
             format!("INSERT INTO {table} SELECT * FROM {table}"),

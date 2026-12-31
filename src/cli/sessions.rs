@@ -150,9 +150,11 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                 store.register_in_host(handle, directory, host, now)?;
             }
             // A person may give any session an item. A session's agent that takes one judges it
-            // first.
+            // first, unless an app shows it.
             if role == Role::owner()
-                && let Some(calling) = calling.as_ref().filter(|_| is_own)
+                && let Some(calling) = calling
+                    .as_ref()
+                    .filter(|calling| is_own && !calling.is_in_app(&invocation.context))
             {
                 let taken = take(calling, &item, &reply, invocation, &mut store, now)?;
                 println!("{}", taken.for_terminal());
@@ -304,11 +306,14 @@ pub(super) fn open_here(
     let snapshot = Snapshot::read(folders, caller);
     let here = worktree.common_dir()?;
     // A session's folder may be gone, and then it is in no repository.
-    let is_here = |folder: &Path| {
-        Worktree::discover(folder)
-            .ok()
-            .and_then(|tree| tree.common_dir().ok())
-            .is_some_and(|common| common == here)
+    let mut locations = std::collections::HashMap::new();
+    let mut is_here = |folder: &Path| {
+        *locations.entry(folder.to_owned()).or_insert_with(|| {
+            Worktree::discover(folder)
+                .ok()
+                .and_then(|tree| tree.common_dir().ok())
+                .is_some_and(|common| common == here)
+        })
     };
     let mut table = Table::new();
     if let Some(caller) = caller {
@@ -327,16 +332,19 @@ pub(super) fn open_here(
                 .to_string(),
         ]);
     }
+    // A listing is advisory. Stop starting new host lookups for old app
+    // sessions after five seconds, then show unknown. Ownership checks still ask the live host.
+    let mut remaining = std::time::Duration::from_secs(5);
     for session in store.sessions()? {
-        let presence = snapshot.of(&session);
-        if caller == Some(session.id())
-            // A subagent takes no item.
-            || session.parent().is_some()
-            || presence == Presence::Closed
-            || !is_here(session.worktree().unwrap_or(session.cwd()))
-        {
+        // A subagent takes no item.
+        if session.parent().is_some() {
             continue;
         }
+        let Some(presence) = snapshot.listed(&session, &mut remaining, || {
+            is_here(session.worktree().unwrap_or(session.cwd()))
+        }) else {
+            continue;
+        };
         table.add_row([
             session.id().to_string(),
             presence.as_str().to_owned(),

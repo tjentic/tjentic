@@ -191,6 +191,8 @@ runs the newest model of the family that Codex lists. When a lane's model is at 
 
 ## 5. What TJ can't do yet
 
+- **A chat in an app, such as T3 Code, isn't asked.** Its agent hands work off with the `handoff` tool, which takes the
+  lane at once, and Claude keeps its own subagents there. `tj lane`, `tj fork` and `tj restart` work in a terminal's tab.
 - **An agent told to end its turn can still edit files** on the old model until it does ([#794](https://github.com/tjentic/tjentic/issues/794)).
 - **An agent can start a client from its shell** by the program's full path or through a script. TJ has Claude refuse
   the plain commands, such as `claude -p` and `codex exec` ([#795](https://github.com/tjentic/tjentic/issues/795)).

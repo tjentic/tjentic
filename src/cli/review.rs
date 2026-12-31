@@ -24,7 +24,6 @@ use tj::{
     azure::{self, servers::Approvals},
     config,
     domain::{
-        client::Client,
         forge::{Oid, Repository},
         item::PriorityPlace,
         part::Parts,
@@ -55,11 +54,7 @@ use tj::{
     },
     processes::signals::{Endings, Work},
     project::{self, parts, selection::Checkout},
-    review::{
-        Pass,
-        claude::{self, Claude},
-        unposted,
-    },
+    review::{DIFF, Pass, SINCE_DIFF, adapter, selection::Request, unposted},
     sqlite::Store,
     update::gate,
     worktree::{Detached, Worktree},
@@ -72,10 +67,9 @@ pub(super) struct Review {
     /// The pull request: a number, #N, OWNER/REPO#N or its address
     #[arg(value_name = "PR")]
     pull_request: String,
-    /// The client that reviews, which only a plain shell must name. Claude reviews, from
-    /// either client's session, until Codex can be confined to the checkout.
-    #[arg(long, value_parser = Client::parse)]
-    host: Option<Client>,
+    /// The registered review agent. Required in a plain shell.
+    #[arg(long)]
+    host: Option<String>,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
@@ -138,17 +132,6 @@ impl Review {
             Self::unfinished(),
         ) {
             return Ok(code);
-        }
-        match (self.host, invocation.caller.client()) {
-            (Some(Client::Codex), _) => bail!(
-                "tj review can't review with Codex yet: its read-only sandbox can read every file \
-                 on this machine, your credentials included. Pass --host claude."
-            ),
-            (None, None) => bail!(
-                "no client's session runs tj, so pass --host claude to name the client that \
-                 reviews"
-            ),
-            (Some(Client::Claude), _) | (None, Some(_)) => {}
         }
         let state = invocation.folders.state()?;
         let interrupted = Endings::take(Work::Command, Store::refusing(state))?.shared_flag();
@@ -217,6 +200,9 @@ impl Review {
         credential: azure::Credential,
         interrupted: &Arc<AtomicBool>,
     ) -> Result<Option<ExitCode>> {
+        let adapters = adapter::adapters();
+        let request = Request::new(&adapters, self.host.as_deref(), &invocation.caller)
+            .map_err(anyhow::Error::from_boxed)?;
         let interrupted = Arc::clone(interrupted);
         let directory = invocation.directory()?;
         let clone =
@@ -269,7 +255,7 @@ impl Review {
                 pull.base(),
                 pull.head(),
                 &folder,
-                Path::new(claude::DIFF),
+                Path::new(DIFF),
                 &interrupted,
             ) {
                 Ok(fetched) => break fetched,
@@ -394,7 +380,7 @@ impl Review {
         let moved = record.round() > 0
             && (candidate.head() != record.head() || candidate.merge_base() != record.merge_base());
         let since = if moved {
-            checkout.since(record, &candidate, Path::new(claude::SINCE_DIFF))?
+            checkout.since(record, &candidate, Path::new(SINCE_DIFF))?
         } else {
             None
         };
@@ -453,7 +439,6 @@ impl Review {
         // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
         let lane = lead.lane();
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let setting = ladder.setting(lane, Client::Claude);
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
@@ -462,9 +447,22 @@ impl Review {
             scratch.path(),
             Duration::from_secs(self.pass_seconds),
             interrupted,
+            &change,
         )
         .listing(listed);
-        let passes = Claude::new(pass, setting.family(), setting.effort().clone(), lane)?;
+        let passes = request
+            .prepare(lane, &ladder, &pass)
+            .map_err(anyhow::Error::from_boxed)?;
+        if let Some(reason) = passes.reason() {
+            let reviewer = passes.reviewer();
+            let notice = format!(
+                "tj review: {} {} at {} ({lane}), {reason}",
+                reviewer.agent(),
+                reviewer.model(),
+                reviewer.effort().as_str()
+            );
+            let _ = writeln!(std::io::stderr().lock(), "{}", notice.for_terminal());
+        }
         let concluded = service::review(
             &Ports {
                 forge: &pull,
@@ -479,7 +477,8 @@ impl Review {
             ledger,
         );
         let code = conclude(concluded, &backlog, &pull, &candidate, &settings);
-        // The checkout goes before its folder.
+        // A confined process may still hold files in the checkout.
+        drop(passes);
         drop(checkout);
         drop(scratch);
         Ok(Some(code))

@@ -15,6 +15,7 @@ use newtype_uuid::TypedUuid;
 use serde::Serialize;
 use thiserror::Error;
 use tj::{
+    agents::relay,
     azure::{
         self, Boards,
         servers::{Approvals, Server},
@@ -33,7 +34,7 @@ use tj::{
         owner::Owner,
         part::{Needs, Part, Parts},
         priority::Priority,
-        session::{Handle, Terminal},
+        session::{Handle, Host},
         tracker::Reference,
     },
     escape::StrExt as _,
@@ -827,6 +828,8 @@ struct Recipient {
     handle: Handle,
     /// How it hears of the item; `None` when it files the item itself.
     told: Option<&'static str>,
+    /// Whether an app's chat shows it, which can't yet change its model for the item.
+    is_chat: bool,
 }
 
 impl Recipient {
@@ -862,7 +865,11 @@ impl Recipient {
             Assignee::Session(handle) => handle,
         };
         if filer == Some(handle) {
-            return Ok(Some(Self { handle, told: None }));
+            return Ok(Some(Self {
+                handle,
+                told: None,
+                is_chat: false,
+            }));
         }
         let Some(session) = store.session(handle)? else {
             bail!(
@@ -906,6 +913,7 @@ impl Recipient {
         Ok(Some(Self {
             handle,
             told: Some(told),
+            is_chat: relay::shows(&session),
         }))
     }
 
@@ -917,7 +925,7 @@ impl Recipient {
         request: &Request,
         filer: Option<Handle>,
         worktree: &Worktree,
-        host: Option<&Terminal>,
+        host: Option<&Host>,
         now: DateTime<Utc>,
     ) -> Result<Option<&'static str>> {
         let Some(created) = request.progress().item() else {
@@ -928,8 +936,14 @@ impl Recipient {
             store.register_in_host(self.handle, worktree.root(), host, now)?;
         }
         let title = request.item().title();
-        let assignment =
-            assignment::Assignment::filed(request.id(), created, title, self.handle, filer, now);
+        let assignment = assignment::Assignment::filed(
+            request.id(),
+            created,
+            title,
+            self.handle,
+            filer,
+            (!self.is_chat).then_some(now),
+        );
         let sent = store.assign(&assignment, now).with_context(|| {
             format!(
                 "{} exists, but TJ couldn't give it to {}: once that is fixed, repeat this \
@@ -1013,7 +1027,10 @@ impl Creation {
             .unwrap_or_else(|| Request::id_for(place.tracker.destination(), &item, &placement));
         let mut taken = None;
         let own = recipient.as_ref().is_some_and(|own| own.told.is_none());
-        match session.as_ref().filter(|_| own) {
+        let judges = session
+            .as_ref()
+            .filter(|session| own && !session.is_in_app(&invocation.context));
+        match judges {
             Some(session) => {
                 let request = store.request(id)?;
                 let created = request

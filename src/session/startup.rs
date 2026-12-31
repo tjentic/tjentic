@@ -1,6 +1,5 @@
-//! Opening a client's own screen, the session service every launcher runs: `tj claude`,
-//! `tj codex`, `tj recover <id>` and a handoff's recipient through the same [`Driver`] port,
-//! and the claim that recipient holds on its transfer.
+//! Starts or resumes a client through the session driver and manages its launch, handoff claim
+//! and terminal title.
 
 /// A subagent, run to its end without a screen.
 pub mod headless;
@@ -40,8 +39,10 @@ use uuid::Uuid;
 use self::subagents::Started;
 use super::context::Context;
 use crate::agents::{
+    self,
     codex::{self, Program, binding, server::Server},
     records::{self, Last},
+    trust::{AdmitError, ResolvedFolder, Trust},
 };
 use crate::{
     awake::{self, Awake, Sleeps, turns::Turns},
@@ -55,6 +56,7 @@ use crate::{
         owner::{Owner, ProfileError},
         plugin::{
             Selection,
+            replica::Place,
             service::{self, Ports, Prepared, prepare},
         },
         report::{Failure, ports::Reports as _},
@@ -168,7 +170,10 @@ pub enum OpenError {
         /// Why.
         source: DiscoverError,
     },
-    /// The client's driver couldn't be made, or couldn't tell whether the folder is trusted.
+    /// The project needs the user's consent.
+    #[error(transparent)]
+    Trust(#[from] AdmitError),
+    /// The client's driver couldn't be made.
     #[error(transparent)]
     Driver(Cause),
     /// What the project selects couldn't be read.
@@ -453,11 +458,11 @@ impl Opening {
         worker: &Worker,
         folders: &Folders,
         client: Client,
-    ) -> Result<Self, ResolveError> {
+    ) -> Result<(Self, Option<sqlite::handoffs::Handoff>), ResolveError> {
         let Some(id) = self.transfer else {
-            return self.recorded(runtime, worker);
+            return Ok((self, None));
         };
-        let handoff = runtime
+        let mut handoff = runtime
             .block_on(worker.run(move |store| store.handoff(id)))??
             .ok_or(ResolveError::Unknown(id))?;
         if handoff.transfer.state() != State::Offered {
@@ -479,42 +484,37 @@ impl Opening {
             None => None,
         };
         let session = session.as_ref();
-        let mut items: Vec<_> = session.map_or_default(|s| s.owned().cloned().collect());
-        let mut had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
-        // A task's text that mentions an item is no item's name.
-        let handed = items::offered(&handoff.transfer, &handoff.item);
-        for item in &handed {
-            for list in [&mut items, &mut had] {
-                if !list.contains(item) {
-                    list.push(item.clone());
-                }
-            }
-        }
-        Ok(Self {
-            conversation: requested.map_or(Conversation::New, Conversation::Resume),
-            folder: handoff
-                .directory
-                .unwrap_or_else(|| handoff.item.worktree().to_path_buf()),
-            title: handoff.item.title().map(TabTitle::to_session_title),
-            items,
-            handed,
-            had,
-            saved: None,
-            setting: match (handoff.decision, handoff.copy_of) {
-                (Some(decision), _) => Some(decision.setting),
-                // Given no lane, a copy runs on what its original does.
-                (None, Some(original)) => Last::of(original, folders)?.setting,
-                (None, None) => None,
+        let items: Vec<_> = session.map_or_default(|s| s.owned().cloned().collect());
+        let had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
+        Ok((
+            Self {
+                conversation: requested.map_or(Conversation::New, Conversation::Resume),
+                folder: handoff
+                    .directory
+                    .take()
+                    .unwrap_or_else(|| handoff.item.worktree().to_path_buf()),
+                title: handoff.item.title().map(TabTitle::to_session_title),
+                items,
+                handed: Vec::new(),
+                had,
+                saved: None,
+                setting: match (handoff.decision.take(), handoff.copy_of) {
+                    (Some(decision), _) => Some(decision.setting),
+                    // Given no lane, a copy runs on what its original does.
+                    (None, Some(original)) => Last::of(original, folders)?.setting,
+                    (None, None) => None,
+                },
+                prompt: handoff.prompt.take(),
+                transfer: Some(id),
+                tab_named: true,
+                restart: None,
+                fork: handoff.copy_of.map(|from| Fork {
+                    from,
+                    into: Destination::Tab,
+                }),
             },
-            prompt: handoff.prompt,
-            transfer: Some(id),
-            tab_named: true,
-            restart: None,
-            fork: handoff.copy_of.map(|from| Fork {
-                from,
-                into: Destination::Tab,
-            }),
-        })
+            Some(handoff),
+        ))
     }
 
     /// This opening of a saved conversation with the items its session owns, and named when TJ
@@ -525,7 +525,7 @@ impl Opening {
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
     ) -> Result<Self, ResolveError> {
-        let Conversation::Resume(handle) = self.conversation else {
+        let (None, Conversation::Resume(handle)) = (self.transfer, self.conversation) else {
             return Ok(self);
         };
         let session = runtime.block_on(worker.run(move |store| store.session(handle)))??;
@@ -894,7 +894,7 @@ pub fn folder(state: &Path, id: TypedUuid<Launch>) -> PathBuf {
 /// in the foreground until it exits, ending everything it started. Returns the client's exit
 /// code, or 128 plus the signal that ended it.
 pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
-    make: impl FnOnce(Arc<Worker>, Arc<AtomicBool>) -> Result<D, E>,
+    make: impl FnOnce(Arc<Worker>) -> Result<D, E>,
     opening: Opening,
     context: &Context,
     command: &str,
@@ -918,19 +918,41 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     let endings = Endings::take(signals::Work::Client, Store::refusing(state))?;
     let mut store = Store::open(state)?;
     Outdated::announce(&mut store);
-    let (mut tab, link) = Tab::reach(context, folders, api, endings, store)?;
+    let (tab, link) = Tab::reach(context, folders, api, endings, store)?;
     // One recipient opens a transfer at a time, and its sender can't cancel it meanwhile.
     let claim = opening
         .transfer
         .map(|id| RecipientClaim::take(state, id)?.ok_or(OpenError::Claimed(id)))
         .transpose()?;
-    let opening = opening.resolve(&tab.runtime, &tab.worker, folders, D::CLIENT)?;
+    let (mut opening, offer) = opening.resolve(&tab.runtime, &tab.worker, folders, D::CLIENT)?;
     if !opening.folder.is_dir() {
         return Err(OpenError::NotFolder {
             client: D::CLIENT,
             folder: opening.folder,
         });
     }
+    // A Git command could repair a borrowed worktree record. Check before discovery.
+    let admitted = if context.is_person(caller) {
+        tab.trust.admit(&opening.folder, tab.endings.flag())
+    } else {
+        tab.trust.admit_unasked(&opening.folder)
+    };
+    if tab.endings.asked() {
+        return Ok(ExitCode::from(ENDED));
+    }
+    let admitted = admitted?;
+    // Resolving a short tracker reference discovers the recipient's Git worktree.
+    if let Some(handoff) = offer {
+        opening.handed = items::offered(&handoff.transfer, &handoff.item);
+        for item in &opening.handed {
+            for list in [&mut opening.items, &mut opening.had] {
+                if !list.contains(item) {
+                    list.push(item.clone());
+                }
+            }
+        }
+    }
+    let opening = opening.recorded(&tab.runtime, &tab.worker)?;
     let launch = TypedUuid::<Launch>::new_v4();
     // Which launch and folder hold the claim, so only the client's first conversation takes the
     // item before the launch binds it.
@@ -941,24 +963,13 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             opening.folder.clone(),
         ))?;
     }
-    // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
-    // metadata, may hold a repository's rules the session would skip.
-    let worktree =
-        Worktree::discover_if_in_git(&opening.folder).map_err(|source| OpenError::Worktree {
-            folder: opening.folder.clone(),
-            source,
-        })?;
-    let mut driver = make(Arc::clone(&tab.worker), tab.endings.shared_flag())
-        .map_err(|error| OpenError::Driver(error.into()))?;
-    tab.admitted = tab
-        .runtime
-        .block_on(driver.admits(&opening.folder))
-        .map_err(|error| OpenError::Driver(Box::new(error)))?;
+    let mut driver =
+        make(Arc::clone(&tab.worker)).map_err(|error| OpenError::Driver(error.into()))?;
     let ready = tab.ready(
         &driver,
         launch,
         opening,
-        worktree.as_ref(),
+        &admitted,
         claim,
         &mut notes::aloud,
     )?;
@@ -966,6 +977,135 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         return Ok(ExitCode::from(ENDED));
     };
     tab.run(&mut driver, ready, link)
+}
+
+/// Every conversation reads the same selection, pins, skills and memory, regardless of
+/// who owns its screen. The caller must have checked trust before any Git discovery.
+pub(crate) struct Preparation<'a> {
+    pub(crate) runtime: &'a tokio::runtime::Runtime,
+    pub(crate) worker: &'a Worker,
+    pub(crate) folders: &'a Folders,
+    pub(crate) api: Option<&'a Url>,
+    pub(crate) endings: &'a Endings,
+}
+
+impl Preparation<'_> {
+    /// What the launch `launch` starts a client with in `folder`, whose plugins are held in
+    /// `place`, and the Git worktree the folder is in, if any. What the user should know goes to
+    /// `say`. `None` once this process is asked to end.
+    pub(crate) fn project(
+        &self,
+        folder: &Path,
+        launch: TypedUuid<Launch>,
+        place: &Place,
+        say: &mut dyn FnMut(&str) -> io::Result<()>,
+    ) -> Result<Option<(Start, Option<Worktree>)>, OpenError> {
+        // Asked to end while starting: nothing has started that needs ending.
+        if self.endings.asked() {
+            return Ok(None);
+        }
+        // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
+        // metadata, may hold a repository's rules the session would skip.
+        let worktree =
+            Worktree::discover_if_in_git(folder).map_err(|source| OpenError::Worktree {
+                folder: folder.to_path_buf(),
+                source,
+            })?;
+        let selection = match &worktree {
+            Some(tree) => Checkout::new(tree.clone()).selection()?,
+            None => Selection::default(),
+        };
+        pinned::note(&selection, say)?;
+        let personal = selection
+            .personal()
+            .map(|(identity, _)| identity.clone())
+            .collect();
+        let Some(prepared) = self.plugins(place, selection)? else {
+            return Ok(None);
+        };
+        if let Some(stale) = &prepared.stale {
+            say(&format!(
+                "used the tommystandards marketplace at {}, as last read, because GitHub \
+                 couldn't be asked: {}",
+                stale.commit.as_str(),
+                stale.reason
+            ))
+            .map_err(OpenError::Stale)?;
+        }
+        let skills = prepared
+            .replicas
+            .iter()
+            .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
+            .collect::<Result<Vec<_>, _>>()?;
+        let listing = skills.iter().map(|skills| skills.listing).sum();
+        let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
+        let notes = notes::brief(
+            worktree.as_ref(),
+            folder,
+            self.folders,
+            self.runtime,
+            self.endings,
+            say,
+        )?;
+        let scratch = self::folder(self.folders.state()?, launch);
+        scratch
+            .create_private()
+            .map_err(|source| OpenError::Scratch {
+                folder: scratch.clone(),
+                source,
+            })?;
+        if self.endings.asked() {
+            return Ok(None);
+        }
+        let start = Start {
+            launch,
+            conversation: Conversation::New,
+            folder: folder.to_path_buf(),
+            plugins: prepared.replicas,
+            always_on,
+            listing,
+            personal,
+            notes,
+            setting: None,
+            title: None,
+            tab_named: false,
+            prompt: None,
+            scratch,
+        };
+        Ok(Some((start, worktree)))
+    }
+
+    /// Hold the plugins of `selection` at their pins in `place`; `None` once this process is asked
+    /// to end.
+    fn plugins(&self, place: &Place, selection: Selection) -> Result<Option<Prepared>, OpenError> {
+        let background = Runtime::of(self.folders.state()?);
+        let upstream = Upstream::new(self.api, &selection, &self.endings.shared_flag())?;
+        let copies = Copies::new(background.connector()?, upstream.archives());
+        let pins = Followed::new(upstream.remote(), self.worker);
+        // Raced against the ending, so a slow download, which may take minutes, stops at once when
+        // this process is asked to end, which is no failure.
+        let prepared: Option<Result<Prepared, _>> = self.runtime.block_on(async {
+            tokio::select! {
+                prepared = prepare(
+                    selection,
+                    place,
+                    Ports {
+                        pins: &pins,
+                        revisions: &copies,
+                        reports: self.worker,
+                    },
+                    Utc::now,
+                    env!("CARGO_PKG_VERSION"),
+                ) => Some(prepared),
+                () = self.endings.flag().until_set() => None,
+            }
+        });
+        // One that finished as this process was asked to end changes nothing either.
+        if self.endings.asked() {
+            return Ok(None);
+        }
+        Ok(prepared.transpose()?)
+    }
 }
 
 /// What every launch of one tab shares.
@@ -976,13 +1116,12 @@ struct Tab<'a> {
     state: &'a Path,
     api: Option<&'a Url>,
     runtime: tokio::runtime::Runtime,
-    background: Runtime,
     worker: Arc<Worker>,
     endings: Endings,
     /// This process, which its launches and their subagents belong to.
     wrapper: Wrapper,
-    /// Whether the folder's own selection may load, which the user was asked once.
-    admitted: bool,
+    /// Which folders the user trusts, asked again of each launch.
+    trust: Trust,
     subagents: Started,
 }
 
@@ -995,10 +1134,9 @@ struct Ready {
 }
 
 impl<'a> Tab<'a> {
-    /// A tab on `store`, open already since updating it may take longer than the runtime waits,
-    /// that no folder's selection loads in yet; and its link to TJ's background runtime, held
-    /// while it runs, so the runtime polls its waits and sweeps whatever it leaves when this
-    /// process is killed.
+    /// A tab on `store`, open already since updating it may take longer than the runtime waits;
+    /// and its link to TJ's background runtime, held while it runs, so the runtime polls its waits
+    /// and sweeps whatever it leaves when this process is killed.
     fn reach(
         context: &'a Context,
         folders: &'a Folders,
@@ -1007,10 +1145,9 @@ impl<'a> Tab<'a> {
         store: Store,
     ) -> Result<(Self, Link), OpenError> {
         let state = folders.state()?;
-        let background = Runtime::of(state);
         let runtime = tokio()?;
         let link = runtime
-            .block_on(background.connector()?.connect(None))
+            .block_on(Runtime::of(state).connector()?.connect(None))
             .map_err(OpenError::Runtime)?;
         let wrapper = Wrapper::running(std::process::id(), &Table)
             .map_err(RunError::from)?
@@ -1021,11 +1158,10 @@ impl<'a> Tab<'a> {
             state,
             api,
             runtime,
-            background,
             worker: Arc::new(Worker::spawn(store)?),
             endings,
             wrapper,
-            admitted: false,
+            trust: Trust::new(state, folders.home(), agents::files()),
             subagents: Started::default(),
         };
         Ok((tab, link))
@@ -1060,77 +1196,41 @@ impl<'a> Tab<'a> {
         }
     }
 
-    /// Make `launch` ready to open `opening`, in the Git worktree `worktree` if its folder is in
-    /// one, holding `claim`, with the plugins, skills and notes as they are now. What the user
-    /// should know goes to `say`. `None` once this process is asked to end.
+    /// Make `launch` ready to open `opening`, in the folder `admitted` that the user trusts,
+    /// holding `claim`, with the plugins, skills and notes as they are now. What the user should
+    /// know goes to `say`. `None` once this process is asked to end.
     fn ready<D: Driver>(
         &self,
         driver: &D,
         launch: TypedUuid<Launch>,
         mut opening: Opening,
-        worktree: Option<&Worktree>,
+        admitted: &ResolvedFolder,
         claim: Option<RecipientClaim>,
         say: &mut dyn FnMut(&str) -> io::Result<()>,
     ) -> Result<Option<Ready>, OpenError> {
-        // Asked to end while starting: nothing has started that needs ending.
-        if self.endings.asked() {
-            return Ok(None);
-        }
-        let selection = match worktree {
-            Some(tree) if self.admitted => Checkout::new(tree.clone()).selection()?,
-            // Outside Git, or where the client won't load the repository's own selection, a session
-            // loads no plugin of TJ's selection.
-            _ => Selection::default(),
+        let preparation = Preparation {
+            runtime: &self.runtime,
+            worker: &self.worker,
+            folders: self.folders,
+            api: self.api,
+            endings: &self.endings,
         };
-        pinned::note(&selection, say)?;
-        let personal = selection
-            .personal()
-            .map(|(identity, _)| identity.clone())
-            .collect();
-        let Some(prepared) = self.plugins(driver, selection)? else {
+        let project = preparation.project(&opening.folder, launch, &driver.place(), say)?;
+        let Some((mut start, worktree)) = project else {
             return Ok(None);
         };
-        if let Some(stale) = &prepared.stale {
-            say(&format!(
-                "used the tommystandards marketplace at {}, as last read, because GitHub \
-                 couldn't be asked: {}",
-                stale.commit.as_str(),
-                stale.reason
-            ))
-            .map_err(OpenError::Stale)?;
-        }
-        let skills = prepared
-            .replicas
-            .iter()
-            .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
-            .collect::<Result<Vec<_>, _>>()?;
-        let listing = skills.iter().map(|skills| skills.listing).sum();
-        let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
-        let notes = notes::brief(
-            worktree,
-            &opening.folder,
-            self.folders,
-            self.admitted,
-            &self.runtime,
-            &self.endings,
-            say,
-        )?;
-        let guide = match worktree {
-            Some(tree) if self.admitted => lanes::text(tree, &prepared.replicas)?,
-            _ => lane::judgement::text(),
+        let guide = match &worktree {
+            Some(tree) => lanes::text(tree, &start.plugins)?,
+            None => lane::judgement::text(),
         };
-        let scratch = folder(self.state, launch);
-        let unwritten = |source| OpenError::Scratch {
-            folder: scratch.clone(),
-            source,
-        };
-        fs::create_dir_all(&scratch).map_err(unwritten)?;
-        Guide::new(Some(scratch.clone()))
+        Guide::new(Some(start.scratch.clone()))
             .write(&guide)
-            .map_err(unwritten)?;
-        if self.endings.asked() {
-            return Ok(None);
-        }
+            .map_err(|source| OpenError::Scratch {
+                folder: start.scratch.clone(),
+                source,
+            })?;
+        // Preparing can take minutes, and the client loads whatever the folder leads to now.
+        self.trust.still_admits(admitted)?;
         let held = opening.hold_notices(&self.runtime, &self.worker, self.folders, D::CLIENT)?;
         let naming = Naming {
             tracker: items::tracker(&opening.folder),
@@ -1148,7 +1248,7 @@ impl<'a> Tab<'a> {
             context: self.context.clone(),
             launch,
             naming,
-            scratch,
+            scratch: start.scratch.clone(),
             worker: Arc::clone(&self.worker),
             transfer: opening.transfer,
             held: Mutex::new(held),
@@ -1162,21 +1262,11 @@ impl<'a> Tab<'a> {
                 .transpose()?,
             restart: opening.restart,
         };
-        let start = Start {
-            launch,
-            conversation: opening.conversation,
-            folder: opening.folder,
-            plugins: prepared.replicas,
-            always_on,
-            listing,
-            personal,
-            notes,
-            setting: opening.setting,
-            title,
-            tab_named,
-            prompt: opening.prompt,
-            scratch: opened.scratch.clone(),
-        };
+        start.conversation = opening.conversation;
+        start.prompt = opening.prompt;
+        start.setting = opening.setting;
+        start.title = title;
+        start.tab_named = tab_named;
         let start = match opening.fork {
             Some(fork) => fork.start(start),
             None => start,
@@ -1186,42 +1276,6 @@ impl<'a> Tab<'a> {
             start,
             worktree: worktree.map(|tree| tree.root().to_path_buf()),
         }))
-    }
-
-    /// Hold the plugins of `selection` at their pins where `driver`'s client loads them; `None`
-    /// once this process is asked to end.
-    fn plugins(
-        &self,
-        driver: &impl Driver,
-        selection: Selection,
-    ) -> Result<Option<Prepared>, OpenError> {
-        let upstream = Upstream::new(self.api, &selection, &self.endings.shared_flag())?;
-        let copies = Copies::new(self.background.connector()?, upstream.archives());
-        let pins = Followed::new(upstream.remote(), &self.worker);
-        let place = driver.place();
-        // Raced against the ending, so a slow download, which may take minutes, stops at once when
-        // this process is asked to end, which is no failure.
-        let prepared: Option<Result<Prepared, _>> = self.runtime.block_on(async {
-            tokio::select! {
-                prepared = prepare(
-                    selection,
-                    &place,
-                    Ports {
-                        pins: &pins,
-                        revisions: &copies,
-                        reports: &*self.worker,
-                    },
-                    Utc::now,
-                    env!("CARGO_PKG_VERSION"),
-                ) => Some(prepared),
-                () = self.endings.flag().until_set() => None,
-            }
-        });
-        // One that finished as this process was asked to end changes nothing either.
-        if self.endings.asked() {
-            return Ok(None);
-        }
-        Ok(prepared.transpose()?)
     }
 
     /// Run `first`, then each launch that takes over from the one before, until a client exits or
@@ -1431,7 +1485,7 @@ impl Opened {
             client: D::CLIENT,
             cwd: ready.start.folder.clone(),
             worktree: ready.worktree.clone(),
-            terminal: self.context.host().cloned(),
+            host: self.context.host().cloned(),
             title: self.naming.words.clone(),
             item: None,
             parent,
@@ -1568,14 +1622,7 @@ impl Opened {
         );
         self.naming.tried.store(true, Ordering::Release);
         match settled(accepted) {
-            Ok(kept) => {
-                for item in kept {
-                    let item = item.short(self.naming.tracker.as_ref());
-                    report(&format!(
-                        "another session came to own {item} while this offer waited, so this session doesn't own it"
-                    ));
-                }
-            }
+            Ok(kept) => report_conflicts(&kept, self.naming.tracker.as_ref()),
             Err(error) => {
                 report(&format!(
                     "the recipient couldn't take transfer {id}: {}",
@@ -1899,6 +1946,15 @@ where
     worked?.map_err(Into::into)
 }
 
+pub(crate) fn report_conflicts(kept: &[Reference], selected: Option<&tracker::Selection>) {
+    for item in kept {
+        let item = item.short(selected);
+        report(&format!(
+            "another session came to own {item} while this offer waited, so this session doesn't own it"
+        ));
+    }
+}
+
 /// Tell the developer about a failure that doesn't change how the session ended.
 fn report(failure: &str) {
     // A failed write is ignored, because nothing is left to report it to.
@@ -2167,7 +2223,7 @@ mod tests {
             &ItemTitle::parse("Review never settles").unwrap(),
             session,
             None,
-            Utc::now(),
+            Some(Utc::now()),
         );
         store.assign(&assignment, Utc::now()).unwrap();
         let message = assignment.message().unwrap().clone();

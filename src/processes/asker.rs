@@ -135,7 +135,7 @@ pub(super) mod linux {
                     .find(|(set, _)| set == name)
                     .map(|(_, value)| value.to_string_lossy().into_owned())
             };
-            match Caller::new(value, None) {
+            match Caller::new(value) {
                 Ok(caller) if caller.client().is_none() => Self::None,
                 Ok(caller) => Self::Agent(caller.conversation()),
                 // Markers that contradict each other are still an agent's.

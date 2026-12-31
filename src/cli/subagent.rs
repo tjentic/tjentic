@@ -58,8 +58,6 @@ impl Arguments {
                         folders.codex()?.to_path_buf(),
                         program::installed()?,
                         worker,
-                        // Nobody is there to answer.
-                        Box::new(|_| None),
                     ))
                 };
                 headless::subagent(make, id, folders, api)?;

@@ -66,27 +66,27 @@ pub struct Assignment {
 #[derive(Debug, Clone)]
 struct Told {
     message: Message,
-    /// The judgement the message names, which its agent makes before it starts.
-    judgement: Judgement,
+    /// The judgement the message names, which its agent makes before it starts. An app's chat
+    /// makes none.
+    judgement: Option<Judgement>,
 }
 
 impl Assignment {
-    /// Give the item `created`, which `request` filed as `title`, to `owner` at `now`. The owner is
-    /// told, and is to judge its lane, unless it is `filer`, the session that filed it. The message
-    /// is named after the request
-    /// and the owner, so repeating the request never tells one owner twice, and another session
-    /// the item goes to later is told too.
+    /// Give the item `created`, which `request` filed as `title`, to `owner`. The owner is told,
+    /// unless it is `filer`, the session that filed it, and is to judge its lane where it was asked
+    /// to at `judging`. The message is named after the request and the owner, so repeating the
+    /// request never tells one owner twice, and another session the item goes to later is told too.
     pub fn filed(
         request: TypedUuid<Request>,
         created: &Created,
         title: &Title,
         owner: Handle,
         filer: Option<Handle>,
-        now: DateTime<Utc>,
+        judging: Option<DateTime<Utc>>,
     ) -> Self {
         let item = created.reference().clone();
         let told = (filer != Some(owner)).then(|| {
-            let judgement = Judgement::given(owner, item.clone(), now);
+            let judgement = judging.map(|at| Judgement::given(owner, item.clone(), at));
             let from = filer.map_or_else(
                 || "A person at a shell".to_owned(),
                 |filer| format!("Session {filer}"),
@@ -94,12 +94,17 @@ impl Assignment {
             let place = created
                 .url()
                 .map_or_else(|| item.to_string(), str::to_owned);
+            let judge = judgement.as_ref().map_or_default(|judgement| {
+                format!(
+                    " Before you start its work, call `lane` with the judgement {}, which returns \
+                     what to judge its lane by.",
+                    judgement.id()
+                )
+            });
             let text = format!(
                 "{from} filed an item for this session, which now owns it: \"{}\", {place}. Read \
-                 it, and tell the user you have it. Before you start its work, call `lane` with the \
-                 judgement {}, which returns what to judge its lane by.",
-                title.as_str(),
-                judgement.id()
+                 it, and tell the user you have it.{judge}",
+                title.as_str()
             );
             let message = Message::new(
                 Self::message_id(request, owner),
@@ -134,9 +139,9 @@ impl Assignment {
         self.told.as_ref().map(|told| &told.message)
     }
 
-    /// The judgement the owner makes before it starts; `None` when it filed the item itself.
+    /// The judgement the owner makes before it starts, if it is told to make one.
     pub fn judgement(&self) -> Option<&Judgement> {
-        self.told.as_ref().map(|told| &told.judgement)
+        self.told.as_ref()?.judgement.as_ref()
     }
 }
 
@@ -161,7 +166,7 @@ mod tests {
             &Title::parse("Fix the login").unwrap(),
             Handle::parse(owner).unwrap(),
             filer.map(|filer| Handle::parse(filer).unwrap()),
-            Utc::now(),
+            Some(Utc::now()),
         )
     }
 

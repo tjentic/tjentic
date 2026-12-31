@@ -1,5 +1,6 @@
-//! `tj handoff`: give a task, or an item no session owns, to a new session in a terminal tab of
-//! its own, on the lane's model and effort; and `tj item status`, which shows what became of it.
+//! `tj handoff`: give a task, or an item no session owns, to a new session in a terminal tab or
+//! app thread of its own, on the lane's model and effort; and `tj item status`, which shows what
+//! became of it.
 
 use std::{
     ffi::OsString,
@@ -18,7 +19,8 @@ use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tj::{
-    config,
+    agents::relay,
+    app, config,
     domain::{
         client::Client,
         item::handoff::{self, Decision, OfferError, State, Transfer, Work},
@@ -26,7 +28,7 @@ use tj::{
             Lane,
             judgement::{self, Answer, Call, Door, Judgement, Reason},
         },
-        session::{Handle, Launch},
+        session::{self, Handle, Launch},
         tab::Items,
         tracker::Reference,
         usage::{Asked, Place},
@@ -220,6 +222,49 @@ impl Sender {
 
 impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
+        if self.cancel.is_none()
+            && let ControlFlow::Break(code) = gate::require_current(
+                &invocation.caller,
+                &invocation.folders,
+                "handoff",
+                ExitCode::FAILURE,
+            )
+        {
+            return Ok(code);
+        }
+        let answer = self.dispatch(invocation)?;
+        println!("{answer}");
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// Hand `task` on from an app's chat, whose agent names the lane at once.
+    pub(super) fn tool(
+        invocation: &Invocation,
+        task: String,
+        title: String,
+        lane: String,
+        reason: String,
+        next: Option<String>,
+    ) -> Result<String> {
+        gate::require_for_tool(&invocation.folders, "handoff").map_err(anyhow::Error::msg)?;
+        Self {
+            item: Some(task),
+            retry: None,
+            cancel: None,
+            to: None,
+            next,
+            title: Some(title),
+            lane: Some(lane),
+            reason: Some(reason),
+            judgement: None,
+            own_model: false,
+            host: None,
+        }
+        .dispatch(invocation)
+    }
+
+    /// Do as it says: what the agent or the person reads.
+    fn dispatch(self, invocation: &Invocation) -> Result<String> {
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
         let named = invocation.identified("tj handoff")?;
         if let Some(task) = &self.item {
@@ -236,12 +281,6 @@ impl Handoff {
         }
         let folders = &invocation.folders;
         let state = folders.state()?;
-        if self.cancel.is_none()
-            && let ControlFlow::Break(code) =
-                gate::require_current(&invocation.caller, folders, "handoff", ExitCode::FAILURE)
-        {
-            return Ok(code);
-        }
         let mut store = Runtime::of(state).store()?;
         let session = named
             .map(|named| Session::calling(named, folders, &mut store))
@@ -261,12 +300,14 @@ impl Handoff {
                 bail!("a recipient is opening transfer {id}, so it can't be cancelled now");
             };
             store.cancel_transfer(id)?;
-            println!("Cancelled transfer {id}.");
-            return Ok(ExitCode::SUCCESS);
+            return Ok(format!("Cancelled transfer {id}."));
         }
         let opener = Opener::find(invocation, &mut store, caller)?;
-        let opened = match (self.retry, session) {
-            (Some(retry), session) => {
+        let judges = session
+            .clone()
+            .filter(|session| !session.is_in_app(&invocation.context));
+        let opened = match (self.retry, judges) {
+            (Some(retry), _) => {
                 let id = TypedUuid::from_untyped_uuid(retry);
                 let handoff = store
                     .handoff(id)?
@@ -319,8 +360,7 @@ impl Handoff {
                             )
                         },
                     )?;
-                    println!("{asked}");
-                    return Ok(ExitCode::SUCCESS);
+                    return Ok(asked);
                 };
                 let (Some(lane), Some(reason)) = (lane, reason) else {
                     bail!("an answer to a judgement needs --lane and --reason");
@@ -380,15 +420,14 @@ impl Handoff {
         for note in &opened.notes {
             eprintln!("tj: {note}");
         }
-        println!("{}", opened.receipt());
-        if opened.now {
+        if opened.now && opened.thread.is_none() {
             eprintln!(
                 "Opened the recipient tab \"{}\" for {}. It takes the item once its client records the session: Claude as it starts, a new Codex thread when it first registers a wait, or once its tab's Codex exits.",
                 opened.title,
                 opened.handoff.item.name()
             );
         }
-        Ok(ExitCode::SUCCESS)
+        Ok(opened.receipt().to_string())
     }
 
     /// What this command gives away, from the session `sender`, or from a shell.
@@ -831,18 +870,28 @@ impl Checked {
     }
 }
 
-/// How a recipient's tab opens from here: the terminals to try, best first.
-pub(super) struct Opener {
+/// How a recipient opens from here.
+pub(super) enum Opener {
+    /// In a tab of its own.
+    Tab(Tabs),
+    /// In a chat of its own, which the relay of the sender's launch opens in the same app.
+    Chat(TypedUuid<Launch>),
+}
+
+/// How a tab opens from here: the terminals to try, best first.
+pub(super) struct Tabs {
     terminals: Vec<Box<dyn Terminal>>,
     sender: Sender,
     /// The recipient's variables, where one without a value is cleared.
     environment: Vec<(OsString, Option<OsString>)>,
 }
 
-/// An offer and what became of its tab.
+/// An offer and what became of its tab or chat.
 pub(super) struct Opened {
     handoff: handoffs::Handoff,
     title: String,
+    /// The app's own name for the chat it opened in.
+    thread: Option<String>,
     /// Whether the tab opened now, rather than for the same call before.
     now: bool,
     /// Why it runs on another model than its lane's own, and where it is when no screen shows it,
@@ -851,52 +900,26 @@ pub(super) struct Opened {
 }
 
 impl Opener {
-    /// How the session `caller`, or a shell, opens a tab.
+    /// How the session `caller`, or a shell, opens a recipient.
     pub(super) fn find(
         invocation: &Invocation,
         store: &mut Store,
         caller: Option<Handle>,
     ) -> Result<Self> {
-        let sender = Sender::find(store, caller, invocation.folders.state()?)?;
-        let variable = |name: &str| sender.variable(name);
-        let settings = config::File::new(invocation.folders.config()?);
-        let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
-            // The desktop starts it there, so there must be one.
-            if cfg!(windows) {
-                System::detect(variable)?;
+        if let (Some(host), Some(caller)) = (invocation.context.host(), caller) {
+            let chat = store
+                .session(caller)?
+                .filter(|session| {
+                    session.host() == Some(host)
+                        && matches!(session.state(), session::State::Active)
+                        && session.wrapper().is_some_and(relay::runs)
+                })
+                .and_then(|session| session.launch());
+            if let Some(chat) = chat {
+                return Ok(Self::Chat(chat));
             }
-            vec![Box::new(template)]
-        } else {
-            let (found, default) = terminal::detect(variable, &sender.ancestors);
-            if found.is_empty() {
-                default.with_context(|| {
-                    format!(
-                        "TJ can't open the recipient's window; the [terminal] table of {} can \
-                         give a command that does",
-                        settings.path().display()
-                    )
-                })?;
-            }
-            found
-        };
-        // A client may keep its profile's folder from the commands it runs, while the transfer is
-        // in the store that this process's own folders name.
-        let environment = PASSED
-            .into_iter()
-            .map(|name| {
-                let value = std::env::var_os(name).or_else(|| {
-                    let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
-                    is_profile.then(|| sender.variable(name)).flatten()
-                });
-                (name.into(), value)
-            })
-            .chain(tj::app::SESSION_VARIABLES.map(|name| (name.into(), None)))
-            .collect();
-        Ok(Self {
-            terminals,
-            sender,
-            environment,
-        })
+        }
+        Tabs::find(invocation, store, caller).map(Self::Tab)
     }
 
     /// Make the offer `judgement` was answered with, once, and open its tab, once: the same
@@ -933,6 +956,7 @@ impl Opener {
             return Ok(Opened {
                 title: Self::title(&handoff),
                 handoff,
+                thread: None,
                 now: false,
                 notes,
             });
@@ -951,7 +975,7 @@ impl Opener {
         items.name(title, &items, &Items::default())
     }
 
-    /// Open the tab of `handoff`'s recipient, of whose model there is `notes` to tell.
+    /// Open `handoff`'s recipient, of whose model there is `notes` to tell.
     pub(super) fn open(
         &self,
         folders: &Folders,
@@ -960,21 +984,95 @@ impl Opener {
     ) -> Result<Opened> {
         let id = handoff.transfer.id();
         let title = Self::title(&handoff);
+        eprintln!("TJ transfer {id}");
+        let thread = match self {
+            Self::Chat(launch) => {
+                Some(app::open(folders.state()?, *launch, id).with_context(|| {
+                    format!("cannot open the recipient chat. Retry with tj handoff --retry {id}")
+                })?)
+            }
+            Self::Tab(tabs) => {
+                notes.extend(tabs.open(folders, &handoff, &title)?);
+                None
+            }
+        };
+        Ok(Opened {
+            handoff,
+            title,
+            thread,
+            now: true,
+            notes,
+        })
+    }
+}
+
+impl Tabs {
+    /// How the session `caller`, or a shell, opens a tab.
+    fn find(invocation: &Invocation, store: &mut Store, caller: Option<Handle>) -> Result<Self> {
+        let sender = Sender::find(store, caller, invocation.folders.state()?)?;
+        let variable = |name: &str| sender.variable(name);
+        let settings = config::File::new(invocation.folders.config()?);
+        let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
+            // The desktop starts it there, so there must be one.
+            if cfg!(windows) {
+                System::detect(variable)?;
+            }
+            vec![Box::new(template)]
+        } else {
+            let (found, default) = terminal::detect(variable, &sender.ancestors);
+            if found.is_empty() {
+                default.with_context(|| {
+                    format!(
+                        "TJ can't open the recipient's window; the [terminal] table of {} can \
+                         give a command that does",
+                        settings.path().display()
+                    )
+                })?;
+            }
+            found
+        };
+        // A client may keep its profile's folder from the commands it runs, while the transfer is
+        // in the store that this process's own folders name.
+        let environment = PASSED
+            .into_iter()
+            .map(|name| {
+                let value = std::env::var_os(name).or_else(|| {
+                    let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
+                    is_profile.then(|| sender.variable(name)).flatten()
+                });
+                (name.into(), value)
+            })
+            .chain(app::SESSION_VARIABLES.map(|name| (name.into(), None)))
+            .collect();
+        Ok(Self {
+            terminals,
+            sender,
+            environment,
+        })
+    }
+
+    /// Open the tab `title` of `handoff`'s recipient: where it is, when no screen shows it.
+    fn open(
+        &self,
+        folders: &Folders,
+        handoff: &handoffs::Handoff,
+        title: &str,
+    ) -> Result<Option<String>> {
+        let id = handoff.transfer.id();
         let command: Vec<OsString> = vec![
             program::installed()?.into(),
             handoff.client.as_str().into(),
             "--handoff".into(),
             id.to_string().into(),
         ];
-        eprintln!("TJ transfer {id}");
         let script = Script::write(
             &folders.state()?.join("transfers"),
-            &title,
+            title,
             &command,
             &self.environment,
         )?;
         let tab = Tab {
-            title: &title,
+            title,
             script: &script,
         };
         let mut left = self.terminals.iter();
@@ -985,10 +1083,7 @@ impl Opener {
                 &self.sender.environment,
                 &AtomicBool::new(false),
             ) {
-                Ok(()) => {
-                    notes.extend(terminal.whereabouts(tab));
-                    break;
-                }
+                Ok(()) => return Ok(terminal.whereabouts(tab)),
                 // One that may have opened the tab isn't followed by another.
                 Err(error @ (TabError::Run { .. } | TabError::Refused { .. }))
                     if left.len() > 0 =>
@@ -998,12 +1093,7 @@ impl Opener {
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(Opened {
-            handoff,
-            title,
-            now: true,
-            notes,
-        })
+        Ok(None)
     }
 }
 
@@ -1024,13 +1114,17 @@ impl Opened {
                 "reason": decision.reason,
             })
         });
-        json!({
+        let mut receipt = json!({
             "transfer": self.handoff.transfer.id().to_string(),
             "item": self.handoff.item.name(),
             "state": self.handoff.transfer.state().to_string(),
             "tab": self.title,
             "lane": lane,
-        })
+        });
+        if let Some(thread) = &self.thread {
+            receipt["threadId"] = json!(thread);
+        }
+        receipt
     }
 }
 

@@ -1,3 +1,5 @@
+//! Routes TJ commands to the services that manage projects, sessions and delegated work.
+
 mod arguments;
 mod codex;
 mod fork;
@@ -16,6 +18,7 @@ mod sessions;
 mod subagent;
 #[cfg(unix)]
 mod terminal;
+mod trust;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -47,6 +50,7 @@ use tj::{
         tracker::Reference,
         wait::{Candidate, ItemName},
     },
+    escape::StrExt as _,
     folders::Folders,
     gates::items::ownership::Change,
     github,
@@ -184,23 +188,44 @@ impl Table {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Prepare terminal and app commands and check this project's pinned standards.
+    Setup(arguments::GitHubApi),
+    /// Refresh the agent programs to choose in an app, and print their paths.
+    Agents,
+    #[command(hide = true)]
+    Relay {
+        #[arg(long)]
+        protocol: u32,
+        #[arg(long)]
+        prepare: bool,
+        #[command(flatten)]
+        api: arguments::GitHubApi,
+    },
     /// Open Claude Code in the current folder, with the project's plugins at their pins and TJ's
     /// tools.
     ///
     /// The plugins are the ones the project and the clone's personal layer select, the
-    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its own. A plugin
-    /// that can't be had at its pin stops the start, naming it. Exits with Claude Code's own
-    /// exit code. Resume a session with `tj recover`.
+    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its
+    /// own. TJ asks once whether you trust the repository, for every agent, and starts nothing
+    /// until you do. A plugin that can't be had at its pin stops the start, naming it. Exits with
+    /// Claude Code's own exit code. Resume a session with `tj recover`.
     Claude(arguments::Launch),
     /// Open Codex in the current folder, with the project's plugins at their pins and TJ's
     /// tools.
     ///
     /// The plugins are the ones the project and the clone's personal layer select, the
-    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its own. In a folder
-    /// Codex doesn't trust, TJ asks first, and loads the project's and the personal layer's
-    /// plugins only once you trust it. A plugin that can't be had at its pin stops the start,
-    /// naming it. Exits with Codex's own exit code. Resume a session with `tj recover`.
+    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its
+    /// own. TJ asks once whether you trust the repository, for every agent, and starts nothing
+    /// until you do. A plugin that can't be had at its pin stops the start, naming it. Exits with
+    /// Codex's own exit code. Resume a session with `tj recover`.
     Codex(arguments::Launch),
+    /// Say whether you trust a repository or folder, for every agent TJ starts.
+    ///
+    /// TJ starts no agent in a repository you haven't trusted, because what it holds can run
+    /// commands as you. `tj claude` and `tj codex` ask as they start; an app can't, so run this
+    /// first. It asks each time, and a no takes back an earlier yes. Conversations already open
+    /// go on until they next start.
+    Trust(trust::Trusting),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),
     /// Give a task, or an item no session owns, to a new session in a terminal tab of its own.
@@ -727,7 +752,7 @@ impl Service {
         owner: &Owner,
         name: &ItemName,
         tree: &Worktree,
-        host: Option<&tj::domain::session::Terminal>,
+        host: Option<&tj::domain::session::Host>,
     ) -> Result<()> {
         let recipient = Handle::new(owner.client(), owner.thread());
         let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
@@ -774,7 +799,7 @@ impl Service {
         owner: &Owner,
         change: Change,
         directory: &Path,
-        host: Option<&tj::domain::session::Terminal>,
+        host: Option<&tj::domain::session::Host>,
     ) -> Result<()> {
         let session = Handle::new(owner.client(), owner.thread());
         let now = chrono::Utc::now();
@@ -1018,6 +1043,47 @@ impl Cli {
         let service = || -> Result<Service> { Ok(Service::at(state()?)) };
         let done = |()| ExitCode::SUCCESS;
         match self.command {
+            Action::Setup(api) => {
+                if invocation.caller.client().is_some() || invocation.context.host().is_some() {
+                    bail!("run tj setup in a terminal of your own, outside an agent session");
+                }
+                let report =
+                    tj::setup::run(&invocation.folders, invocation.directory()?, api.url());
+                let mut out = io::stdout().lock();
+                for line in report.lines() {
+                    writeln!(out, "{}", line.for_terminal())?;
+                }
+                Ok(if report.complete() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                })
+            }
+            Action::Agents => {
+                for path in tj::agents::relay::install(&tj::update::program::installed()?)? {
+                    println!("{}", path.display());
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            Action::Relay {
+                protocol,
+                prepare,
+                api,
+            } => {
+                if prepare
+                    && let std::ops::ControlFlow::Break(code) = tj::update::gate::require_current(
+                        &invocation.caller,
+                        &invocation.folders,
+                        "relay",
+                        ExitCode::FAILURE,
+                    )
+                {
+                    return Ok(code);
+                }
+                tj::agents::relay::serve(protocol, prepare, &invocation.folders, api.url())
+                    .map_err(anyhow::Error::from_boxed)
+                    .map(done)
+            }
             Action::Review(review) => Ok(review.run(invocation, &credential())),
             Action::Claude(arguments) => {
                 claude(invocation, arguments.opening(invocation)?, &arguments.api)
@@ -1032,6 +1098,7 @@ impl Cli {
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),
+            Action::Trust(trusting) => trusting.run(invocation).map(done),
             Action::Recover(recover) => recover::run(&recover, invocation),
             Action::Sessions(command) => {
                 sessions::run(command, invocation, chrono::Utc::now()).map(done)
@@ -1066,7 +1133,7 @@ fn claude(
     api: &arguments::GitHubApi,
 ) -> Result<ExitCode> {
     Ok(startup::open(
-        |_, _| claude_driver(invocation),
+        |_| claude_driver(invocation),
         opening,
         &invocation.context,
         "claude",
@@ -1145,7 +1212,7 @@ mod tests {
             &tj::domain::item::Title::parse("Review never settles").unwrap(),
             session,
             None,
-            chrono::Utc::now(),
+            Some(chrono::Utc::now()),
         );
         assert!(store.assign(&assignment, now).unwrap());
 

@@ -217,6 +217,31 @@ fn a_session_that_links_an_item_to_itself_judges_it_first() {
     assert_eq!(owner(&rig), Some(named));
 }
 
+#[test]
+fn an_item_an_app_s_chat_files_or_is_given_asks_for_no_judgement() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let own = saved(&rig, &rig.project);
+    let named = format!("claude:{own}");
+    let mut chat = session(&own).to_vec();
+    chat.push(("T3CODE_THREAD_ID", "chat"));
+
+    let filed = said(&rig.tj_in_kitty(&chat, &create("self")));
+    let mut given = create(&named);
+    given[3] = "Speed up the report";
+    let given = said(&rig.tj_in_kitty(&[], &given));
+
+    assert_eq!((&filed["outcome"], &filed["owner"]), (&json!("created"), &json!(named)));
+    assert_eq!(given["owner"], named);
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    let told = store.pending_messages(Handle::parse(&named).unwrap()).unwrap();
+    let [told] = &told[..] else {
+        panic!("{told:?}");
+    };
+    let told = told.body().as_str();
+    assert!(told.contains("Speed up the report") && !told.contains("`lane`"), "{told}");
+}
+
 /// A script that records, as Claude does, that the client `process` has the conversation `id` open.
 fn opens(process: &str, id: &str) -> String {
     format!(

@@ -27,8 +27,6 @@ mod schema;
 pub mod sessions;
 /// Subagents, and what came of each.
 mod subagents;
-/// The answers to whether Codex may trust a folder that TJ asked for.
-mod trust;
 /// Moving an earlier build's records to this build's store.
 mod upgrade;
 /// Waits on linked pull requests and the review notices they record.

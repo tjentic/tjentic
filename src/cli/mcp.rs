@@ -1,7 +1,7 @@
 //! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
-//! client session that starts it. Each tool runs the use case of the command it stands for, `tj
-//! register`, `tj item create` or `tj lane`, or saves a memory note, for the calling session, from the
-//! folder the client started it in.
+//! client that starts it. Each tool runs the use case of the command it stands for, `tj register`,
+//! `tj item create`, `tj lane` or `tj handoff`, or saves a memory note, in the calling session's
+//! project and host context.
 
 use std::{
     collections::BTreeMap,
@@ -26,7 +26,7 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
-    agents::codex::driver::Driver,
+    agents::{self, mcp::Host, trust::Trust},
     domain::{
         client::Client,
         item::{FieldName, Kind, Request, handoff::TabTitle},
@@ -34,7 +34,7 @@ use tj::{
         note::{self, Note, Replacement},
         part::Parts,
         priority::Priority,
-        session::{Caller, Handle},
+        session::{self, Caller, Handle},
     },
     github::replacements::Replacements,
     ipc::runtime::{Runtime, tokio},
@@ -48,6 +48,7 @@ use uuid::Uuid;
 
 use super::{
     Address, Invocation, Service, client, credential,
+    handoff::Handoff,
     items::{Creation, DesignArg, Given, Spelling},
     lane::{self, Reply},
     subagent,
@@ -56,6 +57,9 @@ use super::{
 /// `tj mcp`'s arguments.
 #[derive(Args)]
 pub(crate) struct Mcp {
+    /// Serve an app's chats, which one server may share.
+    #[arg(long)]
+    app: bool,
     /// The client that starts the server, when its environment doesn't say. Codex passes its
     /// servers only the variables it is told to, and none of its session's markers.
     #[arg(long, value_parser = Client::parse)]
@@ -70,6 +74,7 @@ impl Mcp {
         let client = client(&invocation.caller, self.host)?;
         refuse_other_agents(Store::refusing(invocation.folders.state()?))?;
         let server = Server(Arc::new(Tools {
+            host: if self.app { Host::App } else { Host::Terminal },
             client,
             service,
             closed: AtomicBool::new(false),
@@ -101,6 +106,8 @@ struct Server(Arc<Tools>);
 
 /// TJ's tools for one session: who they act for, and how.
 struct Tools {
+    /// What shows the sessions it serves.
+    host: Host,
     /// The client that started the server.
     client: Client,
     service: Service,
@@ -121,12 +128,20 @@ const CREATE: &str = "Create one tracker item when the user asks for a new issue
                       It goes to the GitHub repository or Azure Boards project that this project \
                       selects in .tjentic/tracker.toml, with every field: its type, priority, the \
                       parts it affects and needs, its problem and when it is done, and the session \
-                      that owns its work, which TJ tells. For an item of this session's own, the \
-                      first call creates nothing: it returns what to judge the work by, and the \
-                      same call with that judgement and your answer creates it, on the model and \
-                      effort TJ sets from the lane. Repeating the same request returns its \
+                      that owns its work, which TJ tells. Repeating the same request returns its \
                       recorded result. If a write was interrupted, the tool reports how to check \
                       its outcome before retrying.";
+
+/// What follows it where the session is asked who does the work of an item of its own.
+const CREATE_ASKS: &str = " For an item of this session's own, the first call creates nothing: it \
+                           returns what to judge the work by, and the same call with that \
+                           judgement and your answer creates it, on the model and effort TJ sets \
+                           from the lane.";
+
+/// `handoff`'s description.
+const HANDOFF: &str = "Hand a separate task or work item to a new conversation on the chosen \
+                       lane. For a tracked item, supply its name as task and its next action as \
+                       next.";
 
 /// `write_note`'s description.
 const NOTE: &str = "Save or update a memory note for later sessions in this repository, in place \
@@ -167,6 +182,8 @@ enum Name {
     Create,
     /// Save a memory note.
     Note,
+    /// Offer a task on the chosen lane.
+    Handoff,
 }
 
 impl Name {
@@ -185,14 +202,22 @@ impl Name {
             .with_context(|| format!("invalid arguments for {}", self.as_str()))
     }
 
-    const ALL: [Self; 6] = [
-        Self::Lane,
-        Self::Wait,
-        Self::Stop,
-        Self::Watch,
-        Self::Create,
-        Self::Note,
-    ];
+    /// The tools offered to the sessions that `host` shows.
+    fn all(host: Host) -> &'static [Self] {
+        match host {
+            Host::Terminal => &[
+                Self::Lane,
+                Self::Wait,
+                Self::Stop,
+                Self::Watch,
+                Self::Create,
+                Self::Note,
+            ],
+            // A chat can't restart on another model or run a subagent yet, so it only hands work
+            // on, at a lane its agent names.
+            Host::App => &[Self::Watch, Self::Create, Self::Note, Self::Handoff],
+        }
+    }
 
     /// The tool's name, which clients show as `mcp__<server>__<name>`.
     fn as_str(self) -> &'static str {
@@ -203,16 +228,18 @@ impl Name {
             Self::Watch => "watch_pull_request",
             Self::Create => "create_item",
             Self::Note => "write_note",
+            Self::Handoff => "handoff",
         }
     }
 
-    fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tool| tool.as_str() == name)
+    fn parse(name: &str, host: Host) -> Option<Self> {
+        let mut offered = Self::all(host).iter().copied();
+        offered.find(|tool| tool.as_str() == name)
     }
 
-    /// The tool as `tools/list` describes it, naming the repository's `parts` where it takes
-    /// them.
-    fn tool(self, parts: &Parts) -> Tool {
+    /// The tool as `tools/list` describes it to a client in `host`, naming the repository's
+    /// `parts` where it takes them.
+    fn tool(self, parts: &Parts, host: Host) -> Tool {
         // Without parts to list, a part is free text, so `needs` isn't confined to `none`.
         let names: Vec<String> = parts.names();
         let (affected, needed) = if names.is_empty() {
@@ -250,7 +277,7 @@ impl Name {
                     },
                 }));
                 (
-                    LANE,
+                    LANE.to_owned(),
                     rmcp::object!({
                         "type": "object",
                         "properties": properties,
@@ -259,7 +286,7 @@ impl Name {
                 )
             }
             Self::Wait => (
-                WAIT,
+                WAIT.to_owned(),
                 rmcp::object!({
                     "type": "object",
                     "properties": {
@@ -280,7 +307,7 @@ impl Name {
                 }),
             ),
             Self::Stop => (
-                STOP,
+                STOP.to_owned(),
                 rmcp::object!({
                     "type": "object",
                     "properties": {"agent": agent},
@@ -289,7 +316,7 @@ impl Name {
                 }),
             ),
             Self::Watch => (
-                WATCH,
+                WATCH.to_owned(),
                 rmcp::object!({
                     "type": "object",
                     "properties": {
@@ -301,12 +328,19 @@ impl Name {
                 }),
             ),
             Self::Create => {
-                let mut properties = reply_properties(
-                    [],
-                    "Second call, for an item of this session's own: who does the work, `here`, \
-                     this conversation, which restarts on the lane's model once your turn ends, or \
-                     `tab`, a new session in a tab of its own, which then owns the item",
-                );
+                let (asks, mut properties) = match host {
+                    Host::Terminal => (
+                        CREATE_ASKS,
+                        reply_properties(
+                            [],
+                            "Second call, for an item of this session's own: who does the work, \
+                             `here`, this conversation, which restarts on the lane's model once \
+                             your turn ends, or `tab`, a new session in a tab of its own, which \
+                             then owns the item",
+                        ),
+                    ),
+                    Host::App => ("", JsonObject::new()),
+                };
                 properties.extend(rmcp::object!({
                     "title": {"type": "string", "minLength": 1},
                     "type": {
@@ -381,7 +415,7 @@ impl Name {
                     },
                 }));
                 (
-                    CREATE,
+                    format!("{CREATE}{asks}"),
                     rmcp::object!({
                         "type": "object",
                         "properties": properties,
@@ -392,8 +426,26 @@ impl Name {
                     }),
                 )
             }
+            Self::Handoff => (
+                HANDOFF.to_owned(),
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {
+                        "task": {"type": "string", "minLength": 1},
+                        "title": {"type": "string", "minLength": 1},
+                        "lane": {
+                            "type": "string",
+                            "enum": <Lane as strum::VariantNames>::VARIANTS,
+                        },
+                        "reason": {"type": "string", "minLength": 1},
+                        "next": {"type": "string", "minLength": 1},
+                    },
+                    "required": ["task", "title", "lane", "reason"],
+                    "additionalProperties": false,
+                }),
+            ),
             Self::Note => (
-                NOTE,
+                NOTE.to_owned(),
                 rmcp::object!({
                     "type": "object",
                     "properties": {
@@ -475,6 +527,17 @@ fn reply_properties(subagents: impl IntoIterator<Item = String>, place: &str) ->
 #[serde(deny_unknown_fields)]
 struct LaneArguments {
     work: Option<String>,
+}
+
+/// `handoff`'s arguments.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandoffArguments {
+    task: String,
+    title: String,
+    lane: String,
+    reason: String,
+    next: Option<String>,
 }
 
 /// `watch_pull_request`'s arguments. The session it waits for is never one of them: it is the
@@ -584,6 +647,11 @@ impl Tools {
     /// The parts the main branch of the session's repository lists, which `create_item` names.
     /// None where they can't be read: the call then says why.
     fn parts(&self) -> Parts {
+        // An app keeps this schema across chats and folder changes, so the call itself checks
+        // against the calling chat's project.
+        if self.host == Host::App {
+            return Parts::default();
+        }
         self.invocation
             .directory()
             .ok()
@@ -613,6 +681,28 @@ impl Tools {
         })
     }
 
+    /// The invocation of the calling conversation `caller`: in an app, whose chats may share this
+    /// server, from the chat's own folder and with its own host.
+    fn invocation(&self, caller: Option<Handle>) -> Result<Invocation> {
+        let own = &self.invocation;
+        let mut invocation = Invocation {
+            context: own.context.clone(),
+            caller: caller.map_or_else(|| own.caller.clone(), Caller::from_handle),
+            folders: own.folders.clone(),
+            directory: Ok(own.directory()?.to_owned()),
+        };
+        if self.host == Host::App {
+            let session = Runtime::of(invocation.folders.state()?)
+                .store()?
+                .session(caller.context("missing conversation ID")?)?
+                .filter(|session| matches!(session.state(), session::State::Active))
+                .context("reopen the conversation through TJ")?;
+            invocation.directory = Ok(session.cwd().to_owned());
+            invocation.context = tj::session::context::Context::recorded(session.host().cloned());
+        }
+        Ok(invocation)
+    }
+
     /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
     /// the request's `_meta` and Claude in the server's environment, and say what happened. The
     /// client stops listening for it once `gone` is set.
@@ -623,20 +713,32 @@ impl Tools {
         meta: &JsonObject,
         gone: &AtomicBool,
     ) -> Result<String> {
+        let caller = self.conversation(meta)?;
+        let invocation = self.invocation(caller)?;
         match tool {
+            Name::Handoff => {
+                let HandoffArguments {
+                    task,
+                    title,
+                    lane,
+                    reason,
+                    next,
+                } = tool.decode(arguments)?;
+                Handoff::tool(&invocation, task, title, lane, reason, next)
+            }
             Name::Lane => {
                 let (reply, others) = tool.reply(arguments)?;
                 let LaneArguments { work } = tool.decode(Some(others))?;
-                lane::Arguments::new(work, reply).call(&self.invocation, self.worker(meta)?)
+                lane::Arguments::new(work, reply).call(&invocation, self.worker(meta)?)
             }
             Name::Wait => {
                 let arguments: subagent::Wait = tool.decode(arguments)?;
                 let gone = || gone.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire);
-                arguments.call(&self.invocation, self.worker(meta)?, gone)
+                arguments.call(&invocation, self.worker(meta)?, gone)
             }
             Name::Stop => {
                 let arguments: subagent::Stop = tool.decode(arguments)?;
-                arguments.call(&self.invocation, self.worker(meta)?)
+                arguments.call(&invocation, self.worker(meta)?)
             }
             Name::Watch => {
                 let WatchArguments { issue, item } = tool.decode(arguments)?;
@@ -648,7 +750,7 @@ impl Tools {
                             .context("Codex did not supply the calling thread ID")?,
                     ),
                     // Without it, the command's error would name a `--thread` the tool hasn't.
-                    Client::Claude if self.invocation.caller.conversation().is_none() => bail!(
+                    Client::Claude if invocation.caller.conversation().is_none() => bail!(
                         "Claude gave this server no conversation ID ({}), so TJ can't tell which conversation waits",
                         Caller::CLAUDE_SESSION
                     ),
@@ -658,25 +760,21 @@ impl Tools {
                     host: Some(self.client),
                     thread,
                 }
-                .owner(&self.invocation)?;
+                .owner(&invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
-                let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
+                let mut store = Runtime::of(invocation.folders.state()?).store()?;
                 let named = Handle::new(owner.client(), owner.thread());
-                self.service.register(
-                    &mut store,
-                    &owner,
-                    item,
-                    &issue,
-                    &self.invocation,
-                    Some(named),
-                )
+                self.service
+                    .register(&mut store, &owner, item, &issue, &invocation, Some(named))
             }
             Name::Create => {
-                let (reply, others) = tool.reply(arguments)?;
+                let (reply, others) = match self.host {
+                    Host::Terminal => tool.reply(arguments)?,
+                    Host::App => (Reply::default(), arguments.unwrap_or_default()),
+                };
                 let arguments: CreateArguments = tool.decode(Some(others))?;
-                let filer = self.conversation(meta)?;
-                arguments.into_creation(filer, reply)?.create(
-                    &self.invocation,
+                arguments.into_creation(caller, reply)?.create(
+                    &invocation,
                     credential(),
                     chrono::Utc::now,
                 )
@@ -684,21 +782,17 @@ impl Tools {
             Name::Note => {
                 let arguments: NoteArguments = tool.decode(arguments)?;
                 let note = arguments.into_note()?;
-                let directory = self.invocation.directory()?;
-                // Claude starts no session in a folder you don't trust, so only Codex's is asked.
-                if self.client == Client::Codex {
-                    let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
-                    let home = self.invocation.folders.codex()?;
-                    if !Driver::trusts(home, &mut store, directory)? {
-                        bail!(
-                            "Codex doesn't trust this folder, so TJ copies and saves no memory \
-                             note here: start `tj codex` here again and answer yes to trust it"
-                        );
-                    }
+                let directory = invocation.directory()?;
+                let folders = &invocation.folders;
+                let trust = Trust::new(folders.state()?, folders.home(), agents::files());
+                if !trust.covers(directory)? {
+                    bail!(
+                        "you haven't trusted this folder, so TJ copies and saves no memory note \
+                         here: run `tj trust` here in a terminal"
+                    );
                 }
                 let worktree = Worktree::discover_if_in_git(directory)?;
-                let notes =
-                    notes::session::folder(worktree.as_ref(), directory, &self.invocation.folders)?;
+                let notes = notes::session::folder(worktree.as_ref(), directory, folders)?;
                 // Nothing stops this read early but its own time limit.
                 let written = note::service::write(
                     &notes,
@@ -736,15 +830,16 @@ impl ServerHandler for Server {
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + Send {
         let parts = self.0.parts();
         std::future::ready(Ok(ListToolsResult::with_all_items(
-            Name::ALL
-                .into_iter()
-                .map(|tool| tool.tool(&parts))
+            Name::all(self.0.host)
+                .iter()
+                .map(|tool| tool.tool(&parts, self.0.host))
                 .collect(),
         )))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        Name::parse(name).map(|tool| tool.tool(&self.0.parts()))
+        let host = self.0.host;
+        Name::parse(name, host).map(|tool| tool.tool(&self.0.parts(), host))
     }
 
     async fn call_tool(
@@ -752,7 +847,7 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let tool = Name::parse(&request.name).ok_or_else(|| {
+        let tool = Name::parse(&request.name, self.0.host).ok_or_else(|| {
             ErrorData::invalid_params(format!("TJ has no tool named {}", request.name), None)
         })?;
         let tools = Arc::clone(&self.0);

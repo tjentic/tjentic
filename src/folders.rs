@@ -23,6 +23,7 @@ pub struct Folders {
     claude: Option<PathBuf>,
     claude_answers: Option<PathBuf>,
     codex: Option<PathBuf>,
+    home: Option<PathBuf>,
     development_profiles: Vec<(&'static str, PathBuf)>,
     usual_claude: Option<PathBuf>,
 }
@@ -130,6 +131,11 @@ impl Folders {
         &self.development_profiles
     }
 
+    /// The user's home folder, when it is known and absolute.
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
     fn known(folder: Option<&Path>, which: Folder) -> Result<&Path, UnknownError> {
         folder.ok_or(UnknownError {
             folder: which,
@@ -188,6 +194,7 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
                 )
                 .map(|folder| folder.join(".claude.json")),
             codex: self.profile("CODEX_HOME", ".codex"),
+            home: self.home().map(Path::to_path_buf),
             usual_claude: self.usual_claude(),
             development_profiles: [
                 ("CLAUDE_CONFIG_DIR", ".claude", "CLAUDE_CONFIG_DIR"),

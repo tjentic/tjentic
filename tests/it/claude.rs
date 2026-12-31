@@ -12,13 +12,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+use chrono::Utc;
+use newtype_uuid::TypedUuid;
 use nix::sys::signal::Signal;
 use serde_json::Value;
 use tempfile::TempDir;
-use tj::{domain::session::Handle, sqlite::Store};
+use tj::{
+    domain::{
+        client::Client,
+        session::{Handle, Host, Launch, Placement, Wrapper},
+    },
+    processes::Table,
+    sqlite::Store,
+};
 use uuid::Uuid;
 
-use super::{Reaper, local_github::GitHub, scratch, signal, state};
+use super::{Reaper, local_github::GitHub, say_yes, scratch, signal, state};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -97,7 +106,7 @@ exit 7
 
 /// A scratch user with the stand-in first on `PATH`, a local GitHub whose marketplace lists
 /// `acme`, `lambda` and `example`, each with an always-on skill and an ordinary one, and a
-/// project that selects only `example`.
+/// project that selects only `example`, which the user trusts.
 pub(super) struct Rig {
     pub(super) root: TempDir,
     pub(super) github: GitHub,
@@ -106,6 +115,13 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) fn new() -> Self {
+        let rig = Self::untrusted();
+        rig.trust(&rig.project);
+        rig
+    }
+
+    /// As [`Self::new`], before the user trusts the project.
+    pub(super) fn untrusted() -> Self {
         let root = tempfile::tempdir().unwrap();
         let bin = root.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -166,6 +182,11 @@ impl Rig {
 
     pub(super) fn path(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
+    }
+
+    /// Say yes to an agent's start in `folder`.
+    pub(super) fn trust(&self, folder: &Path) {
+        say_yes(self.root.path(), &state(self.root.path()), folder);
     }
 
     /// `tj claude` in `folder`, from a plain shell, or from inside the Claude session `inside`.
@@ -934,7 +955,6 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
         "[terminal]\ncommand = [\"my-terminal\", \"--\", \"{command}\"]\n",
     )
     .unwrap();
-
     let offered = rig
         .plain_handoff()
         .env("PATH", path)
@@ -965,6 +985,65 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
             script.lines().any(|line| line == format!("unset {name}")),
             "{script}"
         );
+    }
+}
+
+#[test]
+fn a_session_in_a_terminal_inside_an_app_hands_off_through_the_terminal() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.path_with(
+        &["my-terminal"],
+        "#!/bin/sh\n: > \"$(dirname \"$0\")/../given\"\n",
+    );
+    let config = super::settings(rig.root.path());
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!(
+            "[terminal]\ncommand = [{:?}, \"{{command}}\"]\n",
+            rig.path("bin/my-terminal")
+        ),
+    )
+    .unwrap();
+    let sender = Uuid::new_v4();
+    let placement = Placement {
+        client: Client::Claude,
+        cwd: rig.project.clone(),
+        worktree: None,
+        host: Some(Host::new("t3", Some("sender")).unwrap()),
+        title: None,
+        item: None,
+        parent: None,
+        copy_of: None,
+    };
+    let wrapper = Wrapper::running(std::process::id(), &Table)
+        .unwrap()
+        .unwrap();
+    let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
+    Store::open(&state(rig.root.path()))
+        .unwrap()
+        .open_launch(
+            launch,
+            Some(Handle::new(Client::Claude, sender)),
+            &Table,
+            Utc::now(),
+        )
+        .unwrap();
+
+    let offered = rig
+        .plain_handoff()
+        .env("T3CODE_THREAD_ID", "sender")
+        .env("CLAUDE_CODE_SESSION_ID", sender.to_string())
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&offered.stderr);
+    assert!(offered.status.success(), "{said}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !rig.path("given").exists() {
+        assert!(Instant::now() < deadline, "the terminal never started");
+        thread::sleep(Duration::from_millis(20));
     }
 }
 

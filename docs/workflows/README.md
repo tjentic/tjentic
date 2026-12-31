@@ -30,10 +30,9 @@ notice. The title names the recipient's tab and
 TJ sets the model and effort from the lane. It refuses what can't be handed off at the first call,
 before the agent judges anything.
 
-A handoff opens separate work in a tab of its own. Each item has one owning
-session, and its work stays in that tab: TJ never moves an item to another tab.
-When the session's context fills, the client compacts it in the same tab. TJ
-refuses a session's handoff in these cases:
+In [T3 Code with TJ](../sessions/README.md#start-a-chat-in-t3-code), the same command or TJ's `handoff` tool opens a chat in the sender's project, worktree and environment. It uses the sender's provider for the same client. If the lane calls for another client with several providers, TJ lists them and refuses the handoff. A transfer ID on the first line gives the recipient the item once. A fork cannot claim it from the copied history.
+
+In a terminal, TJ opens a new tab. Each item has one owning session, and the client compacts its context there when it fills. TJ refuses a session's handoff in these cases:
 
 - The item, or the task's text, names an item the session owns that is still
   live. TJ knows a tracker item however ITEM writes it, such as `#N` or a URL,
@@ -144,14 +143,21 @@ Claude’s session plugin runs `tj watch` to receive events. TJ doesn't wake a C
 
 ## Review a pull request
 
-Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. Claude reviews from a Claude or a Codex session; from a shell, add `--host claude`. TJ refuses to review with Codex: its read-only sandbox can read every file your account can, your credentials included.
+Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. In a session, TJ uses that session's agent. In a plain shell, name a [registered agent](../architecture/README.md#adding-a-review-agent) with `--host`. A conflicting host stops the review.
 
 ```sh
 tj review 190
+tj review tjentic/tjentic#190 --host codex
 tj review tjentic/tjentic#190 --host claude
 ```
 
-TJ finds the plugins itself. Claude reviews from a Claude or a Codex session without `--host`; a shell still adds `--host claude`.
+**Codex.** Use the [pinned client](../../clients.toml) with a managed ChatGPT login. TJ checks the active user and workspace, the model and effort, quota and isolation. In T3 Code or a terminal, TJ also matches the command to the open Codex turn. If that fails, retry from a new turn in the intended account. If the profile has a custom provider, extra instructions or tools TJ cannot disable, use a supported profile. TJ stops if it cannot verify the account or confine the reviewer. It never switches to Claude.
+
+An explicit model in [your lane settings](#choose-a-lane) wins, even if it matches the default. Otherwise TJ uses the active Codex turn's model with the review lane's effort. Changing only the effort keeps that model. When the verified turn has no model information, TJ uses the lane default and says why. A shell uses the named agent's lane settings. Claude continues to use its lane settings in a session too. The pull request can't change them.
+
+TJ requires Codex to confirm included subscription usage before review and again before each pass. Extra credits never satisfy this check. If allowance runs out, retry after the limit resets. The check cannot reserve allowance or prevent Codex from charging for usage during a running pass. For a hard spending limit, enforce it with the provider.
+
+TJ finds the plugins itself.
 
 - **Which plugins.** Those the base branch's `.claude/settings.json` and `.codex/config.toml` select, plus those the pull request adds, plus your clone's personal layer. TJ adds no standards plugin of its own.
 - **At their pins.** TJ reads the [tommystandards marketplace](https://github.com/tommystandards/marketplace)'s pins from GitHub, or uses the pins it last read when GitHub can't be reached and says so. It holds each plugin in its own copy at its pin, through the state folder's runtime, as a session does.
@@ -162,7 +168,7 @@ The lane comes from what the pull request changes:
 
 - **Subjects.** Each changed path gets one: a design where one of the base branch's `design-paths` patterns matches, critical code where one of its `critical-paths` patterns does, documents for a Markdown file, and code otherwise. A path both patterns match is a design.
 - **Lane.** The review runs once, on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents.
-- **Comment.** It names each subject with its paths' count, lane and procedure, and the lane the review ran on.
+- **Comment.** It names each subject with its paths' count, lane and procedure, and the agent, model, effort and lane used for both passes. If publication fails, TJ can post the saved review for the same head without running either pass again. It keeps the original reviewer and evidence even if your settings have changed.
 - **A model at its limit.** When Claude says the lane's model reached a usage or spend limit, TJ runs both passes again on the next model, at the same effort:
 
   | The lane's model | Then |
@@ -201,7 +207,11 @@ Each key is optional:
 
 `tj review` needs Git 2.41 or newer. TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours). It fetches only those two commits and their history into a new, empty repository under `reviews/` in TJ's cache folder (`~/.cache/tjentic` on Linux, `%LOCALAPPDATA%\tjentic\cache` on Windows), checks the head out there, detached, and removes it afterwards; the next review removes a folder that a killed review left. None of your branches, stashes or work in progress is in it, and no git hook or filter of yours runs there. The first review of a pull request reads all of it, from its merge base with the base branch to its head; a later one reads only what changed since, as [re-reviews](#re-reviews) says. Your own folder and your other worktrees are never touched.
 
-The review runs two headless passes of the client on its subjects' lane, as above, with the model and effort the `[lanes]` table of your `config.toml` gives it: by default Claude Sonnet at `high`. The first is Claude Code's built-in reviewer, `/code-review`. The second checks the change against the conventions of the plugins a session in your clone loads, each TJ's own copy at its marketplace pin, as above, and returns the findings in TJ's own JSON shape. Only the `tommystandards` marketplace's plugins are applied: the comment names any selected plugin of another marketplace as not reviewed against. It names a plugin selected from a marketplace that `tommystandards` replaced, such as `<plugin>@tjentic`, on its own line, unless the same plugin from `tommystandards` applies; select it from `tommystandards` to have it applied. Neither pass keeps a transcript or loads your client settings or the pull request's, or starts an MCP server. A pass sees the pull request's base and head and nothing else of your machine: Claude has only its Read, Grep and Glob tools, reads only the review's repository, and gets the diff from TJ. Claude does add the signed-in account's email to every pass's context, and offers no setting to leave it out, so text in a pull request could steer the reviewer to repeat it in a finding; the [plan](../../plans/migration/PLAN.md) records that gap. Neither pass gets a GitHub or Azure DevOps token from your environment (`GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and the like).
+Both passes use the same agent, model and effort. TJ checks the first pass ran the agent's native reviewer, Codex's `review/start` or Claude Code's `/code-review`. If the operation is unavailable, fails or returns an unverified or malformed result, TJ stops before the standards pass. A review procedure such as `dev:review` builds on the native review.
+
+The second pass checks the change against the conventions a session in your clone loads. TJ uses its own copy of each plugin at its marketplace pin and returns findings in TJ's JSON format. It applies only plugins from `tommystandards` and lists skipped plugins from other marketplaces in the comment. A plugin from a replaced marketplace, such as `<plugin>@tjentic`, gets its own line unless the same plugin from `tommystandards` applies. Select it from `tommystandards` to apply it.
+
+Codex receives the [detached inputs](../architecture/README.md#large-codex-review-inputs) as text in two independent ephemeral threads without an execution environment. Claude loads no settings or MCP servers and gets only Read, Grep and Glob in the review's repository, with the diff from TJ. Claude always adds the signed-in account's email to each pass. Text in a pull request could steer the reviewer to repeat it in a finding. The [plan](../../plans/migration/PLAN.md) records that gap. Neither pass gets a GitHub or Azure DevOps token from your environment (`GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and the like).
 
 A repository names the procedure the second pass follows for each subject in the `[review]` table of its committed `.tjentic/config.toml`, shown above, which TJ reads at the base branch, so a pull request can't change its own review. The old `review` and `review-documents` keys are refused, naming the line and the key that replaces each.
 

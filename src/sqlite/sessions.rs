@@ -1,3 +1,6 @@
+//! Stores and retrieves sessions and coordinates changes to their launches, ownership and state
+//! in SQLite.
+
 /// Rows of the session tables and their conversion to the session model.
 pub(super) mod rows;
 
@@ -996,7 +999,7 @@ impl Store {
         &mut self,
         handle: Handle,
         cwd: &Path,
-        host: Option<&session::Terminal>,
+        host: Option<&session::Host>,
         now: DateTime<Utc>,
     ) -> Result<(), RegisterError> {
         self.connection.write(
@@ -1198,5 +1201,113 @@ impl Store {
     /// One recorded launch.
     pub fn launch(&mut self, id: TypedUuid<Launch>) -> Result<Option<Launch>, ReadError> {
         Tables(&mut self.connection).launch(id)
+    }
+}
+
+impl Store {
+    /// Which standards are already in the history a resumed or forked conversation inherits.
+    pub(crate) fn standards_seen(&mut self, handle: Handle) -> Result<Option<Vec<u8>>, ReadError> {
+        use super::schema::session_standards as seen;
+        Ok(seen::table
+            .find((handle.client().as_str(), handle.native_id().to_string()))
+            .select(seen::digest)
+            .first(&mut self.connection)
+            .optional()?)
+    }
+
+    /// Keep only the confirmed fingerprint. An unanswered replacement makes history uncertain.
+    pub(crate) fn record_standards(
+        &mut self,
+        handle: Handle,
+        digest: Option<&[u8]>,
+    ) -> Result<(), StorageError> {
+        use super::schema::session_standards as seen;
+        self.connection.write(StorageError::from, |tx| {
+            let Some(digest) = digest else {
+                diesel::delete(
+                    seen::table.find((handle.client().as_str(), handle.native_id().to_string())),
+                )
+                .execute(tx)?;
+                return Ok(());
+            };
+            diesel::insert_into(seen::table)
+                .values((
+                    seen::host.eq(handle.client().as_str()),
+                    seen::native_id.eq(handle.native_id().to_string()),
+                    seen::digest.eq(digest),
+                ))
+                .on_conflict((seen::host, seen::native_id))
+                .do_update()
+                .set(seen::digest.eq(digest))
+                .execute(tx)?;
+            Ok(())
+        })
+    }
+
+    /// Move only the conversation this relay still owns, atomically with its launch.
+    pub(crate) fn move_chat(
+        &mut self,
+        id: TypedUuid<Launch>,
+        owner: session::Wrapper,
+        cwd: &Path,
+        worktree: Option<&Path>,
+        resume: Option<uuid::Uuid>,
+        host: Option<&session::Host>,
+    ) -> Result<(), StorageError> {
+        use crate::folders::PathExt as _;
+        let cwd = cwd.text().map_err(|e| StorageError::Constraint(e.into()))?;
+        let root = worktree
+            .map(|p| p.text())
+            .transpose()
+            .map_err(|e| StorageError::Constraint(e.into()))?;
+        self.connection.write(StorageError::from, |tx| {
+            let moved = diesel::update(
+                launches::table
+                    .filter(launches::launch_id.eq(id.to_string()))
+                    .filter(launches::wrapper_pid.eq(i64::from(owner.pid())))
+                    .filter(launches::wrapper_started_at.eq(owner.started_at().stamp()))
+                    .filter(launches::open.eq(true)),
+            )
+            .set((launches::cwd.eq(cwd), launches::worktree.eq(root)))
+            .execute(tx)?;
+            let bound = diesel::update(
+                sessions::table
+                    .filter(sessions::launch_id.eq(id.to_string()))
+                    .filter(sessions::ended_at.is_null()),
+            )
+            .set((sessions::cwd.eq(cwd), sessions::worktree.eq(root)))
+            .execute(tx)?;
+            if moved != 1 || bound != 1 {
+                return Err(StorageError::Constraint("chat is no longer open".into()));
+            }
+            if let Some(prepared) = resume {
+                use super::schema::loaded;
+                diesel::delete(loaded::table.filter(loaded::launch.eq(id.to_string())))
+                    .execute(tx)?;
+                diesel::update(
+                    loaded::table
+                        .filter(loaded::launch.eq(prepared.to_string()))
+                        .filter(loaded::process.eq(i64::from(owner.pid())))
+                        .filter(loaded::started.eq(owner.started_at().timestamp())),
+                )
+                .set(loaded::launch.eq(id.to_string()))
+                .execute(tx)?;
+            }
+            if let Some(host) = host {
+                diesel::update(launches::table.filter(launches::launch_id.eq(id.to_string())))
+                    .set((
+                        launches::terminal_kind.eq(host.kind()),
+                        launches::terminal_id.eq(host.id()),
+                    ))
+                    .execute(tx)?;
+                diesel::update(sessions::table.filter(sessions::launch_id.eq(id.to_string())))
+                    .set((
+                        sessions::terminal_kind.eq(host.kind()),
+                        sessions::terminal_id.eq(host.id()),
+                    ))
+                    .execute(tx)?;
+            }
+            Ok(())
+        })
     }
 }

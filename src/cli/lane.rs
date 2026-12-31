@@ -151,13 +151,19 @@ pub(super) impl Session {
         Ok(told.to_string())
     }
 
-    /// Refuse what starts no work: a subagent, since only the session that a person sees does, and
-    /// a conversation TJ didn't open in its tab.
+    /// Refuse what starts no work this way: a subagent, since only the session that a person sees
+    /// does, an app's chat, and a conversation TJ didn't open in its tab.
     fn may_start(&self, folders: &Folders) -> Result<()> {
         if self.is_subagent() {
             bail!(
                 "a subagent starts no other work: do your task yourself, and say in your last \
                  message what else should be started"
+            );
+        }
+        if self.is_relayed() {
+            bail!(
+                "an app shows this conversation, where TJ can't yet judge work first: hand \
+                 separate work on with the `handoff` tool or tj handoff"
             );
         }
         Ok(self.refuse_inside(folders)?)

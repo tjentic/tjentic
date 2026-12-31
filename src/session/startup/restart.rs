@@ -8,8 +8,8 @@ use newtype_uuid::TypedUuid;
 
 use super::{
     Child, Conversation, Driver, ENDED, ExitCode, Handle, LOOK, Launch, OpenError, Opened, Opening,
-    Ran, Ready, RunError, Running, Screen, Start, Tab, Utc, WaitError, Waited, Worktree, exit_code,
-    notes, report, settled,
+    Ran, Ready, RunError, Running, Screen, Start, Tab, Utc, WaitError, Waited, exit_code, notes,
+    report, settled,
 };
 use crate::domain::{
     lane::Setting,
@@ -169,19 +169,14 @@ impl Tab<'_> {
             restart: Some(restart.id()),
             ..Opening::new(&start.folder)
         };
-        let opening = opening.resolve(&self.runtime, &self.worker, self.folders, D::CLIENT)?;
-        let worktree = Worktree::discover_if_in_git(&opening.folder).map_err(|source| {
-            OpenError::Worktree {
-                folder: opening.folder.clone(),
-                source,
-            }
-        })?;
+        let opening = opening.recorded(&self.runtime, &self.worker)?;
+        let admitted = self.trust.admit_unasked(&opening.folder)?;
         let mut said = Vec::new();
         let ready = self.ready(
             driver,
             TypedUuid::<Launch>::new_v4(),
             opening,
-            worktree.as_ref(),
+            &admitted,
             None,
             &mut |line| {
                 said.push(line.to_owned());

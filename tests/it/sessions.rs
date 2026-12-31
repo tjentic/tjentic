@@ -318,6 +318,26 @@ fn the_store_preserves_the_host_when_a_launch_binds_to_a_session() {
 }
 
 #[test]
+fn a_conversation_stays_with_the_tab_that_had_it_when_another_could_not_open_it() {
+    for (ended, stays) in [("not-started", true), ("closed", false)] {
+        let mut bench = Bench::new();
+        let work = workspace(&bench, "work");
+        let [tab, other] = [bench.process(), bench.process()];
+        for (launch, process, reason) in [(ONE, tab, "closed"), (TWO, other, ended)] {
+            bench
+                .open(launch, Client::Claude, process, Some(claude()), &work)
+                .unwrap();
+            bench.end(launch, reason);
+        }
+        let had = [tab, other].map(|process| {
+            let tab = Wrapper::running(process, &Table).unwrap().unwrap();
+            bench.store().had(tab).unwrap() == [claude()]
+        });
+        assert_eq!(had, [stays, !stays], "after one that ended as {ended}");
+    }
+}
+
+#[test]
 fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_claims() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");

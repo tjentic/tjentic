@@ -1528,10 +1528,13 @@ impl Opened {
         if conversation.is_none() && ran.is_ok() {
             conversation = self.bind(runtime, driver);
         }
-        let reason = ran.as_ref().map_or("not-started", |(_, reason)| *reason);
-        let restarts = reason == GAVE_WAY;
-        let reason =
-            EndReason::parse(reason).expect("each reason is lowercase words joined by hyphens");
+        let restarts = ran.as_ref().is_ok_and(|(_, reason)| *reason == GAVE_WAY);
+        let reason = ran.as_ref().map_or_else(
+            |_| EndReason::not_started(),
+            |(_, reason)| {
+                EndReason::parse(reason).expect("each reason is lowercase words joined by hyphens")
+            },
+        );
         let launch = self.launch;
         let ended = lock::outlast(patience(restarts), || {
             let reason = reason.clone();

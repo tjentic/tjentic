@@ -22,6 +22,7 @@ mod terminal;
 mod trust;
 
 use anyhow::{Context, Result, bail};
+use chrono::Utc;
 use clap::{Args, Parser, Subcommand};
 use comfy_table::{Table, presets};
 use easy_ext::ext;
@@ -713,8 +714,12 @@ impl Service {
             // Claude's record can't be read while Claude writes it.
             let now = client.as_ref().and_then(Showing::conversation).or(known);
             if let Some(open) = now
-                && known != now
+                && (known != now || tab.is_none())
             {
+                // It had the one it leaves until now, whoever else opened that meanwhile.
+                if let (Some(tab), Some(left)) = (tab, known) {
+                    db.note_caller(tab, Handle::new(owner.client(), left), Utc::now())?;
+                }
                 let session = Session::calling(Handle::new(owner.client(), open), folders, db);
                 match session.and_then(|session| Ok(session.own_tab(folders)?)) {
                     Ok(own) => (known, tab) = (now, own),

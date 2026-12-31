@@ -52,8 +52,8 @@ fn started(rig: &Rig) -> String {
     id.to_owned()
 }
 
-/// What `tool` answers the conversation `caller` about `agent`.
-fn call(rig: &Rig, caller: &str, tool: &str, agent: &str) -> (bool, String) {
+/// The tool server of the conversation `caller`.
+fn server(rig: &Rig, caller: &str) -> Server {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
     scratch(&mut command, rig.root.path());
     command
@@ -62,11 +62,16 @@ fn call(rig: &Rig, caller: &str, tool: &str, agent: &str) -> (bool, String) {
         .env("HOME", rig.path("home"))
         .env("CLAUDECODE", "1")
         .env("CLAUDE_CODE_SESSION_ID", caller);
+    Server::start(&mut command)
+}
+
+/// What `tool` answers the conversation `caller` about `agent`.
+fn call(rig: &Rig, caller: &str, tool: &str, agent: &str) -> (bool, String) {
     let mut arguments = json!({ "agent": agent });
     if tool == "wait" {
         arguments["seconds"] = json!(30);
     }
-    Server::start(&mut command).call(tool, &arguments, None)
+    server(rig, caller).call(tool, &arguments, None)
 }
 
 /// The process of the subagent's client, once it works.
@@ -174,6 +179,37 @@ fn a_session_hears_of_a_subagent_that_ended_while_nothing_waited() {
     );
     let (failed, why) = call(&rig, &session.id, "wait", &agent);
     assert!(failed && why.contains("no usage left"), "{why}");
+    session.end();
+}
+
+#[test]
+fn a_wait_ends_unread_once_it_is_cancelled_or_its_session_closes() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let session = Open::with_subagent(&rig, ASKS, &working());
+    let agent = started(&rig);
+    worker(&rig);
+    let mut server = server(&rig, &session.id);
+    let wait = json!({ "agent": agent, "seconds": 600 });
+
+    let call = server.begin("wait", &wait);
+    eventually("the wait never started", || server.is_answering());
+    server.cancel(call);
+    eventually("the cancelled wait went on", || !server.is_answering());
+
+    server.begin("wait", &wait);
+    eventually("the wait never started", || server.is_answering());
+    server.close();
+    eventually("the server outlived its session", || !server.is_running());
+
+    fs::write(rig.path("go"), "").unwrap();
+    let watch = ["watch", "--once", "--host", "claude", "--thread"];
+    let heard = session
+        .tj(&[&watch[..], &[session.id.as_str()]].concat())
+        .output()
+        .unwrap();
+    let heard = String::from_utf8_lossy(&heard.stdout);
+    assert!(heard.contains(&format!("Subagent {agent} ")), "{heard}");
     session.end();
 }
 

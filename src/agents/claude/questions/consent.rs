@@ -239,7 +239,12 @@ impl Lock {
                     .with_max_times(TRIES),
             )
             .sleep(thread::sleep)
-            .when(|error| error.kind() == io::ErrorKind::AlreadyExists)
+            .when(|error| match error.kind() {
+                io::ErrorKind::AlreadyExists => true,
+                // Windows also refuses the name of a folder whose removal isn't finished.
+                io::ErrorKind::PermissionDenied => cfg!(windows),
+                _ => false,
+            })
             .call()
             .map_err(failed)?;
         let taken = changed(&folder).map_err(failed)?;

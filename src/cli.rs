@@ -1094,6 +1094,19 @@ fn credential() -> tj::azure::Credential {
     }
 }
 
+impl Action {
+    /// This command as `tj <command>`, if it starts no session but asks the repository's gates.
+    fn asks_gates(&self) -> Option<&'static str> {
+        match self {
+            Self::Lane(_) => Some("lane"),
+            Self::Items(items) if items.creates() => Some("item create"),
+            Self::Sessions(sessions::Command::Link { .. }) => Some("sessions link"),
+            Self::Workflow(Workflow::Register { .. }) => Some("register"),
+            _ => None,
+        }
+    }
+}
+
 impl Cli {
     /// The exit code when what `main` resolves before the command fails: `tj review` keeps 1 for
     /// a finding that blocks the merge, so a review that never ran exits as an unfinished one.
@@ -1139,6 +1152,17 @@ impl Cli {
         let state = || invocation.folders.state();
         let service = || -> Result<Service> { Ok(Service::at(state()?)) };
         let done = |()| ExitCode::SUCCESS;
+        if let Some(command) = self.command.asks_gates()
+            && let Ok(directory) = invocation.directory()
+            && let std::ops::ControlFlow::Break(code) = tj::update::gate::require_known(
+                &invocation.caller,
+                &invocation.folders,
+                directory,
+                command,
+            )
+        {
+            return Ok(code);
+        }
         match self.command {
             Action::Setup(api) => {
                 if invocation.caller.client().is_some() || invocation.context.host().is_some() {

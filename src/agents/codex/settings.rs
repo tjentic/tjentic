@@ -311,7 +311,7 @@ pub(super) fn tools(
         ),
         (
             "mcp_servers.tj.tool_timeout_sec".to_owned(),
-            // `wait`'s, for a subagent.
+            // `wait`'s, for a subagent. A tool may also first build a new `tj`.
             3600.into(),
         ),
         // A subagent starts only through TJ's `lane`, which has the work judged first and sets its

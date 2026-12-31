@@ -453,6 +453,16 @@ impl Profile {
         Ok(false)
     }
 
+    /// Whether a message of the conversation `id` contains `query`, in any transcript it has.
+    pub fn says(&self, id: Uuid, query: &Query) -> Result<bool, ReadError> {
+        for (found, path) in self.transcripts()? {
+            if found == id && Transcript::read(&path, id, Some(query))?.matched {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// What the conversation `id` last ran with, or `None` while nothing of it is saved.
     pub fn last(&self, id: Uuid) -> Result<Option<Last>, ReadError> {
         for (found, path) in self.transcripts()? {
@@ -655,6 +665,25 @@ mod tests {
             profile.find(Uuid::parse_str(ID).unwrap()),
             Err(ReadError::Ambiguous(_))
         ));
+    }
+
+    #[test]
+    fn a_message_counts_as_said_whichever_transcript_of_its_conversation_has_it() {
+        let (root, profile) = profile();
+        for (folder, text) in [("-a", "one"), ("-b", "two")] {
+            let body = format!(
+                r#"{{"type":"user","sessionId":"{ID}","cwd":"/w","message":{{"content":"{text}"}}}}"#
+            );
+            write(
+                &root.path().join(format!("projects/{folder}/{ID}.jsonl")),
+                &body,
+            );
+        }
+        let id = Uuid::parse_str(ID).unwrap();
+        for (text, is_said) in [("one", true), ("two", true), ("three", false)] {
+            let said = profile.says(id, &Query::parse(text).unwrap()).unwrap();
+            assert_eq!(said, is_said, "{text}");
+        }
     }
 
     #[test]

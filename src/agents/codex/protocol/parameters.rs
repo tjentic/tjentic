@@ -374,9 +374,13 @@ pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
     while context.contains_key(&key) {
         key.push('-');
     }
-    let update = format!("These project standards replace the previous TJ standards.\n{text}");
-    context.insert(key, json!({"kind":"application", "value":update}));
+    context.insert(key, json!({"kind":"application", "value":replacing(text)}));
     Ok(())
+}
+
+/// What a thread reads when its standards change to `text`.
+pub(super) fn replacing(text: &str) -> String {
+    format!("These project standards replace the previous TJ standards.\n{text}")
 }
 
 fn app_plugins(config: &mut Value) {

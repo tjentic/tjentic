@@ -5,6 +5,7 @@ use super::{Action, Failure, Prepared, Relay, Result, Settings, digest};
 use crate::{
     app, folders::PathExt as _, plugins::revisions::copies, session::startup::RecipientClaim,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use std::{
     collections::BTreeMap,
@@ -86,7 +87,7 @@ impl<'a> Chat<'a> {
             locks,
             cwd,
             assigned,
-        } = serde_json::from_value(reply)?;
+        } = serde_json::from_value(reply).map_err(|source| relay.installed.unreadable(source))?;
         chat.seen = seen;
         chat.settings = settings;
         chat.cwd = cwd;
@@ -168,7 +169,10 @@ impl<'a> Chat<'a> {
             && let Err(error) = self.relay.request(self.id, Action::WentOn)
         {
             self.going_on.store(true, Ordering::SeqCst);
-            eprintln!("tj: recording that this chat went on: {error}");
+            eprintln!(
+                "tj: recording that this chat went on: {}",
+                error.display_full()
+            );
         }
     }
 
@@ -265,6 +269,8 @@ impl<'a> Chat<'a> {
         if !self.is_first() {
             return Ok(None);
         }
+        // A withdrawal the store has yet to hear of would have it refuse this turn's handoff.
+        self.record_assignment();
         let assigned_before = self.assigned;
         let reservation = self.reserve(text)?;
         Ok(Some(FirstTurn {
@@ -305,8 +311,9 @@ impl<'a> Chat<'a> {
         self.record_assignment();
     }
 
-    /// Bring the store's assignment up to the conversation's. The open chat goes by its own, so
-    /// a failed write can wait until the chat closes.
+    /// Bring the store's assignment up to the conversation's. After a failed write, the store
+    /// refuses the handoff the conversation does have, and a chat reopened from there would take
+    /// the withdrawn one, so the next turn writes it again, and at the latest the chat's end.
     fn record_assignment(&mut self) {
         if self.recorded == self.assigned {
             return;
@@ -314,7 +321,12 @@ impl<'a> Chat<'a> {
         let transfer = self.assigned;
         match self.relay.request(self.id, Action::Assignment { transfer }) {
             Ok(_) => self.recorded = transfer,
-            Err(error) => eprintln!("tj: recording a withdrawn handoff: {error}"),
+            Err(error) => {
+                eprintln!(
+                    "tj: recording a withdrawn handoff: {}",
+                    error.display_full()
+                );
+            }
         }
     }
 

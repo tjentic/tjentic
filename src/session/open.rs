@@ -185,12 +185,22 @@ impl Session {
 
     /// The `tj` process of its tab, where what that tab [had](Store::had) before is its own: not in
     /// a client started inside the tab's, nor in an app's chat, whose relay may serve others.
-    pub fn own_tab(&self, folders: &Folders) -> Result<Option<Wrapper>, records::ReadError> {
-        let launch = self.own_launch().filter(|_| !self.is_relayed());
-        Ok(match launch {
+    fn own_tab(&self, folders: &Folders) -> Result<Option<Wrapper>, records::ReadError> {
+        Ok(match self.tab_launch() {
             Some(launch) if self.is_shown(launch, folders)? => Some(launch.wrapper()),
             _ => None,
         })
+    }
+
+    /// The same, for a Claude that the process `starter` started.
+    pub fn tab_of(&self, starter: u32) -> Option<Wrapper> {
+        let tab = self.tab_launch().map(Launch::wrapper);
+        tab.filter(|tab| tab.pid() == starter)
+    }
+
+    /// The launch of the tab it runs in, unless that is an app's relay.
+    fn tab_launch(&self) -> Option<&Launch> {
+        self.own_launch().filter(|_| !self.is_relayed())
     }
 
     /// Whether it goes on with what `conversation` began: that is its own, or one that its tab was

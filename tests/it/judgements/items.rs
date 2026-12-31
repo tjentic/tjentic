@@ -468,13 +468,27 @@ fn a_tab_leaves_what_waits_for_a_conversation_to_the_client_that_has_it_or_had_i
         "#,
         clear = clear(&now),
     );
+    // Claudes that TJ didn't start show it too at first, so the tab can't tell that it is its own.
+    let mut elsewhere = Command::new("sleep").arg("120").spawn().unwrap();
+    let shows = |conversation: &str| {
+        let started = 32_503_680_000_000_u64;
+        json!({"pid": elsewhere.id(), "sessionId": conversation, "startedAt": started}).to_string()
+    };
+    let others: Vec<_> = (0..40)
+        .map(|n| rig.path(&format!("claude/sessions/other-{n}.json")))
+        .collect();
+    fs::create_dir_all(rig.path("claude/sessions")).unwrap();
+    for other in &others {
+        fs::write(other, shows(&now)).unwrap();
+    }
     let mut command = agent_command(&rig, &rig.project, &script);
     in_kitty(&mut command);
     let mut running = command.spawn().unwrap();
     let watched = || fs::read_to_string(rig.path("watched")).unwrap_or_default();
     let own_record = || {
-        let mut records = fs::read_dir(rig.path("claude/sessions")).ok()?;
-        Some(records.next()?.unwrap().path())
+        let mut records = fs::read_dir(rig.path("claude/sessions")).unwrap();
+        records
+            .find_map(|record| Some(record.unwrap().path()).filter(|path| !others.contains(path)))
     };
     eventually("the tab never cleared", || own_record().is_some());
     let own_record = own_record().unwrap();
@@ -503,13 +517,13 @@ fn a_tab_leaves_what_waits_for_a_conversation_to_the_client_that_has_it_or_had_i
     let served = "TJ shows it in the running session";
     let told = hears(&first, "Left by it too");
     assert!(told.contains(served), "{told}");
+    hears(&now, "For the one it can't tell is its own");
+    for other in &others {
+        fs::remove_file(other).unwrap();
+    }
 
-    // A Claude that TJ didn't start opens it, then closes.
-    let mut elsewhere = Command::new("sleep").arg("60").spawn().unwrap();
-    let record = rig.path(&format!("claude/sessions/{}.json", elsewhere.id()));
-    let open =
-        json!({"pid": elsewhere.id(), "sessionId": first, "startedAt": 32_503_680_000_000_u64});
-    fs::write(&record, open.to_string()).unwrap();
+    // A Claude that TJ didn't start opens the one before, then closes.
+    fs::write(&others[0], shows(&first)).unwrap();
     leaves("While it is open elsewhere");
     // As while its own Claude writes its record.
     let own = fs::read(&own_record).unwrap();
@@ -535,8 +549,82 @@ fn a_tab_leaves_what_waits_for_a_conversation_to_the_client_that_has_it_or_had_i
     let told = hears(&now, "For the one open now");
     assert!(told.contains(served), "{told}");
 
+    // The other tab has the one open now for a while too, and then this tab is cleared again.
+    let conversation = Handle::new(Client::Claude, now.parse().unwrap());
+    store
+        .note_caller(tab, conversation, chrono::Utc::now())
+        .unwrap();
+    let own = fs::read_to_string(&own_record).unwrap();
+    let next = "019a0000-0000-7000-8000-0000000000aa";
+    fs::write(&own_record, own.replace(&now, next)).unwrap();
+    hears(&now, "Shown until it was cleared again");
+    // Back in the one before, which is the last it had then, as `/resume` does.
+    let own = fs::read_to_string(&own_record).unwrap();
+    fs::write(&own_record, own.replace(next, &now)).unwrap();
+    let this = Wrapper::running(running.id(), &Table).unwrap().unwrap();
+    eventually("the one it came back to isn't its last", || {
+        store.had(this).unwrap().last() == Some(&conversation)
+    });
+
     other.kill().unwrap();
     other.wait().unwrap();
+    fs::write(rig.path("told"), "").unwrap();
+    running.wait().unwrap();
+}
+
+#[test]
+fn a_tab_never_has_the_conversation_of_a_claude_started_inside_its_own() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let (now, inside) = (saved(&rig, &rig.project), saved(&rig, &rig.project));
+    // It closes before the watch that it started does.
+    let nested = format!(
+        r#"
+        {opens}
+        CLAUDE_CODE_SESSION_ID={inside} "$TJ" watch > "$out/watched" & watch=$!
+        until [ -e "$out/closed" ]; do sleep 0.1; done
+        rm "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+        until [ -e "$out/told" ]; do sleep 0.1; done
+        kill $watch
+        "#,
+        opens = opens("$$", &inside),
+    );
+    fs::write(rig.path("nested.sh"), nested).unwrap();
+    let script = format!(
+        r#"
+        {clear}
+        export TJ out
+        sh "$out/nested.sh"
+        "#,
+        clear = clear(&now),
+    );
+    let mut command = agent_command(&rig, &rig.project, &script);
+    in_kitty(&mut command);
+    let mut running = command.spawn().unwrap();
+    for (number, conversation) in [("#9", &now), ("#8", &inside)] {
+        known(&rig, number, &format!("claude:{conversation}"));
+    }
+    let hears = |conversation: &str, title: &str| {
+        let handle = format!("claude:{conversation}");
+        let mut filed = create(&handle);
+        filed[3] = title;
+        said(&rig.tj_in_kitty(&[], &filed));
+        eventually(title, || {
+            let watched = fs::read_to_string(rig.path("watched")).unwrap_or_default();
+            watched.contains(title)
+        });
+    };
+
+    hears(&inside, "For the one inside");
+    fs::write(rig.path("closed"), "").unwrap();
+    hears(&now, "For the tab's own");
+
+    let tab = Wrapper::running(running.id(), &Table).unwrap().unwrap();
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    let had = store.had(tab).unwrap();
+    let handle = |id: &str| Handle::new(Client::Claude, id.parse().unwrap());
+    assert!(had.contains(&handle(&now)), "{had:?}");
+    assert!(!had.contains(&handle(&inside)), "{had:?}");
     fs::write(rig.path("told"), "").unwrap();
     running.wait().unwrap();
 }

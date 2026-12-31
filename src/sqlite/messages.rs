@@ -221,8 +221,29 @@ impl Tables<'_> {
         Ok((handle, Some(named).filter(|named| !named.is_empty())))
     }
 
-    /// The conversation that the `tj` of `agent` was started with, whose `tj watch` gives it its
-    /// messages, also after `/clear` has given its commands another.
+    /// The conversation in which `agent` hears what TJ tells it: the one its `tj` was started with,
+    /// which its `tj watch` still serves after `/clear`, or once another tab has had that, the
+    /// one its own had last.
+    fn hears(&mut self, agent: Agent) -> Result<Option<Handle>, ReadError> {
+        let launch = match agent.tj {
+            Some(tj) => self.running_launch(tj)?,
+            None => None,
+        };
+        let started = launch
+            .as_ref()
+            .and_then(|launch| Some((launch.wrapper(), launch.session()?)));
+        let Some((tab, started)) = started else {
+            return Ok(agent.session);
+        };
+        let had = self.had(tab)?;
+        Ok(match had.last() {
+            Some(&last) if !had.contains(&started) => Some(last),
+            _ => Some(started),
+        })
+    }
+
+    /// The conversation that the `tj` of `agent` was started with, also after `/clear` has given
+    /// its commands another.
     fn started_with(&mut self, agent: Agent) -> Result<Option<Handle>, ReadError> {
         Ok(match agent.tj {
             Some(tj) => self.running_launch(tj)?.as_ref().and_then(Launch::session),
@@ -296,8 +317,7 @@ impl Store {
                         }
                     }
                 }
-                let started = tables.started_with(asker).map_err(TellError::Read)?;
-                let Some(told) = started.or(asker.session) else {
+                let Some(told) = tables.hears(asker).map_err(TellError::Read)? else {
                     return Ok(false);
                 };
                 let kept = tables.name(refusal.kept).map_err(TellError::Read)?;

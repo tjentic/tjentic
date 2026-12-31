@@ -5,6 +5,7 @@ use super::{
     chat::{self, Chat, FirstTurn, Reservation},
 };
 use crate::{agents::trust::ResolvedFolder, app};
+use display_full_error::DisplayFullErrorExt as _;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -43,7 +44,8 @@ enum Refusal {
     #[error("the client opened another folder")]
     OtherFolder,
     #[error(
-        "Codex or Claude has started this handoff but TJ couldn't record who took it: {why}. Reopen this chat in {} to try again",
+        "Codex or Claude has started this handoff but TJ couldn't record who took it: {}. Reopen this chat in {} to try again",
+        .why.display_full(),
         .folder.display()
     )]
     Unrecorded { folder: PathBuf, why: Failure },
@@ -130,6 +132,15 @@ impl Update {
 
     pub(in crate::agents) fn standards(&self) -> Option<&str> {
         self.standards.as_deref()
+    }
+
+    /// The rest of the update, if any, for a turn whose standards are on their way already.
+    pub(in crate::agents) fn without_standards(self) -> Option<Self> {
+        let is_empty = self.first.is_none() && self.folder.is_none();
+        (!is_empty).then_some(Self {
+            standards: None,
+            ..self
+        })
     }
 }
 
@@ -250,6 +261,19 @@ impl<'a> Threads<'a> {
         }))
     }
 
+    /// The changed standards of `id` to bring outside a turn of the app's, if any.
+    pub(in crate::agents) fn deliver(&mut self, id: Uuid) -> Result<Option<Update>> {
+        let Some(running) = self.live.get_mut(&id) else {
+            return Ok(None);
+        };
+        Ok(running.chat.begin_delivery()?.map(|standards| Update {
+            thread: id,
+            folder: None,
+            first: None,
+            standards: Some(standards),
+        }))
+    }
+
     pub(in crate::agents) fn confirm(&mut self, update: Update, reply: Result<()>) -> Result<()> {
         let Update {
             thread,
@@ -286,7 +310,10 @@ impl<'a> Threads<'a> {
         if let Some(text) = standards
             && let Err(error) = running.chat.delivered(&text)
         {
-            eprintln!("tj: recording this chat's standards: {error}");
+            eprintln!(
+                "tj: recording this chat's standards: {}",
+                error.display_full()
+            );
         }
         Ok(())
     }

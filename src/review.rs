@@ -925,6 +925,7 @@ mod tests {
         record
             .merge(
                 &Candidate::new("main".to_owned(), oid('a'), oid('b')),
+                crate::domain::lane::Lane::L4,
                 &mut Findings::new(open, Vec::new(), Vec::new()),
                 &[],
             )

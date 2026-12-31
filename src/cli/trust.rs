@@ -44,6 +44,7 @@ impl Trusting {
                 let Standing {
                     covering,
                     recorded,
+                    repository,
                     subjects,
                 } = trust.standing(&folder)?;
                 for wide in &covering {
@@ -54,8 +55,19 @@ impl Trusting {
                         wide.advice()
                     ))?;
                 }
-                if recorded && !covering.is_empty() {
-                    say("You also said yes to that folder itself, which \"No\" here takes back.")?;
+                if let Some(repository) = repository {
+                    say(&format!(
+                        "{} is a worktree of {repository}. To trust that repository with all its \
+                         worktrees, run this in a terminal instead{}",
+                        folder.display(),
+                        repository.advice()
+                    ))?;
+                }
+                if recorded {
+                    say(&format!(
+                        "You already said yes to {}. \"No\" here takes that back.",
+                        folder.display()
+                    ))?;
                 }
                 subjects
             }

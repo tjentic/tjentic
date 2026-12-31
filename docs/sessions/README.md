@@ -145,15 +145,15 @@ After your yes to TJ, neither agent asks again:
 
 ### Where you haven't said yes
 
-- **When TJ asks.** `tj claude`, `tj codex`, `tj recover` and a handoff's new tab ask before they start anything. That yes covers the repository, its worktrees and the folders inside it, for every agent. A repository inside it needs its own.
+- **When TJ asks.** `tj claude`, `tj codex`, `tj recover` and a handoff's new tab ask before they start anything. That yes covers the repository, its worktrees and the folders inside it, for every agent, so in a worktree the question names the repository's main folder. A repository inside it needs its own.
 - **Outside Git,** TJ asks only about a folder that holds an agent's files, such as `.claude/`, `.codex/`, `.mcp.json`, `CLAUDE.md` or `AGENTS.md`. The yes is for that folder alone. A folder whose `.git` leads to no repository that names it counts the same way: each folder inside needs its own.
 - **Folders above** the one you start in are asked about too when they hold such files, because agents load them. Your home folder is never asked about.
-- **After "no",** or where no one can answer, nothing starts, and TJ says which folder it was about.
+- **After "no",** or where no one can answer, nothing starts, and TJ says which folder needs a yes and the command that gives it. An app shows the same.
 
 ### What a yes for a folder covers
 
 - **Your home folder** covers every project in it.
-- **Worktrees** of a repository in the folder are covered wherever they are.
+- **Worktrees** of a repository in the folder are covered wherever they are. A yes for a worktree's own folder covers that worktree alone, and `tj trust` then names the command for the whole repository.
 - **What is outside still needs its own yes.** That includes where a link in the folder leads, and a folder above it that holds an agent's files, which TJ asks about in the same run.
 
 ### Take a yes back
@@ -161,7 +161,7 @@ After your yes to TJ, neither agent asks again:
 Run the same command again and answer no. Conversations already open go on until they next start.
 
 - **`tj trust`** takes back the yes for every project. TJ lists the yeses you gave to folders and repositories, which stay.
-- **`tj trust <folder>`** takes back every yes that named that folder, also the one you gave when `tj claude` asked, and even once the folder is gone. TJ lists the yeses inside it, which stay.
+- **`tj trust <folder>`** takes back every yes that named that folder, also the one you gave when `tj claude` asked, and even once the folder is gone. TJ says so before it asks when there is one. It lists the yeses inside it, which stay.
 - **Claude Code's own answer stays,** so Claude started without TJ still opens there without asking. To take it back, remove `hasTrustDialogAccepted` from that folder's entry in Claude's `.claude.json`.
 - **Where a wider yes covers the folder,** `tj trust <folder>` names it and the command that takes it back.
 

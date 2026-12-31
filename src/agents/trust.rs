@@ -23,7 +23,7 @@ use thiserror::Error;
 
 use self::{
     answers::{Answers, Place, ReadError, RecordError, Yeses},
-    repository::Checkout,
+    repository::{Checkout, own_main_folder},
 };
 use crate::escape::StrExt as _;
 
@@ -66,23 +66,19 @@ pub enum AdmitError {
     Record(#[from] RecordError),
 }
 
-/// You haven't trusted what an agent would load in a folder.
+/// You haven't trusted what an agent would load where it would start: this is the first thing
+/// there that lacks a yes, a folder, its repository or a folder above it.
 #[derive(Debug, Error)]
 #[error(
     "TJ hasn't started this conversation: you haven't trusted {}.\nIts plugins can run commands as you. To trust it, run in a terminal{}\nTo trust every project on this computer: tj trust",
-    .untrusted,
-    advice(.folder)
+    .0,
+    .0.advice()
 )]
-pub struct UntrustedError {
-    /// The folder the agent would start in.
-    folder: PathBuf,
-    /// The first folder it needs a yes for: that one, its repository's or one above it.
-    untrusted: Subject,
-}
+pub struct UntrustedError(Subject);
 
 /// How to answer for `folder`, to follow "in a terminal". Its name may be anyone's, so where no
 /// quoting makes it plain text to every shell of the system, the person goes there instead.
-pub(super) fn advice(folder: &Path) -> String {
+fn advice(folder: &Path) -> String {
     folder
         .to_str()
         .and_then(crate::escape::StrExt::shared_word)
@@ -115,7 +111,7 @@ impl Subject {
         Place::Computer.into()
     }
 
-    /// How to ask about it again, as to take its yes back, to follow "in a terminal".
+    /// How to say yes to it, or to take that yes back, to follow "in a terminal".
     pub fn advice(&self) -> String {
         self.place
             .folder()
@@ -179,6 +175,9 @@ pub struct Standing {
     pub covering: Vec<Subject>,
     /// Whether a yes named the folder, so that there is one to take back.
     pub recorded: bool,
+    /// The repository the folder is a worktree of, when its other worktrees have no yes, since one
+    /// for everything in the folder gives them none.
+    pub repository: Option<Subject>,
     /// What to ask about: everything in the folder, unless a wider yes makes that needless, then
     /// what above it a start there needs.
     pub subjects: Vec<Subject>,
@@ -287,10 +286,7 @@ impl Trust {
         let resolved = ResolvedFolder::new(folder)?;
         for subject in self.missing(&resolved)? {
             if subject.ask(stop) != Some(true) {
-                return Err(AdmitError::Untrusted(UntrustedError {
-                    folder: folder.to_path_buf(),
-                    untrusted: subject,
-                }));
+                return Err(AdmitError::Untrusted(UntrustedError(subject)));
             }
             // The answer is about what the question named, not what the path leads to by now.
             if !resolved.still_current()? {
@@ -325,13 +321,10 @@ impl Trust {
 
     /// Check the same paths the app will remember for the conversation.
     pub(super) fn require_resolved(&self, folder: &ResolvedFolder) -> Result<(), AdmitError> {
-        if let Some(subject) = self.missing(folder)?.into_iter().next() {
-            return Err(AdmitError::Untrusted(UntrustedError {
-                folder: folder.given.clone(),
-                untrusted: subject,
-            }));
+        match self.missing(folder)?.into_iter().next() {
+            Some(subject) => Err(AdmitError::Untrusted(UntrustedError(subject))),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Whether every yes an agent needs to start in `folder` is recorded.
@@ -382,6 +375,21 @@ impl Trust {
         }
         let mut covering = needed.holding(&all, &yeses);
         covering.retain(|yes| yes.place.is_wide());
+        let repository = needed.own.clone().filter(|own| match &own.place {
+            Place::Repository { git, folder, .. } => {
+                // What the other worktrees would need, wherever they are.
+                let others = Place::Repository {
+                    git: git.clone(),
+                    folder: folder.clone(),
+                    checkout: folder.clone(),
+                };
+                all.covers(&own.place)
+                    && !git.starts_with(&settled)
+                    && *folder != settled
+                    && !yeses.trust(&others)
+            }
+            _ => false,
+        });
         let above: Vec<Subject> = needed
             .into_iter()
             .filter(|above| !all.covers(&above.place) && !yeses.trust(&above.place))
@@ -394,6 +402,7 @@ impl Trust {
         Ok(Standing {
             covering,
             recorded,
+            repository,
             subjects,
         })
     }
@@ -519,15 +528,25 @@ impl Trust {
     /// repository that holds your home folder, which would otherwise answer for everything of
     /// yours.
     ///
+    /// The question names the main folder, since a yes for everything there covers every worktree.
+    /// Where there is none of its own, or it is or holds your home folder, it names the Git folder.
+    ///
     /// No repository vouches for an unclaimed checkout, and a `.git` can be put in a folder
     /// after your yes for that folder alone, so each folder in one needs a yes of its own.
     fn repository(&self, folder: &Path) -> Option<Place> {
         let (root, checkout) = self.checkout(folder)?;
         Some(match checkout {
-            Checkout::Repository(git) => Place::Repository {
-                git,
-                folder: root.to_path_buf(),
-            },
+            Checkout::Repository(git) => {
+                let main = own_main_folder(&git).filter(|main| {
+                    // A submodule's Git folder is outside it, so only its own start is covered.
+                    (git.starts_with(main) || main == root) && !self.holds_home(main)
+                });
+                Place::Repository {
+                    folder: main.unwrap_or_else(|| git.clone()),
+                    checkout: root.to_path_buf(),
+                    git,
+                }
+            }
             Checkout::Unclaimed => Place::Folder(folder.to_path_buf()),
         })
     }
@@ -537,11 +556,14 @@ impl Trust {
         let (root, checkout) = folder
             .ancestors()
             .find_map(|root| Checkout::read(root).map(|checkout| (root, checkout)))?;
-        let holds_home = self
-            .home
+        (root == folder || !self.holds_home(root)).then_some((root, checkout))
+    }
+
+    /// Whether `folder` is your home folder or one above it.
+    fn holds_home(&self, folder: &Path) -> bool {
+        self.home
             .as_deref()
-            .is_some_and(|home| home.starts_with(root));
-        (root == folder || !holds_home).then_some((root, checkout))
+            .is_some_and(|home| home.starts_with(folder))
     }
 
     /// The agents' files that `folder` holds.
@@ -748,7 +770,7 @@ mod tests {
         git(&project, &["worktree", "add", "--quiet", "../linked"]);
         let linked = machine.root.join("work/linked");
         assert_eq!(machine.missing(&inside), from_ref(&project));
-        assert_eq!(machine.missing(&linked), from_ref(&linked));
+        assert_eq!(machine.missing(&linked), from_ref(&project));
 
         machine.say_yes(&inside);
 
@@ -1129,6 +1151,85 @@ mod tests {
         assert!(matches!(gone, Err(CheckError::Folder { .. })), "{gone:?}");
         let file = machine.trust.standing(&file);
         assert!(matches!(file, Err(CheckError::NotFolder(_))), "{file:?}");
+    }
+
+    /// Refuse a start in `folder` and say yes to what the refusal's command asks about first,
+    /// which is the folder the refusal names and `needed`.
+    fn say_yes_as_refused(machine: &Machine, folder: &Path, needed: &Path) {
+        let refused = machine.trust.admit_unasked(folder).unwrap_err().to_string();
+        let named = format!("you haven't trusted {}.\n", needed.display());
+        assert!(refused.contains(&named), "{refused}");
+        let command = format!("in a terminal{}\n", advice(needed));
+        assert!(refused.contains(&command), "{refused}");
+        machine.say_yes_to_all(needed);
+    }
+
+    #[test]
+    fn the_command_a_refused_worktree_gives_lets_every_worktree_start() {
+        let machine = Machine::new();
+        let project = machine.repository("project");
+        let bare = machine.folder("bare/.git");
+        let bare_text = bare.to_str().unwrap();
+        git(&project, &["clone", "--quiet", "--bare", ".", bare_text]);
+        let part = machine.repository("outer/part");
+        let kept = machine.folder("outer/.git/modules").join("part");
+        fs::rename(part.join(".git"), &kept).unwrap();
+        fs::write(part.join(".git"), "gitdir: ../.git/modules/part\n").unwrap();
+        fs::write(kept.join("config"), "[core]\n\tworktree = ../../../part\n").unwrap();
+        // A repository around your home folder, whose main folder holds everything of yours.
+        let home = machine.repository("home");
+
+        for (at, name, needed) in [
+            (&project, "project", &project),
+            (&bare, "bare", &bare),
+            (&part, "part", &kept),
+            (&home, "home", &home.join(".git")),
+        ] {
+            let worktrees = ["one", "two"].map(|number| {
+                let worktree = machine.root.join(format!("linked/{name}-{number}"));
+                git(
+                    at,
+                    &["worktree", "add", "--quiet", worktree.to_str().unwrap()],
+                );
+                worktree
+            });
+
+            say_yes_as_refused(&machine, &worktrees[0], needed);
+
+            for worktree in &worktrees {
+                assert_eq!(machine.missing(worktree), NOTHING, "{}", worktree.display());
+            }
+        }
+        // A submodule is named by its own folder, not by the one that keeps its Git files.
+        machine.say_no(&kept);
+        assert_eq!(machine.missing(&part), from_ref(&part));
+    }
+
+    #[test]
+    fn a_repository_cannot_have_the_refusal_name_a_folder_that_is_not_its_own() {
+        let machine = Machine::new();
+        let project = machine.repository("download/project");
+        git(&project, &["worktree", "add", "--quiet", "../linked"]);
+        let settings = project.join(".git/config");
+        let around = machine.root.display().to_string().replace('\\', "/");
+        fs::write(&settings, format!("[core]\n\tworktree = \"{around}\"\n")).unwrap();
+
+        let linked = machine.root.join("download/linked");
+        assert_eq!(machine.missing(&linked), [project.join(".git")]);
+    }
+
+    #[test]
+    fn a_refusal_gives_the_command_for_the_folder_that_lacks_the_yes() {
+        let machine = Machine::new();
+        let project = machine.repository("above/project");
+        let part = machine.folder("above/project/part");
+
+        say_yes_as_refused(&machine, &part, &project);
+        assert_eq!(machine.missing(&part), NOTHING);
+
+        let above = machine.load("above");
+        say_yes_as_refused(&machine, &part, &above);
+        assert_eq!(machine.missing(&part), NOTHING);
     }
 
     #[test]

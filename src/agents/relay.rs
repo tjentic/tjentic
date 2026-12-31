@@ -5,7 +5,7 @@ mod service;
 pub(super) mod stream;
 pub(super) mod threads;
 
-use super::trust::{Trust, advice};
+use super::trust::Trust;
 use crate::{
     command::Group,
     development::{self, CommandExt as _},
@@ -15,6 +15,7 @@ use crate::{
         session::{Caller, Start, Wrapper},
         standards::Skills,
     },
+    escape::StrExt as _,
     folders::{Folders, PathExt as _},
     plugins::revisions::copies,
     processes::Table,
@@ -485,13 +486,15 @@ impl Relay {
     }
 
     pub(super) fn one_off(&self, folder: &Path) -> Result<Option<tempfile::TempDir>> {
-        if self.trust.covers(folder)? {
+        let Some(untrusted) = self.trust.outstanding(folder)?.into_iter().next() else {
             return Ok(None);
-        }
-        eprintln!(
-            "tj: using an empty folder for this request. To trust the project, run in a terminal{}",
-            advice(folder)
+        };
+        let said = format!(
+            "tj: using an empty folder for this request, because you haven't trusted {untrusted}. \
+             To trust it, run in a terminal{}",
+            untrusted.advice()
         );
+        eprintln!("{}", said.for_terminal());
         Ok(Some(self.empty()?))
     }
 }

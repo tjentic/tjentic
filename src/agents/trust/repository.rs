@@ -118,6 +118,14 @@ fn main_folder(git: &Path) -> Option<PathBuf> {
     }
 }
 
+/// As [`main_folder`], when that folder's own `.git` leads back to `git`: a repository's settings
+/// can name any folder, and only its own may stand for it.
+pub(super) fn own_main_folder(git: &Path) -> Option<PathBuf> {
+    main_folder(git).filter(
+        |main| matches!(Checkout::read(main), Some(Checkout::Repository(leads)) if leads == git),
+    )
+}
+
 /// More than any settings file Git writes, and little enough to read before anyone trusts it.
 const LARGEST: u64 = 1024 * 1024;
 

@@ -256,7 +256,7 @@ pub(super) mod linux {
                     }
                     let is_another_s = is_another_user_s(id);
                     program.exited = is_another_s.is_none();
-                    is_another_s != Some(false)
+                    is_another_s == Some(true)
                 }
                 Err(_) => {
                     program.exited = true;

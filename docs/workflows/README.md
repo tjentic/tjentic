@@ -306,7 +306,7 @@ Ctrl-C, closing the terminal or a `SIGTERM`, unless [another session's agent](..
 
 When the connection to GitHub fails, TJ makes the same call again after 1, 2, 4 and 8 seconds before the review gives up. Ctrl-C ends the pauses. This covers reading the pull request, fetching its commits, setting the status and posting the comment, but not a call GitHub leaves unanswered for a minute.
 
-A finished review whose comment wasn't posted is kept in TJ's state folder on your machine, and the terminal says so. Run `tj review` again: TJ posts it and sets its status without running a reviewer. It keeps the lane stated for it, whatever lane the second run states.
+A finished review whose comment wasn't posted is kept in TJ's state folder on your machine, and the terminal says so. Run `tj review` again: TJ posts it and sets its status without running a reviewer. It keeps the lane stated for it, whatever lane the second run states. To use a more capable one, run it once more.
 
 - It first deletes any part of that comment an earlier run left on the pull request, so none is there twice.
 - It files nothing more. A finding that can wait stays open, with a File box to tick.
@@ -339,7 +339,12 @@ TJ keeps a record of each pull request's findings in a hidden block that ends it
   - **Settled findings:** a finding that names a fixed one reopens it, taking the new finding's severity and wording. The reviewer is told not to report a waived or filed finding again while its code is unchanged. A finding that names one anyway, or names a reopened one a second time, is tracked as its own, and the earlier one stays as it was. TJ doesn't file such a repeat unless a later round recommends filing it again.
 - **The whole pull request is read again** after a rebase, a retarget to another base branch, even with nothing pushed, a merge of the base that needed conflicts resolved, or whenever the last reviewed commit isn't in the head's history.
 - **Only the base branch merged in** since the last round: no reviewer runs, and the record moves to the new head with its status.
-- **Nothing new**, at the same head, base branch and merge base, with nothing ticked: no reviewer runs, no comment is posted, and the status is set again. TJ still fetches, to compare the merge base, so a base branch force-pushed back is read again.
+- **Nothing new**, at the same head, base branch and merge base, with nothing ticked: no reviewer runs, no comment is posted, and the status is set again. TJ still fetches, to compare the merge base, so a base branch force-pushed back is read again. The terminal says that the run repeats the earlier result, and the least capable lane any part was read on.
+- **A more capable lane** than any part of the change was reviewed on, with nothing new or only the base branch merged in: the whole pull request is read again on that lane, as the next round.
+  - The record keeps the least capable lane any part was reviewed on, since a later round reads only what changed.
+  - When another model stood in for the lane's own at its limit, the review counts as one lane lower. State the same lane again to have its own model read the pull request.
+  - A record from before TJ kept the lane counts as reviewed on a less capable one.
+  - A run that applies ticked boxes, or a pull request that waits for fixes or a decision, still runs no reviewer. The terminal says the lane wasn't used.
 
 Every comment with an open finding offers a box to waive it and, where TJ can file and the finding can't expose a secret, a box to file it as its own tracker item.
 

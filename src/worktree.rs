@@ -1423,8 +1423,8 @@ impl Detached {
 
     /// What changed since `record`'s head `P` to `candidate`'s head: the
     /// diff from `P` moved onto today's merge base, written to `diff` relative to the checkout's
-    /// root, and the lines it touches. `git merge-tree` moves `P` onto the base, so a merge of
-    /// the base branch drops out, and writes only a tree, so the checkout needs no Git identity.
+    /// root unless it is empty, and the lines it touches. `git merge-tree` moves `P` onto the
+    /// base, so a merge of the base branch drops out, and writes only a tree, so the checkout needs no Git identity.
     /// `None` when there is no such change to read: the pull request has another base branch
     /// than the record's, `P` isn't in the head's history, as after a
     /// rebase, the record's merge base isn't in today's, as after a retarget, or `P` doesn't
@@ -1516,8 +1516,6 @@ impl Detached {
         ])
         .and_then(Answer::printed)
         .map_err(failed)?;
-        let file = self.root().join(diff);
-        fs::write(&file, printed).map_err(|source| SinceError::Write { file, source })?;
         let listed = git(&[
             "--attr-source",
             attributes,
@@ -1562,6 +1560,11 @@ impl Detached {
             .and_then(Answer::printed)
             .map_err(failed)?;
             hunks.read(&path, &String::from_utf8_lossy(&one));
+        }
+        // With nothing changed, a round that reads the whole pull request finds no empty diff.
+        if !hunks.is_empty() {
+            let file = self.root().join(diff);
+            fs::write(&file, printed).map_err(|source| SinceError::Write { file, source })?;
         }
         Ok(Some(Since::new(
             previous.clone(),

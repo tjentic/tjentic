@@ -1044,6 +1044,11 @@ impl Request {
         &self.progress
     }
 
+    /// Whether an attempt to create the item was sent and not refused, so it may exist.
+    pub fn is_sent(&self) -> bool {
+        !matches!(self.progress, Progress::Requested { .. })
+    }
+
     fn refuse(&self, change: &'static str) -> TransitionError {
         TransitionError {
             state: self.progress.as_str(),

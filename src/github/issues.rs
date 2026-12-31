@@ -373,6 +373,45 @@ impl Issues {
         }
         Ok(())
     }
+
+    /// The issues the variables `which` select and `keep` keeps, each variable as
+    /// `gh api graphql -f` takes it.
+    fn listed(
+        &self,
+        which: &[&str],
+        keep: impl Fn(&ListedIssue) -> bool,
+    ) -> Result<Vec<Listed>, ListError> {
+        let failed = |source| ListError {
+            tracker: TRACKER,
+            source,
+        };
+        let owner = format!("owner={}", self.repository.owner());
+        let name = format!("repo={}", self.repository.name());
+        let mut variables = vec!["-f", &owner, "-f", &name];
+        for variable in which {
+            variables.extend(["-f", variable]);
+        }
+        let listed: Vec<ListedIssue> = pages::all(LISTED, &variables, |args| {
+            self.read(args).map_err(Into::into)
+        })
+        .map_err(failed)?;
+        listed
+            .into_iter()
+            .filter(&keep)
+            .map(|issue| {
+                let at = Address {
+                    number: issue.number,
+                    url: &issue.url,
+                };
+                Ok(Listed {
+                    item: at
+                        .item(self.destination.tracker())
+                        .map_err(|error| failed(error.into()))?,
+                    title: issue.title,
+                })
+            })
+            .collect()
+    }
 }
 
 impl Tracker for Issues {
@@ -529,30 +568,15 @@ impl Tracker for Issues {
     }
 
     fn open(&self) -> Result<Vec<Listed>, ListError> {
-        let failed = |source| ListError {
-            tracker: TRACKER,
-            source,
-        };
-        let owner = format!("owner={}", self.repository.owner());
-        let name = format!("repo={}", self.repository.name());
-        let open: Vec<OpenIssue> = pages::all(OPEN, ["-f", &owner, "-f", &name], |args| {
-            self.read(args).map_err(Into::into)
+        self.listed(&["states[]=OPEN"], |_| true)
+    }
+
+    fn closed_since(&self, since: DateTime<Utc>) -> Result<Vec<Listed>, ListError> {
+        // GitHub filters by when an issue changed, which is no earlier than when it closed.
+        let changed = format!("since={}", since.to_rfc3339_opts(SecondsFormat::Secs, true));
+        self.listed(&["states[]=CLOSED", &changed], |issue| {
+            issue.closed_at.is_some_and(|closed| closed >= since)
         })
-        .map_err(failed)?;
-        open.into_iter()
-            .map(|issue| {
-                let at = Address {
-                    number: issue.number,
-                    url: &issue.url,
-                };
-                Ok(Listed {
-                    item: at
-                        .item(self.destination.tracker())
-                        .map_err(|error| failed(error.into()))?,
-                    title: issue.title,
-                })
-            })
-            .collect()
     }
 
     fn read(&self, item: &Reference) -> Result<Saved, ReadError> {
@@ -850,14 +874,19 @@ struct User {
     login: String,
 }
 
-/// A page of a repository's open issues, oldest first.
-const OPEN: &str = "query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){page:issues(states:OPEN,first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url}pageInfo{hasNextPage endCursor}}}}";
+/// A page of a repository's issues in `$states`, changed at or after `$since` where it is given,
+/// oldest first. It starts after an issue, not at a page number, so an issue closed while the pages
+/// are read moves no other one off them.
+const LISTED: &str = "query($owner:String!,$repo:String!,$states:[IssueState!]!,$since:DateTime,$after:String){repository(owner:$owner,name:$repo){page:issues(states:$states,filterBy:{since:$since},first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url closedAt}pageInfo{hasNextPage endCursor}}}}";
 
 #[derive(Deserialize)]
-struct OpenIssue {
+#[serde(rename_all = "camelCase")]
+struct ListedIssue {
     number: u64,
     title: String,
     url: String,
+    /// When it closed, or nothing while it is open.
+    closed_at: Option<DateTime<Utc>>,
 }
 
 /// Where GitHub says an issue is.

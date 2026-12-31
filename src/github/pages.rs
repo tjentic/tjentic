@@ -69,13 +69,13 @@ pub(super) struct PageInfo {
     end_cursor: Option<String>,
 }
 
-/// Every entry of the list `query` names `page`, of the repository that the arguments
-/// `repository` give as `owner` and `repo`, each page sent with `read`. The query takes `after`,
-/// so a page starts after an entry, not at a page number, and one closed while the pages are read
-/// moves no other off them.
+/// Every entry of the list `query` names `page`, each page sent with `read`. The arguments
+/// `variables` give the repository as `owner` and `repo`, and any others the query takes. The query
+/// takes `after`, so a page starts after an entry, not at a page number, and one closed while the
+/// pages are read moves no other off them.
 pub(super) fn all<T, E: From<PageError>>(
     query: &str,
-    repository: [&str; 4],
+    variables: &[&str],
     read: impl Fn(&[&str]) -> Result<Reply<T>, E>,
 ) -> Result<Vec<T>, E> {
     let query = format!("query={query}");
@@ -83,7 +83,7 @@ pub(super) fn all<T, E: From<PageError>>(
     let mut after: Option<String> = None;
     loop {
         let mut args = vec!["graphql", "-f", &query];
-        args.extend(repository);
+        args.extend(variables);
         if let Some(after) = &after {
             args.extend(["-f", after]);
         }

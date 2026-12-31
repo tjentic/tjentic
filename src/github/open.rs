@@ -198,7 +198,7 @@ impl<'a> Reader<'a> {
 
     fn all<T: DeserializeOwned>(&self, query: &str) -> Result<Vec<T>, ListError> {
         // `gh` fills in the clone's own repository, only in an `-F` field.
-        let repository = ["-F", "owner={owner}", "-F", "repo={repo}"];
+        let repository = &["-F", "owner={owner}", "-F", "repo={repo}"];
         pages::all(query, repository, |args| self.read(args))
     }
 

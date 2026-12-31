@@ -207,6 +207,7 @@ What it doesn't cover:
 - **Branches and pull requests a session opens itself**, such as with `git switch -c` or `gh pr create`. TJ doesn't see those commands.
 - **A pull request nobody waits for.** `tj review` doesn't check the choice.
 - **An item filed for another session.** That session isn't shown what overlaps.
+- **Pull requests of another repository**, such as the one your fork came from. TJ shows those of the clone's own.
 - **Pull requests outside GitHub**, and the text of an item that isn't a GitHub issue.
 - **Work that names no file.** Nothing overlaps it until its pull request is open.
 - **The rest of a pull request whose files can't all be read**, such as one with thousands. TJ says which pull request that is.

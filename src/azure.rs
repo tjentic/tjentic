@@ -638,6 +638,38 @@ impl Boards {
         );
         self.get(&url)
     }
+
+    /// The work items `select` selects, given each of the tracker's types with its closed states,
+    /// or none when there is nothing to ask for.
+    fn listed(
+        &self,
+        select: impl Fn(&[(String, BTreeSet<String>)]) -> Option<Wiql>,
+    ) -> Result<Vec<Listed>, ListError> {
+        let failed = |source| ListError {
+            tracker: TRACKER,
+            source,
+        };
+        let types = self
+            .types_with_closed_states()
+            .map_err(|error| failed(error.into()))?;
+        let Some(wiql) = select(&types) else {
+            return Ok(Vec::new());
+        };
+        let ids = self.query(&wiql).map_err(|error| failed(error.into()))?;
+        let mut listed = Vec::new();
+        for work in self.titled(&ids).map_err(|error| failed(error.into()))? {
+            listed.push(Listed {
+                item: self
+                    .item(work.id, work.links.as_ref())
+                    .map_err(|error| failed(error.into()))?,
+                title: work
+                    .fields
+                    .and_then(|fields| fields.title)
+                    .unwrap_or_default(),
+            });
+        }
+        Ok(listed)
+    }
 }
 
 /// An operation that sets `field` to `value`.
@@ -808,29 +840,11 @@ impl Tracker for Boards {
     }
 
     fn open(&self) -> Result<Vec<Listed>, ListError> {
-        let failed = |source| ListError {
-            tracker: TRACKER,
-            source,
-        };
-        let types = self
-            .types_with_closed_states()
-            .map_err(|error| failed(error.into()))?;
-        let ids = self
-            .query(&Wiql::open(&types))
-            .map_err(|error| failed(error.into()))?;
-        let mut open = Vec::new();
-        for work in self.titled(&ids).map_err(|error| failed(error.into()))? {
-            open.push(Listed {
-                item: self
-                    .item(work.id, work.links.as_ref())
-                    .map_err(|error| failed(error.into()))?,
-                title: work
-                    .fields
-                    .and_then(|fields| fields.title)
-                    .unwrap_or_default(),
-            });
-        }
-        Ok(open)
+        self.listed(|types| Some(Wiql::open(types)))
+    }
+
+    fn closed_since(&self, since: DateTime<Utc>) -> Result<Vec<Listed>, ListError> {
+        self.listed(|types| Wiql::closed(types, since))
     }
 
     fn read(&self, item: &Reference) -> Result<Saved, ItemReadError> {
@@ -1331,6 +1345,31 @@ impl Wiql {
                 Self::in_open_states(types)
             ),
         }
+    }
+
+    /// The work items of any of `types` in one of its type's closed states that changed at or
+    /// after `since`, or nothing when no type has one. Not every process keeps when an item
+    /// closed.
+    fn closed(types: &[(String, BTreeSet<String>)], since: DateTime<Utc>) -> Option<Self> {
+        let closed: Vec<String> = types
+            .iter()
+            .filter(|(_, closed)| !closed.is_empty())
+            .map(|(name, closed)| {
+                format!(
+                    "([System.WorkItemType] = {} AND [System.State] IN ({}))",
+                    Self::literal(name),
+                    Self::list(closed)
+                )
+            })
+            .collect();
+        (!closed.is_empty()).then(|| Self {
+            query: format!(
+                "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
+                 AND ({}) AND [System.ChangedDate] >= {} ORDER BY [System.Id]",
+                closed.join(" OR "),
+                Self::literal(&since.to_rfc3339_opts(SecondsFormat::Secs, true))
+            ),
+        })
     }
 
     /// The work items the signed-in user created whose description holds `marker`, each of one

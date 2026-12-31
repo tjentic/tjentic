@@ -23,6 +23,7 @@ use crate::{
         tab::Items,
     },
     folders::Folders,
+    gates::pull_requests::overlap,
     ipc::runtime::{Runtime, tokio},
     notes::session as notes,
     processes::{
@@ -268,7 +269,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 )
                 .into());
             }
-            let offer = offer(&mut store, &handoff)?;
+            let offer = offer(&mut store, handoff)?;
             return Ok(serde_json::to_value(offer)?);
         }
         Action::Close => {
@@ -331,7 +332,7 @@ fn offer_folder(handoff: &Handoff) -> std::io::Result<PathBuf> {
 }
 
 /// What the host opens for `handoff`, unless a session has its item or its recipient open.
-fn offer(store: &mut Store, handoff: &Handoff) -> Result<app::Open> {
+fn offer(store: &mut Store, mut handoff: Handoff) -> Result<app::Open> {
     let item = &handoff.item;
     let tracked = items::offered(&handoff.transfer, item);
     let tracker = items::tracker(item.worktree());
@@ -362,7 +363,15 @@ fn offer(store: &mut Store, handoff: &Handoff) -> Result<app::Open> {
     let named = Items::new(&tracked, tracker.as_ref());
     let title = item.title().map_or(item.name(), TabTitle::as_str);
     let title = named.name(title, &named, &Items::default());
-    Ok(app::Open::new(handoff, title, recipient.as_ref())?)
+    let folder = handoff.directory.as_deref();
+    let folder = folder
+        .unwrap_or_else(|| handoff.item.worktree())
+        .to_path_buf();
+    if let Some(mut prompt) = handoff.prompt.take() {
+        overlap::tell(&mut prompt, &folder, &handoff, &tracked, None);
+        handoff.prompt = Some(prompt);
+    }
+    Ok(app::Open::new(&handoff, title, recipient.as_ref())?)
 }
 
 fn wait(store: &mut Store, thread: Handle, owner: Wrapper) -> Result<()> {

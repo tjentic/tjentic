@@ -38,7 +38,10 @@ use tj::{
     },
     escape::StrExt as _,
     folders::Folders,
-    gates::items::duplicates::{self, Difference, Doubt},
+    gates::{
+        items::duplicates::{self, Difference, Doubt},
+        pull_requests::overlap,
+    },
     github::issues::Issues,
     ipc::runtime::Runtime,
     project::{self, Purpose, design, items, parts::Settings},
@@ -505,6 +508,9 @@ struct Printed<'a> {
     /// How that session hears of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     told: Option<&'static str>,
+    /// What is open on the files the item names, when the session that filed it owns it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlapping: Option<String>,
     /// The items `create` found like the one it filed, where the repository only warns of them.
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
@@ -547,6 +553,7 @@ impl<'a> Printed<'a> {
             missing: Vec::new(),
             owner: None,
             told: None,
+            overlapping: None,
             warning: None,
             next: None,
         }
@@ -1207,11 +1214,25 @@ impl Creation {
                 )
             })?);
         }
+        let overlapping = match request.progress().item() {
+            Some(created) if filer.is_some() && owner == filer => overlap::on_take(
+                &place.worktree,
+                &format!(
+                    "{}\n{}",
+                    request.item().title().as_str(),
+                    request.item().description().render()
+                ),
+                std::slice::from_ref(created.reference()),
+                None,
+            ),
+            _ => None,
+        };
         Ok(Printed {
             owner: Some(
                 owner.map_or_else(|| Assignee::NOBODY.to_owned(), |owner| owner.to_string()),
             ),
             told,
+            overlapping,
             warning,
             outcome: Some(source.as_str()),
             tracker: Some(&place.name),

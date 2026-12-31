@@ -72,6 +72,7 @@ use crate::{
         tracker::{self, Reference},
     },
     folders::{Folders, PathExt as _, UnknownError},
+    gates::pull_requests::overlap,
     history::{self, claude::Profile as ClaudeProfile},
     ipc::{
         link::{ConnectError, Copies, Link},
@@ -950,6 +951,16 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
                     list.push(item.clone());
                 }
             }
+        }
+        if let Some(prompt) = &mut opening.prompt {
+            let folder = &opening.folder;
+            overlap::tell(
+                prompt,
+                folder,
+                &handoff,
+                &opening.handed,
+                Some(tab.endings.flag()),
+            );
         }
     }
     let opening = opening.recorded(&tab.runtime, &tab.worker)?;

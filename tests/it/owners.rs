@@ -133,8 +133,9 @@ fn here(judgement: &str) -> [&str; 8] {
     ]
 }
 
-/// Save in the profile of `root` that the Claude session `id` runs on L3's model and effort.
-fn runs_on_l3(root: &Path, id: &str) {
+/// Save in the profile of `root` that the Claude session `id` runs on L3's model and effort, so
+/// work it keeps on L3 needs no restart.
+pub(super) fn runs_on_l3(root: &Path, id: &str) {
     let history = root.join("claude/projects/kept");
     fs::create_dir_all(&history).unwrap();
     let last = json!({"type": "assistant", "sessionId": id, "effort": "high",
@@ -144,7 +145,7 @@ fn runs_on_l3(root: &Path, id: &str) {
 
 /// What the command `make` builds gives, once the agent it runs for has answered the judgement TJ
 /// asks for first, if it asks.
-fn answered(make: impl Fn() -> Command) -> Output {
+pub(super) fn answered(make: impl Fn() -> Command) -> Output {
     let asked = make().output().unwrap();
     let said = serde_json::from_slice::<Value>(&asked.stdout).unwrap_or_default();
     match said["judgement"].as_str() {

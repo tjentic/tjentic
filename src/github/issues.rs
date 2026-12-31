@@ -13,7 +13,10 @@ use serde::{
 };
 use thiserror::Error;
 
-use super::api::{self, Failure, Rejection, RequestError};
+use super::{
+    api::{self, Failure, Rejection, RequestError},
+    pages,
+};
 use crate::domain::{
     forge::Repository,
     item::{
@@ -382,49 +385,32 @@ impl Issues {
             tracker: TRACKER,
             source,
         };
-        let (owner, name) = (self.repository.owner(), self.repository.name());
-        let (query, owner) = (format!("query={LISTED}"), format!("owner={owner}"));
-        let name = format!("repo={name}");
-        let mut listed = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let mut args = vec!["graphql", "-f", &query, "-f", &owner, "-f", &name];
-            for variable in which {
-                args.extend(["-f", variable]);
-            }
-            if let Some(after) = &after {
-                args.extend(["-f", after]);
-            }
-            let page = self
-                .read::<ListReply>(&args)
-                .map_err(|error| failed(error.into()))?
-                .page()
-                .map_err(|error| failed(error.into()))?;
-            for issue in page.nodes.into_iter().filter(&keep) {
+        let owner = format!("owner={}", self.repository.owner());
+        let name = format!("repo={}", self.repository.name());
+        let mut variables = vec!["-f", &owner, "-f", &name];
+        for variable in which {
+            variables.extend(["-f", variable]);
+        }
+        let listed: Vec<ListedIssue> = pages::all(LISTED, &variables, |args| {
+            self.read(args).map_err(Into::into)
+        })
+        .map_err(failed)?;
+        listed
+            .into_iter()
+            .filter(&keep)
+            .map(|issue| {
                 let at = Address {
                     number: issue.number,
                     url: &issue.url,
                 };
-                listed.push(Listed {
+                Ok(Listed {
                     item: at
                         .item(self.destination.tracker())
                         .map_err(|error| failed(error.into()))?,
                     title: issue.title,
-                });
-            }
-            match page.page_info {
-                PageInfo {
-                    has_next_page: true,
-                    end_cursor: Some(cursor),
-                } => after = Some(format!("after={cursor}")),
-                PageInfo {
-                    has_next_page: true,
-                    end_cursor: None,
-                } => return Err(failed(PageError::Unfinished.into())),
-                PageInfo { .. } => break,
-            }
-        }
-        Ok(listed)
+                })
+            })
+            .collect()
     }
 }
 
@@ -891,37 +877,7 @@ struct User {
 /// A page of a repository's issues in `$states`, changed at or after `$since` where it is given,
 /// oldest first. It starts after an issue, not at a page number, so an issue closed while the pages
 /// are read moves no other one off them.
-const LISTED: &str = "query($owner:String!,$repo:String!,$states:[IssueState!]!,$since:DateTime,$after:String){repository(owner:$owner,name:$repo){issues(states:$states,filterBy:{since:$since},first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url closedAt}pageInfo{hasNextPage endCursor}}}}";
-
-/// GitHub's reply to [`LISTED`].
-#[derive(Deserialize)]
-struct ListReply {
-    #[serde(default)]
-    errors: Vec<Refusal>,
-    data: Option<ListData>,
-}
-
-#[derive(Deserialize)]
-struct Refusal {
-    message: String,
-}
-
-#[derive(Deserialize)]
-struct ListData {
-    repository: Option<ListRepository>,
-}
-
-#[derive(Deserialize)]
-struct ListRepository {
-    issues: ListPage,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ListPage {
-    nodes: Vec<ListedIssue>,
-    page_info: PageInfo,
-}
+const LISTED: &str = "query($owner:String!,$repo:String!,$states:[IssueState!]!,$since:DateTime,$after:String){repository(owner:$owner,name:$repo){page:issues(states:$states,filterBy:{since:$since},first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url closedAt}pageInfo{hasNextPage endCursor}}}}";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -931,41 +887,6 @@ struct ListedIssue {
     url: String,
     /// When it closed, or nothing while it is open.
     closed_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
-}
-
-/// GitHub's reply doesn't hold a page of issues.
-#[derive(Debug, Error)]
-enum PageError {
-    /// It refused the query, or part of it.
-    #[error("GitHub refused to list the issues: {0}")]
-    Refused(String),
-    /// The repository isn't there, or this sign-in can't see it.
-    #[error("GitHub shows no such repository")]
-    Missing,
-    /// It has more pages and doesn't say where the next starts.
-    #[error("GitHub didn't say where its next page of issues starts")]
-    Unfinished,
-}
-
-impl ListReply {
-    /// The page, when all of it came back.
-    fn page(self) -> Result<ListPage, PageError> {
-        if !self.errors.is_empty() {
-            let said: Vec<String> = self.errors.into_iter().map(|e| e.message).collect();
-            return Err(PageError::Refused(said.join("; ")));
-        }
-        self.data
-            .and_then(|data| data.repository)
-            .map(|repository| repository.issues)
-            .ok_or(PageError::Missing)
-    }
 }
 
 /// Where GitHub says an issue is.

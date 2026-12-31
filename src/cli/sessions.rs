@@ -19,7 +19,7 @@ use tj::{
     },
     escape::StrExt,
     folders::Folders,
-    gates::items::ownership::Change,
+    gates::{items::ownership::Change, pull_requests::overlap},
     history::Profiles,
     ipc::runtime::Runtime,
     processes::Table as ProcessTable,
@@ -188,6 +188,9 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             )?;
             warn(&change);
             change.record(&mut store, now)?;
+            if role == Role::owner() {
+                show_overlaps(&item, invocation);
+            }
             format!("linked {handle} to {item} as {}", role.as_str())
         }
         Command::Show { session } => {
@@ -262,12 +265,24 @@ fn take(
         warn(&change);
         store.register_in_host(own, folder, invocation.context.host(), now)?;
         change.record(store, now)?;
+        show_overlaps(item, invocation);
         said.push(format!("linked {own} to {item} as {}", Role::OWNER));
     }
     if let Some(taken) = taken {
         said.push(taken.finish(calling, invocation, store, name, action)?);
     }
     Ok(said.join("\n"))
+}
+
+/// Say what is open on the files that `item`, which a session just took, names.
+fn show_overlaps(item: &Reference, invocation: &Invocation) {
+    let folder = invocation.directory().ok();
+    let worktree = folder.and_then(|folder| Worktree::discover(folder).ok());
+    let told = worktree
+        .and_then(|worktree| overlap::on_take(&worktree, "", std::slice::from_ref(item), None));
+    if let Some(told) = told {
+        eprintln!("tj: {}", told.for_terminal());
+    }
 }
 
 /// Say what `change` breaks where the repository only warns of it.

@@ -27,7 +27,7 @@ use self::{
     comment::{Comment, Note, Pages, Tail},
     patience::Patience,
 };
-use super::api::{PAGE, RequestError, Response, State, Stop, api, read, read_in};
+use super::api::{PAGE, RequestError, Response, State, Stop, TIMEOUT, api, read, read_in};
 use crate::{
     domain::{
         forge::{Oid, OidError, PullRef, ReferenceError, Repository, RepositoryError},
@@ -281,6 +281,7 @@ impl Pull {
                     clone,
                     &["repos/{owner}/{repo}"],
                     Stop::Apart(patience.stop()),
+                    TIMEOUT,
                 )
             })
             .map_err(|source| ReadError::Clone {

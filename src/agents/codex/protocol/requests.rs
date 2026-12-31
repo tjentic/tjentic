@@ -370,8 +370,9 @@ impl<'a> Requests<'a> {
                     return Err("send the handoff as the first turn of its chat".into());
                 }
                 // Codex starts a queued message by itself, and has no field in one for these.
-                if self.reopens(queued.thread_id) || self.threads.awaits_standards(queued.thread_id)
-                {
+                let awaits_standards = self.threads.awaits_standards(queued.thread_id)
+                    && !self.is_delivering(queued.thread_id);
+                if self.reopens(queued.thread_id) || awaits_standards {
                     // The turn on its way may be bringing them, and a resume may change them.
                     self.available(queued.thread_id, Operation::Transition)?;
                     return Err("Codex doesn't have this chat's current project standards yet. Send a message without queueing it first, so that Codex gets them".into());
@@ -496,6 +497,11 @@ impl<'a> Requests<'a> {
             let turn = self
                 .threads
                 .turn(id, cwd, input.iter().filter_map(Input::text))?;
+            let turn = if self.is_delivering(id) {
+                turn.and_then(Update::without_standards)
+            } else {
+                turn
+            };
             (turn, Change::Turn)
         } else {
             let relocation = self.threads.relocate(id, cwd)?;
@@ -521,14 +527,25 @@ impl<'a> Requests<'a> {
         Ok(delivery)
     }
 
+    /// Whether TJ's own request is bringing the thread `id` its changed standards.
+    fn is_delivering(&self, id: Uuid) -> bool {
+        self.pending.values().any(
+            |pending| matches!(pending, Pending::Delivery(Some(update)) if update.thread() == id),
+        )
+    }
+
     /// Give the running thread `id` its standards when they changed and no turn is bringing them.
     /// Codex starts a queued message by itself, so no request of the app carries them to it.
+    // WORKAROUND(Codex 0.172.0, https://github.com/tjentic/tjentic/issues/853): a loaded thread
+    // keeps its old developer instructions, whatever a resume gives it. Remove, with
+    // `Pending::Delivery` and `deliveries`, when a message queued before a resume runs with the
+    // developer instructions the resume named.
     fn deliver(&mut self, id: Uuid) {
-        let is_bringing = |pending: &Pending| {
-            matches!(pending, Pending::Update { update, .. } | Pending::Delivery(Some(update))
+        let is_turn_bringing = |pending: &Pending| {
+            matches!(pending, Pending::Update { update, .. }
                 if update.thread() == id && update.standards().is_some())
         };
-        if self.pending.values().any(is_bringing) {
+        if self.is_delivering(id) || self.pending.values().any(is_turn_bringing) {
             return;
         }
         // The thread's next turn brings them otherwise.

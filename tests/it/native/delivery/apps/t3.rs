@@ -568,6 +568,11 @@ fn a_named_handoff_never_reaches_a_fresh_chat_in_the_same_folder() {
 /// Hold one app request between the relay and Codex until the test releases it.
 /// The installed helper still uses Codex directly to prepare each conversation.
 fn delay_requests(profile: &Profile) {
+    delay(profile, r#""id":"defer""#);
+}
+
+/// Hold the last request between the relay and Codex that has `part` until the test releases it.
+fn delay(profile: &Profile, part: &str) {
     use std::os::unix::fs::PermissionsExt as _;
     let real = which::which("codex").unwrap();
     let wrapper = profile.bin().join("codex");
@@ -578,7 +583,7 @@ fn delay_requests(profile: &Profile) {
 if [ "$2" != "--listen" ]; then exec '{0}' "$@"; fi
 while IFS= read -r line; do
     case "$line" in
-        *'"id":"defer"'*) held=$line; continue ;;
+        *'{part}'*) held=$line; continue ;;
         *'"method":"test/release"'*) line=$held ;;
     esac
     printf '%s\n' "$line"
@@ -767,6 +772,54 @@ fn a_message_queued_before_a_resume_runs_with_the_changed_standards() {
     }
     app.turn(&id, "Go on");
     let request = model.request_with("Go on").unwrap();
+    assert_eq!(super::occurrences(&request, &current), 1);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_running_chat_gets_its_changed_standards_once_whatever_the_app_sends_meanwhile() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    delay(&profile, r#""method":"thread/inject_items""#);
+    let folder = project(&profile, "notes");
+    let other = project(&profile, "unpicked");
+    let listen = ["app-server", "--listen", "stdio://"];
+    let mut app = App::start(&profile, &github, "codex", &folder, &listen);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    let call = model.call_codex(None, "exec_command", json!({"cmd":"true"}));
+    let running = model.hold_after(&call);
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":"Take a while"}]}),
+    );
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        std::fs::copy(other.join(file), folder.join(file)).unwrap();
+    }
+    app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
+
+    let queued = "Run once the turn ends";
+    app.call(
+        "thread/queue/add",
+        &json!({"threadId":id,"clientUserMessageId":"queued",
+        "input":[{"type":"text","text":queued}]}),
+    );
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":"Another thing"}]}),
+    );
+
+    app.send(&json!({"method":"test/release"}));
+    // Codex answers in order, so once this is answered it has the standards.
+    app.call("thread/loaded/list", &json!({}));
+    drop(running);
+    crate::claude::eventually("the queued message never ran", || {
+        model.request_with(queued).is_some()
+    });
+    let request = model.request_with(queued).unwrap();
+    let current = format!("unpicked: {}", super::ALWAYS);
     assert_eq!(super::occurrences(&request, &current), 1);
 }
 

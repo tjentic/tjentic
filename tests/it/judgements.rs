@@ -19,8 +19,8 @@ use tj::{
         client::Client,
         item::handoff::TabTitle,
         lane::{
-            Ladder, Lane,
-            judgement::{Answer, Context, Place, Reason},
+            Ladder, Lane, Reason,
+            judgement::{Answer, Context, Place},
             ports::Judgements,
         },
     },

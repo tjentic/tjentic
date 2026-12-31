@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    super::{client::Client, model::Model, profile::Profile, skills::MARKETPLACE},
+    super::{client::Client, model::Model, plugins::MARKETPLACE, profile::Profile},
     terminal::Terminal,
 };
 use crate::local_github::GitHub;

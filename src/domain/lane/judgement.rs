@@ -8,7 +8,7 @@ use newtype_uuid::{TypedUuid, TypedUuidKind, TypedUuidTag};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
-use super::{Lane, Setting};
+use super::{Lane, Reason, Setting};
 use crate::domain::{item::handoff::TabTitle, session::Handle, tracker::Reference};
 
 /// What an agent judges by where its repository names no skill: each lane's purpose, and what
@@ -31,31 +31,6 @@ pub fn text() -> String {
         Lane::L1.subagent(),
         Lane::L6.subagent(),
     )
-}
-
-/// Why a judgement is what it is, for a person to read.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Reason(String);
-
-/// The reason holds no words.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("the reason says why the work has its lane, so it can't be empty")]
-pub struct ReasonError;
-
-impl Reason {
-    /// `text` without the space around it.
-    pub fn new(text: &str) -> Result<Self, ReasonError> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(ReasonError);
-        }
-        Ok(Self(text.to_owned()))
-    }
-
-    /// Its words.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
 /// What an agent answers.

@@ -4,7 +4,11 @@
 //! ```toml
 //! [gates.items.ownership]
 //! mode = "refuse"   # or "warn", the default, or "off"
+//!
 //! [gates.pull-requests.overlap]
+//! mode = "refuse"
+//!
+//! [gates.skills.unread]
 //! mode = "refuse"
 //! ```
 //!
@@ -14,6 +18,7 @@
 
 pub mod items;
 pub mod pull_requests;
+pub mod skills;
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -57,6 +62,7 @@ impl Mode {
 pub struct Settings {
     items: items::Settings,
     pull_requests: pull_requests::Settings,
+    skills: skills::Settings,
 }
 
 /// The settings shared by gates that only need a mode.
@@ -125,6 +131,11 @@ impl Settings {
     pub fn pull_request_overlap(self) -> Mode {
         self.pull_requests.overlap.mode
     }
+
+    /// Whether an agent may take a step before it has the skills that cover it.
+    pub fn unread_skills(self) -> Mode {
+        self.skills.unread.mode
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +158,11 @@ mod tests {
             Mode::Refuse
         );
         assert_eq!(mode("[gates.items.ownership]\nmode = \"off\"\n"), Mode::Off);
+        let one = Settings::parse("[gates.skills.unread]\nmode = \"refuse\"\n", "main").unwrap();
+        assert_eq!(
+            (one.unread_skills(), one.item_ownership()),
+            (Mode::Refuse, Mode::Warn)
+        );
     }
 
     #[test]
@@ -174,5 +190,6 @@ mod tests {
         assert_eq!(gates.item_duplicates(), Mode::Refuse);
         assert_eq!(gates.item_ownership(), Mode::Refuse);
         assert_eq!(gates.pull_request_overlap(), Mode::Refuse);
+        assert_eq!(gates.unread_skills(), Mode::Refuse);
     }
 }

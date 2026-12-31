@@ -85,6 +85,9 @@ pub(super) struct Settings {
     pub(super) standards: Option<String>,
     pub(super) arguments: Vec<String>,
     pub(super) config: Value,
+    /// Why the client won't run TJ's hook, which nobody else is told.
+    #[serde(skip)]
+    pub(super) unhooked: Option<String>,
 }
 
 /// The installed command chose the standards before seeing the app's settings.

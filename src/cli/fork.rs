@@ -9,7 +9,10 @@ use tj::{
     agents::records::Last,
     domain::{
         item::handoff::TabTitle,
-        lane::judgement::{Answer, Call, Context, Door, Place, Reason, Work},
+        lane::{
+            Reason,
+            judgement::{Answer, Call, Context, Door, Place, Work},
+        },
         session::Handle,
     },
     ipc::runtime::Runtime,

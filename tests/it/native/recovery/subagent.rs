@@ -6,12 +6,14 @@ use std::{fs, io::Write as _};
 
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+use super::super::delivery::skills as covering;
 use super::{
     super::{
         client::Client,
         model::{Model, occurrences},
+        plugins::{self, ALWAYS, LISTED, UNUSED},
         profile::Profile,
-        skills::{self, ALWAYS, LISTED, UNUSED},
     },
     tab::Tab,
 };
@@ -46,11 +48,12 @@ fn a_subagent_works_on_its_lane_and_its_session_reads_its_answer(client: Client)
     config
         .write_all(b"[features]\nmulti_agent_v2 = true\n")
         .unwrap();
-    let (github, project) = (skills::github(), skills::project(&profile));
+    let (github, project) = (plugins::github(), plugins::project(&profile));
     let tab = Tab::selecting(client, &profile, &model, &project, &github);
     let refused = match client {
         Client::Claude => model.call_claude("Bash", json!({"command": "touch refused"})),
         Client::Codex => model.call_codex(
+            None,
             "exec_command",
             json!({
                 "cmd": "touch refused",
@@ -124,9 +127,11 @@ fn a_subagent_works_on_its_lane_and_its_session_reads_its_answer(client: Client)
             "Agent",
             json!({"description": own, "prompt": own, "subagent_type": "general-purpose"}),
         ),
-        Client::Codex => {
-            model.call_codex("spawn_agent", json!({"message": own, "task_name": "lexer"}))
-        }
+        Client::Codex => model.call_codex(
+            None,
+            "spawn_agent",
+            json!({"message": own, "task_name": "lexer"}),
+        ),
     };
     tab.say("Start one yourself.");
     tab.until("the call was never answered", || {
@@ -145,4 +150,48 @@ fn a_claude_subagent_works_on_its_lane_and_its_session_reads_its_answer() {
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
 fn a_codex_subagent_works_on_its_lane_and_its_session_reads_its_answer() {
     a_subagent_works_on_its_lane_and_its_session_reads_its_answer(Client::Codex);
+}
+
+/// TJ's hook works in a subagent, which has no screen.
+#[cfg(unix)]
+fn a_subagent_is_given_the_skill_that_covers_a_step_before_it(client: Client) {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let (github, project) = (covering::github(), covering::project(&profile));
+    let tab = Tab::selecting(client, &profile, &model, &project, &github);
+    let page = project.join("docs/page.md");
+    let write = match client {
+        Client::Claude => model.call_claude("Write", json!({"file_path": page, "content": "x"})),
+        Client::Codex => {
+            let command = json!({"cmd": "echo x > docs/page.md"});
+            model.call_codex(None, "exec_command", command)
+        }
+    };
+    model.only_when_asked(TASK);
+
+    tab.judges(TASK, "agents:l6");
+
+    tab.until("the subagent's step was never answered", || {
+        model.output(&write).is_some()
+    });
+    let answer = model.output(&write).unwrap();
+    assert!(
+        answer.contains("notes:pages covers docs/page.md"),
+        "{answer}"
+    );
+    assert!(!page.exists());
+}
+
+#[test]
+#[cfg(unix)]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn a_claude_subagent_is_given_the_skill_that_covers_a_step_before_it() {
+    a_subagent_is_given_the_skill_that_covers_a_step_before_it(Client::Claude);
+}
+
+#[test]
+#[cfg(unix)]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn a_codex_subagent_is_given_the_skill_that_covers_a_step_before_it() {
+    a_subagent_is_given_the_skill_that_covers_a_step_before_it(Client::Codex);
 }

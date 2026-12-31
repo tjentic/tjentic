@@ -12,6 +12,7 @@ atomic-write-file = "0.3"
 aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
 backon = { version = "1.7", default-features = false, features = ["std"] }
 base64 = "0.23"
+brush-parser = "0.5"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive"] }
 comfy-table = { version = "8", default-features = false }

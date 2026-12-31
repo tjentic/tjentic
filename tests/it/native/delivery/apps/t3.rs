@@ -3,7 +3,7 @@
 
 mod claude;
 
-use super::{App, Model, Profile, install, launch, project, skills};
+use super::{App, Model, Profile, install, launch, plugins, project};
 use newtype_uuid::GenericUuid as _;
 use serde_json::{Value, json};
 use std::{
@@ -175,7 +175,7 @@ fn handoff(
 fn every_chat_can_resume_while_its_last_handoff_waits_for_t3() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -221,7 +221,7 @@ fn every_chat_can_resume_while_its_last_handoff_waits_for_t3() {
 fn a_chat_that_ends_during_its_handoff_holds_up_no_other_chat() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -250,7 +250,7 @@ fn a_chat_that_ends_during_its_handoff_holds_up_no_other_chat() {
 fn a_relay_waiting_for_its_last_handoff_ends_when_asked() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -296,7 +296,7 @@ fn a_relay_waiting_for_its_last_handoff_ends_when_asked() {
 fn a_handoff_uses_the_senders_provider_and_only_one_chat_takes_the_item() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let (mut config, opened) = endpoint();
@@ -440,7 +440,7 @@ fn a_handoff_uses_the_senders_provider_and_only_one_chat_takes_the_item() {
 fn a_named_handoff_never_reaches_a_fresh_chat_in_the_same_folder() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let (mut config, opened) = endpoint();
@@ -559,7 +559,7 @@ fn shutdown_releases_live_chats_before_discarding_unanswered_opens() {
 
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let folder = project(&profile, "notes");
@@ -613,7 +613,7 @@ printf '%s' "$request" | "$0.real" "$@"
 fn a_resume_waits_for_the_turn_delivering_changed_standards() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let (mut app, resume, independent) = hold_standards_turn(&profile, &github);
@@ -649,7 +649,7 @@ fn a_resume_waits_for_the_turn_delivering_changed_standards() {
 fn a_message_cannot_be_queued_while_its_chat_reopens() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let folder = project(&profile, "notes");
@@ -690,7 +690,7 @@ fn a_message_cannot_be_queued_while_its_chat_reopens() {
 fn a_close_can_release_the_chat_before_the_standards_reply() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let (mut app, resume, _) = hold_standards_turn(&profile, &github);
@@ -733,7 +733,7 @@ fn a_reopened_chat_restores_the_original_selection_after_a_late_reply() {
 
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let real = which::which("codex").unwrap();
     let wrapper = profile.bin().join("codex");
@@ -825,7 +825,7 @@ fn hold_standards_turn(profile: &Profile, github: &super::GitHub) -> (App, Value
 fn a_folder_change_and_a_first_turn_wait_for_one_another_in_either_order() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let folder = project(&profile, "notes");
@@ -884,7 +884,7 @@ fn a_folder_change_and_a_first_turn_wait_for_one_another_in_either_order() {
 fn an_unrecorded_move_stops_only_that_chat_until_reopened() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     delay_requests(&profile);
     let folder = project(&profile, "notes");
@@ -970,7 +970,7 @@ fn has_ended(profile: &Profile, id: &Value) -> bool {
 fn archiving_a_thread_ends_its_chat() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -989,7 +989,7 @@ fn archiving_a_thread_ends_its_chat() {
 fn a_close_tj_could_not_record_is_recorded_with_the_next_request() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -1011,7 +1011,7 @@ fn a_close_tj_could_not_record_is_recorded_with_the_next_request() {
 fn a_turn_codex_took_is_no_error_when_tj_cannot_record_its_standards() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let other = project(&profile, "unpicked");
@@ -1057,7 +1057,7 @@ fn locked_copies(profile: &Profile) -> usize {
 fn a_chat_resumed_in_place_keeps_the_copies_it_loaded_first_until_it_closes() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let other = project(&profile, "unpicked");
@@ -1123,7 +1123,7 @@ exec '{0}' "$@" < "$request"
 fn a_handoff_codex_started_stays_with_its_chat_until_tj_can_record_it() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let (config, opened) = endpoint();
@@ -1175,7 +1175,7 @@ fn a_handoff_codex_started_stays_with_its_chat_until_tj_can_record_it() {
 fn a_chat_resumed_by_another_host_thread_never_uses_the_first_one_s_access() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let (config, opened) = endpoint();
@@ -1230,7 +1230,7 @@ fn ask_socket(profile: &Profile, thread: &Value, request: &Value) -> Value {
 fn a_chats_socket_opens_nothing_but_a_handoff_that_chat_offered() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
@@ -1290,7 +1290,7 @@ fn a_slow_open_does_not_block_an_existing_conversation() {
     use std::os::unix::fs::PermissionsExt as _;
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
+    let github = plugins::github();
     install(&profile);
     let folder = project(&profile, "notes");
     let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);

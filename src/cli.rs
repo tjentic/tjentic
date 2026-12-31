@@ -4,6 +4,7 @@ mod arguments;
 mod codex;
 mod fork;
 mod handoff;
+mod hook;
 mod items;
 mod lane;
 mod lanes;
@@ -313,6 +314,9 @@ enum Action {
     #[cfg(unix)]
     #[command(name = tj::terminal::stay::unix::COMMAND, hide = true)]
     Terminal(terminal::Arguments),
+    /// Answer a client that asks before it runs a tool, as the hook TJ gives it.
+    #[command(hide = true)]
+    Hook(hook::Hook),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -1049,6 +1053,15 @@ impl Cli {
         }
     }
 
+    /// Answer a client's hook, when this is `tj hook`. A client waits for it before each call of a
+    /// tool, so nothing is resolved first that could take time or fail.
+    pub(crate) fn hook(&self) -> Option<ExitCode> {
+        match &self.command {
+            Action::Hook(hook) => Some(hook.run()),
+            _ => None,
+        }
+    }
+
     /// Run the command, with what `main` resolved.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         let state = || invocation.folders.state();
@@ -1122,6 +1135,7 @@ impl Cli {
             Action::Subagent(subagent) => subagent.run(invocation),
             #[cfg(unix)]
             Action::Terminal(terminal) => Ok(terminal.run()),
+            Action::Hook(hook) => Ok(hook.run()),
             Action::Workflow(command) => service()?.run(command, invocation).map(done),
         }
     }

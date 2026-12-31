@@ -19,6 +19,7 @@ use crate::{
     domain::{
         client::Client,
         item::handoff::{State, TabTitle},
+        report::{Failure, ports::Reports as _},
         session::{EndReason, Handle, Launch, Placement, Wrapper},
         tab::Items,
     },
@@ -76,6 +77,19 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 .project(&cwd, id, &protocol.place(folders)?, &mut notes::aloud)?
                 .ok_or("interrupted while preparing a session")?;
             let settings = protocol.settings(&start, folders)?;
+            if let Some(output) = &settings.unhooked {
+                let failure = Failure {
+                    at: Utc::now(),
+                    session: resume.map(|thread| Handle::new(client, thread)),
+                    tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    client_version: None,
+                    command: "tj relay".to_owned(),
+                    output: output.clone(),
+                };
+                // The chat works on without the hook, so a report that can't be recorded changes
+                // nothing the user sees.
+                let _ = runtime.block_on(worker.record(&failure));
+            }
             let locks = start
                 .plugins
                 .iter()

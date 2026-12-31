@@ -131,13 +131,9 @@ enum Exchange {
 impl Runner for Driver {
     type FinishError = FinishError;
 
-    fn headless(
-        &mut self,
-        start: &Start,
-        parent: Handle,
-    ) -> impl Future<Output = Result<Screen, StartError>> {
+    async fn headless(&mut self, start: &Start, parent: Handle) -> Result<Screen, StartError> {
         let permissions = self.permissions(parent);
-        std::future::ready(self.launch(start, &Seen::Headless(permissions)))
+        self.launch(start, &Seen::Headless(permissions)).await
     }
 
     fn finished(

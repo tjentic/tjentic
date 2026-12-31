@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use super::super::{
     model::{Model, occurrences},
+    plugins::{self, MARKETPLACE, NOTES, UNUSED},
     profile::{self, Profile},
-    skills::{self, MARKETPLACE, NOTES, UNUSED},
 };
 use crate::local_github::GitHub;
 
@@ -319,8 +319,8 @@ fn both_clients_save_a_memory_note_with_tj_s_tool_and_load_it_at_the_next_start(
 fn a_codex_session_takes_a_personal_plugin_s_always_on_text_from_where_codex_loads_it() {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let github = skills::github();
-    let project = skills::project(&profile);
+    let github = plugins::github();
+    let project = plugins::project(&profile);
     // The clone's personal layer selects a plugin of another marketplace, which Codex keeps in
     // its own cache and turns on, as `codex plugin add` leaves it.
     let layer = project.join(".git").join("tjentic");
@@ -410,7 +410,7 @@ fn a_200k_window_session_lists_every_selected_skill_with_its_description() {
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
     github.publish("notes", NOTES, &files, &[]);
-    let project = skills::project(&profile);
+    let project = plugins::project(&profile);
 
     // A model whose window holds 200,000 tokens, where Claude's own budget is 8,000 characters.
     launch_with(&profile, &github, &project, "--model claude-sonnet-4-6");

@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
+use super::hook::{self, Carrier, Launch};
 use crate::{
     agents::mcp::Host,
     config::ErrorExt as _,
@@ -40,11 +41,14 @@ use crate::{
             Conversation, Handle, Screen, Start, ports,
             restart::{self, Activity, ELSEWHERE},
         },
-        standards::{SkillNameError, Skills, TagName, TwiceError},
+        standards::{
+            SkillNameError, Skills, TagName, TwiceError,
+            coverage::{Covered, SliceExt as _},
+        },
         subagent as subagents,
     },
     escape::StrExt as _,
-    folders::NotUnicodeError,
+    folders::{NotUnicodeError, PathExt as _},
     history::{self, claude::Profile},
     notes::claude as memory,
     plugins::{
@@ -83,6 +87,10 @@ const AGENTS: [&str; 12] = [
     "--disallowedTools=Bash(codex * review *)",
 ];
 
+/// The tools whose calls TJ's hook is given, besides TJ's own: those that write a file or run a
+/// command, and the one that opens a skill.
+const HOOKED: [&str; 5] = ["Edit", "Write", "NotebookEdit", "Bash", "Skill"];
+
 /// The settings files whose `enabledPlugins` Claude reads in a folder, under `.claude/`.
 const PROJECT_SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
 
@@ -105,6 +113,9 @@ pub enum StartError {
         /// Why.
         source: io::Error,
     },
+    /// What the selected skills cover couldn't be written for TJ's hook to read.
+    #[error(transparent)]
+    Hook(#[from] hook::WriteError),
     /// The monitor plugin couldn't be written.
     #[error("cannot write TJ's monitor plugin in {}", .folder.display())]
     Monitor {
@@ -116,6 +127,9 @@ pub enum StartError {
     /// The memory notes' folder can't be named in Claude's settings.
     #[error("cannot give Claude the memory notes")]
     Notes(#[source] NotUnicodeError),
+    /// The launch's folder can't be named in Claude's settings.
+    #[error("cannot give Claude TJ's hook")]
+    HookFolder(#[source] NotUnicodeError),
     /// A settings file that enables plugins couldn't be read.
     #[error("cannot read {}", .path.display())]
     Settings {
@@ -283,20 +297,62 @@ impl Driver {
         Ok(settings)
     }
 
-    /// The selected always-on skills' text, with those of each personal plugin from another
-    /// marketplace read from Claude's own install of it, and how many characters Claude's skill
-    /// list spends on every skill, theirs included. Every other skill reaches the session, and
-    /// its subagents, in that list.
-    fn skills(&self, start: &Start) -> Result<(String, usize), StartError> {
+    /// The selected always-on skills' text and the skills that say what they cover, with those of
+    /// each personal plugin from another marketplace read from Claude's own install of it, and how
+    /// many characters Claude's skill list spends on every skill, theirs included. Every skill but
+    /// the always-on ones reaches the session, and its subagents, in that list.
+    fn skills(&self, start: &Start) -> Result<(String, Vec<Covered>, usize), StartError> {
         let mut always_on = start.always_on.clone();
+        let mut covered = start.covered.clone();
         let listing = start.listing
             + Self::add_personal(
                 &self.profile,
                 &start.folder,
                 &start.personal,
                 &mut always_on,
+                &mut covered,
             )?;
-        Ok((always_on.to_string(), listing))
+        Ok((always_on.to_string(), covered, listing))
+    }
+
+    /// Give `settings`, those of `--settings`, TJ's hook when `covered`, the skills that say what
+    /// they cover, holds any. Claude runs it beside the user's own on each tool in [`HOOKED`] and
+    /// of TJ's own that [`hook::TOOLS`] names, and after a compaction.
+    fn add_hook(
+        &self,
+        start: &Start,
+        covered: Vec<Covered>,
+        settings: &mut Value,
+    ) -> Result<(), StartError> {
+        if covered.is_empty() {
+            return Ok(());
+        }
+        let launch = Launch {
+            client: Client::Claude,
+            folder: start.folder.clone(),
+            skills: covered,
+        };
+        launch.write(&start.scratch)?;
+        let mut arguments = Vec::new();
+        for argument in hook::arguments(Carrier::Reason, &start.scratch) {
+            let argument = Path::new(&argument)
+                .text()
+                .map_err(StartError::HookFolder)?;
+            arguments.push(argument.to_owned());
+        }
+        let run = json!([{
+            "type": "command",
+            "command": self.tj,
+            "args": arguments,
+            "timeout": hook::TIMEOUT,
+        }]);
+        let own = hook::TOOLS.iter().map(|(tool, _)| *tool);
+        let tools: Vec<&str> = HOOKED.into_iter().chain(own).collect();
+        settings["hooks"] = json!({
+            "PreToolUse": [{ "matcher": tools.join("|"), "hooks": run }],
+            "PostCompact": [{ "hooks": run }],
+        });
+        Ok(())
     }
 
     fn add_personal(
@@ -304,6 +360,7 @@ impl Driver {
         folder: &Path,
         personal: &[Identity],
         always_on: &mut Skills,
+        covered: &mut Vec<Covered>,
     ) -> Result<usize, StartError> {
         if personal.is_empty() {
             return Ok(0);
@@ -329,6 +386,8 @@ impl Driver {
                     source: Box::new(source),
                 })?;
             listing += found.listing;
+            covered.check_names(&found.covered)?;
+            covered.extend(found.covered);
             always_on.add(found.always_on)?;
         }
         Ok(listing)
@@ -522,7 +581,7 @@ impl Driver {
             })?;
             Ok::<_, StartError>(file.into_os_string())
         };
-        let (always_on, listing) = self.skills(start)?;
+        let (always_on, covered, listing) = self.skills(start)?;
         let instructions = Self::instructions(&hints, start, &always_on);
         arguments.push("--append-system-prompt-file".into());
         arguments.push(write("instructions.md", &instructions)?);
@@ -541,8 +600,10 @@ impl Driver {
             arguments.push("--plugin-dir".into());
             arguments.push(monitor.into_os_string());
         }
+        let mut settings = self.settings(start, listing)?;
+        self.add_hook(start, covered, &mut settings)?;
         arguments.push("--settings".into());
-        arguments.push(self.settings(start, listing)?.to_string().into());
+        arguments.push(settings.to_string().into());
         arguments.push("--mcp-config".into());
         arguments.push(self.tools(Host::Terminal).to_string().into());
         if let Some(setting) = &start.setting {
@@ -657,7 +718,7 @@ mod tests {
             replica::{Generation, Replica},
         },
         session::Title,
-        standards::Skills,
+        standards::{Skills, coverage::Coverage},
     };
 
     const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -698,6 +759,7 @@ mod tests {
                     None,
                 )],
                 always_on: Skills::new([]),
+                covered: Vec::new(),
                 listing: 12_000,
                 personal: Vec::new(),
                 notes: Some(Briefing {
@@ -831,6 +893,49 @@ mod tests {
                 .iter()
                 .any(|argument| argument == "--model" || argument.starts_with("--name"))
         );
+    }
+
+    #[test]
+    fn a_skill_that_covers_something_adds_tj_s_hook_which_no_skill_leaves_out() {
+        let rig = Rig::new("");
+        let mut start = rig.start(Conversation::New);
+        let hooks = |start: &Start| {
+            let arguments = texts(&rig.screen(start));
+            let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
+            settings.get("hooks").cloned()
+        };
+        assert_eq!(hooks(&start), None);
+        start.covered = vec![
+            Covered::new(
+                TagName::parse("notes").unwrap(),
+                "pages".to_owned(),
+                rig.path("pages/SKILL.md"),
+                Coverage::parse(["docs/**"], []).unwrap(),
+            )
+            .unwrap(),
+        ];
+
+        let hooks = hooks(&start).unwrap();
+
+        let file = rig.path("scratch").join("skills.json");
+        let run = json!([{
+            "type": "command",
+            "command": "/usr/bin/tj",
+            "args": ["hook", "reason", file],
+            "timeout": 60,
+        }]);
+        assert_eq!(
+            hooks,
+            json!({
+                "PreToolUse": [{
+                    "matcher": "Edit|Write|NotebookEdit|Bash|Skill|mcp__tj__create_item\
+                                |mcp__tj__watch_pull_request",
+                    "hooks": run,
+                }],
+                "PostCompact": [{ "hooks": run }],
+            })
+        );
+        assert!(file.exists());
     }
 
     #[test]

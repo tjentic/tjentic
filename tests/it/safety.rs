@@ -311,7 +311,9 @@ fn an_agent_can_t_end_another_session_and_is_told_whose_it_is() {
         one.tj,
         one.leaves(&format!("{tj} watch")),
         one.leaves(&format!("sleep 600 | {tj} mcp")),
-        one.leaves(&format!("env GH_WAITS=1 {tj} review 1")),
+        one.leaves(&format!(
+            "env GH_WAITS=1 {tj} review 1 --lane L4 --reason r"
+        )),
         runtime(rig.root.path()),
     ];
     // Once each has taken its signals.

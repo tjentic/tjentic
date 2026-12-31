@@ -12,13 +12,12 @@ needs = ["review", "ci"]
 skill = "agent:lanes"
 
 # The procedure `tj review` follows for each kind of change: a selected plugin's task skill,
-# read from the base branch. Critical code takes `code`'s procedure, on a more capable lane, and
-# a design gets the most capable lane.
+# read from the base branch. Whoever runs the review states its lane.
 [review]
 code = "dev:review"
 documents = "documentation:review"
+design = "design:review"
 design-paths = ["designs/**"]
-critical-paths = ["src/**", "migrations/**"]
 
 # The rules TJ holds every session here to, read from `main`: "refuse", "warn", the default, or
 # "off".
@@ -32,4 +31,8 @@ mode = "refuse"
 
 [gates.pull-requests.overlap]
 # A pull request that changes the files of an earlier open one is stacked on it, or says why not.
+mode = "refuse"
+
+[gates.skills.unread]
+# An agent doesn't take a step a selected skill covers before it has that skill's text.
 mode = "refuse"

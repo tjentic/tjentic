@@ -14,8 +14,8 @@ use crate::domain::{
     client::{Client, Effort, Family},
     item::handoff::TabTitle,
     lane::{
-        Lane, Setting,
-        judgement::{Answer, Call, Context, Door, Judgement, Outcome, Place, Reason, State, Work},
+        Lane, Reason, Setting,
+        judgement::{Answer, Call, Context, Door, Judgement, Outcome, Place, State, Work},
         ports::{FindError, Judgements, SaveError},
     },
     session::Handle,

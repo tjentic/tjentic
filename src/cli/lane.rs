@@ -22,8 +22,8 @@ use tj::{
         client::Client,
         item::handoff::{Decision, TabTitle},
         lane::{
-            self, Lane,
-            judgement::{Answer, Call, Context, Judgement, Outcome, Place, Reason, State, Work},
+            self, Lane, Reason,
+            judgement::{Answer, Call, Context, Judgement, Outcome, Place, State, Work},
             ports::Judgements,
             service::{self, Asked, Given},
         },

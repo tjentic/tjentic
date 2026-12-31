@@ -25,8 +25,8 @@ use tj::{
         client::Client,
         item::handoff::{self, Decision, OfferError, State, Transfer, Work},
         lane::{
-            Lane,
-            judgement::{self, Answer, Call, Door, Judgement, Reason},
+            Lane, Reason,
+            judgement::{self, Answer, Call, Door, Judgement},
         },
         session::{self, Handle, Launch},
         tab::Items,

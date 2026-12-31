@@ -104,7 +104,7 @@ impl Lane {
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.
-    pub(crate) fn parse(name: &str) -> Result<Self, ParseError> {
+    pub fn parse(name: &str) -> Result<Self, ParseError> {
         Self::VARIANTS
             .iter()
             .copied()
@@ -113,6 +113,40 @@ impl Lane {
                 name: name.to_owned(),
             })
     }
+}
+
+/// Why a piece of work has its lane, for a person to read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Reason(String);
+
+/// The reason holds no words.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("the reason says why the work has its lane, so it can't be empty")]
+pub struct ReasonError;
+
+impl Reason {
+    /// `text` without the space around it.
+    pub fn new(text: &str) -> Result<Self, ReasonError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(ReasonError);
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    /// Its words.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The lane whoever asks for a piece of work states for it, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Stated {
+    /// The capability the work needs.
+    pub lane: Lane,
+    /// Why.
+    pub reason: Reason,
 }
 
 /// The model family and effort delegated work gets.
@@ -310,6 +344,15 @@ mod tests {
         for text in ["", "l3", " L3", "L03", "3"] {
             assert!(Lane::parse(text).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_reason_needs_words() {
+        assert_eq!(Reason::new(" \n\t"), Err(ReasonError));
+        assert_eq!(
+            Reason::new(" Ordinary review\n").unwrap().as_str(),
+            "Ordinary review"
+        );
     }
 
     #[test]

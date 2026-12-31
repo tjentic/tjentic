@@ -20,10 +20,11 @@ use super::{
     permissions::Permissions,
     rollout::Rollout,
     server::{self, Server},
-    settings::{self, Loading, Screen as Settings},
+    settings::{self, Hook, Loading, Screen as Settings},
     wire::{ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadResume},
 };
 use crate::{
+    agents::hook::{self, Launch},
     domain::{
         client::{Client, Family},
         item::handoff,
@@ -34,7 +35,10 @@ use crate::{
             ports::{Driver as Port, Running},
             restart::{self, Activity, ELSEWHERE},
         },
-        standards::{self, SkillNameError, TagName, TwiceError},
+        standards::{
+            self, SkillNameError, TagName, TwiceError,
+            coverage::{Covered, SliceExt as _},
+        },
         subagent,
     },
     escape::StrExt as _,
@@ -73,6 +77,9 @@ pub enum StartError {
     /// The command line is too long to start.
     #[error(transparent)]
     TooLong(#[from] TooLongError),
+    /// What the selected skills cover couldn't be written for TJ's hook to read.
+    #[error(transparent)]
+    Hook(#[from] hook::WriteError),
     /// The lane's model couldn't be chosen.
     #[error(transparent)]
     Model(#[from] ModelError),
@@ -98,6 +105,23 @@ pub enum StartError {
     /// A personal plugin has an always-on skill a selected plugin of the same name has.
     #[error(transparent)]
     Twice(#[from] TwiceError),
+}
+
+/// Codex won't run TJ's hook, and says so only here.
+#[derive(Debug, Error)]
+#[error(
+    "Codex doesn't list the hook TJ gave it, so this session's agents aren't told which skills \
+     cover a step"
+)]
+pub(super) struct UnhookedError;
+
+/// What a Codex conversation gets of the project it opens in.
+pub(super) struct Project {
+    pub(super) loading: Loading,
+    pub(super) instructions: String,
+    /// The always-on skills, which the instructions hold too.
+    pub(super) skills: standards::Skills,
+    pub(super) unhooked: Option<UnhookedError>,
 }
 
 /// The newest model of a lane's family couldn't be chosen.
@@ -246,33 +270,14 @@ impl Port for Driver {
     /// resume is refused while another process writes the thread.
     async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
         if let Conversation::Resume(handle) = start.conversation {
-            let loading = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
+            let loading = Self::first(&self.tj, start)?;
             self.check_free(&loading, handle.native_id(), &start.folder)?;
         }
         self.ready(start).await
     }
 
     async fn ready(&mut self, start: &Start) -> Result<Screen, StartError> {
-        let screen = self.launch(start, &Seen::Screen);
-        // A command line the system can't start is refused before any launch is recorded, so it
-        // is recorded here, for `tj report`.
-        if let Err(refused @ StartError::TooLong(_)) = &screen {
-            let failure = Failure {
-                at: Utc::now(),
-                session: match start.conversation {
-                    Conversation::Resume(handle) => Some(handle),
-                    Conversation::New | Conversation::Fork(_) => None,
-                },
-                tj_version: env!("CARGO_PKG_VERSION").to_owned(),
-                client_version: None,
-                command: "tj codex".to_owned(),
-                output: refused.to_string(),
-            };
-            // The refusal returned is what the user reads, so a report that can't be recorded
-            // changes nothing they see.
-            let _ = self.worker.record(&failure).await;
-        }
-        screen
+        self.launch(start, &Seen::Screen).await
     }
 
     /// The thread the last new launch started, found by its instructions among the threads
@@ -297,12 +302,17 @@ impl Port for Driver {
 }
 
 impl Driver {
-    /// The selected always-on skills, with those of each personal plugin from another
-    /// marketplace among the `listed` skills Codex loads, read from where Codex loads them. A
-    /// plugin Codex doesn't load gives none, as Codex lists none of its skills. Every other skill
-    /// reaches the thread, and its child threads, in Codex's skill list.
-    fn always_on(start: &Start, listed: &[ListedSkill]) -> Result<standards::Skills, StartError> {
+    /// The selected always-on skills and the skills that say what they cover, with those of each
+    /// personal plugin from another marketplace among the `listed` skills Codex loads, read from
+    /// where Codex loads them. A plugin Codex doesn't load gives none, as Codex lists none of its
+    /// skills. Every skill but the always-on ones reaches the thread, and its child threads, in
+    /// Codex's skill list.
+    fn skills(
+        start: &Start,
+        listed: &[ListedSkill],
+    ) -> Result<(standards::Skills, Vec<Covered>), StartError> {
         let mut always_on = start.always_on.clone();
+        let mut covered = start.covered.clone();
         for plugin in &start.personal {
             let identity = plugin.to_string();
             let folders: Vec<PathBuf> = listed
@@ -322,9 +332,11 @@ impl Driver {
                 plugin: plugin.clone(),
                 source: Box::new(source),
             })?;
+            covered.check_names(&found.covered)?;
+            covered.extend(found.covered);
             always_on.add(found.always_on)?;
         }
-        Ok(always_on)
+        Ok((always_on, covered))
     }
 
     /// Codex's program.
@@ -332,13 +344,24 @@ impl Driver {
         &self.program
     }
 
-    /// What an app server loads for `start`, and the instructions of its thread, with TJ's own
-    /// `hints` and the always-on skills, which are also given apart.
+    /// What Codex loads for `start` before it says what else it has, from `tj`. TJ's hook is in it
+    /// wherever a skill may cover something, as any of a personal plugin's may.
+    pub(super) fn first(tj: &Path, start: &Start) -> Result<Loading, StartError> {
+        let mut first = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
+        if !(start.covered.is_empty() && start.personal.is_empty()) {
+            first.hook = Some(Hook::new(tj, &start.scratch)?);
+        }
+        Ok(first)
+    }
+
+    /// What a conversation of `start` gets, with TJ's own `hints`, as `server`, which loads what
+    /// `first` says, lists it.
     pub(super) fn project(
         start: &Start,
         hints: &str,
         server: &mut Server,
-    ) -> Result<(Loading, String, standards::Skills), StartError> {
+        first: Loading,
+    ) -> Result<Project, StartError> {
         let config = server.call(&ConfigRead {
             cwd: start.folder.clone(),
         })?;
@@ -359,8 +382,18 @@ impl Driver {
         };
         let mut loading =
             Loading::new(start.folder.clone(), &start.plugins, &config.config.plugins);
+        let (skills, covered) = Self::skills(start, &listed)?;
+        if !covered.is_empty() {
+            let launch = Launch {
+                client: Client::Codex,
+                folder: start.folder.clone(),
+                skills: covered,
+            };
+            launch.write(&start.scratch)?;
+            loading.hook = first.hook;
+        }
         loading.trust_hooks(&hooks);
-        let skills = Self::always_on(start, &listed)?;
+        let unhooked = (!loading.runs_hook(&hooks)).then_some(UnhookedError);
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
@@ -368,20 +401,71 @@ impl Driver {
             start.notes.as_ref(),
             &skills,
         );
-        Ok((loading, instructions, skills))
+        Ok(Project {
+            loading,
+            instructions,
+            skills,
+            unhooked,
+        })
+    }
+
+    /// Codex for `start`, `seen` as it says, as [`Self::screen`] gives it.
+    pub(super) async fn launch(
+        &mut self,
+        start: &Start,
+        seen: &Seen,
+    ) -> Result<Screen, StartError> {
+        let screen = self.screen(start, seen);
+        // A command line the system can't start is refused before any launch is recorded, and a
+        // hook Codex leaves out is told to nobody, so each is recorded here, for `tj report`.
+        let failed = match &screen {
+            Err(refused @ StartError::TooLong(_)) => Some(refused.to_string()),
+            Ok((_, Some(unhooked))) => Some(unhooked.to_string()),
+            _ => None,
+        };
+        if let Some(output) = failed {
+            let command = match seen {
+                Seen::Screen => "tj codex",
+                Seen::Headless(_) => "tj subagent",
+            };
+            let failure = Failure {
+                at: Utc::now(),
+                session: match start.conversation {
+                    Conversation::Resume(handle) => Some(handle),
+                    Conversation::New | Conversation::Fork(_) => None,
+                },
+                tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+                client_version: None,
+                command: command.to_owned(),
+                output,
+            };
+            // The user reads the refusal returned, and works on without the hook, so a report
+            // that can't be recorded changes nothing they see.
+            let _ = self.worker.record(&failure).await;
+        }
+        screen.map(|(screen, _)| screen)
     }
 
     /// Codex for `start`, `seen` as it says: its own screen, as [`Port::start`] gives it, or a
-    /// subagent without one.
-    pub(super) fn launch(&mut self, start: &Start, seen: &Seen) -> Result<Screen, StartError> {
+    /// subagent without one; and whether Codex leaves out the hook its skills need.
+    fn screen(
+        &mut self,
+        start: &Start,
+        seen: &Seen,
+    ) -> Result<(Screen, Option<UnhookedError>), StartError> {
         let since = Utc::now().timestamp();
-        let first = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
+        let first = Self::first(&self.tj, start)?;
         let mut server = self.server(&first)?;
         let hints = match seen {
             Seen::Screen => format!("{}\n\n{}", handoff::hint(), restart::HINT),
             Seen::Headless(_) => subagent::HINT.to_owned(),
         };
-        let (loading, instructions, _) = Self::project(start, &hints, &mut server)?;
+        let Project {
+            loading,
+            instructions,
+            unhooked,
+            ..
+        } = Self::project(start, &hints, &mut server, first)?;
         let model = match &start.setting {
             Some(setting) => Some((
                 newest(&mut server, setting.family())?,
@@ -469,12 +553,13 @@ impl Driver {
                 .as_ref()
                 .map_or(0, |notes| notes.note_bytes(str::visible)),
         )?;
-        Ok(Screen {
+        let screen = Screen {
             program: self.program.path().to_path_buf(),
             arguments,
             environment: Vec::new(),
             conversation,
-        })
+        };
+        Ok((screen, unhooked))
     }
 
     /// What `client` does with `thread`, as [`Port::activity`] gives it.

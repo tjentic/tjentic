@@ -1,6 +1,6 @@
 //! Handoffs from and to chats of the pinned Claude Code, through the same T3 Code stand-in.
 
-use super::{App, Model, Profile, endpoint, fail_commits, install, project, skills};
+use super::{App, Model, Profile, endpoint, fail_commits, install, plugins, project};
 use crate::local_github::GitHub;
 use serde_json::{Value, json};
 use std::{
@@ -23,7 +23,7 @@ impl Host {
         let folder = project(&profile, "notes");
         Self {
             profile,
-            github: skills::github(),
+            github: plugins::github(),
             folder,
         }
     }

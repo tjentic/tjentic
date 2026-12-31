@@ -156,14 +156,24 @@ impl Model {
         self.script(name.to_owned(), (String::new(), None), arguments)
     }
 
-    /// Makes the next turn call Codex's own tool `name` once with `arguments`, as
-    /// [`Self::call_tj`] does for TJ's.
-    pub(super) fn call_codex(&self, name: &str, arguments: Value) -> String {
-        self.script(String::new(), (name.to_owned(), None), arguments)
+    /// Makes the next turn call Codex's own tool `name`, of the tool namespace `namespace` if any,
+    /// once with `arguments`, as [`Self::call_tj`] does for TJ's.
+    pub(super) fn call_codex(
+        &self,
+        namespace: Option<&str>,
+        name: &str,
+        arguments: Value,
+    ) -> String {
+        self.script(
+            String::new(),
+            (name.to_owned(), namespace.map(str::to_owned)),
+            arguments,
+        )
     }
 
     /// Leaves the last scripted call to the conversation that `prompt` starts, such as a
-    /// subagent's, whatever others ask meanwhile.
+    /// subagent's, whatever others ask meanwhile. A client's own screen also sends requests of its
+    /// own, such as a title's, which can come first.
     pub(super) fn only_when_asked(&self, prompt: &str) {
         let mut state = self.state();
         let call = state.calls.last_mut().expect("a scripted call");

@@ -139,7 +139,13 @@ impl Protocol for StreamJson {
         personal: &[Identity],
         pinned: &Skills,
     ) -> Result<bool> {
-        Driver::add_personal(folders.claude()?, directory, personal, &mut pinned.clone())?;
+        Driver::add_personal(
+            folders.claude()?,
+            directory,
+            personal,
+            &mut pinned.clone(),
+            &mut Vec::new(),
+        )?;
         Ok(true)
     }
 
@@ -148,7 +154,7 @@ impl Protocol for StreamJson {
     }
     fn settings(&self, start: &Start, folders: &Folders) -> Result<Settings> {
         let driver = Driver::locate(&program::installed()?, folders.claude()?, folders.cache()?)?;
-        let (body, listing) = driver.skills(start)?;
+        let (body, covered, listing) = driver.skills(start)?;
         let mut arguments = vec!["--system-prompt-snapshot".into(), "off".into()];
         arguments.extend(DISALLOWED.map(String::from));
         if !body.is_empty() {
@@ -167,11 +173,13 @@ impl Protocol for StreamJson {
         }
         let tools = driver.tools(Host::App);
         arguments.extend(["--mcp-config".into(), tools.to_string()]);
+        let mut config = driver.settings(start, listing)?;
+        driver.add_hook(start, covered, &mut config)?;
         Ok(Settings {
-            standards: None,
             instructions: Driver::instructions(&handoff::chat_hint(), start, &body),
             arguments,
-            config: driver.settings(start, listing)?,
+            config,
+            ..Settings::default()
         })
     }
 

@@ -5,9 +5,14 @@
 
 #[cfg(unix)]
 mod apps;
+/// TJ's hook from a folder whose name a shell would split, on both platforms.
+mod hook;
 /// The Claude launcher's cases, through `tj claude`.
 #[cfg(unix)]
 mod launch;
+/// The skill that covers a step, in each client's own screen.
+#[cfg(unix)]
+pub(super) mod skills;
 #[cfg(unix)]
 mod trust;
 

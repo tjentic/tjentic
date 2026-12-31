@@ -11,8 +11,8 @@ use super::{
     super::{
         client::Client,
         model::{Model, occurrences},
+        plugins,
         profile::{Profile, run, succeeded},
-        skills,
     },
     tab::Tab,
 };
@@ -71,7 +71,7 @@ fn a_copy_in_a_tab_knows_what_was_said_and_goes_its_own_way(client: Client) {
     let model = Model::start();
     let mut profile = Profile::new(&model);
     profile.open_no_tabs();
-    let (github, project) = (skills::github(), skills::project(&profile));
+    let (github, project) = (plugins::github(), plugins::project(&profile));
     let tab = Tab::selecting(client, &profile, &model, &project, &github);
     match client {
         Client::Claude => tab.switch_mode(),
@@ -157,7 +157,7 @@ fn a_codex_copy_in_a_tab_knows_what_was_said_and_goes_its_own_way() {
 fn a_copy_that_is_a_subagent_reports_back_to_its_original(client: Client) {
     let model = Model::start();
     let profile = Profile::new(&model);
-    let (github, project) = (skills::github(), skills::project(&profile));
+    let (github, project) = (plugins::github(), plugins::project(&profile));
     let tab = Tab::selecting(client, &profile, &model, &project, &github);
     tab.say(SAID);
 
@@ -231,7 +231,7 @@ fn a_copy_opens_in_another_folder_than_its_original_s(client: Client) {
     let model = Model::start();
     let mut profile = Profile::new(&model);
     profile.open_no_tabs();
-    let (github, project) = (skills::github(), skills::project(&profile));
+    let (github, project) = (plugins::github(), plugins::project(&profile));
     let elsewhere = profile.project("elsewhere", &[]);
     let original = client.print(&profile, &project, SAID).session;
     client.admit(&profile, &dunce::canonicalize(&elsewhere).unwrap());

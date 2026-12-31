@@ -442,7 +442,7 @@ fn a_codex_child_thread_lists_the_selected_skills_and_starts_with_the_always_on_
     let github = skills_github();
     let project = notes_project(&profile);
     model.call_codex(
-        "multi_agent_v1",
+        Some("multi_agent_v1"),
         "spawn_agent",
         serde_json::json!({"message": ASSIGNMENT}),
     );

@@ -1,6 +1,8 @@
 //! Checks project trust and standards delivery through the pinned clients' app protocols using
 //! a local model.
 
+/// The skill that covers a step, in each client's chats.
+mod skills;
 mod t3;
 
 use super::{

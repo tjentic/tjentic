@@ -52,6 +52,9 @@ const DOCS_CHECK: [(&str, &str); 2] = [
     ),
 ];
 
+/// The reader of an agent's Bash commands: its tests' text is commands TJ reads and never runs.
+const READS_COMMANDS: &str = "src/shell.rs";
+
 fn tracked() -> Vec<String> {
     let output = Command::new("git")
         .args(["ls-files", "-z"])
@@ -91,7 +94,10 @@ fn nothing_installs_or_runs_python_or_uv() {
     let this = file!().replace('\\', "/");
     let mut found = Vec::new();
     for path in tracked() {
-        if !SEARCHED.iter().any(|folder| path.starts_with(folder)) || path == this {
+        if !SEARCHED.iter().any(|folder| path.starts_with(folder))
+            || path == this
+            || path == READS_COMMANDS
+        {
             continue;
         }
         // A binary fixture holds no command.

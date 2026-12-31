@@ -52,16 +52,34 @@ impl Client {
     /// Starts the client in print mode in `folder` with `prompt`, and waits for the turn to end.
     /// The loopback model can only call TJ's tools or answer, so a turn here only answers.
     pub(super) fn print(self, profile: &Profile, folder: &Path, prompt: &str) -> Turn {
-        self.run(profile, folder, prompt, false)
+        self.run(profile, folder, prompt, false, &[])
     }
 
     /// Starts the client as [`Self::print`] does, with TJ's tools served by this build's `tj mcp`
     /// as the `tj` server, configured as the design's "TJ's tools" says the launchers do.
     pub(super) fn print_with_tools(self, profile: &Profile, folder: &Path, prompt: &str) -> Turn {
-        self.run(profile, folder, prompt, true)
+        self.print_with(profile, folder, prompt, &[])
     }
 
-    fn run(self, profile: &Profile, folder: &Path, prompt: &str, tools: bool) -> Turn {
+    /// Starts the client as [`Self::print_with_tools`] does, with `options` of its own as well.
+    pub(super) fn print_with(
+        self,
+        profile: &Profile,
+        folder: &Path,
+        prompt: &str,
+        options: &[String],
+    ) -> Turn {
+        self.run(profile, folder, prompt, true, options)
+    }
+
+    fn run(
+        self,
+        profile: &Profile,
+        folder: &Path,
+        prompt: &str,
+        tools: bool,
+        options: &[String],
+    ) -> Turn {
         self.check_pin(profile);
         let tj = env!("CARGO_BIN_EXE_tj");
         let mut command = profile.command(self.name());
@@ -75,6 +93,7 @@ impl Client {
                     }}});
                     command.arg("--mcp-config").arg(servers.to_string());
                 }
+                command.args(options);
                 // Last, since it takes every word after it.
                 command.args([
                     "--allowedTools",
@@ -102,7 +121,7 @@ impl Client {
                         command.arg("-c").arg(setting);
                     }
                 }
-                command.arg(prompt)
+                command.args(options).arg(prompt)
             }
         };
         let output = profile::run(command);

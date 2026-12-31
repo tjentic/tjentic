@@ -1,4 +1,4 @@
-//! The `likely-duplicates` gate: an item like one already in the tracker is filed only once its
+//! The `[gates.items.duplicates]` gate: an item like one already in the tracker is filed only once its
 //! filer says how it differs, as `tj item create` and the `create_item` tool run it.
 
 use std::{
@@ -24,10 +24,10 @@ const FIRST: &str =
     "tj handoff opens the recipient's tab on Linux, macOS and Windows, not only in Kitty";
 const AGAIN: &str = "tj handoff: open the recipient's tab in any terminal, not only Kitty";
 
-/// A project whose `likely-duplicates` gate is `mode`, or unset.
+/// A project whose `[gates.items.duplicates]` gate is `mode`, or unset.
 fn project(mode: Option<&str>) -> Project {
     let project = Project::new(Some(SELECTION));
-    let gate = mode.map_or_default(|mode| format!("[gates]\nlikely-duplicates = \"{mode}\"\n"));
+    let gate = mode.map_or_default(|mode| format!("[gates.items.duplicates]\nmode = \"{mode}\"\n"));
     fs::write(
         project.checkout().join(".tjentic/config.toml"),
         format!("{PARTS}{gate}"),

@@ -8,17 +8,20 @@ use std::{fs, path::Path, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=migrations");
     println!("cargo:rerun-if-changed=rust-toolchain.toml");
-    let pinned = fs::read_to_string("rust-toolchain.toml").unwrap_or_default();
-    if let Some(channel) = pinned.lines().find_map(|line| {
-        let value = line
-            .trim()
-            .strip_prefix("channel")?
-            .trim()
-            .strip_prefix('=')?;
-        Some(value.trim().trim_matches('"').to_owned())
-    }) {
-        println!("cargo:rustc-env=TJ_TOOLCHAIN={channel}");
-    }
+    let pinned =
+        fs::read_to_string("rust-toolchain.toml").expect("rust-toolchain.toml is beside this file");
+    let channel = pinned
+        .lines()
+        .find_map(|line| {
+            let value = line
+                .trim()
+                .strip_prefix("channel")?
+                .trim()
+                .strip_prefix('=')?;
+            Some(value.trim().trim_matches('"'))
+        })
+        .expect("rust-toolchain.toml names a channel");
+    println!("cargo:rustc-env=TJ_TOOLCHAIN={channel}");
     // Cargo's checkout of a Git source keeps its `.git`, as a clone does, so an install from
     // either knows its commit. A source without one, such as a packaged crate, doesn't.
     let commit = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "(commit unknown)".to_owned());

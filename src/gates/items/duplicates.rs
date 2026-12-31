@@ -1,4 +1,4 @@
-//! The `likely-duplicates` gate: an item whose title says much the same as one already in the
+//! The `[gates.items.duplicates]` gate: an item whose title says much the same as one already in the
 //! tracker, open or recently closed, isn't filed until whoever files it says how it differs.
 //!
 //! It holds whoever files through TJ, a person in their own shell too. It reads titles alone and
@@ -22,7 +22,7 @@ use crate::{
     worktree::Worktree,
 };
 
-use super::{Mode, Settings};
+use crate::gates::{Mode, Settings};
 
 /// How long after it closed an item is still compared.
 const RECENT: TimeDelta = TimeDelta::days(14);
@@ -105,7 +105,7 @@ pub enum CheckError {
     Refused(Doubt),
     /// The gate's settings can't be read, so TJ can't tell whether it may.
     #[error("TJ can't read whether this repository lets a likely duplicate be filed")]
-    Settings(#[source] Box<super::ReadError>),
+    Settings(#[source] Box<crate::gates::ReadError>),
 }
 
 impl Doubt {
@@ -121,7 +121,7 @@ impl Doubt {
     ) -> Result<Option<Self>, CheckError> {
         let mode = Settings::read(worktree)
             .map_err(|source| CheckError::Settings(Box::new(source)))?
-            .likely_duplicates();
+            .item_duplicates();
         // Listing the tracker takes seconds, so a gate that is off doesn't.
         if mode == Mode::Off {
             return Ok(None);

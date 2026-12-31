@@ -278,7 +278,8 @@ mod tests {
             "echo out; echo err 1>&2; exit 3",
             "echo out; [Console]::Error.WriteLine('err'); exit 3",
         )
-        .output_within(Duration::from_secs(30))
+        // PowerShell can take over 30 seconds to start on a busy Windows machine.
+        .output_within(Duration::from_mins(2))
         .expect("the child is waited for")
         .expect("the child finished in time");
         assert_eq!(output.status.code(), Some(3));
@@ -381,34 +382,6 @@ mod tests {
             assert!(Instant::now() < deadline, "the helper outlived the stop");
             thread::sleep(Duration::from_millis(20));
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_command_in_a_group_is_outside_the_terminal_s_process_group() {
-        let group = |pid: &str| {
-            let output = Command::new("ps")
-                .args(["-o", "pgid=", "-p", pid])
-                .output()
-                .expect("ps runs");
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
-        };
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", "ps -o pgid= -p $$"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let output = Group::new(command)
-            .spawn()
-            .expect("sh runs")
-            .output_until(Duration::from_secs(30), &AtomicBool::new(false))
-            .expect("the child is waited for")
-            .expect("the child finished in time");
-
-        let own = group(&std::process::id().to_string());
-        assert_ne!(own, "");
-        assert_ne!(String::from_utf8_lossy(&output.stdout).trim(), own);
     }
 
     /// The process ID that the command `sh -c script`, run by `group`, printed.

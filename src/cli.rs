@@ -1,3 +1,5 @@
+//! Routes TJ commands to the services that manage projects, sessions and delegated work.
+
 mod arguments;
 mod codex;
 mod handoff;
@@ -10,6 +12,7 @@ mod review;
 mod runtime;
 mod selection;
 mod sessions;
+mod trust;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -29,10 +32,11 @@ use std::{
 };
 use tj::{
     agents::{
-        claude::watch::Monitor,
+        self,
+        claude::{self, questions::consent::Consent, watch::Monitor},
         codex::watch::{PrepareError, Queue},
         notices::Transport,
-        prepare::{self, Opening, RecipientClaim},
+        trust::Trust,
     },
     domain::{
         client::Client,
@@ -42,10 +46,13 @@ use tj::{
         tracker::Reference,
         wait::{Candidate, ItemName},
     },
+    escape::StrExt as _,
     folders::Folders,
-    gates::owned_items::Change,
+    gates::items::ownership::Change,
     github,
     ipc::{link::Failure, runtime::Runtime},
+    processes::signals::refuse_other_agents,
+    session::startup::{self, Opening, RecipientClaim},
     sqlite::{
         Store, Superseded, lock,
         waits::{BindError, Binding},
@@ -71,6 +78,7 @@ pub(crate) struct Cli {
 
 /// What every command runs with, which `main` resolves once.
 pub(crate) struct Invocation {
+    pub(crate) context: tj::session::context::Context,
     /// Who runs the command.
     pub(crate) caller: Caller,
     /// TJ's folders and the clients' profiles.
@@ -80,6 +88,15 @@ pub(crate) struct Invocation {
 }
 
 impl Invocation {
+    /// A thread without its agent ID must not inherit a person's permission to move work.
+    fn identified(&self, command: &str) -> Result<Option<Handle>> {
+        let caller = self.caller.conversation();
+        if caller.is_none() && (self.caller.client().is_some() || self.context.host().is_some()) {
+            bail!("{command} runs inside a session whose ID is missing, so TJ can't tell who asks");
+        }
+        Ok(caller)
+    }
+
     /// The folder the command runs from, for the commands that use it.
     pub(crate) fn directory(&self) -> Result<&Path> {
         self.directory
@@ -163,23 +180,48 @@ impl Table {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Prepare terminal and app commands and check this project's pinned standards.
+    Setup(arguments::GitHubApi),
+    /// Refresh the agent programs to choose in an app, and print their paths.
+    Agents,
+    #[command(hide = true)]
+    Relay {
+        #[arg(long)]
+        protocol: u32,
+        #[arg(long)]
+        prepare: bool,
+        #[command(flatten)]
+        api: arguments::GitHubApi,
+    },
     /// Open Claude Code in the current folder, with the project's plugins at their pins and TJ's
     /// tools.
     ///
     /// The plugins are the ones the project and the clone's personal layer select, the
-    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its own. A plugin
-    /// that can't be had at its pin stops the start, naming it. Exits with Claude Code's own
-    /// exit code. Resume a session with `tj recover`.
+    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its
+    /// own. TJ asks once whether you trust the repository, for every agent, and starts nothing
+    /// until you do. A plugin that can't be had at its pin stops the start, naming it. Exits with
+    /// Claude Code's own exit code. Resume a session with `tj recover`.
     Claude(arguments::Launch),
     /// Open Codex in the current folder, with the project's plugins at their pins and TJ's
     /// tools.
     ///
     /// The plugins are the ones the project and the clone's personal layer select, the
-    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its own. In a folder
-    /// Codex doesn't trust, TJ asks first, and loads the project's and the personal layer's
-    /// plugins only once you trust it. A plugin that can't be had at its pin stops the start,
-    /// naming it. Exits with Codex's own exit code. Resume a session with `tj recover`.
+    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its
+    /// own. TJ asks once whether you trust the repository, for every agent, and starts nothing
+    /// until you do. A plugin that can't be had at its pin stops the start, naming it. Exits with
+    /// Codex's own exit code. Resume a session with `tj recover`.
     Codex(arguments::Launch),
+    /// Say whether you trust every project on this computer, or everything in one folder.
+    ///
+    /// TJ starts no agent in a project you haven't trusted, because what it holds can run commands
+    /// as you. Without a folder, one yes covers every project on this computer, now and later, for
+    /// every agent TJ starts. With one, it covers that folder and everything in it, and TJ also
+    /// asks about any folder above it that needs a yes of its own.
+    ///
+    /// Run it again and answer no to take the yes back. Other yeses stay, and TJ lists them. Where
+    /// a wider yes covers the folder, TJ names that one, and asks only about what that leaves.
+    /// Conversations already open go on until they next start.
+    Trust(trust::Trusting),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),
     /// Give a task, or an item no session owns, to a new session in a terminal tab of its own.
@@ -620,6 +662,7 @@ impl Service {
         owner: &Owner,
         name: &ItemName,
         tree: &Worktree,
+        host: Option<&tj::domain::session::Host>,
     ) -> Result<()> {
         let recipient = Handle::new(owner.client(), owner.thread());
         let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
@@ -648,7 +691,7 @@ impl Service {
         }
         let items = tj::project::items::offered(&offer, &item);
         let now = chrono::Utc::now();
-        db.register_discovered(recipient, item.worktree(), now)?;
+        db.register_in_host(recipient, item.worktree(), host, now)?;
         db.accept_transfer(offer.id(), recipient, &items, now)
             .with_context(|| {
                 format!(
@@ -661,10 +704,16 @@ impl Service {
     }
 
     /// Record that `owner`, which waits to finish its issue, owns it now, as `change` says.
-    fn own(db: &mut Store, owner: &Owner, change: Change, directory: &Path) -> Result<()> {
+    fn own(
+        db: &mut Store,
+        owner: &Owner,
+        change: Change,
+        directory: &Path,
+        host: Option<&tj::domain::session::Host>,
+    ) -> Result<()> {
         let session = Handle::new(owner.client(), owner.thread());
         let now = chrono::Utc::now();
-        db.register_discovered(session, directory, now)?;
+        db.register_in_host(session, directory, host, now)?;
         change.record(db, now)?;
         Ok(())
     }
@@ -686,8 +735,11 @@ impl Service {
         let name = ItemName::parse(item)?;
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
-        let candidate = Candidate::accept(&links, &tree.head()?)?;
-        self.take_the_offer_opening(db, owner, &name, &tree)?;
+        let head = tree
+            .head()
+            .context("could not read the checked-out Git revision")?;
+        let candidate = Candidate::accept(&links, &head)?;
+        self.take_the_offer_opening(db, owner, &name, &tree, invocation.context.host())?;
         // Asked before anything is recorded, so a refused wait leaves nothing behind.
         let session = Handle::new(owner.client(), owner.thread());
         // The issue's own form, since a tracker's reference takes fewer spellings of a URL.
@@ -700,7 +752,7 @@ impl Service {
             Role::owner(),
             (!from_shell).then_some(session),
         )?;
-        let broken = change.broken().map(ToString::to_string);
+        let warning = change.warning().map(ToString::to_string);
         // A handoff of several items has one name, and each item's own pull request finishes it.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
         let (item, name) = if several.len() > 1 {
@@ -735,7 +787,7 @@ impl Service {
         // The wait is saved whatever follows: the runtime is only what polls it, and the owner is
         // what `tj item list` shows. The owner comes first, since a runtime that finds the pull
         // request merged leaves the issue with none.
-        let unowned = Self::own(db, owner, change, directory).err();
+        let unowned = Self::own(db, owner, change, directory, invocation.context.host()).err();
         let unreached = self.runtime.ensure().err().map(anyhow::Error::from);
         let mut lines = Vec::new();
         if owner.client() == Client::Claude && !self.subscribed(owner)? {
@@ -778,9 +830,9 @@ impl Service {
                 owner.thread()
             ));
         }
-        if let Some(broken) = broken.filter(|_| unowned.is_none()) {
+        if let Some(warning) = warning.filter(|_| unowned.is_none()) {
             lines.push(format!(
-                "This session has taken the issue from another, which TJ hasn't told: {broken}."
+                "This session has taken the issue from another, which TJ hasn't told: {warning}."
             ));
         }
         if let Some(error) = unowned {
@@ -797,6 +849,9 @@ impl Service {
     }
 
     fn run(self, command: Workflow, invocation: &Invocation) -> Result<()> {
+        if let Workflow::Watch { .. } = command {
+            refuse_other_agents(Store::refusing(&self.state))?;
+        }
         // Only `ensure` and `watch` fail without the runtime: `register` saves its wait either
         // way and says so.
         let mut db = match command {
@@ -834,7 +889,7 @@ impl Service {
                     &item,
                     &issue,
                     invocation,
-                    invocation.caller.client().is_none(),
+                    invocation.identified("tj register")?.is_none(),
                 )?;
                 println!("{report}");
                 Ok(())
@@ -880,6 +935,47 @@ impl Cli {
         let service = || -> Result<Service> { Ok(Service::at(state()?)) };
         let done = |()| ExitCode::SUCCESS;
         match self.command {
+            Action::Setup(api) => {
+                if invocation.caller.client().is_some() || invocation.context.host().is_some() {
+                    bail!("run tj setup in a terminal of your own, outside an agent session");
+                }
+                let report =
+                    tj::setup::run(&invocation.folders, invocation.directory()?, api.url());
+                let mut out = io::stdout().lock();
+                for line in report.lines() {
+                    writeln!(out, "{}", line.for_terminal())?;
+                }
+                Ok(if report.complete() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                })
+            }
+            Action::Agents => {
+                for path in tj::agents::relay::install(&tj::update::program::installed()?)? {
+                    println!("{}", path.display());
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            Action::Relay {
+                protocol,
+                prepare,
+                api,
+            } => {
+                if prepare
+                    && let std::ops::ControlFlow::Break(code) = tj::update::gate::require_current(
+                        &invocation.caller,
+                        &invocation.folders,
+                        "relay",
+                        ExitCode::FAILURE,
+                    )
+                {
+                    return Ok(code);
+                }
+                tj::agents::relay::serve(protocol, prepare, &invocation.folders, api.url())
+                    .map_err(anyhow::Error::from_boxed)
+                    .map(done)
+            }
             Action::Review(review) => Ok(review.run(invocation, &credential())),
             Action::Claude(arguments) => {
                 claude(invocation, arguments.opening(invocation)?, &arguments.api)
@@ -891,6 +987,7 @@ impl Cli {
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),
+            Action::Trust(trusting) => trusting.run(invocation).map(done),
             Action::Recover(recover) => recover::run(&recover, invocation),
             Action::Sessions(command) => {
                 sessions::run(command, invocation, chrono::Utc::now()).map(done)
@@ -910,18 +1007,24 @@ fn claude(
     opening: Opening,
     api: &arguments::GitHubApi,
 ) -> Result<ExitCode> {
-    let make = |_, _| -> Result<_> {
-        let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
-        Ok(tj::agents::claude::Driver::locate(
-            &program::installed()?,
-            invocation.folders.claude()?,
-            invocation.folders.cache()?,
-        )?
-        .with_permission_mode(settings.permission_mode))
+    let make = |_| -> Result<_> {
+        let folders = &invocation.folders;
+        let settings = tj::config::File::new(folders.config()?).claude()?;
+        let trust = Trust::new(folders.state()?, folders.home(), agents::files());
+        Ok(
+            claude::Driver::locate(&program::installed()?, folders.claude()?, folders.cache()?)?
+                .with_permission_mode(settings.permission_mode)
+                .with_consent(Consent::new(
+                    folders.claude()?,
+                    folders.claude_answers()?,
+                    trust,
+                )),
+        )
     };
-    Ok(prepare::open(
+    Ok(startup::open(
         make,
         opening,
+        &invocation.context,
         "claude",
         &invocation.caller,
         &invocation.folders,

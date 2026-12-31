@@ -1,11 +1,9 @@
-//! Opening a client's own screen, the session service every launcher runs: `tj claude`,
-//! `tj codex`, `tj recover <id>` and a handoff's recipient, through the same [`Driver`] port;
-//! the claim that recipient holds on its transfer; and whether something has a session open.
+//! Starts or resumes a client through the session driver and manages its launch, handoff claim
+//! and terminal title.
 
 #[cfg(unix)]
 use std::io::IsTerminal as _;
 use std::{
-    collections::HashMap,
     error::Error as StdError,
     fmt,
     fs::{self, File, OpenOptions, TryLockError},
@@ -24,14 +22,22 @@ use std::{
 
 use chrono::{DateTime, TimeDelta, Utc};
 use display_full_error::DisplayFullErrorExt as _;
+#[cfg(unix)]
+use newtype_uuid::GenericUuid as _;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
 
-use super::codex::{self, Program, binding, server::Server};
+use super::context::Context;
+use crate::agents::codex::{self, Program, binding, server::Server};
+use crate::agents::{
+    self,
+    trust::{AdmitError, Trust},
+};
 use crate::{
     awake::{self, Sleeps, turns::Turns},
+    development::CommandExt as _,
     domain::{
         client::Client,
         delivery::{Failure as Undelivered, Receipt, Submission},
@@ -45,9 +51,9 @@ use crate::{
         },
         report::{Failure, ports::Reports as _},
         session::{
-            Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Session, Start,
-            State as Recorded, Title, Wrapper,
-            ports::{Driver, ProcessTableError, Processes},
+            Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Start, Title,
+            Wrapper,
+            ports::{Driver, ProcessTableError},
         },
         standards::Skills,
         tab::{self, Items},
@@ -66,10 +72,10 @@ use crate::{
         upstream::{AddressError, Upstream},
     },
     processes::{
-        Ancestor, CodexScreens, Table,
+        Ancestor, Table,
         child::{self, Child, Seat, WaitError},
         ending,
-        signals::{AtomicBoolExt as _, Endings, EndingsError},
+        signals::{AtomicBoolExt as _, Endings, EndingsError, Work},
     },
     project::{
         items,
@@ -85,6 +91,9 @@ use crate::{
     update::{gate, outdated::Outdated},
     worktree::{DiscoverError, LOCATION_VARIABLES, Worktree},
 };
+
+#[cfg(unix)]
+use crate::terminal::tmux::{ServerFolder, ServerFolderError};
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.
@@ -145,7 +154,10 @@ pub enum OpenError {
         /// Why.
         source: DiscoverError,
     },
-    /// The client's driver couldn't be made, or couldn't tell whether the folder is trusted.
+    /// The project needs the user's consent.
+    #[error(transparent)]
+    Trust(#[from] AdmitError),
+    /// The client's driver couldn't be made.
     #[error(transparent)]
     Driver(Cause),
     /// What the project selects couldn't be read.
@@ -236,6 +248,10 @@ pub enum RunError {
     /// The launch couldn't be recorded.
     #[error(transparent)]
     Record(#[from] sessions::OpenError),
+    /// The folder of the session's own tmux servers couldn't be created.
+    #[cfg(unix)]
+    #[error(transparent)]
+    Tmux(#[from] ServerFolderError),
     /// The client's program couldn't be started.
     #[error(transparent)]
     Child(#[from] child::StartError),
@@ -409,11 +425,11 @@ impl Opening {
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
         client: Client,
-    ) -> Result<Self, ResolveError> {
+    ) -> Result<(Self, Option<sqlite::handoffs::Handoff>), ResolveError> {
         let Some(id) = self.transfer else {
-            return self.recorded(runtime, worker);
+            return Ok((self, None));
         };
-        let handoff = runtime
+        let mut handoff = runtime
             .block_on(worker.run(move |store| store.handoff(id)))??
             .ok_or(ResolveError::Unknown(id))?;
         if handoff.transfer.state() != State::Offered {
@@ -435,31 +451,26 @@ impl Opening {
             None => None,
         };
         let session = session.as_ref();
-        let mut items: Vec<_> = session.map_or_default(|s| s.owned().cloned().collect());
-        let mut had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
-        // A task's text that mentions an item is no item's name.
-        let handed = items::offered(&handoff.transfer, &handoff.item);
-        for item in &handed {
-            for list in [&mut items, &mut had] {
-                if !list.contains(item) {
-                    list.push(item.clone());
-                }
-            }
-        }
-        Ok(Self {
-            conversation: requested.map_or(Conversation::New, Conversation::Resume),
-            folder: handoff
-                .directory
-                .unwrap_or_else(|| handoff.item.worktree().to_path_buf()),
-            title: handoff.item.title().map(TabTitle::to_session_title),
-            items,
-            handed,
-            had,
-            saved: None,
-            setting: handoff.decision.map(|decision| decision.setting),
-            prompt: handoff.prompt,
-            transfer: Some(id),
-        })
+        let items: Vec<_> = session.map_or_default(|s| s.owned().cloned().collect());
+        let had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
+        Ok((
+            Self {
+                conversation: requested.map_or(Conversation::New, Conversation::Resume),
+                folder: handoff
+                    .directory
+                    .take()
+                    .unwrap_or_else(|| handoff.item.worktree().to_path_buf()),
+                title: handoff.item.title().map(TabTitle::to_session_title),
+                items,
+                handed: Vec::new(),
+                had,
+                saved: None,
+                setting: handoff.decision.take().map(|decision| decision.setting),
+                prompt: handoff.prompt.take(),
+                transfer: Some(id),
+            },
+            Some(handoff),
+        ))
     }
 
     /// This opening of a saved conversation with the items its session owns, and named when TJ
@@ -470,7 +481,7 @@ impl Opening {
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
     ) -> Result<Self, ResolveError> {
-        let Conversation::Resume(handle) = self.conversation else {
+        let (None, Conversation::Resume(handle)) = (self.transfer, self.conversation) else {
             return Ok(self);
         };
         let session = runtime.block_on(worker.run(move |store| store.session(handle)))??;
@@ -833,8 +844,9 @@ impl Naming {
 /// in the foreground until it exits, ending everything it started. Returns the client's exit
 /// code, or 128 plus the signal that ended it.
 pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
-    make: impl FnOnce(Arc<Worker>, Arc<AtomicBool>) -> Result<D, E>,
+    make: impl FnOnce(Arc<Worker>) -> Result<D, E>,
     opening: Opening,
+    context: &Context,
     command: &str,
     caller: &Caller,
     folders: &Folders,
@@ -853,7 +865,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         });
     }
     // Taken before anything starts, so a closed tab still ends what this launch started.
-    let endings = Endings::take()?;
+    let endings = Endings::take(Work::Client, Store::refusing(state))?;
     let background = Runtime::of(state);
     let runtime = tokio()?;
     // Before the runtime is reached: updating the store may take longer than that waits.
@@ -870,13 +882,36 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .transfer
         .map(|id| RecipientClaim::take(state, id)?.ok_or(OpenError::Claimed(id)))
         .transpose()?;
-    let opening = opening.resolve(&runtime, &worker, D::CLIENT)?;
+    let (mut opening, offer) = opening.resolve(&runtime, &worker, D::CLIENT)?;
     if !opening.folder.is_dir() {
         return Err(OpenError::NotFolder {
             client: D::CLIENT,
             folder: opening.folder,
         });
     }
+    // A Git command could repair a borrowed worktree record. Check before discovery.
+    let trust = Trust::new(state, folders.home(), agents::files());
+    let admitted = if context.is_person(caller) {
+        trust.admit(&opening.folder, endings.flag())
+    } else {
+        trust.admit_unasked(&opening.folder)
+    };
+    if endings.asked() {
+        return Ok(ExitCode::from(ENDED));
+    }
+    let admitted = admitted?;
+    // Resolving a short tracker reference discovers the recipient's Git worktree.
+    if let Some(handoff) = offer {
+        opening.handed = items::offered(&handoff.transfer, &handoff.item);
+        for item in &opening.handed {
+            for list in [&mut opening.items, &mut opening.had] {
+                if !list.contains(item) {
+                    list.push(item.clone());
+                }
+            }
+        }
+    }
+    let opening = opening.recorded(&runtime, &worker)?;
     let launch = TypedUuid::<Launch>::new_v4();
     // Which launch and folder hold the claim, so only the client's first conversation takes the
     // item before the launch binds it.
@@ -887,95 +922,18 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             opening.folder.clone(),
         ))?;
     }
-    // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
-    // metadata, may hold a repository's rules the session would skip.
-    let worktree =
-        Worktree::discover_if_in_git(&opening.folder).map_err(|source| OpenError::Worktree {
-            folder: opening.folder.clone(),
-            source,
-        })?;
-    let mut driver = make(Arc::clone(&worker), endings.shared_flag())
-        .map_err(|error| OpenError::Driver(error.into()))?;
-    let admitted = runtime
-        .block_on(driver.admits(&opening.folder))
-        .map_err(|error| OpenError::Driver(Box::new(error)))?;
-    // Asked to end while starting: nothing has started that needs ending.
-    if endings.asked() {
-        return Ok(ExitCode::from(ENDED));
-    }
-    let selection = match &worktree {
-        Some(tree) if admitted => Checkout::new(tree.clone()).selection()?,
-        // Outside Git, or where the client won't load the repository's own selection, a session
-        // loads no plugin of TJ's selection.
-        _ => Selection::default(),
-    };
-    print_notes(&selection)?;
-    let personal = selection
-        .personal()
-        .map(|(identity, _)| identity.clone())
-        .collect();
-    let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
-    let copies = Copies::new(background.connector()?, upstream.archives());
-    let pins = Followed::new(upstream.remote(), &worker);
-    // Raced against the ending, so a slow download, which may take minutes, stops at once when
-    // this process is asked to end, which is no failure.
-    let place = driver.place();
-    let prepared: Option<Result<Prepared, _>> = runtime.block_on(async {
-        tokio::select! {
-            prepared = prepare(
-                selection,
-                &place,
-                Ports {
-                    pins: &pins,
-                    revisions: &copies,
-                    reports: &*worker,
-                },
-                Utc::now,
-                env!("CARGO_PKG_VERSION"),
-            ) => Some(prepared),
-            () = endings.flag().until_set() => None,
-        }
-    });
-    let Some(prepared) = prepared else {
-        return Ok(ExitCode::from(ENDED));
-    };
-    if endings.asked() {
-        return Ok(ExitCode::from(ENDED));
-    }
-    let prepared = prepared?;
-    if let Some(stale) = &prepared.stale {
-        writeln!(
-            io::stderr().lock(),
-            "tj: used the tommystandards marketplace at {}, as last read, because GitHub \
-             couldn't be asked: {}",
-            stale.commit.as_str(),
-            stale.reason
-        )
-        .map_err(OpenError::Stale)?;
-    }
-    let skills = prepared
-        .replicas
-        .iter()
-        .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
-        .collect::<Result<Vec<_>, _>>()?;
-    let listing = skills.iter().map(|skills| skills.listing).sum();
-    let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
-    let notes = notes::brief(
-        worktree.as_ref(),
-        &opening.folder,
+    let mut driver = make(Arc::clone(&worker)).map_err(|error| OpenError::Driver(error.into()))?;
+    let Some((mut start, worktree)) = (Preparation {
+        runtime: &runtime,
+        worker: &worker,
         folders,
-        admitted,
-        &runtime,
-        &endings,
-    )?;
-    let scratch = state.join("launches").join(launch.to_string());
-    fs::create_dir_all(&scratch).map_err(|source| OpenError::Scratch {
-        folder: scratch.clone(),
-        source,
-    })?;
-    if endings.asked() {
+        api,
+        endings: &endings,
+    })
+    .project(&opening.folder, launch, &driver.place())?
+    else {
         return Ok(ExitCode::from(ENDED));
-    }
+    };
     let mut opening = opening;
     let held = opening.hold_notices(&runtime, &worker, folders, D::CLIENT)?;
     let naming = Naming {
@@ -988,11 +946,20 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     };
     let title = naming.name();
     // On Windows only `tj handoff`, whose script does it, names a tab.
-    let tab_named = title.is_some() && (cfg!(unix) || opening.transfer.is_some());
+    let tab_named =
+        context.names_tabs() && title.is_some() && (cfg!(unix) || opening.transfer.is_some());
+    start.conversation = opening.conversation;
+    start.prompt = opening.prompt;
+    start.setting = opening.setting;
+    start.title = title;
+    start.tab_named = tab_named;
     let opened = Opened {
+        context: context.clone(),
         launch,
+        #[cfg(unix)]
+        state: state.to_path_buf(),
         naming,
-        scratch,
+        scratch: start.scratch.clone(),
         worker,
         transfer: opening.transfer,
         held: Mutex::new(held),
@@ -1005,30 +972,133 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             })
             .transpose()?,
     };
-    let ran = opened.run(
-        &runtime,
-        &mut driver,
-        &Start {
-            launch,
-            conversation: opening.conversation,
-            folder: opening.folder,
-            plugins: prepared.replicas,
-            always_on,
-            listing,
-            personal,
-            notes,
-            setting: opening.setting,
-            title,
-            tab_named,
-            prompt: opening.prompt,
-            scratch: opened.scratch.clone(),
-        },
-        worktree.map(|tree| tree.root().to_path_buf()),
-        &endings,
-    );
+    // Preparing can take minutes, and the client loads whatever the folder leads to now.
+    let ran = trust
+        .still_admits(&admitted)
+        .map_err(OpenError::from)
+        .and_then(|()| Ok(opened.run(&runtime, &mut driver, &start, worktree, &endings)?));
     drop(link);
     opened.settle_held(&runtime, false);
-    Ok(ran?)
+    ran
+}
+
+/// Every conversation reads the same selection, pins, skills and memory, regardless of
+/// who owns its screen. The caller must have checked trust before any Git discovery.
+pub(crate) struct Preparation<'a> {
+    pub(crate) runtime: &'a tokio::runtime::Runtime,
+    pub(crate) worker: &'a Worker,
+    pub(crate) folders: &'a Folders,
+    pub(crate) api: Option<&'a Url>,
+    pub(crate) endings: &'a Endings,
+}
+
+impl Preparation<'_> {
+    pub(crate) fn project(
+        &self,
+        folder: &Path,
+        launch: TypedUuid<Launch>,
+        place: &crate::domain::plugin::replica::Place,
+    ) -> Result<Option<(Start, Option<PathBuf>)>, OpenError> {
+        let Self {
+            runtime,
+            worker,
+            folders,
+            api,
+            endings,
+        } = *self;
+        let background = Runtime::of(folders.state()?);
+        // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
+        // metadata, may hold a repository's rules the session would skip.
+        let worktree =
+            Worktree::discover_if_in_git(folder).map_err(|source| OpenError::Worktree {
+                folder: folder.to_path_buf(),
+                source,
+            })?;
+        let selection = match &worktree {
+            Some(tree) => Checkout::new(tree.clone()).selection()?,
+            None => Selection::default(),
+        };
+        print_notes(&selection)?;
+        let personal = selection
+            .personal()
+            .map(|(identity, _)| identity.clone())
+            .collect();
+        let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
+        let copies = Copies::new(background.connector()?, upstream.archives());
+        let pins = Followed::new(upstream.remote(), worker);
+        // Raced against the ending, so a slow download, which may take minutes, stops at once when
+        // this process is asked to end, which is no failure.
+
+        let prepared: Option<Result<Prepared, _>> = runtime.block_on(async {
+            tokio::select! {
+                prepared = prepare(
+                    selection,
+                    place,
+                    Ports {
+                        pins: &pins,
+                        revisions: &copies,
+                        reports: worker,
+                    },
+                    Utc::now,
+                    env!("CARGO_PKG_VERSION"),
+                ) => Some(prepared),
+                () = endings.flag().until_set() => None,
+            }
+        });
+        let Some(prepared) = prepared else {
+            return Ok(None);
+        };
+        if endings.asked() {
+            return Ok(None);
+        }
+        let prepared = prepared?;
+        if let Some(stale) = &prepared.stale {
+            writeln!(
+                io::stderr().lock(),
+                "tj: used the tommystandards marketplace at {}, as last read, because GitHub \
+             couldn't be asked: {}",
+                stale.commit.as_str(),
+                stale.reason
+            )
+            .map_err(OpenError::Stale)?;
+        }
+        let skills = prepared
+            .replicas
+            .iter()
+            .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
+            .collect::<Result<Vec<_>, _>>()?;
+        let listing = skills.iter().map(|skills| skills.listing).sum();
+        let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
+        let notes = notes::brief(worktree.as_ref(), folder, folders, runtime, endings)?;
+        let scratch = folders.state()?.join("launches").join(launch.to_string());
+        scratch
+            .create_private()
+            .map_err(|source| OpenError::Scratch {
+                folder: scratch.clone(),
+                source,
+            })?;
+        if endings.asked() {
+            return Ok(None);
+        }
+        Ok(Some((
+            Start {
+                launch,
+                conversation: Conversation::New,
+                folder: folder.to_path_buf(),
+                plugins: prepared.replicas,
+                always_on,
+                listing,
+                personal,
+                notes,
+                setting: None,
+                title: None,
+                tab_named: false,
+                prompt: None,
+                scratch,
+            },
+            worktree.map(|tree| tree.root().to_path_buf()),
+        )))
+    }
 }
 
 /// What a resumed Codex session's first prompt holds beside your own words, claimed until TJ
@@ -1120,7 +1190,11 @@ const UNREADABLE_POLLS: u32 = 20;
 
 /// A launch from the moment it has a scratch folder, which it removes however it ends.
 struct Opened {
+    context: Context,
     launch: TypedUuid<Launch>,
+    /// TJ's state folder.
+    #[cfg(unix)]
+    state: PathBuf,
     naming: Naming,
     scratch: PathBuf,
     worker: Arc<Worker>,
@@ -1164,7 +1238,7 @@ impl Opened {
             client: D::CLIENT,
             cwd: start.folder.clone(),
             worktree,
-            terminal: None,
+            host: self.context.host().cloned(),
             title: self.naming.words.clone(),
             item: None,
             parent: None,
@@ -1220,8 +1294,10 @@ impl Opened {
                     ),
                 )
                 .map(drop);
-                if bound.is_ok() {
-                    self.accept(runtime, handle);
+                if bound.is_ok()
+                    && let Some(id) = self.transfer
+                {
+                    self.take(runtime, id, handle);
                 }
                 bound
             }
@@ -1272,16 +1348,8 @@ impl Opened {
         }
     }
 
-    /// The handoff's recipient, `handle`, takes the item. When it can't, that is reported but
-    /// the session goes on, since it is open either way.
-    fn accept(&self, runtime: &tokio::runtime::Runtime, handle: Handle) {
-        if let Some(id) = self.transfer {
-            self.take(runtime, id, handle);
-        }
-    }
-
-    /// The recipient `handle` takes transfer `id`'s item, and owns the tracker items it names,
-    /// reported when it can't.
+    /// The recipient `handle` takes transfer `id`'s item, and owns the tracker items it names.
+    /// When it can't, that is reported but the session goes on, since it is open either way.
     fn take(&self, runtime: &tokio::runtime::Runtime, id: TypedUuid<Transfer>, handle: Handle) {
         let items = self.naming.handed.clone();
         let accepted = runtime.block_on(
@@ -1290,14 +1358,7 @@ impl Opened {
         );
         self.naming.tried.store(true, Ordering::Release);
         match settled(accepted) {
-            Ok(kept) => {
-                for item in kept {
-                    let item = item.short(self.naming.tracker.as_ref());
-                    report(&format!(
-                        "another session came to own {item} while this offer waited, so this session doesn't own it"
-                    ));
-                }
-            }
+            Ok(kept) => report_conflicts(&kept, self.naming.tracker.as_ref()),
             Err(error) => {
                 report(&format!(
                     "the recipient couldn't take transfer {id}: {}",
@@ -1437,16 +1498,34 @@ impl Opened {
         conversation: Option<Handle>,
     ) -> Result<ExitCode, RunError> {
         let mut command = Command::new(&screen.program);
+        command.on_own_profiles();
         command.args(&screen.arguments).current_dir(folder);
         // No parent session's markers: the client marks its own session. Nor Git's location
         // variables, which a hook or alias that started `tj` exports: the client's own Git
         // commands would act on that repository, not the folder's.
-        for name in Caller::MARKERS.into_iter().chain(LOCATION_VARIABLES) {
+        // Nor the terminal's address, by which it could close another session's tab.
+        for name in Caller::MARKERS
+            .into_iter()
+            .chain(LOCATION_VARIABLES)
+            .chain(terminal::ADDRESS)
+        {
             command.env_remove(name);
         }
         command.envs(screen.environment.iter().map(|(name, value)| (name, value)));
+        // Named for the conversation, so recovering it finds a server its agent left running.
+        #[cfg(unix)]
+        let servers = {
+            let id = conversation.map_or(*self.launch.as_untyped_uuid(), Handle::native_id);
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+            ServerFolder::create(id, runtime.as_deref(), &self.state)?
+        };
+        #[cfg(unix)]
+        command.env(ServerFolder::VARIABLE, servers.path());
+        if let Some(conversation) = conversation {
+            endings.runs(conversation);
+        }
         // Asked first, since a terminal can be slow to answer.
-        let terminal = terminal::renames(|name| std::env::var_os(name), &Ancestor::all());
+        let terminal = self.context.renames();
         // The last moment an ending stops the client before it starts; held notices then stay
         // pending, which `run` records.
         if endings.asked() {
@@ -1458,7 +1537,7 @@ impl Opened {
             .map(|((id, handle), profile)| (id, handle, profile, Before::read(profile, handle)));
         // The tab `tj handoff` opened has its name already.
         #[cfg(unix)]
-        if self.transfer.is_none() {
+        if self.context.names_tabs() && self.transfer.is_none() {
             self.naming.announce();
         }
         let since = Utc::now();
@@ -1518,15 +1597,31 @@ impl Opened {
                     });
                 }
             }
+            #[cfg(unix)]
+            let (with_servers, no_client) = mpsc::channel();
+            #[cfg(unix)]
+            scope.spawn({
+                let servers = &servers;
+                move || servers.keep(&no_client)
+            });
             let waited = child.wait_unless(endings);
             stopped.store(true, Ordering::Release);
             drop(running);
+            #[cfg(unix)]
+            drop(with_servers);
             let renamed = named.and_then(|named| named.join().ok().flatten());
             (waited, renamed)
         });
         if let Err(error) = ending::end(vec![child]) {
             report(&format!(
                 "ending what the client started: {}",
+                error.display_full()
+            ));
+        }
+        #[cfg(unix)]
+        if let Err(error) = servers.remove_unused() {
+            report(&format!(
+                "removing the folder of the session's tmux: {}",
                 error.display_full()
             ));
         }
@@ -1575,6 +1670,15 @@ where
     W: StdError + Send + Sync + 'static,
 {
     worked?.map_err(Into::into)
+}
+
+pub(crate) fn report_conflicts(kept: &[Reference], selected: Option<&tracker::Selection>) {
+    for item in kept {
+        let item = item.short(selected);
+        report(&format!(
+            "another session came to own {item} while this offer waited, so this session doesn't own it"
+        ));
+    }
 }
 
 /// Tell the developer about a failure that doesn't change how the session ended.
@@ -1762,123 +1866,6 @@ impl Drop for RecipientClaim {
 /// the `tj` that launched Codex.
 fn runs_under(pid: u32) -> bool {
     Ancestor::all().iter().any(|ancestor| ancestor.pid == pid)
-}
-
-/// Whether something has a recorded session open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Presence {
-    /// Its `tj` runs, or it runs this command.
-    Running,
-    /// Its client has it open with no `tj`.
-    Outside,
-    /// Nothing has it open.
-    Closed,
-    /// TJ can't tell: its process can't be read, or it is a Codex session no `tj` is recorded for
-    /// and a Codex runs that ran when TJ recorded it, or that was opened with `codex resume` and
-    /// no session ID.
-    Unknown,
-}
-
-impl Presence {
-    /// How TJ writes it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Outside => "outside TJ",
-            Self::Closed => "closed",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-/// What the clients have open at one moment, read once for all the sessions a command shows.
-pub struct Snapshot {
-    /// The session that runs this command.
-    caller: Option<Handle>,
-    /// The conversations Claude has open, by its own record, each with whether its process could
-    /// be read. `None` when the record couldn't be.
-    claude: Option<HashMap<Uuid, bool>>,
-    /// The Codex screens, `None` when the process table couldn't be read.
-    codex: Option<CodexScreens>,
-}
-
-impl Snapshot {
-    /// Read what runs now. What can't be read leaves the sessions it would tell of unknown.
-    pub fn read(folders: &Folders, caller: Option<Handle>) -> Self {
-        Self {
-            caller,
-            claude: folders
-                .claude()
-                .ok()
-                .and_then(|profile| ClaudeProfile::new(profile.to_path_buf()).open(&Table).ok()),
-            codex: Table.codex_screens().ok(),
-        }
-    }
-
-    /// Whether something has `session` open.
-    pub fn of(&self, session: &Session) -> Presence {
-        self.with(session, &Table)
-    }
-
-    /// Whether the screen this command runs in closed `first` to open `now` in its place.
-    pub fn followed(folders: &Folders, first: &Session, now: Handle) -> bool {
-        folders.claude().is_ok_and(|profile| {
-            ClaudeProfile::new(profile.to_path_buf()).cleared(first, now, &Table)
-        })
-    }
-
-    fn with(&self, session: &Session, processes: &impl Processes) -> Presence {
-        if self.caller == Some(session.id()) {
-            return Presence::Running;
-        }
-        let active = *session.state() == Recorded::Active;
-        let wrapper = session.wrapper().filter(|_| active);
-        let ran = wrapper.map(|wrapper| wrapper.is_running(processes));
-        if let Some(Ok(true)) = ran {
-            return Presence::Running;
-        }
-        let id = session.id().native_id();
-        let open = match session.id().client() {
-            Client::Claude => match &self.claude {
-                Some(open) => open.get(&id).map(|read| {
-                    if *read {
-                        Presence::Outside
-                    } else {
-                        Presence::Unknown
-                    }
-                }),
-                None => Some(Presence::Unknown),
-            },
-            Client::Codex => match &self.codex {
-                Some(screens) if screens.name(id) => Some(Presence::Outside),
-                // A new Codex session is bound to its `tj` only once its screen exits.
-                Some(screens)
-                    if active && wrapper.is_none() && screens.may_show(session.started_at()) =>
-                {
-                    Some(Presence::Unknown)
-                }
-                Some(_) => None,
-                None => Some(Presence::Unknown),
-            },
-        };
-        open.unwrap_or(match ran {
-            Some(Err(_)) => Presence::Unknown,
-            _ => Presence::Closed,
-        })
-    }
-
-    /// Whether `launch`, whose conversation isn't known yet, still runs.
-    pub fn of_launch(launch: &Launch) -> Presence {
-        Self::of_wrapper(launch.wrapper(), &Table)
-    }
-
-    fn of_wrapper(wrapper: Wrapper, processes: &impl Processes) -> Presence {
-        match wrapper.is_running(processes) {
-            Ok(true) => Presence::Running,
-            Ok(false) => Presence::Closed,
-            Err(ProcessTableError(_)) => Presence::Unknown,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -2089,94 +2076,5 @@ mod tests {
         assert!(Holder::parse("").is_none());
         assert!(Holder::parse("42").is_none());
         assert!(Holder::parse("x 019a0000-0000-7000-8000-0000000000aa 0 /work").is_none());
-    }
-
-    /// A process table that can't read any process, as Windows can't one of another account.
-    struct Unreadable;
-
-    impl Processes for Unreadable {
-        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
-            Err(ProcessTableError("access is denied".into()))
-        }
-    }
-
-    /// A process table that holds nothing.
-    struct Empty;
-
-    impl Processes for Empty {
-        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
-            Ok(None)
-        }
-    }
-
-    fn nothing_open() -> Snapshot {
-        Snapshot {
-            caller: None,
-            claude: Some(HashMap::new()),
-            codex: Some(CodexScreens::default()),
-        }
-    }
-
-    /// The Claude session a launch under this process's ID opened in `folder`.
-    fn opened(folder: &Path) -> Session {
-        let handle = Handle::parse("claude:019a0000-0000-7000-8000-0000000000a1").unwrap();
-        let wrapper = Wrapper::running(std::process::id(), &Table)
-            .unwrap()
-            .unwrap();
-        let placement = Placement {
-            client: Client::Claude,
-            cwd: folder.to_path_buf(),
-            worktree: None,
-            terminal: None,
-            title: None,
-            item: None,
-            parent: None,
-        };
-        let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
-        let mut store = Store::open(folder).unwrap();
-        store
-            .open_launch(launch, Some(handle), &Table, Utc::now())
-            .unwrap();
-        store.session(handle).unwrap().unwrap()
-    }
-
-    #[test]
-    fn a_session_whose_process_cannot_be_read_is_unknown_and_stops_nothing() {
-        let folder = tempfile::tempdir().unwrap();
-        let session = opened(folder.path());
-        let snapshot = nothing_open();
-
-        assert_eq!(snapshot.with(&session, &Unreadable), Presence::Unknown);
-        let wrapper = session.wrapper().unwrap();
-        assert_eq!(
-            Snapshot::of_wrapper(wrapper, &Unreadable),
-            Presence::Unknown
-        );
-        assert_eq!(snapshot.with(&session, &Table), Presence::Running);
-    }
-
-    #[test]
-    fn a_session_claude_has_open_without_tj_is_open_outside_it() {
-        let folder = tempfile::tempdir().unwrap();
-        let session = opened(folder.path());
-        let id = session.id().native_id();
-        let claude = |read| Snapshot {
-            claude: Some(HashMap::from([(id, read)])),
-            ..nothing_open()
-        };
-
-        assert_eq!(claude(true).with(&session, &Empty), Presence::Outside);
-        assert_eq!(claude(false).with(&session, &Empty), Presence::Unknown);
-        assert_eq!(nothing_open().with(&session, &Empty), Presence::Closed);
-        let unread = Snapshot {
-            claude: None,
-            ..nothing_open()
-        };
-        assert_eq!(unread.with(&session, &Empty), Presence::Unknown);
-        let its_own = Snapshot {
-            caller: Some(session.id()),
-            ..nothing_open()
-        };
-        assert_eq!(its_own.with(&session, &Empty), Presence::Running);
     }
 }

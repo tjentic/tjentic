@@ -3,7 +3,7 @@
 //! the recorded item. `watch_pull_request` records a wait for the session that called it, as its
 //! client names it. `tj handoff` asks each client for its limits.
 
-use std::{env, fs, path::Path, process::Command};
+use std::{env, fs, path::Path};
 
 use serde_json::{Value, json};
 
@@ -14,18 +14,9 @@ const SELECTION: &str =
 
 const POST: &str = "POST repos/paper/widget/issues ";
 
-/// Compiles the GitHub CLI stand-in the item tests use into `bin`.
+/// Puts the GitHub CLI stand-in the item tests use in `bin`.
 fn gh(bin: &Path) {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/gh.rs");
-    let program = bin.join(format!("gh{}", env::consts::EXE_SUFFIX));
-    let status = Command::new("rustc")
-        .arg("--edition=2024")
-        .arg(source)
-        .arg("-o")
-        .arg(program)
-        .status()
-        .unwrap();
-    assert!(status.success(), "compile the gh stand-in");
+    crate::stand_in("gh", &bin.join(format!("gh{}", env::consts::EXE_SUFFIX)));
 }
 
 /// The item record `create_item` returned. Codex puts its own lines before a tool's text and
@@ -146,7 +137,7 @@ fn waits_for_the_calling_conversation(client: Client) {
         .unwrap_or_else(|| panic!("{client:?} returned no result for watch_pull_request"));
 
     assert!(output.contains("Registered widget"), "{output}");
-    let store = super::super::store_file(&profile.folder("state").join("tjentic"));
+    let store = super::super::store_file(&profile.folder("state").join(super::super::OWN));
     let waits: Vec<(String, String)> =
         dsl::sql::<(Text, Text)>("SELECT host, thread FROM pr_waits")
             .load(&mut super::super::read_only(&store))
@@ -183,7 +174,7 @@ fn each_client_answers_what_its_account_has_left() {
         let root = profile.folder("");
         let _reaper = super::super::Reaper(&root);
         let terminal = "[terminal]\ncommand = [\"echo\", \"{command}\"]\n";
-        let settings = profile.folder("config").join("tjentic");
+        let settings = profile.folder("config").join(super::super::OWN);
         fs::create_dir_all(&settings).unwrap();
         fs::write(settings.join("config.toml"), terminal).unwrap();
         let project = profile.project("project", &[]);

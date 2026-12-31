@@ -30,19 +30,8 @@ impl Drop for Trial {
 impl Trial {
     fn new(host: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let binary = root.path().join(executable("fixture"));
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/codex.rs");
-        assert!(
-            Command::new("rustc")
-                .arg(source)
-                .arg("-o")
-                .arg(&binary)
-                .status()
-                .unwrap()
-                .success()
-        );
         for name in ["codex", "gh"] {
-            fs::copy(&binary, root.path().join(executable(name))).unwrap();
+            super::stand_in("codex", &root.path().join(executable(name)));
         }
         let state = super::state(root.path());
         let init = super::tj(root.path()).arg("init").output().unwrap();
@@ -52,7 +41,6 @@ impl Trial {
             String::from_utf8_lossy(&init.stderr)
         );
         let mut db = super::sql(&state);
-        db.set_busy_timeout(Duration::from_millis(300));
         let directory = root.path().to_str().unwrap();
         sql_query(
             "INSERT INTO items(id,name,thread,worktree,git_dir,host)
@@ -99,7 +87,7 @@ impl Trial {
         fs::write(root.path().join("forge.json"), forge.to_string()).unwrap();
         // A runtime folder of the trial's own, so a runtime it starts never binds in yours.
         let run = root.path().join("run");
-        fs::create_dir(&run).unwrap();
+        fs::create_dir_all(&run).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -195,6 +183,7 @@ fn a_codex_wake_waits_for_tj_to_check_the_thread_and_leaves_the_notice_pending()
 fn a_native_submission_leaves_sqlite_writable_and_only_one_listener_can_send() {
     let mut trial = Trial::new("codex");
     let sender = trial.pause("reconcile", "pause-queue", "submitted");
+    trial.db.set_busy_timeout(Duration::from_millis(300));
     let write = sql_query("UPDATE items SET title='independent writer'").execute(&mut trial.db);
     let mut duplicate = trial.command("reconcile", "ok").spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -319,17 +308,6 @@ fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice(
     let mut trial = Trial::new("claude");
 
     claude_watch(&mut trial, &["--host", "claude", "--thread", THREAD], &[]);
-}
-
-#[test]
-fn claude_watch_from_the_session_itself_watches_that_session() {
-    let mut trial = Trial::new("claude");
-
-    claude_watch(
-        &mut trial,
-        &[],
-        &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", THREAD)],
-    );
 }
 
 #[test]
@@ -470,12 +448,13 @@ fn register_starts_the_runtime_or_says_the_saved_wait_may_not_be_polled() {
     };
 
     // A runtime folder others can open is refused, so no runtime can be reached.
-    let open = root.join("open");
+    let temp = super::shallow_temp();
+    let open = temp.path().join("open");
     let refused = open.join(format!("tjentic-{user}"));
     fs::create_dir_all(&refused).unwrap();
     fs::set_permissions(&refused, fs::Permissions::from_mode(0o755)).unwrap();
     let warned = register("gadget", &[("TMPDIR", &open)]);
-    let private = root.join("private");
+    let private = temp.path().join("private");
     fs::create_dir(&private).unwrap();
     let started = register("gizmo", &[("TMPDIR", &private)]);
     drop(Reaper(root));

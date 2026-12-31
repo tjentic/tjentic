@@ -2,7 +2,11 @@
 
 use std::path::Path;
 
-use super::{claude, codex};
+use super::{
+    claude::{self, questions::consent::Consent},
+    codex,
+    trust::Trust,
+};
 use crate::{
     config,
     domain::{
@@ -14,7 +18,6 @@ use crate::{
     },
     folders::Folders,
     project::selection::Checkout,
-    sqlite::Store,
     worktree::Worktree,
 };
 
@@ -31,31 +34,38 @@ pub struct Accounts<'a> {
 }
 
 impl Accounts<'_> {
-    /// What stops a Claude session from opening in the folder, if anything.
-    fn claude_stop(&self) -> Result<Option<OpenError>, Failure> {
+    /// What stops a Claude session from opening in the folder, which `trust` covers, if anything.
+    fn claude_stop(&self, trust: Trust) -> Result<Option<OpenError>, Failure> {
         let settings = config::File::new(self.folders.config()?).claude()?;
         let selection = Worktree::discover_if_in_git(self.folder)?
             .map(|worktree| Checkout::new(worktree).selection())
             .transpose()?
             .unwrap_or_default();
+        let record = self.folders.claude_answers()?;
+        // Claude's question still stands after a failure, which `stop` then reports.
+        let _ = Consent::new(self.folders.claude()?, record, trust).pass_on(self.folder);
         Ok(claude::questions::Session {
             profile: self.folders.claude()?,
-            record: self.folders.claude_answers()?,
+            record,
             folder: self.folder,
             permission_mode: settings.permission_mode.as_deref(),
         }
         .stop(selection.personal().map(|(plugin, _)| plugin))?)
     }
 
-    /// What stops a Codex session from opening in the folder, if anything.
-    fn codex_stop(&self) -> Result<Option<OpenError>, Failure> {
-        let mut store = Store::open(self.folders.state()?)?;
-        let trusted =
-            codex::driver::Driver::trusts(self.folders.codex()?, &mut store, self.folder)?;
-        Ok((!trusted).then(|| OpenError::Untrusted {
-            client: Client::Codex,
-            folder: self.folder.to_path_buf(),
-        }))
+    /// Check before examining any of the repository's own settings.
+    fn stop(&self, client: Client) -> Result<Option<OpenError>, Failure> {
+        let trust = Trust::new(self.folders.state()?, self.folders.home(), super::files());
+        if !trust.covers(self.folder)? {
+            return Ok(Some(OpenError::Untrusted {
+                client,
+                folder: self.folder.to_path_buf(),
+            }));
+        }
+        match client {
+            Client::Claude => self.claude_stop(trust),
+            Client::Codex => Ok(None),
+        }
     }
 
     fn claude_limits(&self) -> Result<Limits, Failure> {
@@ -73,11 +83,8 @@ impl Meter for Accounts<'_> {
     }
 
     fn check_opens(&self, client: Client) -> Result<(), OpenError> {
-        match client {
-            Client::Claude => self.claude_stop(),
-            Client::Codex => self.codex_stop(),
-        }
-        .map_err(|source| OpenError::Unknown { client, source })?
-        .map_or(Ok(()), Err)
+        self.stop(client)
+            .map_err(|source| OpenError::Unknown { client, source })?
+            .map_or(Ok(()), Err)
     }
 }

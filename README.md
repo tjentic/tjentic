@@ -110,7 +110,8 @@ The goal is for any publisher to supply your standards. Today TJ manages pinned 
 ## Follow work across sessions
 
 - [Create a tracker item once](docs/items/README.md) and [keep it with its owner](docs/items/README.md#keep-an-item-with-its-owner). Your repository can tell TJ to refuse a second session's attempt to take work another session has open.
-- [Hand off a task](docs/workflows/README.md). Choose the capability the work needs, called a lane, and explain why. TJ selects the model and effort.
+- [Run each piece of work on the right model](docs/lanes/README.md). The agent judges the capability it needs, called a lane, before it starts. TJ then runs it in the same tab, a subagent or a new tab, on the model and effort of that lane.
+- [Hand off a task](docs/workflows/README.md) to a new tab or chat yourself.
 - [Wait for a linked pull request](docs/workflows/README.md#wait-for-a-linked-pull-request) even after you close the tab. TJ tracks the commit you registered for the wait. If it changes, TJ leaves the item open and notifies the owner. Run `tj item status ITEM` in the item's worktree to see its owner, handoffs and pull request waits.
 - [Find and resume a past conversation](docs/sessions/README.md#find-a-past-conversation) in its original directory.
 

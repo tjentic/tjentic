@@ -280,6 +280,7 @@ fn an_agent_is_told_once_a_minute_which_session_it_may_not_end() {
             title: title.map(|title| Title::parse(title).unwrap()),
             item: None,
             parent: None,
+            copy_of: None,
         };
         let wrapper = Wrapper::new(tj, at(0));
         let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, at(0));

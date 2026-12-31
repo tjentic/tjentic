@@ -8,6 +8,8 @@ pub mod kitty;
 pub mod recover;
 /// The script a tab runs.
 pub mod script;
+/// A terminal that a command starts, rather than asks.
+pub mod stay;
 /// The user's default terminal, as the system opens it.
 pub mod system;
 /// A command of the user's.
@@ -18,17 +20,15 @@ pub mod tmux;
 use std::{
     ffi::OsString,
     process::{Command, Output, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
-    time::{Duration, Instant},
+    sync::atomic::AtomicBool,
+    time::Duration,
 };
 
-use process_wrap::std::CommandWrap;
 use thiserror::Error;
 
 use crate::{
     command::Group, domain::session::Caller, excerpt::StrExt as _, processes::Ancestor,
-    worktree::LOCATION_VARIABLES,
+    update::program::UnknownError, worktree::LOCATION_VARIABLES,
 };
 
 use self::{ghostty::Ghostty, kitty::Kitty, script::Script, system::System, tmux::Tmux};
@@ -41,12 +41,6 @@ pub(crate) const ADDRESS: [&str; 4] = ["KITTY_LISTEN_ON", "KITTY_PUBLIC_KEY", "T
 
 /// How long a terminal has to confirm a new tab.
 const TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long a command that is itself the terminal has to say it can't start.
-const SETTLE: Duration = Duration::from_secs(2);
-
-/// How often such a command is asked whether it has exited.
-const POLL: Duration = Duration::from_millis(50);
 
 /// A tab to open.
 #[derive(Debug, Clone, Copy)]
@@ -94,6 +88,9 @@ pub enum TabError {
         /// What its command said.
         said: String,
     },
+    /// The `tj` that would start a terminal that stays isn't known.
+    #[error(transparent)]
+    Program(#[from] UnknownError),
 }
 
 /// A terminal that can open a tab.
@@ -202,6 +199,9 @@ pub fn open(
     environment: &[(OsString, OsString)],
     stop: &AtomicBool,
 ) -> Result<(), TabError> {
+    if terminal.may_stay() {
+        return stay::open(terminal, tab, environment, stop);
+    }
     let name = terminal.name();
     let (program, arguments) = terminal.command(tab);
     let run = |source| TabError::Run {
@@ -209,72 +209,22 @@ pub fn open(
         program: program.clone(),
         source,
     };
-    let refused = |said| TabError::Refused {
-        terminal: name,
-        said,
-    };
     // The recipient isn't the sender's session, nor does a Git hook's repository follow it.
-    let environment: Vec<(OsString, OsString)> = environment
-        .iter()
-        .filter(|(name, _)| {
-            !Caller::MARKERS
-                .iter()
-                .chain(&LOCATION_VARIABLES)
-                .chain(&crate::app::SESSION_VARIABLES)
-                .any(|dropped| name == dropped)
-        })
-        .cloned()
-        .collect();
-    // The job TJ runs its client in would end the terminal with the sender's session, so the
-    // desktop's own process starts it.
-    #[cfg(windows)]
-    if terminal.may_stay() {
-        let path = environment
+    let environment = environment.iter().filter(|(name, _)| {
+        !Caller::MARKERS
             .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-            .map(|(_, value)| value);
-        let folder = std::env::current_dir().unwrap_or_default();
-        let found = which::which_in(&program, path, folder)
-            .map_err(|error| run(std::io::Error::new(std::io::ErrorKind::NotFound, error)))?;
-        let folder = tab.script.path().parent().unwrap_or(tab.script.path());
-        let script =
-            Script::starting(folder, &found, &arguments).map_err(|source| TabError::Start {
-                terminal: name,
-                source,
-            })?;
-        let tab = Tab {
-            title: tab.title,
-            script: &script,
-        };
-        return open(&System::Explorer, tab, &environment, stop);
-    }
+            .chain(&LOCATION_VARIABLES)
+            .chain(&crate::app::SESSION_VARIABLES)
+            .any(|dropped| name == dropped)
+    });
     let mut command = Command::new(&program);
     command
         .args(arguments)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .env_clear()
-        .envs(environment);
-    if terminal.may_stay() {
-        command.stdout(Stdio::null()).stderr(Stdio::null());
-        let mut wrapped = CommandWrap::from(command);
-        // In a session of its own and left without a parent, it outlives the sender's.
-        #[cfg(unix)]
-        wrapped.wrap(process_wrap::std::ProcessSession);
-        let mut child = wrapped.spawn().map_err(run)?;
-        let deadline = Instant::now() + SETTLE;
-        while Instant::now() < deadline && !stop.load(Ordering::SeqCst) {
-            if let Some(status) = child.try_wait().map_err(run)? {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(refused(format!("{} gave {status}", program.display())))
-                };
-            }
-            thread::sleep(POLL);
-        }
-        return Ok(());
-    }
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        .envs(environment.map(|(name, value)| (name, value)));
     let output = Group::new(command)
         .spawn()
         .map_err(run)?
@@ -285,11 +235,15 @@ pub fn open(
         return Ok(());
     }
     let said = String::from_utf8_lossy(&output.stderr).brief();
-    Err(refused(if said.is_empty() {
+    let said = if said.is_empty() {
         format!("{} gave {}", program.display(), output.status)
     } else {
         said
-    }))
+    };
+    Err(TabError::Refused {
+        terminal: name,
+        said,
+    })
 }
 
 /// The terminals to try, best first, from the environment as `variable` reads it and
@@ -330,69 +284,5 @@ mod tests {
             .chain(arguments)
             .map(|argument| argument.into_string().unwrap())
             .collect()
-    }
-
-    /// A command of the user's that runs what it is given, as a terminal does.
-    #[cfg(unix)]
-    struct Direct(&'static str);
-
-    #[cfg(unix)]
-    impl Terminal for Direct {
-        fn name(&self) -> &'static str {
-            "a test"
-        }
-
-        fn command(&self, tab: Tab<'_>) -> (OsString, Vec<OsString>) {
-            (self.0.into(), tab.script.words())
-        }
-
-        fn may_stay(&self) -> bool {
-            true
-        }
-    }
-
-    /// The tab's command gets its variables whole, and still runs once `open` has returned.
-    #[cfg(unix)]
-    #[test]
-    fn a_command_that_is_the_terminal_is_left_running() {
-        let root = tempfile::tempdir().unwrap();
-        let said = root.path().join("it's said");
-        let command = [
-            "sh".into(),
-            "-c".into(),
-            r#"printf %s "$PROBE$T3CODE_THREAD_ID$T3CODE_CLI_PATH" > "$0"; sleep 4; : > "$0.end""#
-                .into(),
-            said.clone().into_os_string(),
-        ];
-        let script = Script::write(
-            root.path(),
-            "T",
-            &command,
-            &[("PROBE".into(), Some("a 'b' $c".into()))],
-        )
-        .unwrap();
-        let tab = Tab {
-            title: "T",
-            script: &script,
-        };
-
-        let environment: Vec<_> = std::env::vars_os()
-            .chain(crate::app::SESSION_VARIABLES.map(|name| (name.into(), "sender".into())))
-            .collect();
-
-        open(&Direct("env"), tab, &environment, &AtomicBool::new(false)).unwrap();
-
-        let end = root.path().join("it's said.end");
-        assert!(!end.exists(), "open waited for the terminal");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !end.exists() && Instant::now() < deadline {
-            thread::sleep(POLL);
-        }
-        assert!(end.exists(), "the terminal was ended with open");
-        assert_eq!(std::fs::read_to_string(&said).unwrap(), "a 'b' $c");
-        assert!(matches!(
-            open(&Direct("false"), tab, &environment, &AtomicBool::new(false)),
-            Err(TabError::Refused { .. })
-        ));
     }
 }

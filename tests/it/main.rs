@@ -16,6 +16,8 @@ mod development;
 mod dispatch;
 #[cfg(test)]
 mod duplicates;
+#[cfg(all(test, unix))]
+mod forks;
 #[cfg(test)]
 mod github;
 #[cfg(test)]
@@ -24,6 +26,8 @@ mod hook;
 mod install;
 #[cfg(test)]
 mod items;
+#[cfg(all(test, unix))]
+mod judgements;
 #[cfg(test)]
 mod lanes;
 #[cfg(all(test, unix))]
@@ -54,6 +58,8 @@ mod processes;
 mod python;
 #[cfg(test)]
 mod reports;
+#[cfg(all(test, unix))]
+mod restarts;
 #[cfg(test)]
 mod review;
 #[cfg(test)]
@@ -72,6 +78,8 @@ mod setup;
 mod store;
 #[cfg(test)]
 mod stores;
+#[cfg(unix)]
+mod subagents;
 #[cfg(test)]
 mod terminals;
 #[cfg(test)]

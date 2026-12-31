@@ -89,8 +89,8 @@ fn a_claude_chat_stops_a_covered_step_once_with_the_whole_skill() {
     args.extend(["--session-id", &session]);
     let mut app = user.open("claude", &args);
     let mut ask = |prompt: &str| {
-        user.model.call_when_asked(prompt);
         let call = user.write_with_claude();
+        user.model.only_when_asked(prompt);
         app.send(
             &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
             "message":{"role":"user","content":prompt}}),
@@ -132,8 +132,8 @@ fn a_codex_chat_stops_a_covered_step_once_with_the_whole_skill_after_it_is_resum
     app.initialize();
     let id = thread(&mut app, "thread/start", &user.project, None);
     let ask = |app: &mut App, prompt: &str| {
-        user.model.call_when_asked(prompt);
         let call = user.write_with_codex();
+        user.model.only_when_asked(prompt);
         app.turn(&id, prompt);
         call
     };
@@ -156,9 +156,9 @@ fn a_codex_call_that_names_its_own_folder_is_checked_there() {
     let mut app = user.open("codex", &["app-server"]);
     app.initialize();
     let id = thread(&mut app, "thread/start", &user.project, None);
-    user.model.call_when_asked("Write the page.");
     let command = json!({"cmd": "echo x > page.md", "workdir": user.project.join("docs")});
     let call = user.model.call_codex(None, "exec_command", command);
+    user.model.only_when_asked("Write the page.");
 
     app.turn(&id, "Write the page.");
 
@@ -202,8 +202,8 @@ fn a_codex_chat_runs_the_app_s_own_hook_beside_tj_s_however_the_app_writes_it() 
         let params = json!({"config": config});
         let id = thread_with(&mut app, "thread/start", &user.project, params);
         let prompt = format!("Write the page, {at}.");
-        user.model.call_when_asked(&prompt);
         let call = user.write_with_codex();
+        user.model.only_when_asked(&prompt);
 
         app.turn(&id, &prompt);
 
@@ -242,9 +242,9 @@ fn a_codex_chat_resumed_while_it_is_open_gets_the_skills_of_the_new_pin() {
     app.initialize();
     let id = thread(&mut app, "thread/start", &user.project, None);
     let write = |app: &mut App, prompt: &str, file: &str| {
-        user.model.call_when_asked(prompt);
         let command = json!({"cmd": format!("mkdir -p plans && echo x > {file}")});
         let call = user.model.call_codex(None, "exec_command", command);
+        user.model.only_when_asked(prompt);
         app.turn(&id, prompt);
         user.model.output(&call).unwrap()
     };

@@ -28,6 +28,7 @@ use crate::{
     folders::Folders,
     gates::pull_requests::overlap,
     ipc::runtime::{Runtime, tokio},
+    notes::session as notes,
     processes::{
         self, Table,
         signals::{Endings, Work},
@@ -75,7 +76,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 endings: &endings,
             };
             let (start, _) = preparation
-                .project(&cwd, id, &protocol.place(folders)?)?
+                .project(&cwd, id, &protocol.place(folders)?, &mut notes::aloud)?
                 .ok_or("interrupted while preparing a session")?;
             let settings = protocol.settings(&start, folders)?;
             if let Some(output) = &settings.unhooked {
@@ -152,6 +153,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 title: None,
                 item: None,
                 parent: None,
+                copy_of: None,
             };
             let now = Utc::now();
             let launch = Launch::start(id, placement, owner, now);

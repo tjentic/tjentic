@@ -251,6 +251,7 @@ fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() 
         let launch = opened.recv_timeout(Duration::from_secs(2)).unwrap();
         let assignment = launch["message"].as_str().unwrap();
         let id = Uuid::new_v4();
+        let claude = read_the_withdrawal_too(&host.profile);
         let (mut chat, _) = host.chat("--session-id", id, "new-thread");
 
         let failing = unrecorded.then(|| fail_commits(&host.profile));
@@ -285,6 +286,7 @@ fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() 
         if let Some(failing) = failing {
             fs::remove_file(failing).unwrap();
         }
+        fs::remove_file(claude).unwrap();
         drop(chat);
         let (mut chat, _) = host.chat("--resume", id, "new-thread");
         assert_eq!(turn(&mut chat, id, "continue")["is_error"], false);
@@ -294,6 +296,32 @@ fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() 
         assert_eq!(turn(&mut taker, other, assignment)["is_error"], false);
         assert_eq!(host.receiver(transfer), Some(other), "{request}");
     }
+}
+
+/// Put a `claude` first on `PATH` that runs `chat` in place of the pinned one, `$claude`, for each
+/// chat until it is removed.
+fn replace_claude(profile: &Profile, chat: &str) -> std::path::PathBuf {
+    let claude = profile.bin().join("claude");
+    assert!(!claude.exists());
+    let real = which::which("claude").unwrap();
+    let script = format!(
+        "#!/bin/sh\nclaude='{}'\ncase \"$*\" in *stream-json*) ;; *) exec \"$claude\" \"$@\" ;; esac\n{chat}\n",
+        real.display()
+    );
+    fs::write(&claude, script).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    claude
+}
+
+/// Have each chat of the `claude` returned, until it is removed, read a handoff together with the
+/// request after it. Claude would otherwise start on the handoff first on a busy computer.
+fn read_the_withdrawal_too(profile: &Profile) -> std::path::PathBuf {
+    replace_claude(
+        profile,
+        // TJ's own request to initialize the chat comes before both.
+        r#"IFS= read -r initialize; IFS= read -r handoff; IFS= read -r withdrawal
+{ printf '%s\n' "$initialize" "$handoff" "$withdrawal"; cat; } | "$claude" "$@""#,
+    )
 }
 
 #[test]

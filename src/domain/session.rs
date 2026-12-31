@@ -153,7 +153,7 @@ impl EndReason {
     }
 }
 
-/// The terminal tab or pane a session runs in.
+/// The host of a session, such as a terminal tab or an app thread.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Terminal {
     kind: Slug,
@@ -955,7 +955,42 @@ impl Session {
         self.worktree.as_deref()
     }
 
-    /// The terminal tab.
+    /// Follow a conversation that identifies itself in an app. A live wrapper still
+    /// controls its placement. Return the ended launch whose claims now follow the session.
+    pub(crate) fn resume_in_host(
+        &mut self,
+        cwd: &Path,
+        host: &Terminal,
+    ) -> Option<TypedUuid<Launch>> {
+        match self.state {
+            State::Closing { .. } => return None,
+            // A command may run in a subfolder without moving the conversation.
+            State::Active if self.terminal.as_ref() == Some(host) => return None,
+            State::Active if self.wrapper.is_some() => {
+                self.terminal.get_or_insert_with(|| host.clone());
+                return None;
+            }
+            State::Active => {}
+            State::Ended { .. } => {
+                self.wrapper = None;
+                self.state = State::Active;
+            }
+        }
+        self.terminal = Some(host.clone());
+        if self.cwd != cwd {
+            self.cwd = cwd.to_path_buf();
+            self.worktree = None;
+        }
+        self.launch.take()
+    }
+
+    /// Remember the host of a newly discovered conversation.
+    pub(crate) fn in_host(mut self, host: Option<Terminal>) -> Self {
+        self.terminal = host;
+        self
+    }
+
+    /// The recorded tab or app thread.
     pub fn terminal(&self) -> Option<&Terminal> {
         self.terminal.as_ref()
     }

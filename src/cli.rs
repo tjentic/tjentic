@@ -38,8 +38,6 @@ use tj::{
         claude::watch::Monitor,
         codex::watch::{PrepareError, Queue},
         notices::Transport,
-        open::Session,
-        prepare::{self, Opening, RecipientClaim},
     },
     domain::{
         client::Client,
@@ -50,10 +48,15 @@ use tj::{
         wait::{Candidate, ItemName},
     },
     folders::Folders,
+    gates::items::ownership::Change,
     github,
     history::claude::Profile,
     ipc::{link::Failure, runtime::Runtime},
     processes::{Ancestor, Table as Processes, signals::refuse_other_agents},
+    session::{
+        open::Session,
+        startup::{self, Opening, RecipientClaim},
+    },
     sqlite::{
         Store, Superseded, lock,
         waits::{BindError, Binding},
@@ -79,6 +82,7 @@ pub(crate) struct Cli {
 
 /// What every command runs with, which `main` resolves once.
 pub(crate) struct Invocation {
+    pub(crate) context: tj::session::context::Context,
     /// Who runs the command.
     pub(crate) caller: Caller,
     /// TJ's folders and the clients' profiles.
@@ -88,6 +92,15 @@ pub(crate) struct Invocation {
 }
 
 impl Invocation {
+    /// A thread without its agent ID must not inherit a person's permission to move work.
+    fn identified(&self, command: &str) -> Result<Option<Handle>> {
+        let caller = self.caller.conversation();
+        if caller.is_none() && (self.caller.client().is_some() || self.context.host().is_some()) {
+            bail!("{command} runs inside a session whose ID is missing, so TJ can't tell who asks");
+        }
+        Ok(caller)
+    }
+
     /// The folder the command runs from, for the commands that use it.
     pub(crate) fn directory(&self) -> Result<&Path> {
         self.directory
@@ -714,6 +727,7 @@ impl Service {
         owner: &Owner,
         name: &ItemName,
         tree: &Worktree,
+        host: Option<&tj::domain::session::Terminal>,
     ) -> Result<()> {
         let recipient = Handle::new(owner.client(), owner.thread());
         let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
@@ -742,7 +756,7 @@ impl Service {
         }
         let items = tj::project::items::offered(&offer, &item);
         let now = chrono::Utc::now();
-        db.register_discovered(recipient, item.worktree(), now)?;
+        db.register_in_host(recipient, item.worktree(), host, now)?;
         db.accept_transfer(offer.id(), recipient, &items, now)
             .with_context(|| {
                 format!(
@@ -754,13 +768,18 @@ impl Service {
         Ok(())
     }
 
-    /// Record that `owner`, which waits to finish `issue`, owns it now, whoever did before.
-    fn own(db: &mut Store, owner: &Owner, issue: &IssueRef, directory: &Path) -> Result<()> {
+    /// Record that `owner`, which waits to finish its issue, owns it now, as `change` says.
+    fn own(
+        db: &mut Store,
+        owner: &Owner,
+        change: Change,
+        directory: &Path,
+        host: Option<&tj::domain::session::Terminal>,
+    ) -> Result<()> {
         let session = Handle::new(owner.client(), owner.thread());
-        let item = Reference::parse(&issue.to_string(), None)?;
         let now = chrono::Utc::now();
-        db.register_discovered(session, directory, now)?;
-        db.link(session, item, Role::owner(), now)?;
+        db.register_in_host(session, directory, host, now)?;
+        change.record(db, now)?;
         Ok(())
     }
 
@@ -799,19 +818,28 @@ impl Service {
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
-        self.take_the_offer_opening(db, owner, &name, &tree)?;
+        self.take_the_offer_opening(db, owner, &name, &tree, invocation.context.host())?;
+        // Asked before anything is recorded, so a refused wait leaves nothing behind.
+        let own = Handle::new(owner.client(), owner.thread());
+        // The issue's own form, since a tracker's reference takes fewer spellings of a URL.
+        let reference = Reference::parse(&issue.to_string(), None)?;
+        let asks = match &caller {
+            Some(caller) => Some(caller.acts_as(&reference, folders, db)?),
+            None => None,
+        };
+        let change = Change::check(db, folders, own, reference.clone(), Role::owner(), asks)?;
+        let warning = change.warning().map(ToString::to_string);
         // A handoff of several items has one name, and each item's own pull request finishes it. The
         // wait goes under the issue's own name.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
         let (item, names) = if several.len() > 1 {
-            if !several.contains(&Reference::parse(issue.as_str(), None)?) {
+            if !several.contains(&reference) {
                 bail!("{issue} is not one of the items {item}");
             }
             (issue.as_str(), vec![ItemName::parse(issue.as_str())?, name])
         } else {
             (item, vec![name])
         };
-        let own = Handle::new(owner.client(), owner.thread());
         let mut passed = Vec::new();
         for name in &names {
             let Some(had) = db.handoff_item(tree.root(), name.as_str())? else {
@@ -848,7 +876,7 @@ impl Service {
         // The wait is saved whatever follows: the runtime is only what polls it, and the owner is
         // what `tj item list` shows. The owner comes first, since a runtime that finds the pull
         // request merged leaves the issue with none.
-        let unowned = Self::own(db, owner, &issue, directory).err();
+        let unowned = Self::own(db, owner, change, directory, invocation.context.host()).err();
         let unreached = self.runtime.ensure().err().map(anyhow::Error::from);
         let mut lines = Vec::new();
         if owner.client() == Client::Claude && !self.subscribed(owner)? {
@@ -889,6 +917,11 @@ impl Service {
             lines.push(format!(
                 "TJ can't wake a Codex session yet: it gives the session any notice when you next open it with tj recover {}.",
                 owner.thread()
+            ));
+        }
+        if let Some(warning) = warning.filter(|_| unowned.is_none()) {
+            lines.push(format!(
+                "This session has taken the issue from another, which TJ hasn't told: {warning}."
             ));
         }
         if let Some(error) = unowned {
@@ -939,7 +972,7 @@ impl Service {
             }
             Workflow::Register { owner, item, issue } => {
                 let owner = owner.owner(invocation)?;
-                let named = invocation.caller.conversation();
+                let named = invocation.identified("tj register")?;
                 let report = self.register(&mut db, &owner, &item, &issue, invocation, named)?;
                 println!("{report}");
                 Ok(())
@@ -1032,9 +1065,10 @@ fn claude(
     opening: Opening,
     api: &arguments::GitHubApi,
 ) -> Result<ExitCode> {
-    Ok(prepare::open(
+    Ok(startup::open(
         |_, _| claude_driver(invocation),
         opening,
+        &invocation.context,
         "claude",
         &invocation.caller,
         &invocation.folders,

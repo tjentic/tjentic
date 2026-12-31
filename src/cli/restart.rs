@@ -7,10 +7,10 @@ use anyhow::{Result, bail};
 use chrono::Utc;
 use clap::Args;
 use tj::{
-    agents::open::Session,
     domain::session::restart::{Reason, Restart, State, ports::Restarts as _},
     ipc::runtime::Runtime,
     processes::Table,
+    session::open::Session,
     sqlite::Store,
 };
 use uuid::Uuid;

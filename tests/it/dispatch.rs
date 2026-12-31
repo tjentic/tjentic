@@ -52,7 +52,6 @@ impl Trial {
             String::from_utf8_lossy(&init.stderr)
         );
         let mut db = super::sql(&state);
-        db.set_busy_timeout(Duration::from_millis(300));
         let directory = root.path().to_str().unwrap();
         sql_query(
             "INSERT INTO items(id,name,thread,worktree,git_dir,host)
@@ -195,6 +194,7 @@ fn a_codex_wake_waits_for_tj_to_check_the_thread_and_leaves_the_notice_pending()
 fn a_native_submission_leaves_sqlite_writable_and_only_one_listener_can_send() {
     let mut trial = Trial::new("codex");
     let sender = trial.pause("reconcile", "pause-queue", "submitted");
+    trial.db.set_busy_timeout(Duration::from_millis(300));
     let write = sql_query("UPDATE items SET title='independent writer'").execute(&mut trial.db);
     let mut duplicate = trial.command("reconcile", "ok").spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);

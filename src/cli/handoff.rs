@@ -18,7 +18,6 @@ use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tj::{
-    agents::{open::Session, prepare::RecipientClaim},
     config,
     domain::{
         client::Client,
@@ -36,6 +35,7 @@ use tj::{
     ipc::runtime::Runtime,
     processes::{Ancestor, Table},
     project::items,
+    session::{open::Session, startup::RecipientClaim},
     sqlite::{
         Store,
         handoffs::{self, NewItem, Offer},
@@ -221,12 +221,7 @@ impl Sender {
 impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
-        let named = invocation.caller.conversation();
-        if invocation.caller.client().is_some() && named.is_none() {
-            bail!(
-                "tj handoff runs inside a session whose ID is missing, so TJ can't tell who offers"
-            );
-        }
+        let named = invocation.identified("tj handoff")?;
         if let Some(task) = &self.item {
             if task.trim().is_empty() {
                 bail!("the task or item's name can't be blank");
@@ -841,7 +836,7 @@ pub(super) struct Opener {
     terminals: Vec<Box<dyn Terminal>>,
     sender: Sender,
     /// The recipient's variables, where one without a value is cleared.
-    environment: [(OsString, Option<OsString>); PASSED.len()],
+    environment: Vec<(OsString, Option<OsString>)>,
 }
 
 /// An offer and what became of its tab.
@@ -886,13 +881,17 @@ impl Opener {
         };
         // A client may keep its profile's folder from the commands it runs, while the transfer is
         // in the store that this process's own folders name.
-        let environment = PASSED.map(|name| {
-            let value = std::env::var_os(name).or_else(|| {
-                let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
-                is_profile.then(|| sender.variable(name)).flatten()
-            });
-            (name.into(), value)
-        });
+        let environment = PASSED
+            .into_iter()
+            .map(|name| {
+                let value = std::env::var_os(name).or_else(|| {
+                    let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
+                    is_profile.then(|| sender.variable(name)).flatten()
+                });
+                (name.into(), value)
+            })
+            .chain(tj::app::SESSION_VARIABLES.map(|name| (name.into(), None)))
+            .collect();
         Ok(Self {
             terminals,
             sender,

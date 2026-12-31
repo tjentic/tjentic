@@ -935,7 +935,17 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
     )
     .unwrap();
 
-    let offered = rig.plain_handoff().env("PATH", path).output().unwrap();
+    let offered = rig
+        .plain_handoff()
+        .env("PATH", path)
+        .env("T3CODE_THREAD_ID", "sender")
+        .env("T3CODE_CLI_PATH", "/sender/t3")
+        .env(
+            "CLAUDE_CODE_SESSION_ID",
+            "019a0000-0000-7000-8000-0000000000a1",
+        )
+        .output()
+        .unwrap();
 
     assert!(
         offered.status.success(),
@@ -950,6 +960,12 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
     let script = given.trim().strip_prefix("--\nsh\n").unwrap();
     let script = fs::read_to_string(script).unwrap();
     assert!(script.contains(" claude --handoff "), "{script}");
+    for name in ["T3CODE_THREAD_ID", "T3CODE_CLI_PATH"] {
+        assert!(
+            script.lines().any(|line| line == format!("unset {name}")),
+            "{script}"
+        );
+    }
 }
 
 /// With no terminal of its own, and with one that fails. Every program `tj` opens a tab with, but

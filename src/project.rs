@@ -16,6 +16,7 @@ pub mod pinned;
 /// The review procedures in `.tjentic/config.toml`.
 pub mod review;
 pub mod selection;
+pub mod settings;
 
 use std::{
     collections::BTreeMap,

@@ -6,8 +6,8 @@ use clap::Args;
 use easy_ext::ext;
 use serde_json::json;
 use tj::{
-    agents::prepare::Opening,
     domain::client::Client,
+    session::startup::Opening,
     terminal::recover::{self, Candidate},
 };
 use uuid::Uuid;

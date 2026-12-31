@@ -11,10 +11,6 @@ use clap::{Args, Subcommand};
 use comfy_table::Table;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
-    agents::{
-        open,
-        prepare::{Presence, Snapshot},
-    },
     domain::{
         client::Client,
         lane::judgement::{Call, Door},
@@ -23,10 +19,15 @@ use tj::{
     },
     escape::StrExt,
     folders::Folders,
+    gates::items::ownership::Change,
     history::Profiles,
     ipc::runtime::Runtime,
     processes::Table as ProcessTable,
     project::items::{self, reference},
+    session::{
+        open,
+        presence::{Presence, Snapshot},
+    },
     sqlite::{Store, sessions::LinkedItem},
     update::outdated::Outdated,
     worktree::Worktree,
@@ -128,33 +129,63 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             role,
             reply,
         } => {
+            let caller = invocation.identified("tj sessions link")?;
             let handle = Handle::parse(&session)?;
             let item = reference(&text, invocation.directory().ok())?;
             let role = Role::parse(&role)?;
-            // A person may give any session an item. A session's agent that takes one judges it
-            // first, and its shell may still name the conversation `/clear` left.
-            if role == Role::owner()
-                && let Some(named) = invocation.caller.conversation()
+            let folders = &invocation.folders;
+            let calling = caller
+                .map(|named| open::Session::calling(named, folders, &mut store))
+                .transpose()?;
+            // Its shell may still name the conversation `/clear` left.
+            let is_own = calling.as_ref().is_some_and(|calling| {
+                [caller, Some(calling.conversation())].contains(&Some(handle))
+            });
+            let host = invocation.context.host().filter(|_| is_own);
+            let known = store.session(handle)?;
+            if let Some(known) = &known
+                && host.is_some()
             {
-                let calling = open::Session::calling(named, &invocation.folders, &mut store)?;
-                if [named, calling.conversation()].contains(&handle) {
-                    let taken = take(&calling, &item, &reply, invocation, &mut store, now)?;
-                    println!("{}", taken.for_terminal());
-                    return Ok(());
-                }
+                let directory = invocation.directory().unwrap_or(known.cwd());
+                store.register_in_host(handle, directory, host, now)?;
+            }
+            // A person may give any session an item. A session's agent that takes one judges it
+            // first.
+            if role == Role::owner()
+                && let Some(calling) = calling.as_ref().filter(|_| is_own)
+            {
+                let taken = take(calling, &item, &reply, invocation, &mut store, now)?;
+                println!("{}", taken.for_terminal());
+                return Ok(());
             }
             if reply.judgement().is_some() {
                 bail!("only an item this session would own has a judgement to answer");
             }
-            if store.session(handle)?.is_none() {
+            if known.is_none() {
                 let conversation = Profiles::new(&invocation.folders)
                     .find(handle)?
                     .with_context(|| {
                         format!("session {handle} is neither recorded nor saved by its client")
                     })?;
-                store.register_discovered(handle, conversation.directory(), now)?;
+                let directory = host
+                    .and_then(|_| invocation.directory().ok())
+                    .unwrap_or_else(|| conversation.directory());
+                store.register_in_host(handle, directory, host, now)?;
             }
-            store.link(handle, item.clone(), role.clone(), now)?;
+            let asks = match &calling {
+                Some(calling) => Some(calling.acts_as(&item, folders, &mut store)?),
+                None => None,
+            };
+            let change = Change::check(
+                &mut store,
+                folders,
+                handle,
+                item.clone(),
+                role.clone(),
+                asks,
+            )?;
+            warn(&change);
+            change.record(&mut store, now)?;
             format!("linked {handle} to {item} as {}", role.as_str())
         }
         Command::Show { session } => {
@@ -208,7 +239,11 @@ fn take(
 ) -> Result<String> {
     let own = calling.conversation();
     let folder = invocation.directory()?;
-    calling.may_have(&invocation.folders, store, item)?;
+    let folders = &invocation.folders;
+    calling.may_have(folders, store, item)?;
+    let asks = calling.acts_as(item, folders, store)?;
+    // Refused before the question, since its answer couldn't help.
+    let change = Change::check(store, folders, own, item.clone(), Role::owner(), Some(asks))?;
     let name = items::name(item, folder);
     let action = Some(items::DO.to_owned());
     let mut taken = None;
@@ -222,14 +257,22 @@ fn take(
     let mut said = Vec::new();
     // A tab's session takes the item as it opens.
     if !taken.as_ref().is_some_and(Taken::opens_a_tab) {
-        store.register_discovered(own, folder, now)?;
-        store.link(own, item.clone(), Role::owner(), now)?;
+        warn(&change);
+        store.register_in_host(own, folder, invocation.context.host(), now)?;
+        change.record(store, now)?;
         said.push(format!("linked {own} to {item} as {}", Role::OWNER));
     }
     if let Some(taken) = taken {
         said.push(taken.finish(calling, invocation, store, name, action)?);
     }
     Ok(said.join("\n"))
+}
+
+/// Say what `change` breaks where the repository only warns of it.
+fn warn(change: &Change) {
+    if let Some(warning) = change.warning() {
+        eprintln!("tj: {}", warning.to_string().for_terminal());
+    }
 }
 
 /// What `session` is called: the name TJ gave its tab, or the title Claude saved. A Codex title

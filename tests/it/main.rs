@@ -84,6 +84,7 @@ mod worktree;
 #[cfg(test)]
 mod write_outcomes;
 
+use chrono::Utc;
 use diesel::{Connection, sqlite::SqliteConnection};
 use easy_ext::ext;
 use std::{
@@ -92,14 +93,18 @@ use std::{
     time::Duration,
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use tj::domain::{
-    item::{
-        Created, Item, Kind, Saved, Title,
-        description::{Description, DoneWhen, Problem},
+use tj::{
+    domain::{
+        item::{
+            Created, Item, Kind, Saved, Title,
+            description::{Description, DoneWhen, Problem},
+        },
+        part::{Name, Parts},
+        priority::Priority,
+        session::{Caller, Handle, Role},
+        tracker::Reference,
     },
-    part::{Name, Parts},
-    priority::Priority,
-    session::Caller,
+    sqlite::Store,
 };
 use url::Url;
 
@@ -200,6 +205,8 @@ fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
     std::fs::create_dir_all(&running).unwrap();
     command
         .without_terminal()
+        .env_remove("T3CODE_THREAD_ID")
+        .env_remove("T3CODE_CLI_PATH")
         .env("XDG_RUNTIME_DIR", running)
         .env("XDG_STATE_HOME", root.join("state"))
         .env("LOCALAPPDATA", root.join("state"))
@@ -266,6 +273,14 @@ fn cache(root: &Path) -> PathBuf {
     } else {
         root.join("cache").join(OWN)
     }
+}
+
+/// Record in `store` that `session` has the role `role` on `item`, whoever owns the item.
+fn link(store: &mut Store, session: Handle, item: Reference, role: Role) {
+    let owner = store.item_owner(&item).unwrap();
+    store
+        .relink(session, item, role, owner, Utc::now())
+        .unwrap();
 }
 
 /// A single-threaded tokio runtime, to await the store's thread from a synchronous test.

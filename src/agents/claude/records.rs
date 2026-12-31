@@ -6,16 +6,14 @@ use uuid::Uuid;
 
 use super::STRICTEST;
 use crate::{
-    agents::{
-        open::{Launches, Session},
-        records::{self, Last, ReadError},
-    },
+    agents::records::{self, Last, ReadError},
     domain::{
         client::Client,
         session::{Handle, Launch, spent::Spent},
     },
     history::claude::{self as history, Profile, spent::Transcripts},
     processes::{Ancestor, Table},
+    session::open::{Launches, Session},
 };
 
 /// Those of one profile.
@@ -80,6 +78,17 @@ impl records::Records for Records {
     /// Claude records which conversation it has open, so that is the one its agent runs in.
     fn is_of(&mut self, _: Uuid, _: &Launch) -> Result<bool, ReadError> {
         Ok(true)
+    }
+
+    /// TJ starts Claude directly.
+    fn is_shown(&mut self, conversation: Uuid, launch: &Launch) -> Result<bool, ReadError> {
+        let shows = self.profile.running(conversation, &Table)?;
+        Ok(shows.is_some_and(|shows| {
+            let above = Ancestor::of(shows);
+            above
+                .get(1)
+                .is_some_and(|parent| parent.pid == launch.wrapper().pid())
+        }))
     }
 
     /// TJ names a Claude conversation before it opens, so none is unrecorded.

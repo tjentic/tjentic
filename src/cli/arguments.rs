@@ -3,7 +3,7 @@
 use anyhow::Result;
 use clap::Args;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
-use tj::agents::prepare::Opening;
+use tj::session::startup::Opening;
 use url::Url;
 
 use super::Invocation;

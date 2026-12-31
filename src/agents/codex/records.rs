@@ -11,14 +11,12 @@ use super::{
     server::{self, Server},
 };
 use crate::{
-    agents::{
-        open::{Launches, Session},
-        records::{self, Last},
-    },
+    agents::records::{self, Last},
     domain::{
         client::Client,
         session::{Handle, Launch, spent::Spent},
     },
+    session::open::{Launches, Session},
 };
 
 /// Those of the profile Codex uses, through one app server, started when first asked.
@@ -124,6 +122,14 @@ impl records::Records for Records {
         Ok(self
             .shown(launch)?
             .is_none_or(|shown| shown == conversation))
+    }
+
+    fn is_shown(
+        &mut self,
+        conversation: Uuid,
+        launch: &Launch,
+    ) -> Result<bool, records::ReadError> {
+        self.is_of(conversation, launch)
     }
 
     fn opened_by(&mut self, launch: &Launch) -> Result<Option<Uuid>, records::ReadError> {

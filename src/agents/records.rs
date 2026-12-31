@@ -8,10 +8,7 @@ use std::{
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{
-    claude, codex,
-    open::{Launches, Session},
-};
+use super::{claude, codex};
 use crate::{
     domain::{
         client::Client,
@@ -19,6 +16,7 @@ use crate::{
         session::{Handle, Launch, spent::Spent},
     },
     folders::{Folders, UnknownError},
+    session::open::{Launches, Session},
 };
 
 /// What a conversation last ran with, as its client's records say. A switch made since its last
@@ -52,7 +50,7 @@ pub enum ReadError {
 
 /// One client's records of its conversations, which each client's folder reads in its own way.
 /// Only a client TJ is opening has a [`Driver`](crate::domain::session::ports::Driver).
-pub(super) trait Records {
+pub(crate) trait Records {
     /// What `conversation` last ran with.
     fn last(&mut self, conversation: Uuid) -> Result<Last, ReadError>;
 
@@ -76,12 +74,16 @@ pub(super) trait Records {
     /// started, rather than another the user opened inside its client.
     fn is_of(&mut self, conversation: Uuid, launch: &Launch) -> Result<bool, ReadError>;
 
+    /// Whether the client `launch` opened shows `conversation`, rather than another client run
+    /// inside it.
+    fn is_shown(&mut self, conversation: Uuid, launch: &Launch) -> Result<bool, ReadError>;
+
     /// The conversation `launch` opened, before TJ has recorded it.
     fn opened_by(&mut self, launch: &Launch) -> Result<Option<Uuid>, ReadError>;
 }
 
 /// The records of `client`, whose profile is in `folders`.
-pub(super) fn of(client: Client, folders: &Folders) -> Result<Box<dyn Records>, UnknownError> {
+pub(crate) fn of(client: Client, folders: &Folders) -> Result<Box<dyn Records>, UnknownError> {
     Ok(match client {
         Client::Claude => Box::new(claude::records::Records::new(folders.claude()?)),
         Client::Codex => Box::new(codex::records::Records::default()),

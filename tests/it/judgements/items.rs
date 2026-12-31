@@ -531,7 +531,16 @@ fn a_tab_that_restarted_goes_on_with_the_conversation_it_opened_with() {
     let _reaper = Reaper(rig.root.path());
     let now = saved(&rig, &rig.project);
     proposed(&rig);
-    let script = format!(r#"[ -e "$out/opened" ] && {WAITS}; : > "$out/opened""#);
+    let script = format!(
+        r#"
+        if [ -e "$out/opened" ]; then
+            {shows}
+            {WAITS}
+        fi
+        : > "$out/opened"
+        "#,
+        shows = opens("$CLIENT", &now),
+    );
     let session = Open::with_agent(&rig, &script);
     let register = [
         "register",

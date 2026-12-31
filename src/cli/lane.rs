@@ -14,8 +14,6 @@ use serde::Deserialize;
 use serde_json::json;
 use tj::{
     agents::{
-        open::Session,
-        prepare,
         records::{Last, ReadError},
         usage::Accounts,
     },
@@ -37,9 +35,11 @@ use tj::{
         usage,
     },
     folders::Folders,
+    gates::items::ownership::Change,
     ipc::runtime::Runtime,
     processes::Table,
     project::lanes::Guide,
+    session::{open::Session, startup},
     sqlite::Store,
     worktree::Worktree,
 };
@@ -98,8 +98,14 @@ pub(super) impl Session {
                 bail!("this session doesn't own {item} any more, so there is nothing to judge");
             }
             if owner != Some(by) {
-                store.register_discovered(by, invocation.directory()?, now)?;
-                store.link(by, item.clone(), Role::owner(), now)?;
+                let change = Change::check(store, folders, by, item.clone(), Role::owner(), owner)?;
+                store.register_in_host(
+                    by,
+                    invocation.directory()?,
+                    invocation.context.host(),
+                    now,
+                )?;
+                change.record(store, now)?;
             }
         }
         self.told(store, &asked, &next(judged.work()))
@@ -126,7 +132,7 @@ pub(super) impl Session {
         let state = folders.state()?;
         let launch = self.launch_id();
         Ok(Guide::new(
-            launch.map(|launch| prepare::folder(state, launch)),
+            launch.map(|launch| startup::folder(state, launch)),
         ))
     }
 

@@ -6,13 +6,14 @@ use anyhow::{Context as _, Result, bail};
 use clap::Args;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use tj::{
-    agents::{open::Session, records::Last},
+    agents::records::Last,
     domain::{
         item::handoff::TabTitle,
         lane::judgement::{Answer, Call, Context, Door, Place, Reason, Work},
         session::Handle,
     },
     ipc::runtime::Runtime,
+    session::open::Session,
     sqlite::Store,
     terminal::recover,
     update::gate,

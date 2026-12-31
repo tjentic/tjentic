@@ -6,8 +6,8 @@ use strum::VariantArray as _;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::records::{self, Last};
 use crate::{
+    agents::records::{self, Last},
     domain::{
         client::Client,
         item::handoff::Transfer,
@@ -125,7 +125,7 @@ pub enum RestartError {
 
 impl Session {
     /// The one that has `conversation` open, under `launch` when TJ started it.
-    pub(super) fn new(conversation: Handle, launch: Option<Launch>) -> Self {
+    pub(crate) fn new(conversation: Handle, launch: Option<Launch>) -> Self {
         Self {
             conversation,
             launch,
@@ -141,10 +141,19 @@ impl Session {
         let open = records::of(client, folders)
             .map_err(records::ReadError::from)?
             .open_in(&pids);
-        let session = Self {
-            conversation: open.map_or(named, |id| Handle::new(client, id)),
+        let mut session = Self {
+            conversation: named,
             launch: Self::launches(store)?.under(&above),
         };
+        // A Claude that the tab's agent runs without a screen records nothing, so the nearest that
+        // does is the tab's own, which never had its conversation.
+        let is_tab_s = match session.own_launch() {
+            Some(launch) => store.has_had(launch.wrapper(), named)?,
+            None => true,
+        };
+        if let Some(open) = open.filter(|_| is_tab_s) {
+            session.conversation = Handle::new(client, open);
+        }
         session.note(folders, store)?;
         Ok(session)
     }
@@ -157,15 +166,17 @@ impl Session {
         };
         let tab = launch.wrapper();
         // Most calls aren't the first, and those needn't wait for whoever writes.
-        if store.has_had(tab, self.conversation)? || self.refuse_inside(folders).is_err() {
+        if store.has_had(tab, self.conversation)?
+            || !self.is_shown(launch, folders).unwrap_or(false)
+        {
             return Ok(());
         }
         store.note_caller(tab, self.conversation)
     }
 
     /// Whether it goes on with what `conversation` began: that is its own, or one that its tab had
-    /// before and that no client is seen to have open any more, as after `/clear`. A conversation
-    /// opened inside a client that TJ opened on another goes on with none but its own.
+    /// before and that no client is seen to have open any more, as after `/clear`. One in a client
+    /// that was started inside the tab's goes on with none but its own.
     pub fn follows(
         &self,
         conversation: Handle,
@@ -178,13 +189,29 @@ impl Session {
         let Some(launch) = self.own_launch() else {
             return Ok(false);
         };
-        if !store.has_had(launch.wrapper(), conversation)? {
-            return Ok(false);
-        }
-        match self.refuse_inside(folders) {
-            Ok(()) => Ok(Self::showing(conversation, folders, store)?.is_none()),
-            Err(InsideError::Inside { .. }) => Ok(false),
-            Err(InsideError::Records(error)) => Err(error.into()),
+        Ok(store.has_had(launch.wrapper(), conversation)?
+            && self.is_shown(launch, folders)?
+            && Self::showing(conversation, folders, store)?.is_none())
+    }
+
+    /// Whether the client that `launch`, its own, opened shows its conversation, rather than one
+    /// that the tab's agent or the user started inside that.
+    fn is_shown(&self, launch: &Launch, folders: &Folders) -> Result<bool, records::ReadError> {
+        records::of(self.conversation.client(), folders)?
+            .is_shown(self.conversation.native_id(), launch)
+    }
+
+    /// Which session it changes `item` as: the one that owns the item where it goes on with that
+    /// one's work, otherwise itself.
+    pub fn acts_as(
+        &self,
+        item: &Reference,
+        folders: &Folders,
+        store: &mut Store,
+    ) -> Result<Handle, FindError> {
+        match store.item_owner(item)? {
+            Some(owner) if self.follows(owner, folders, store)? => Ok(owner),
+            _ => Ok(self.conversation),
         }
     }
 
@@ -357,11 +384,11 @@ impl Session {
 }
 
 /// The launches whose `tj` runs.
-pub(super) struct Launches(Vec<Launch>);
+pub(crate) struct Launches(Vec<Launch>);
 
 impl Launches {
     /// The one that the nearest of the processes `above` belongs to.
-    pub(super) fn under(&self, above: &[Ancestor]) -> Option<Launch> {
+    pub(crate) fn under(&self, above: &[Ancestor]) -> Option<Launch> {
         above.iter().find_map(|process| {
             let mut launches = self.0.iter();
             launches
@@ -371,7 +398,7 @@ impl Launches {
     }
 
     /// Those that opened `client`.
-    pub(super) fn of(&self, client: Client) -> impl Iterator<Item = &Launch> {
+    pub(crate) fn of(&self, client: Client) -> impl Iterator<Item = &Launch> {
         let launches = self.0.iter();
         launches.filter(move |launch| launch.placement().client == client)
     }

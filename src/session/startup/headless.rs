@@ -14,19 +14,22 @@ use super::{
     RunError, Screen, Seat, Store, Tab, Title, Waited, Worker, Worktree, ending, lock, report,
     settled, signals,
 };
-use crate::domain::{
-    lane::{
-        judgement::{Context, Judgement, Outcome, State as Judged, Work},
-        ports::Judgements,
-    },
-    session::fork::{Destination, Fork},
-    subagent::{
-        Finished, State, Subagent,
-        ports::{Output, Runner, Subagents},
-    },
-};
 #[cfg(unix)]
 use crate::terminal::tmux::ServerFolder;
+use crate::{
+    domain::{
+        lane::{
+            judgement::{Context, Judgement, Outcome, State as Judged, Work},
+            ports::Judgements,
+        },
+        session::fork::{Destination, Fork},
+        subagent::{
+            Finished, State, Subagent,
+            ports::{Output, Runner, Subagents},
+        },
+    },
+    session::context::Context as Host,
+};
 
 /// The store holds no whole record of a subagent.
 #[derive(Debug, Error)]
@@ -53,7 +56,8 @@ pub fn subagent<D: Runner, E: Into<Cause>>(
     let state = folders.state()?;
     let endings = Endings::take(signals::Work::Client, Store::refusing(state))?;
     let store = Store::open(state)?;
-    let (mut tab, link) = Tab::reach(folders, api, endings, store)?;
+    let context = Host::apart();
+    let (mut tab, link) = Tab::reach(&context, folders, api, endings, store)?;
     let state = match tab.run_subagent(make, id) {
         Ok(Some(finished)) => State::Finished(finished),
         Ok(None) => State::Stopped,

@@ -13,7 +13,7 @@ use clap::Args;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde::Deserialize;
 use tj::{
-    agents::{codex::Program, open::Session, prepare::headless},
+    agents::codex::Program,
     domain::{
         client::Client,
         session::{Handle, Launch},
@@ -21,6 +21,7 @@ use tj::{
     },
     ipc::runtime::Runtime,
     processes::Table,
+    session::{open::Session, startup::headless},
     sqlite::Store,
     update::program,
 };

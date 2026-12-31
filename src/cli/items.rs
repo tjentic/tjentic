@@ -15,10 +15,6 @@ use newtype_uuid::TypedUuid;
 use serde::Serialize;
 use thiserror::Error;
 use tj::{
-    agents::{
-        open::Session,
-        prepare::{Presence, Snapshot},
-    },
     azure::{
         self, Boards,
         servers::{Approvals, Server},
@@ -37,7 +33,7 @@ use tj::{
         owner::Owner,
         part::{Needs, Part, Parts},
         priority::Priority,
-        session::Handle,
+        session::{Handle, Terminal},
         tracker::Reference,
     },
     escape::StrExt as _,
@@ -45,6 +41,10 @@ use tj::{
     github::issues::Issues,
     ipc::runtime::Runtime,
     project::{self, Purpose, design, items, parts::Settings},
+    session::{
+        open::Session,
+        presence::{Presence, Snapshot},
+    },
     sqlite::{Store, sessions::AssignError},
     worktree::Worktree,
 };
@@ -839,8 +839,9 @@ impl Recipient {
         spelling: Spelling,
         store: &mut Store,
         worktree: &Worktree,
-        folders: &Folders,
+        invocation: &Invocation,
     ) -> Result<Option<Self>> {
+        let folders = &invocation.folders;
         let field = match spelling {
             Spelling::Command => "--owner",
             Spelling::Tool => "`owner`",
@@ -916,6 +917,7 @@ impl Recipient {
         request: &Request,
         filer: Option<Handle>,
         worktree: &Worktree,
+        host: Option<&Terminal>,
         now: DateTime<Utc>,
     ) -> Result<Option<&'static str>> {
         let Some(created) = request.progress().item() else {
@@ -923,7 +925,7 @@ impl Recipient {
         };
         if filer == Some(self.handle) {
             // A new Codex thread is recorded only once it exits, so it may have no record yet.
-            store.register_discovered(self.handle, worktree.root(), now)?;
+            store.register_in_host(self.handle, worktree.root(), host, now)?;
         }
         let title = request.item().title();
         let assignment =
@@ -1005,7 +1007,7 @@ impl Creation {
             spelling,
             &mut store,
             &place.worktree,
-            folders,
+            invocation,
         )?;
         let id = request_id
             .unwrap_or_else(|| Request::id_for(place.tracker.destination(), &item, &placement));
@@ -1051,7 +1053,7 @@ impl Creation {
         if taken.as_ref().is_some_and(|(_, taken)| taken.opens_a_tab()) {
             recipient = None;
         }
-        let now = clock();
+        let (host, now) = (invocation.context.host(), clock());
         let submitted = item.submit(
             &mut store,
             place.tracker.as_ref(),
@@ -1067,7 +1069,7 @@ impl Creation {
             && let Some(request) = store.request(*request)?
         {
             given = recipient
-                .take(&mut store, &request, filer, &place.worktree, now)?
+                .take(&mut store, &request, filer, &place.worktree, host, now)?
                 .map(|told| format!(" {} has the item: {told}.", recipient.handle));
         }
         let Outcome {
@@ -1076,7 +1078,9 @@ impl Creation {
             lacks,
         } = submitted.map_err(|error| error.explained(&given.unwrap_or_default()))?;
         let told = match &recipient {
-            Some(recipient) => recipient.take(&mut store, &request, filer, &place.worktree, now)?,
+            Some(recipient) => {
+                recipient.take(&mut store, &request, filer, &place.worktree, host, now)?
+            }
             None => None,
         };
         // Whoever owns it now: a repeat with no owner leaves the one it has.

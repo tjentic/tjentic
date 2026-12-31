@@ -216,6 +216,7 @@ pub fn open(
         !Caller::MARKERS
             .iter()
             .chain(&LOCATION_VARIABLES)
+            .chain(&crate::app::SESSION_VARIABLES)
             .any(|dropped| name == dropped)
     });
     let mut command = Command::new(&program);

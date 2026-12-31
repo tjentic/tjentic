@@ -15,6 +15,7 @@ use crate::{
     },
     app,
     domain::{
+        item::handoff,
         plugin::{Identity, replica::Place},
         session::Start,
         standards::{Skills, coverage::Covered},
@@ -182,7 +183,7 @@ impl Protocol for StreamJson {
         let mut config = driver.settings(start, listing)?;
         driver.add_hook(start, covered, &mut config)?;
         Ok(Settings {
-            instructions: Driver::instructions(start, &body),
+            instructions: Driver::instructions(&handoff::chat_hint(), start, &body),
             arguments,
             config,
             ..Settings::default()

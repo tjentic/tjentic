@@ -1,6 +1,6 @@
 //! Handoffs from and to chats of the pinned Claude Code, through the same T3 Code stand-in.
 
-use super::{App, Model, Profile, endpoint, fail_commits, install, launch, project};
+use super::{App, Model, Profile, endpoint, fail_commits, install, plugins, project};
 use crate::local_github::GitHub;
 use serde_json::{Value, json};
 use std::{
@@ -23,7 +23,7 @@ impl Host {
         let folder = project(&profile, "notes");
         Self {
             profile,
-            github: launch::skills_github(),
+            github: plugins::github(),
             folder,
         }
     }
@@ -319,6 +319,32 @@ fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() 
     }
 }
 
+/// Put a `claude` first on `PATH` that runs `chat` in place of the pinned one, `$claude`, for each
+/// chat until it is removed.
+fn replace_claude(profile: &Profile, chat: &str) -> std::path::PathBuf {
+    let claude = profile.bin().join("claude");
+    assert!(!claude.exists());
+    let real = which::which("claude").unwrap();
+    let script = format!(
+        "#!/bin/sh\nclaude='{}'\ncase \"$*\" in *stream-json*) ;; *) exec \"$claude\" \"$@\" ;; esac\n{chat}\n",
+        real.display()
+    );
+    fs::write(&claude, script).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    claude
+}
+
+/// Have each chat of the `claude` returned, until it is removed, read a handoff together with the
+/// request after it. Claude would otherwise start on the handoff first on a busy computer.
+fn read_the_withdrawal_too(profile: &Profile) -> std::path::PathBuf {
+    replace_claude(
+        profile,
+        // TJ's own request to initialize the chat comes before both.
+        r#"IFS= read -r initialize; IFS= read -r handoff; IFS= read -r withdrawal
+{ printf '%s\n' "$initialize" "$handoff" "$withdrawal"; cat; } | "$claude" "$@""#,
+    )
+}
+
 #[test]
 #[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
 fn a_withdrawal_tj_could_not_record_is_recorded_before_the_next_turn() {
@@ -402,32 +428,6 @@ fn a_chat_killed_before_claude_reads_its_handoff_reopens_without_it() {
 
     assert_eq!(next["is_error"], false, "{next}");
     assert_eq!(host.receiver(transfer), None);
-}
-
-/// Put a `claude` first on `PATH` that runs `chat` in place of the pinned one, `$claude`, for each
-/// chat until it is removed.
-fn replace_claude(profile: &Profile, chat: &str) -> std::path::PathBuf {
-    let claude = profile.bin().join("claude");
-    assert!(!claude.exists());
-    let real = which::which("claude").unwrap();
-    let script = format!(
-        "#!/bin/sh\nclaude='{}'\ncase \"$*\" in *stream-json*) ;; *) exec \"$claude\" \"$@\" ;; esac\n{chat}\n",
-        real.display()
-    );
-    fs::write(&claude, script).unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-    claude
-}
-
-/// Have each chat of the `claude` returned, until it is removed, read a handoff together with the
-/// request after it. Claude would otherwise start on the handoff first on a busy computer.
-fn read_the_withdrawal_too(profile: &Profile) -> std::path::PathBuf {
-    replace_claude(
-        profile,
-        // TJ's own request to initialize the chat comes before both.
-        r#"IFS= read -r initialize; IFS= read -r handoff; IFS= read -r withdrawal
-{ printf '%s\n' "$initialize" "$handoff" "$withdrawal"; cat; } | "$claude" "$@""#,
-    )
 }
 
 #[test]

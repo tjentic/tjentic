@@ -122,12 +122,12 @@ A repeat of a request that was already sent isn't compared again. When the track
 
 ## Say who owns an item
 
-TJ files an item only once you say which session does its work. Without `--owner` (tool field `owner`) it creates nothing and lists the sessions that are open, or may be, in the repository, so you can pick one. The session that asks comes first, as `self`. TJ can't name a new Codex session until it closes, so its row says to use `none` and tell the user.
+TJ files an item only once you say which session does its work. In a terminal, an agent that would own the item [judges its lane first](../lanes/README.md#1-the-agent-asks-then-answers), and the item is filed once it answers. Without `--owner` (tool field `owner`) it creates nothing and lists the sessions that are open, or may be, in the repository, so you can pick one. The session that asks comes first, as `self`. TJ can't name a new Codex session until it closes, so its row says to use `none` and tell the user.
 
 | Owner | What TJ does |
 | --- | --- |
-| `self` | Records the session that files the item as its owner. A plain shell has no session, so it can't use this |
-| `claude:UUID` or `codex:UUID` | Records that session as the owner and tells it about the item |
+| `self` | Records the conversation that files the item as its owner, also after `/clear`, or the new tab's session when its agent answers `tab`. A plain shell has no session, so it can't use this |
+| `claude:UUID` or `codex:UUID` | Records that session as the owner and tells it about the item, with a judgement of its lane to make unless an app shows it |
 | `none` | Files the item with no owner, and `tj item list --unowned` shows it |
 
 When another session is told depends on its client:
@@ -184,7 +184,7 @@ mode = "refuse"
 
 - **What it covers:** `tj sessions link`, a role other than `owner` for the session that owns the item, `watch_pull_request`, and `tj register` when an agent runs it. `tj handoff` and `tj item create` always refuse an item another session owns.
 - **Which owners count as open:** all but `closed` ones. An `unknown` owner may be open, so its item is held too.
-- **What it lets through:** an item its owner gives away, one that passes between a Claude conversation and the one `/clear` opened in its place, and any change you make in your own terminal, outside a session.
+- **What it lets through:** an item its owner gives away, one that passes from a conversation to the one `/clear`, or `/new` in Codex, opened in its place, and any change you make in your own terminal, outside a session.
 - **Which repository decides:** the one the owner works in. An owner outside any repository gets the default. When TJ can't tell which repository that is, such as after its worktree was removed, or can't read its `[gates]`, a session is refused whatever the value.
 - **What it can't stop:** it catches mistakes. An agent that hides its session from `tj` counts as your own terminal, and a Claude session opened without `tj` in another `CLAUDE_CONFIG_DIR` counts as `closed`.
 

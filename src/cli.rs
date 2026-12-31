@@ -2,17 +2,23 @@
 
 mod arguments;
 mod codex;
+mod fork;
 mod handoff;
 mod hook;
 mod items;
+mod lane;
 mod lanes;
 mod mcp;
 mod recover;
 mod report;
+mod restart;
 mod review;
 mod runtime;
 mod selection;
 mod sessions;
+mod subagent;
+#[cfg(unix)]
+mod terminal;
 mod trust;
 
 use anyhow::{Context, Result, bail};
@@ -51,9 +57,13 @@ use tj::{
     folders::Folders,
     gates::{items::ownership::Change, pull_requests::overlap},
     github,
+    history::claude::Profile,
     ipc::{link::Failure, runtime::Runtime},
-    processes::signals::refuse_other_agents,
-    session::startup::{self, Opening, RecipientClaim},
+    processes::{Ancestor, Table as Processes, signals::refuse_other_agents},
+    session::{
+        open::{FindError, Session},
+        startup::{self, Opening, RecipientClaim},
+    },
     sqlite::{
         Store, Superseded, lock,
         waits::{BindError, Binding},
@@ -240,7 +250,30 @@ enum Action {
     Sessions(sessions::Command),
     /// Create tracker items once, in the tracker the project selects.
     #[command(name = "item")]
-    Items(items::Items),
+    Items(Box<items::Items>),
+    /// Judge who does a piece of work, and on which lane, before a session starts it, or list what
+    /// was judged.
+    ///
+    /// A session's agent runs it twice: with WORK, which starts nothing and prints what to judge
+    /// it by, then with --judgement and the answer, which TJ acts on. Without either it lists each
+    /// judgement, and what the sessions that made it, or that it started, have spent.
+    Lane(lane::Arguments),
+    /// Copy a conversation, with all it knows, to do one task: in a tab of its own, or as a
+    /// subagent.
+    ///
+    /// The copy knows everything the conversation holds so far, may do without asking what that
+    /// session may, and does only TASK. The session it copies goes on as it was, and keeps its
+    /// items. An agent copies its own conversation, and judges the task's lane first. From any
+    /// shell, copy a session with --from.
+    Fork(fork::Arguments),
+    /// Restart a session in its tab, with its project's skills and settings as they are now.
+    ///
+    /// It waits for the session's turn to end, closes the client and opens the same conversation
+    /// again in the same tab, on the newest model of the family it ran on, with the effort and
+    /// permissions it had. An agent restarts its own session and then goes on. Name another
+    /// session to restart it from any shell. What the session runs in the background ends with it,
+    /// and so does a message half typed in it.
+    Restart(restart::Arguments),
     /// Print each lane's model and effort for each client, after the [lanes] table of your
     /// config.toml.
     ///
@@ -274,6 +307,13 @@ enum Action {
     /// Serve TJ's tools to the client that starts it, over MCP on standard input and output.
     #[command(hide = true)]
     Mcp(mcp::Mcp),
+    /// Run a subagent to its end, as the tab whose agent asked for it starts it.
+    #[command(hide = true)]
+    Subagent(subagent::Arguments),
+    /// Start a terminal so that it runs under no session.
+    #[cfg(unix)]
+    #[command(name = tj::terminal::stay::unix::COMMAND, hide = true)]
+    Terminal(terminal::Arguments),
     /// Answer a client that asks before it runs a tool, as the hook TJ gives it.
     #[command(hide = true)]
     Hook(hook::Hook),
@@ -409,6 +449,34 @@ impl Signal {
                 Err(mpsc::TryRecvError::Empty) => return Self::Poll,
             }
         }
+    }
+}
+
+/// The Claude whose session runs this process, as it records what it has open.
+struct Showing {
+    profile: Profile,
+    /// This process and those above it, one of which it is.
+    above: Vec<u32>,
+}
+
+impl Showing {
+    /// The one that keeps its conversations in `profile`.
+    fn under(profile: &Path) -> Self {
+        Self {
+            profile: Profile::new(profile.to_path_buf()),
+            above: Ancestor::all().iter().map(|above| above.pid).collect(),
+        }
+    }
+
+    /// The conversation it has open now, unless a plain shell runs this process.
+    fn conversation(&self) -> Option<Uuid> {
+        self.profile.conversation_of(&self.above, &Processes)
+    }
+
+    /// Whether a Claude has `owner`'s conversation open.
+    fn is_elsewhere(&self, owner: &Owner) -> bool {
+        let running = self.profile.running(owner.thread(), &Processes);
+        running.is_ok_and(|process| process.is_some())
     }
 }
 
@@ -619,22 +687,76 @@ impl Service {
         }
     }
 
+    /// Hold `owner`'s subscription, which says that something gives it its notices, while the
+    /// result lives.
+    fn subscribe(&self, owner: &Owner) -> io::Result<File> {
+        let subscription = self.subscription(owner)?;
+        subscription.lock_shared()?;
+        Ok(subscription)
+    }
+
+    /// Give `owner`'s session its notices and messages, and those of each other conversation that
+    /// its tab has had, before a restart too, or opens while this runs, as `/clear` does.
     fn watch<T: Transport>(
         &self,
         db: &mut Store,
         adapter: &T,
         owner: &Owner,
+        folders: &Folders,
         once: bool,
     ) -> Result<()> {
-        let subscription = self.subscription(owner)?;
-        subscription.lock_shared()?;
-        let session = Handle::new(owner.client(), owner.thread());
+        // Each with the subscription that says it is served, while it is.
+        let mut watched = vec![(owner.clone(), Some(self.subscribe(owner)?))];
+        let client = (owner.client() == Client::Claude).then(|| Showing::under(owner.profile()));
+        let (mut known, mut tab) = (None, None);
         let mut round = || -> Result<bool> {
-            let given = deliver(db, adapter, Some(owner), once)?;
-            if once && given {
-                return Ok(true);
+            // Claude's record can't be read while Claude writes it.
+            let now = client.as_ref().and_then(Showing::conversation).or(known);
+            if let Some(open) = now
+                && known != now
+            {
+                let session = Session::calling(Handle::new(owner.client(), open), folders, db);
+                match session.and_then(|session| Ok(session.own_tab(folders)?)) {
+                    Ok(own) => (known, tab) = (now, own),
+                    // Claude's records can't tell yet.
+                    Err(FindError::Records(_)) => {}
+                    Err(error) => return Err(error.into()),
+                }
             }
-            Ok(tell(db, adapter, session, once)? && once)
+            let had = match tab {
+                Some(tab) => db.had(tab)?,
+                None => Vec::new(),
+            };
+            for conversation in had.iter().map(|had| had.native_id()).chain(now) {
+                if watched.iter().all(|(o, _)| o.thread() != conversation) {
+                    let profile = owner.profile().to_path_buf();
+                    watched.push((Owner::new(owner.client(), profile, conversation)?, None));
+                }
+            }
+            for (owner, subscription) in &mut watched {
+                let session = Handle::new(owner.client(), owner.thread());
+                // One the client left may be open in another tab, or have been since, whose own
+                // watch serves it.
+                let left = now.is_some_and(|now| now != owner.thread());
+                if left
+                    && (client.as_ref().is_some_and(|c| c.is_elsewhere(owner))
+                        || tab.is_some() && !had.contains(&session))
+                {
+                    *subscription = None;
+                    continue;
+                }
+                if subscription.is_none() {
+                    *subscription = Some(self.subscribe(owner)?);
+                }
+                let given = deliver(db, adapter, Some(owner), once)?;
+                if once && given {
+                    return Ok(true);
+                }
+                if tell(db, adapter, session, once)? && once {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         };
         // A session whose watch ends hears of nothing more, so a locked store never ends it. Any
         // other failure, such as an output nobody reads any more, does.
@@ -722,9 +844,10 @@ impl Service {
         Ok(())
     }
 
-    /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree the command
-    /// runs in, and say what was recorded and what the session does next, one line each.
-    /// `from_shell` says no session's client called, so the session can't see where the wait is.
+    /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree that
+    /// `invocation` is in, and say what was recorded and what the session does next, one line each.
+    /// `named` is the conversation of the agent that called, whose session waits with the one it
+    /// has open now, or `None` from a shell, whose session can't see where the wait is.
     fn register(
         &self,
         db: &mut Store,
@@ -732,11 +855,28 @@ impl Service {
         item: &str,
         issue: &str,
         invocation: &Invocation,
-        from_shell: bool,
+        named: Option<Handle>,
     ) -> Result<String> {
+        let folders = &invocation.folders;
         let directory = invocation.directory()?;
+        let caller = named
+            .map(|named| Session::calling(named, folders, db))
+            .transpose()?;
+        let live = caller
+            .as_ref()
+            .map(|caller| {
+                let now = caller.conversation();
+                Owner::new(now.client(), owner.profile().to_path_buf(), now.native_id())
+            })
+            .transpose()?;
+        let owner = live.as_ref().unwrap_or(owner);
         let issue = IssueRef::parse(issue)?;
+        // The issue's own form, since a tracker's reference takes fewer spellings of a URL.
+        let reference = Reference::parse(&issue.to_string(), None)?;
         let name = ItemName::parse(item)?;
+        if let Some(caller) = &caller {
+            caller.may_have(folders, db, &reference)?;
+        }
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
         let head = tree
@@ -747,40 +887,48 @@ impl Service {
         // Asked before anything is recorded, so a refused wait leaves nothing behind.
         // The gate that reads GitHub goes first, so who owns the item is still true at the write.
         let unrecorded = overlap::on_wait(&tree, &candidate)?;
-        let session = Handle::new(owner.client(), owner.thread());
-        // The issue's own form, since a tracker's reference takes fewer spellings of a URL.
-        let reference = Reference::parse(&issue.to_string(), None)?;
-        let change = Change::check(
-            db,
-            &invocation.folders,
-            session,
-            reference.clone(),
-            Role::owner(),
-            (!from_shell).then_some(session),
-        )?;
+        let own = Handle::new(owner.client(), owner.thread());
+        let asks = match &caller {
+            Some(caller) => Some(caller.acts_as(&reference, folders, db)?),
+            None => None,
+        };
+        let change = Change::check(db, folders, own, reference.clone(), Role::owner(), asks)?;
         let warning = change.warning().map(ToString::to_string);
-        // A handoff of several items has one name, and each item's own pull request finishes it.
+        // A handoff of several items has one name, and each item's own pull request finishes it. The
+        // wait goes under the issue's own name.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
-        let (item, name) = if several.len() > 1 {
+        let (item, names) = if several.len() > 1 {
             if !several.contains(&reference) {
                 bail!("{issue} is not one of the items {item}");
             }
-            // The wait goes under the issue's own name, so the name of them all is checked here.
-            let owner = Handle::new(owner.client(), owner.thread());
-            let handed = db.handoff_item(tree.root(), name.as_str())?;
-            if handed.is_some_and(|handed| handed.owner() != Some(owner)) {
+            (issue.as_str(), vec![ItemName::parse(issue.as_str())?, name])
+        } else {
+            (item, vec![name])
+        };
+        let mut passed = Vec::new();
+        for name in &names {
+            let Some(had) = db.handoff_item(tree.root(), name.as_str())? else {
+                continue;
+            };
+            if had.owner() == Some(own) {
+                continue;
+            }
+            let follows = match (&caller, had.owner()) {
+                (Some(caller), Some(before)) => caller.follows(before, folders, db)?,
+                _ => false,
+            };
+            if !follows {
                 return Err(BindError::Owner.into());
             }
-            (issue.as_str(), ItemName::parse(issue.as_str())?)
-        } else {
-            (item, name)
-        };
+            passed.push(had);
+        }
         let mut wait = db.bind(&Binding {
-            item: &name,
+            item: &names[0],
             issue: &issue,
             candidate: &candidate,
             owner,
             worktree: &tree,
+            passed: &passed,
         })?;
         wait.observe(&links)?;
         db.save(&mut wait)?;
@@ -817,7 +965,7 @@ impl Service {
             ));
             // The watch finds its profile and store from the session's environment, which a
             // shell can't see, so a shell says which ones the wait is in.
-            if from_shell {
+            if caller.is_none() {
                 lines.push(format!(
                     "The wait is in TJ's state folder {} for Claude's profile {}: the session's watch finds it only where it finds those too.",
                     self.state.display(),
@@ -890,14 +1038,8 @@ impl Service {
             }
             Workflow::Register { owner, item, issue } => {
                 let owner = owner.owner(invocation)?;
-                let report = self.register(
-                    &mut db,
-                    &owner,
-                    &item,
-                    &issue,
-                    invocation,
-                    invocation.identified("tj register")?.is_none(),
-                )?;
+                let named = invocation.identified("tj register")?;
+                let report = self.register(&mut db, &owner, &item, &issue, invocation, named)?;
                 println!("{report}");
                 Ok(())
             }
@@ -909,8 +1051,10 @@ impl Service {
                     .ensure()
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
                 match owner.client() {
-                    Client::Claude => self.watch(&mut db, &Monitor, &owner, once),
-                    Client::Codex => self.watch(&mut db, &Queue, &owner, once),
+                    Client::Claude => {
+                        self.watch(&mut db, &Monitor, &owner, &invocation.folders, once)
+                    }
+                    Client::Codex => self.watch(&mut db, &Queue, &owner, &invocation.folders, once),
                 }
             }
         }
@@ -945,8 +1089,29 @@ impl Cli {
         }
     }
 
-    /// Run the command, with what `main` resolved.
+    /// The answer to a judgement that this command gives, and the command's name.
+    fn reply(&self) -> Option<(&'static str, &lane::Reply)> {
+        match &self.command {
+            Action::Lane(lane) => Some(("lane", &lane.reply)),
+            Action::Items(items) => Some(("item create", items.reply()?)),
+            Action::Sessions(command) => Some(("sessions link", command.reply()?)),
+            _ => None,
+        }
+    }
+
+    /// Run the command, with what `main` resolved. TJ is updated before an answer that opens a tab.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
+        if let Some((command, reply)) = self.reply()
+            && reply.opens_a_tab()
+            && let std::ops::ControlFlow::Break(code) = tj::update::gate::require_current(
+                &invocation.caller,
+                &invocation.folders,
+                command,
+                ExitCode::FAILURE,
+            )
+        {
+            return Ok(code);
+        }
         let state = || invocation.folders.state();
         let service = || -> Result<Service> { Ok(Service::at(state()?)) };
         let done = |()| ExitCode::SUCCESS;
@@ -1000,6 +1165,9 @@ impl Cli {
                 codex::run(invocation, arguments.opening(invocation)?, &arguments.api)
             }
             Action::Handoff(handoff) => handoff.run(invocation),
+            Action::Lane(lane) => lane.run(invocation).map(done),
+            Action::Fork(fork) => fork.run(invocation),
+            Action::Restart(restart) => restart.run(invocation),
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),
@@ -1012,10 +1180,30 @@ impl Cli {
                 .run(invocation, credential(), chrono::Utc::now)
                 .map(done),
             Action::Mcp(mcp) => mcp.run(service()?, invocation).map(done),
+            Action::Subagent(subagent) => subagent.run(invocation),
+            #[cfg(unix)]
+            Action::Terminal(terminal) => Ok(terminal.run()),
             Action::Hook(hook) => Ok(hook.run()),
             Action::Workflow(command) => service()?.run(command, invocation).map(done),
         }
     }
+}
+
+/// Claude Code's driver, with the permission mode your settings give it and your yes to TJ to pass
+/// on.
+fn claude_driver(invocation: &Invocation) -> Result<claude::Driver> {
+    let folders = &invocation.folders;
+    let settings = tj::config::File::new(folders.config()?).claude()?;
+    let trust = Trust::new(folders.state()?, folders.home(), agents::files());
+    Ok(
+        claude::Driver::locate(&program::installed()?, folders.claude()?, folders.cache()?)?
+            .with_permission_mode(settings.permission_mode)
+            .with_consent(Consent::new(
+                folders.claude()?,
+                folders.claude_answers()?,
+                trust,
+            )),
+    )
 }
 
 /// Open `opening` in Claude Code, and pass on how it exited.
@@ -1024,22 +1212,8 @@ fn claude(
     opening: Opening,
     api: &arguments::GitHubApi,
 ) -> Result<ExitCode> {
-    let make = |_| -> Result<_> {
-        let folders = &invocation.folders;
-        let settings = tj::config::File::new(folders.config()?).claude()?;
-        let trust = Trust::new(folders.state()?, folders.home(), agents::files());
-        Ok(
-            claude::Driver::locate(&program::installed()?, folders.claude()?, folders.cache()?)?
-                .with_permission_mode(settings.permission_mode)
-                .with_consent(Consent::new(
-                    folders.claude()?,
-                    folders.claude_answers()?,
-                    trust,
-                )),
-        )
-    };
     Ok(startup::open(
-        make,
+        |_| claude_driver(invocation),
         opening,
         &invocation.context,
         "claude",
@@ -1118,6 +1292,7 @@ mod tests {
             &tj::domain::item::Title::parse("Review never settles").unwrap(),
             session,
             None,
+            Some(chrono::Utc::now()),
         );
         assert!(store.assign(&assignment, now).unwrap());
 

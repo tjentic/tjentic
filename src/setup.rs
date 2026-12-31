@@ -24,6 +24,7 @@ use crate::{
         standards::{Skills, coverage::Covered},
     },
     folders::Folders,
+    notes::session as notes,
     plugins::{
         revisions::Tree,
         upstream::{self, Upstream},
@@ -144,7 +145,7 @@ impl Report {
             worktree.root().display()
         ));
         let selection = Checkout::new(worktree).selection()?;
-        pinned::print_notes(&selection)?;
+        pinned::note(&selection, &mut notes::aloud)?;
         let personal: Vec<_> = selection.personal().map(|(id, _)| id.clone()).collect();
         let (pinned, covered) = self.pins(selection, folders.state()?, api)?;
         if !personal.is_empty() {

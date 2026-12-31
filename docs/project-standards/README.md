@@ -54,12 +54,12 @@ A publisher's `SessionStart` hooks still run in both clients.
 
 ## How standards reach agents
 
-Every agent a session starts works with the plugins TJ loaded, at their pins: the session itself, each Claude subagent, and each Codex child thread.
+Every agent a session starts works with the plugins TJ loaded, at their pins: the session itself and each [subagent](../lanes/README.md#a-subagent), which TJ runs as a client of its own. The clients' own subagent tools are off, except in an app's chat.
 
 | What | How it reaches agents | Cost |
 | --- | --- | --- |
 | Every skill of a selected plugin | The client's own skill list: each skill's name and description, from the session's first request. An agent reads a skill's text when it uses the skill. | About 5,800 tokens for this repository's selection |
-| An always-on skill's text | TJ's instructions, from the first request: Claude's system prompt and each subagent's, and Codex's developer instructions, which its child threads inherit | Its text, which TJ adds once |
+| An always-on skill's text | TJ's instructions, from the first request: Claude's system prompt, or Codex's developer instructions | Its text, which TJ adds once |
 | The text of a skill that covers a step | TJ's hook, before an agent first takes [such a step](#skills-before-a-step) | Its text, once for each agent that takes one |
 
 ### Room for every description
@@ -96,7 +96,7 @@ metadata:
   - Two skills of one plugin in folders of one name, when each is always on or [covers something](#skills-before-a-step).
 - **What doesn't stop it.** A skill with none of the keys TJ reads is read only for its size: its file needn't be UTF-8, and its frontmatter needn't be YAML unless a line opens with one of those keys. The clients read it as usual, and a description that merely says "always-on" marks nothing. Nor does a folder, link or `SKILL.md` that can't be read, which no client lists either.
 
-In a terminal, Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. In an app, TJ adds them to the `appendSystemPrompt` of the message that initializes the chat, and to a Codex thread's `developerInstructions` as it opens. When the standards changed since a Codex chat last had them, its next turn carries the new text once. A subagent gets the always-on texts alone, without TJ's handoff hint, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list.
+In a terminal, Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. In an app, TJ adds them to the `appendSystemPrompt` of the message that initializes the chat, and to a Codex thread's `developerInstructions` as it opens. When the standards changed since a Codex chat last had them, its next turn carries the new text once. A subagent that Claude starts by itself, as an app's chat or a skill with `context: fork` does, gets the always-on texts alone, without TJ's own hints, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list. Claude Code 2.1.358 ignores it in a terminal session, where TJ starts [subagents](../lanes/README.md#a-subagent) itself, each with the full text.
 
 Codex takes them in `developer_instructions`, after your own developer instructions and the launch's label.
 
@@ -154,7 +154,7 @@ TJ asks through a hook that each client runs before such a call:
 
 ### Running sessions
 
-A running session keeps the pins it started with. TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj recover` reopens it. Codex keeps the original instructions in the thread history until its next compaction. When an app resumes or forks a thread whose standards have changed, TJ gives Codex the current text once on the next turn. After compaction only the current instructions remain.
+A running session keeps the pins it started with. TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj restart` or `tj recover` opens it again. Codex keeps the original instructions in the thread history until its next compaction. When an app resumes or forks a thread whose standards have changed, TJ gives Codex the current text once on the next turn. After compaction only the current instructions remain.
 
 A Codex thread that an app resumes while it is still open also gets the current [skills that cover a step](#skills-before-a-step):
 

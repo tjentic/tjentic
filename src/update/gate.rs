@@ -54,12 +54,13 @@ pub fn require_current(
 }
 
 /// Check each invocation on an existing MCP connection. Replacing the server
-/// here would discard the pending tool request and its conversation.
-pub fn require_for_tool(folders: &Folders, command: &str) -> Result<(), String> {
+/// here would discard the pending tool request and its conversation, so once TJ was updated the
+/// agent is told to `restart` it.
+pub fn require_for_tool(folders: &Folders, command: &str, restart: &str) -> Result<(), String> {
     match check(folders, command, Audience::Agent)? {
         Next::Start => Ok(()),
         Next::Restart(_) => Err(format!(
-            "TJ was updated. Please restart the TJ tool server and retry {command}."
+            "TJ was updated. {restart}, and then call {command} again."
         )),
     }
 }

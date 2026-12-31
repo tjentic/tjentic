@@ -6,31 +6,27 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use crate::{
-    domain::{item::handoff, note::Briefing, session::Launch, standards::Skills},
+    domain::{note::Briefing, session::Launch, standards::Skills},
     escape::StrExt as _,
 };
 
-/// What names a launch in its thread's instructions, followed by the launch's ID.
-pub const LAUNCH_LABEL: &str = "TJ managed launch";
-
 /// The instructions for a thread of `launch`: the user's own, which Codex's `-c` would replace,
-/// then the launch's label, TJ's hint about handing work off, the memory `notes` with their
-/// index, which Codex doesn't load, then the selected always-on skills, each part apart by a
-/// blank line.
+/// then the launch's label, TJ's own `hints`, the memory `notes` with their index, which Codex
+/// doesn't load, then the selected always-on skills, each part apart by a blank line.
 pub fn compose(
     own: Option<&str>,
     launch: TypedUuid<Launch>,
+    hints: &str,
     notes: Option<&Briefing>,
     always_on: &Skills,
 ) -> String {
-    let label = format!("{LAUNCH_LABEL} {launch}");
-    let hint = handoff::hint();
+    let label = Launch::label(launch);
     let notes = notes.map_or_default(|notes| notes.with_index(str::visible));
     let always_on = always_on.to_string();
     [
         own.unwrap_or_default(),
         &label,
-        &hint,
+        hints,
         &notes,
         always_on.trim_end(),
     ]
@@ -162,15 +158,20 @@ mod tests {
             ..Briefing::default()
         };
 
-        let text = compose(Some("Mine."), launch(), Some(&notes), &conventions);
+        let text = compose(
+            Some("Mine."),
+            launch(),
+            "Hints.",
+            Some(&notes),
+            &conventions,
+        );
 
         assert_eq!(
             text,
             format!(
-                "Mine.\n\n{LAUNCH_LABEL} {}\n\n{}\n\n{}\n\n<skill name=\"example:naming\">\nName \
+                "Mine.\n\n{}\n\nHints.\n\n{}\n\n<skill name=\"example:naming\">\nName \
                  things.\n</skill>",
-                launch(),
-                handoff::hint(),
+                Launch::label(launch()),
                 notes.with_index(str::visible)
             )
         );
@@ -181,11 +182,10 @@ mod tests {
         let notes = Briefing::default();
 
         assert_eq!(
-            compose(Some(""), launch(), Some(&notes), &Skills::new([])),
+            compose(Some(""), launch(), "Hints.", Some(&notes), &Skills::new([])),
             format!(
-                "{LAUNCH_LABEL} {}\n\n{}\n\n{}",
-                launch(),
-                handoff::hint(),
+                "{}\n\nHints.\n\n{}",
+                Launch::label(launch()),
                 notes.rule(str::visible)
             )
         );

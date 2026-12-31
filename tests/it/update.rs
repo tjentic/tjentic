@@ -232,33 +232,86 @@ fn stderr(output: &Output) -> String {
 
 #[cfg(unix)]
 #[test]
-fn a_handoff_tool_updates_without_replacing_the_running_server() {
+fn a_tool_that_opens_a_session_updates_without_replacing_the_running_server() {
     use serde_json::json;
+    use tj::domain::{
+        client::Client,
+        session::{Handle, Host},
+    };
 
-    let install = Install::new(1);
-    install.builds(0);
-    let mut server =
-        super::mcp::Server::start(&mut install.command(&["mcp", "--host", "codex"], &[]));
-    for _ in 0..2 {
-        let (failed, text) = server.call(
-            "handoff",
-            &json!({"task":"Verify the update","title":"Verify","lane":"L1","reason":"Startup"}),
-            Some(json!({"threadId":super::THREAD})),
-        );
-        assert!(
-            failed && text.contains("restart") && text.contains("handoff"),
-            "{text}"
-        );
-    }
-    assert_eq!(
-        install
-            .builds_run()
+    let lane = json!({
+        "judgement": uuid::Uuid::new_v4(), "place": "tab", "tab_title": "Verify", "lane": "L1",
+        "reason": "Startup",
+    });
+    let mut create = super::mcp::item();
+    let answer = lane.as_object().unwrap().clone();
+    create.as_object_mut().unwrap().extend(answer);
+    let handoff =
+        json!({"task": "Verify the update", "title": "Verify", "lane": "L1", "reason": "Startup"});
+    for (tool, arguments, app) in [
+        ("lane", lane, false),
+        ("create_item", create, false),
+        ("handoff", handoff, true),
+    ] {
+        let install = Install::new(1);
+        install.builds(0);
+        let mut serve = vec!["mcp", "--host", "codex"];
+        if app {
+            serve.push("--app");
+            let chat = Handle::new(Client::Codex, super::THREAD.parse().unwrap());
+            let host = Host::new("t3", Some("chat")).unwrap();
+            let mut store = tj::sqlite::Store::open(&install.state()).unwrap();
+            store
+                .register_in_host(chat, install.folder.path(), Some(&host), chrono::Utc::now())
+                .unwrap();
+        }
+        let mut server = super::mcp::Server::start(&mut install.command(&serve, &[]));
+        for _ in 0..2 {
+            let caller = json!({"threadId": super::THREAD});
+            let (failed, text) = server.call(tool, &arguments, Some(caller));
+            assert!(
+                failed && text.contains("restart") && text.contains(tool),
+                "{text}"
+            );
+        }
+        let builds = install.builds_run();
+        let installs = builds
             .iter()
-            .filter(|line| line.starts_with("install --locked "))
-            .count(),
-        1
-    );
-    assert_eq!(install.started(), Vec::<String>::new());
+            .filter(|line| line.starts_with("install --locked "));
+        assert_eq!(installs.count(), 1, "{tool}");
+        assert_eq!(install.started(), Vec::<String>::new());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_that_opens_a_tab_is_taken_by_the_updated_build() {
+    let answer = |place| {
+        let judgement = "a3b8d1b6-0b3b-4b1a-9c1a-1a2b3c4d5e6f";
+        let lane = ["--judgement", judgement, "--lane", "L1", "--reason", "Ours"];
+        [&lane[..], &["--tab-title", "Verify", "--place", place]].concat()
+    };
+    for command in [
+        &["lane"][..],
+        &["item", "create", "--title", "Verify"],
+        &[
+            "sessions",
+            "link",
+            "--session",
+            super::THREAD,
+            "--item",
+            "#1",
+        ],
+    ] {
+        let install = Install::new(1);
+        install.builds(0);
+        let here = [command, &answer("here")].concat();
+        install.run(&here, &[]);
+        assert_eq!(install.builds_run(), Vec::<String>::new(), "{command:?}");
+        let tab = [command, &answer("tab")].concat();
+        let output = install.run(&tab, &[]);
+        assert_eq!(install.started(), [tab.join(" ")], "{}", stderr(&output));
+    }
 }
 
 #[cfg(unix)]

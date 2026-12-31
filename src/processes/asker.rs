@@ -240,15 +240,19 @@ pub(super) mod linux {
                     !program.exited
                         && unsplit
                         && before.variables.len() == environment.len()
-                        && Stat::read(id)?.variables == before.variables
+                        // One that has gone since had shown them all.
+                        && Stat::read(id).is_none_or(|after| after.variables == before.variables)
                 }
                 // Another user's stay hidden, which says nothing of whether it runs, and so do
                 // those of the user's `systemd`. One that ends as it is read hides them too, and
                 // can be gone before its user is known, which doesn't make it another user's.
                 Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-                    let hidden = program.is_the_system_s() || is_another_user_s(id)?;
-                    program.exited = !hidden;
-                    hidden
+                    if program.is_the_system_s() {
+                        return Some((program, true));
+                    }
+                    let is_another_s = is_another_user_s(id);
+                    program.exited = is_another_s.is_none();
+                    is_another_s != Some(false)
                 }
                 Err(_) => {
                     program.exited = true;
@@ -732,7 +736,9 @@ pub(super) mod linux {
 
         #[test]
         fn a_sender_that_ends_as_it_is_read_is_its_agent_s_or_unseen() {
-            // Linux hides its variables for only a moment as it ends, so many have to.
+            // Linux hides its variables for only a moment as it ends, so many have to. What runs
+            // this test may be an agent's too, so only the sender itself is read.
+            let its_own = agent(Some(A), None);
             let ends = || {
                 for _ in 0..250 {
                     let mut sender = sender();
@@ -741,11 +747,10 @@ pub(super) mod linux {
                     let collected = thread::spawn(move || sender.wait().unwrap());
                     loop {
                         let gone = collected.is_finished();
-                        let asker = Asker::find(Some(pid), &Program::read);
-                        assert!(
-                            matches!(asker, Asker::Agent(_) | Asker::Unseen),
-                            "{asker:?}"
-                        );
+                        let asker = Asker::find(Some(pid), &|read| {
+                            (read == pid).then(|| Program::read(read)).flatten()
+                        });
+                        assert!([its_own, Asker::Unseen].contains(&asker), "{asker:?}");
                         if gone {
                             break;
                         }

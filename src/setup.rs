@@ -18,7 +18,11 @@ use crate::{
     },
     app,
     command::Group,
-    domain::{client::Client, plugin::Selection, standards::Skills},
+    domain::{
+        client::Client,
+        plugin::Selection,
+        standards::{Skills, coverage::Covered},
+    },
     folders::Folders,
     plugins::{
         revisions::Tree,
@@ -142,7 +146,7 @@ impl Report {
         let selection = Checkout::new(worktree).selection()?;
         pinned::print_notes(&selection)?;
         let personal: Vec<_> = selection.personal().map(|(id, _)| id.clone()).collect();
-        let pinned = self.pins(selection, folders.state()?, api)?;
+        let (pinned, covered) = self.pins(selection, folders.state()?, api)?;
         if !personal.is_empty() {
             let names = personal
                 .iter()
@@ -151,7 +155,7 @@ impl Report {
                 .join(", ");
             for &client in clients {
                 let product = client.product();
-                match agents::check_personal(client, folders, directory, &personal, &pinned) {
+                match agents::check_personal(client, folders, directory, &personal, &pinned, &covered) {
                     Ok(true) => self.note(format!("Verified {names} in the terminal's {product} profile")),
                     Ok(false) => self.note(format!("{product} personal plugins unchecked ({names}). Only a running client can list the skills it loads")),
                     Err(error) => self.problem(format!("Cannot verify {product} personal plugins. {}", error.display_full())),
@@ -162,16 +166,18 @@ impl Report {
         Ok(())
     }
 
+    /// The skills of the selected pins that are always on, and those that say what they cover.
     fn pins(
         &mut self,
         selection: Selection,
         state: &Path,
         api: Option<&Url>,
-    ) -> Result<Skills, Failure> {
+    ) -> Result<(Skills, Vec<Covered>), Failure> {
         let mut pinned = Skills::new([]);
+        let mut covered = Vec::new();
         if selection.is_empty() {
             self.note("This project selects no pinned plugins");
-            return Ok(pinned);
+            return Ok((pinned, covered));
         }
         let stop = Arc::new(AtomicBool::new(false));
         let upstream = Upstream::new(api, &selection, &stop)?;
@@ -191,8 +197,9 @@ impl Report {
                 skills.always_on.len()
             ));
             pinned.add(skills.always_on)?;
+            covered.extend(skills.covered);
         }
-        Ok(pinned)
+        Ok((pinned, covered))
     }
 }
 

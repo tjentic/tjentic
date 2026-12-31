@@ -32,16 +32,18 @@ impl Hook {
         if let [carrier, launch] = self.arguments.as_slice()
             && let Some(Ok(carrier)) = carrier.to_str().map(str::parse)
             && io::stdin().read_to_end(&mut input).is_ok()
-            && let Some(answer) = hook::answer(
+        {
+            hook::answer(
                 carrier,
                 Path::new(launch),
                 input,
                 std::env::home_dir(),
                 folders.as_ref().and_then(|folders| folders.state().ok()),
-            )
-        {
-            // A client that stopped reading takes no answer.
-            let _ = writeln!(io::stdout(), "{answer}");
+                |answer| {
+                    // A client that stopped reading takes no answer.
+                    let _ = writeln!(io::stdout(), "{answer}");
+                },
+            );
         }
         ExitCode::SUCCESS
     }

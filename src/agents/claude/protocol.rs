@@ -17,7 +17,7 @@ use crate::{
     domain::{
         plugin::{Identity, replica::Place},
         session::Start,
-        standards::Skills,
+        standards::{Skills, coverage::Covered},
     },
     folders::Folders,
     update::program,
@@ -137,13 +137,14 @@ impl Protocol for StreamJson {
         directory: &Path,
         personal: &[Identity],
         pinned: &Skills,
+        covered: &[Covered],
     ) -> Result<bool> {
         Driver::add_personal(
             folders.claude()?,
             directory,
             personal,
             &mut pinned.clone(),
-            &mut Vec::new(),
+            &mut covered.to_vec(),
         )?;
         Ok(true)
     }

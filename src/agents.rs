@@ -13,7 +13,11 @@ pub mod trust;
 pub mod usage;
 
 use crate::{
-    domain::{client::Client, plugin::Identity, standards::Skills},
+    domain::{
+        client::Client,
+        plugin::Identity,
+        standards::{Skills, coverage::Covered},
+    },
     folders::Folders,
 };
 
@@ -34,8 +38,9 @@ pub(crate) fn check_personal(
     directory: &std::path::Path,
     personal: &[Identity],
     pinned: &Skills,
+    covered: &[Covered],
 ) -> relay::Result<bool> {
-    protocol(client).check_personal(folders, directory, personal, pinned)
+    protocol(client).check_personal(folders, directory, personal, pinned, covered)
 }
 
 fn protocol(client: Client) -> &'static dyn relay::Protocol {

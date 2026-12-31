@@ -43,7 +43,7 @@ use crate::{
         },
     },
     gates::{
-        items::ownership::ModeError,
+        ModeError,
         skills::unread::{Refusal, Unread},
     },
     ipc::runtime::{Runtime, tokio},
@@ -62,7 +62,8 @@ pub const TOOLS: [(&str, &[&str]); 2] = [
 /// How long the client waits for the hook, in seconds, before it lets the call through itself.
 pub const TIMEOUT: u32 = 60;
 
-/// How long the hook works on an answer before it lets the call through and records that.
+/// How long the hook works on an answer before it lets the call through, and then on recording a
+/// failure. Both fit in [`TIMEOUT`], since a client that stops the hook drops what it printed.
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// The stack an answer gets, since a command nested thousands deep is read recursively.
@@ -119,7 +120,7 @@ pub struct WriteError {
 
 /// A launch's file can't be read.
 #[derive(Debug, Error)]
-enum LaunchError {
+pub(super) enum LaunchError {
     /// The system refused it.
     #[error("cannot read {}", .path.display())]
     Read {
@@ -149,6 +150,32 @@ enum LaunchError {
     Coverage(#[from] coverage::ParseError),
 }
 
+/// An open launch can't have the skills of the one prepared to resume its conversation.
+#[derive(Debug, Error)]
+pub(super) enum RenewError {
+    /// Its client loaded no hook, and loads none while the conversation is open.
+    #[error(
+        "this chat opened without TJ's hook, so its agents aren't told which skills cover a step \
+         until it is closed and opened again"
+    )]
+    Unhooked,
+    /// The skills it has can't be read.
+    #[error(transparent)]
+    Read(LaunchError),
+    /// No skills can't be written in their place.
+    #[error(transparent)]
+    Write(WriteError),
+    /// The new skills can't take the place of its own.
+    #[error("cannot bring {} up to date", .path.display())]
+    Replace {
+        /// The launch's file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+}
+
 impl Launch {
     /// The file's name in the launch's scratch folder.
     const FILE: &str = "skills.json";
@@ -176,6 +203,24 @@ impl Launch {
             .map_err(io::Error::from)
             .and_then(|bytes| fs::write(&path, bytes))
             .map_err(|source| WriteError { path, source })
+    }
+
+    /// Give the launch whose scratch folder is `open` the skills of the one whose folder is
+    /// `prepared`. Codex keeps the hook, and so the folder, that an open thread started with.
+    pub(super) fn renew(open: &Path, prepared: &Path) -> Result<(), RenewError> {
+        let (own, new) = (open.join(Self::FILE), prepared.join(Self::FILE));
+        match (own.exists(), new.exists()) {
+            (false, false) => return Ok(()),
+            (false, true) => return Err(RenewError::Unhooked),
+            (true, true) => {}
+            (true, false) => {
+                let mut none = Self::read(&own).map_err(RenewError::Read)?;
+                none.skills.clear();
+                none.write(prepared).map_err(RenewError::Write)?;
+            }
+        }
+        // In one step, since a hook may be reading it.
+        fs::rename(new, &own).map_err(|source| RenewError::Replace { path: own, source })
     }
 
     /// The launch whose file is `path`.
@@ -268,6 +313,8 @@ enum HookError {
     /// The command isn't in the message, since a user files it and it may hold anything.
     #[error("a command isn't Bash that TJ can read, so what it does wasn't checked")]
     Unread,
+    #[error("cannot tell which repository a commit's --git-dir or --work-tree names")]
+    Unplaced,
     #[error("cannot tell which repository {} commits to", .folder.display())]
     Repository {
         folder: PathBuf,
@@ -280,7 +327,7 @@ enum HookError {
         #[source]
         source: GitError,
     },
-    #[error("the hook gave no answer in {} seconds", PATIENCE.as_secs())]
+    #[error("the hook wasn't done in {} seconds", PATIENCE.as_secs())]
     Slow,
     #[error("the hook panicked")]
     Panicked,
@@ -299,49 +346,58 @@ struct Answer {
 }
 
 /// Answer the call `input`, as the client gave it to the hook of the launch whose file is
-/// `launch`: what to print, if anything. `home` is the user's home, and `state` TJ's state folder,
-/// whose store is opened only to record a failure. Whatever fails, the call goes ahead.
+/// `launch`, by giving `say` what to print, if anything. `home` is the user's home, and `state`
+/// TJ's state folder, whose store is opened only to record a failure. Whatever fails, the call goes
+/// ahead.
 pub fn answer(
     carrier: Carrier,
     launch: &Path,
     input: Vec<u8>,
     home: Option<PathBuf>,
     state: Option<&Path>,
-) -> Option<String> {
-    let (sender, answers) = mpsc::channel();
+    say: impl FnOnce(&Value),
+) {
     let conversation = serde_json::from_slice(&input)
         .ok()
         .and_then(|call: Call| Uuid::parse_str(&call.session_id).ok());
     let path = launch.to_path_buf();
-    let worked = thread::Builder::new().stack_size(STACK).spawn(move || {
-        // Nobody waits for it once it is late.
-        let _ = sender.send(decide(carrier, &path, &input, home.as_deref()));
-    });
-    let answer = match worked {
-        Ok(_) => match answers.recv_timeout(PATIENCE) {
-            Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => Err(HookError::Slow),
-            Err(RecvTimeoutError::Disconnected) => Err(HookError::Panicked),
-        },
-        Err(error) => Err(HookError::Thread(error)),
+    let answer = in_time(move || decide(carrier, &path, &input, home.as_deref()))
+        .flatten()
+        .and_then(|answer| {
+            // Only now that it is in time, and before the call is stopped: one that couldn't be
+            // recorded would be stopped for ever.
+            if let Some((had, skills)) = &answer.given {
+                had.add(skills).map_err(HookError::Record)?;
+            }
+            Ok(answer)
+        })
+        .unwrap_or_else(|error| Answer {
+            failure: Some(Box::new(error)),
+            ..Answer::default()
+        });
+    if let Some(printed) = &answer.printed {
+        say(printed);
     }
-    .and_then(|answer| {
-        // Only now that it is in time, and before the call is stopped: one that couldn't be
-        // recorded would be stopped for ever.
-        if let Some((had, skills)) = &answer.given {
-            had.add(skills).map_err(HookError::Record)?;
-        }
-        Ok(answer)
-    })
-    .unwrap_or_else(|error| Answer {
-        failure: Some(Box::new(error)),
-        ..Answer::default()
-    });
     if let (Some(failure), Some(state)) = (answer.failure, state) {
         // Nothing is left to tell of a failure that can't be recorded.
         let _ = record(launch, state, conversation, &*failure);
     }
-    answer.printed.map(|printed| printed.to_string())
+}
+
+/// What `work` gives, in a thread of its own, unless it takes longer than [`PATIENCE`].
+fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, HookError> {
+    let (sender, given) = mpsc::channel();
+    thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            // Nobody waits for it once it is late.
+            let _ = sender.send(work());
+        })
+        .map_err(HookError::Thread)?;
+    given.recv_timeout(PATIENCE).map_err(|error| match error {
+        RecvTimeoutError::Timeout => HookError::Slow,
+        RecvTimeoutError::Disconnected => HookError::Panicked,
+    })
 }
 
 /// Record `failure` for `tj report`, unless this launch's hook recorded one before.
@@ -365,11 +421,13 @@ fn record(
         command: "tj hook".to_owned(),
         output: failure.display_full().to_string(),
     };
-    let recorded = (|| {
-        let worker = Worker::spawn(Runtime::of(state).store()?)?;
+    let runtime = Runtime::of(state);
+    let recorded = in_time(move || {
+        let worker = Worker::spawn(runtime.store()?)?;
         tokio()?.block_on(worker.record(&failure))?;
         Ok(())
-    })();
+    })
+    .unwrap_or_else(|late| Err(late.into()));
     if recorded.is_err() {
         // The next failure tries again.
         let _ = fs::remove_file(marker);
@@ -443,8 +501,8 @@ fn decide(
                 if let Some(unread) = unread {
                     given = unread.skills().map(ToString::to_string).collect();
                     said = Some(carrier.refuse(&Refusal(unread), &texts));
-                    // The same call comes again and tells of these then. Recording one can wait on
-                    // TJ's store for longer than the client waits for this answer.
+                    // The same call comes again and tells of these then, so this one needn't keep
+                    // the client waiting on TJ's store.
                     failures.clear();
                 }
             }
@@ -532,11 +590,17 @@ fn step(reading: Reading, failures: &mut Vec<HookError>) -> Step {
     if reading.unread {
         failures.push(HookError::Unread);
     }
+    if reading.unplaced {
+        failures.push(HookError::Unplaced);
+    }
     let mut files: Vec<String> = reading
         .writes
         .iter()
-        .flat_map(|file| [Some(file.clone()), file.linked()])
-        .filter_map(|file| file?.in_repository())
+        .flat_map(|file| {
+            let linked = file.linked().and_then(|file| file.in_repository());
+            [file.as_named(), file.in_repository(), linked]
+        })
+        .flatten()
         .collect();
     for folder in BTreeSet::from_iter(reading.commits) {
         match folder.uncommitted() {
@@ -559,10 +623,13 @@ impl Path {
             let real = dunce::canonicalize(folder).ok()?;
             Some((real, self.strip_prefix(folder).ok()?))
         })?;
-        let root = real.repository()?.to_path_buf();
-        let file = real.join(rest);
-        let parts = file
-            .strip_prefix(root)
+        real.join(rest).as_named()
+    }
+
+    /// As [`Self::in_repository`], with the names of the links that lead to it instead of theirs.
+    fn as_named(&self) -> Option<String> {
+        let parts = self
+            .strip_prefix(self.parent()?.repository()?)
             .ok()?
             .components()
             .map(|part| match part {

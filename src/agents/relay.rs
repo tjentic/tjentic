@@ -13,7 +13,7 @@ use crate::{
         client::Client,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Caller, Start, Wrapper},
-        standards::Skills,
+        standards::{Skills, coverage::Covered},
     },
     escape::StrExt as _,
     folders::{Folders, PathExt as _},
@@ -66,6 +66,7 @@ pub(super) trait Protocol {
         _directory: &Path,
         _personal: &[Identity],
         _pinned: &Skills,
+        _covered: &[Covered],
     ) -> Result<bool> {
         Ok(false)
     }

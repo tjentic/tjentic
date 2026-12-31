@@ -159,7 +159,8 @@ fn claude_asks_only_where_its_answer_would_cover_more_than_your_yes() {
     for (folder, asks) in [
         ("of-app", false),
         ("work/main", false),
-        ("re\u{301}sume\u{301}", false),
+        // Claude's composed name for it is another folder except on macOS.
+        ("re\u{301}sume\u{301}", !cfg!(target_os = "macos")),
         ("beside/main", true),
         ("of-hidden", true),
         ("alone", true),

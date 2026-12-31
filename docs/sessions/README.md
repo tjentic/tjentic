@@ -141,6 +141,7 @@ Your yes to TJ answers the agents' own questions too:
   - **A bare repository is kept as `.git`** in a folder with its worktrees. Claude's answer covers everything in that folder, so say `tj trust` for the folder, not only for the repository.
   - **Your yes covers one worktree of a bare repository,** and not its Git folder. Claude's answer is for all of its worktrees.
   - **A Git folder that worktrees share has a name of its own.** TJ passes on a yes for one named `.git`, `.bare` or `<name>.git`, or a submodule's. For any other, where Claude keeps the answer depends on its version.
+  - **An accent in the folder's path is stored apart from its letter,** on Linux or Windows. Claude looks such a path up by another name.
   - **You start in your home folder,** whose answer Claude never keeps.
   - **Claude has no `.claude.json` yet,** or TJ can't read or lock it.
   - **Your profile has the older `.config.json`** with anything in it, which Claude reads in place of `.claude.json`.

@@ -29,7 +29,6 @@ use super::{TRUSTED, is_named_for_git, key, older, root, without_links};
 use crate::{
     agents::trust::{CheckError, Trust},
     config::ErrorExt as _,
-    folders::NotUnicodeError,
     worktree::Worktree,
 };
 
@@ -48,9 +47,6 @@ pub enum PassError {
     /// Whether the user said yes to TJ couldn't be told.
     #[error(transparent)]
     Trust(#[from] CheckError),
-    /// Claude's file holds paths as text.
-    #[error(transparent)]
-    Text(#[from] NotUnicodeError),
     /// Claude's file isn't in the form TJ knows.
     #[error("{} isn't as Claude writes it", .path.display())]
     Form {
@@ -95,7 +91,7 @@ impl Consent {
 
     /// Answer Claude's trust question for `folder`, where TJ may start an agent, when you said yes
     /// to all that the answer covers. Nothing is written where Claude has the answer, has no file
-    /// yet or reads its older one.
+    /// yet, reads its older one or may look the folder up by another name.
     pub fn pass_on(&self, folder: &Path) -> Result<(), PassError> {
         if older(&self.profile).is_some() {
             return Ok(());
@@ -108,7 +104,9 @@ impl Consent {
         if is_git_folder && !is_named_for_git(&root) || !self.trust.agreed(&folder, &root)? {
             return Ok(());
         }
-        let key = key(&root)?;
+        let Some(key) = key(&root) else {
+            return Ok(());
+        };
         if self.unanswered(&key)?.is_none() {
             return Ok(());
         }
@@ -715,7 +713,8 @@ mod tests {
         assert_eq!(user.trusted().len(), folders.len());
     }
 
-    /// Claude Code 2.1.332 and 2.1.358 looked up and wrote these names so.
+    /// Claude Code 2.1.332 and 2.1.358 looked up and wrote these names so on macOS, where both
+    /// forms name one folder.
     #[test]
     fn a_name_is_written_as_claude_composes_it() {
         let user = User::new();
@@ -736,8 +735,10 @@ mod tests {
 
             user.pass_on(&folder).unwrap();
 
-            assert_eq!(user.trusted(), [written(&user.root.join(composed))]);
-            assert!(user.opens(&folder), "{name}");
+            let known = name == composed || cfg!(target_os = "macos");
+            let answers = known.then(|| written(&user.root.join(composed)));
+            assert_eq!(user.trusted(), answers.as_slice(), "{name}");
+            assert_eq!(user.opens(&folder), known, "{name}");
         }
     }
 

@@ -15,7 +15,6 @@ use serde_json::Value;
 use super::SettingsFile;
 use crate::{
     domain::{client::Client, plugin::Identity, usage::ports::OpenError},
-    folders::{NotUnicodeError, PathExt as _},
     plugins::claude::{Installs, ReadError},
     worktree::{DiscoverError, GitError, Worktree},
 };
@@ -100,9 +99,16 @@ fn is_named_for_git(git: &Path) -> bool {
 }
 
 /// How Claude names `folder` in its file: with `/` on every platform, and in composed characters.
-fn key(folder: &Path) -> Result<String, NotUnicodeError> {
-    let composed = ComposingNormalizerBorrowed::new_nfc().normalize(folder.text()?);
-    Ok(if cfg!(windows) {
+///
+/// `None` where it can't be told: the name isn't text, or composing changes it on a system where
+/// that names another folder. Claude 2.1.332 on Linux then asks, even with the composed name there.
+fn key(folder: &Path) -> Option<String> {
+    let text = folder.to_str()?;
+    let composed = ComposingNormalizerBorrowed::new_nfc().normalize(text);
+    if composed != text && !cfg!(target_os = "macos") {
+        return None;
+    }
+    Some(if cfg!(windows) {
         composed.replace('\\', "/")
     } else {
         composed.into_owned()
@@ -165,8 +171,7 @@ impl Session<'_> {
                     .is_none_or(|worktree| folder.starts_with(worktree.root()))
             })
             .chain([root.as_path()])
-            // Claude's file holds only text.
-            .filter_map(|folder| key(folder).ok().map(PathBuf::from))
+            .filter_map(|folder| key(folder).map(PathBuf::from))
             .collect();
         Ok(projects
             .iter()

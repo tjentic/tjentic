@@ -470,7 +470,10 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         );
         let (failed, text) = server.call("write_note", &tabs, None);
         assert!(failed, "{text}");
-        assert!(text.contains("you haven't trusted this folder"), "{text}");
+        let folder = dunce::canonicalize(&project).unwrap();
+        let named = format!("you haven't trusted {},", folder.display());
+        assert!(text.contains(&named), "{text}");
+        assert!(text.contains("run in a terminal: tj trust "), "{text}");
         assert!(!project.join(".git/tjentic").exists());
     }
     super::trust_every_project(&super::state(root.path()));

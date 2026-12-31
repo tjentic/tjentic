@@ -549,7 +549,7 @@ fn each_yes_is_taken_back_by_its_own_command_and_names_what_stays() {
     answered(&rig, None, "y\n");
     let said = answered(&rig, Some(&project), "n\n");
     assert!(
-        said.contains("You also said yes to that folder itself"),
+        said.contains(&format!("You already said yes to {}.", project.display())),
         "{said}"
     );
     assert!(
@@ -561,6 +561,52 @@ fn each_yes_is_taken_back_by_its_own_command_and_names_what_stays() {
     assert!(!said.contains("You still trust these"), "{said}");
     let refused = stderr(&rig.codex_command(&rig.project).output().unwrap());
     assert!(refused.contains("you haven't trusted"), "{refused}");
+}
+
+#[test]
+fn tj_trust_says_first_that_no_takes_back_the_yes_a_folder_has() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    let project = fs::canonicalize(&rig.project).unwrap();
+    let warning = format!(
+        "You already said yes to {}. \"No\" here takes that back.\n",
+        project.display()
+    );
+    assert!(!answered(&rig, Some(&project), "n\n").contains(&warning));
+    let started = on_terminal(&mut rig.command(&rig.project, None), "y\n");
+    assert_eq!(started.status.code(), Some(EXIT), "{}", stderr(&started));
+
+    let said = answered(&rig, Some(&project), "n\n");
+
+    assert!(said.starts_with(&warning), "{said}");
+}
+
+#[test]
+fn tj_trust_names_the_repository_of_a_worktree_until_that_is_trusted() {
+    let rig = Rig::untrusted();
+    let project = fs::canonicalize(&rig.project).unwrap();
+    let linked = fs::canonicalize(rig.root.path()).unwrap().join("linked");
+    git(
+        &project,
+        &["worktree", "add", "-q", linked.to_str().unwrap()],
+    );
+    let advice = format!(
+        "{} is a worktree of {}. To trust that repository with all its worktrees, run this in a \
+         terminal instead: tj trust {}\n",
+        linked.display(),
+        project.display(),
+        project.display()
+    );
+
+    // A yes for the worktree's folder leaves the others without one.
+    for typed in ["y\n", "n\n"] {
+        let said = answered(&rig, Some(&linked), typed);
+        assert!(said.starts_with(&advice), "{said}");
+    }
+    let said = answered(&rig, Some(&project), "y\n");
+    assert!(!said.contains("is a worktree of"), "{said}");
+    let said = answered(&rig, Some(&linked), "n\n");
+    assert!(!said.contains("is a worktree of"), "{said}");
 }
 
 #[test]

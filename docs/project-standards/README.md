@@ -68,7 +68,7 @@ TJ pins one marketplace per session, from any owner: the declared one whose plug
 | Any other: no `sha`, another host, or another kind such as `npm` | None |
 | An entry that defines part of the plugin itself, such as its `hooks` or `skills`, or needs another marketplace's plugin | None |
 
-- A plugin whose name isn't lowercase letters, digits and `-`, or one that needs such a plugin, has no pin either. One your personal layer selects is treated as [another marketplace's](#personal-standards).
+- A plugin whose name isn't lowercase letters, digits and `-` has no pin either, and one your personal layer selects is treated as [another marketplace's](#personal-standards). Nor has a plugin that needs one of such a name.
 - TJ names each selected plugin without a pin as the session starts, adds none of its always-on skills, and leaves it to the client, which loads it as its own settings say.
 - A malformed entry, such as a `sha` that isn't a full commit, stops only a project that selects the plugin.
 - TJ doesn't read what a plugin's own `plugin.json` needs, so a need only that file names has to be selected too.

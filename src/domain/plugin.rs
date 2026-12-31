@@ -671,13 +671,13 @@ impl Listing {
             .is_some_and(|declared| declared.is(origin))
     }
 
-    /// Whether it enables a plugin of `marketplace` that TJ could hold.
-    fn uses(&self, marketplace: &str) -> bool {
-        self.enabled.iter().any(|identity| {
-            identity
-                .rsplit_once('@')
-                .is_some_and(|(plugin, name)| name == marketplace && Name::parse(plugin).is_ok())
-        })
+    /// The names of the plugins of `marketplace` it enables.
+    fn plugins_of(&self, marketplace: &str) -> impl Iterator<Item = &str> {
+        self.enabled
+            .iter()
+            .filter_map(|identity| identity.rsplit_once('@'))
+            .filter(move |(_, name)| *name == marketplace)
+            .map(|(plugin, _)| plugin)
     }
 }
 
@@ -1016,16 +1016,23 @@ impl Selection {
         if let [] | [_] = needed {
             return Ok(needed.first().copied());
         }
-        let still: Vec<&Origin> = needed
-            .iter()
-            .copied()
-            .filter(|origin| {
-                [&claude.checkout, &codex.checkout]
-                    .into_iter()
-                    .chain(personal)
-                    .any(|listing| listing.uses(&origin.name))
-            })
-            .collect();
+        let enabled = |counts: fn(&str) -> bool| -> Vec<&Origin> {
+            needed
+                .iter()
+                .copied()
+                .filter(|origin| {
+                    [&claude.checkout, &codex.checkout]
+                        .into_iter()
+                        .chain(personal)
+                        .any(|listing| listing.plugins_of(&origin.name).any(counts))
+                })
+                .collect()
+        };
+        // A plugin whose name TJ can't hold decides only where it is all that is left.
+        let mut still = enabled(|plugin| Name::parse(plugin).is_ok());
+        if still.is_empty() {
+            still = enabled(|_| true);
+        }
         if let [origin] = still[..] {
             return Ok(Some(origin));
         }
@@ -1759,12 +1766,17 @@ mod tests {
             declaring("claude", &["notes@beta", "my_tool@acme"], &both),
         );
 
+        // Nor does one whose every plugin the branch drops, though TJ can't hold what it keeps.
+        let two = || declaring("claude", &["example@acme", "notes@beta"], &both);
+        let unheld = versions(two(), two(), declaring("claude", &["my_tool@acme"], &both));
+
         let settled = Selection::of_session(&versions(old(), old(), old()), &no_codex(), None);
         let left = Selection::of_session(&moved, &no_codex(), None);
+        let dropped = Selection::of_session(&unheld, &no_codex(), None);
 
         assert_eq!(
-            [settled, left].map(|selection| repository(&selection.unwrap()).unwrap()),
-            ["acme/marketplace", "beta/marketplace"]
+            [settled, left, dropped].map(|selection| repository(&selection.unwrap()).unwrap()),
+            ["acme/marketplace", "beta/marketplace", "acme/marketplace"]
         );
     }
 

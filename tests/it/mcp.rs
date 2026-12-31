@@ -473,7 +473,7 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         assert!(text.contains("you haven't trusted this folder"), "{text}");
         assert!(!project.join(".git/tjentic").exists());
     }
-    super::say_yes(root.path(), &super::state(root.path()), &project);
+    super::trust_every_project(&super::state(root.path()));
 
     for (client, arguments, markers) in clients {
         let mut server = Server::start(

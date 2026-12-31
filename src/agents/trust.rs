@@ -19,7 +19,6 @@ use std::{
 };
 
 use chrono::Utc;
-use display_full_error::DisplayFullErrorExt as _;
 use thiserror::Error;
 
 use self::{
@@ -70,165 +69,119 @@ pub enum AdmitError {
 /// You haven't trusted what an agent would load in a folder.
 #[derive(Debug, Error)]
 #[error(
-    "TJ hasn't started this conversation: you haven't trusted {}.\nIts plugins can run commands as you. To trust it, run in a terminal{}\nTo trust everything in a folder, now and later: {} <folder>",
-    .untrusted.display(),
-    advice(Scope::Alone, .folder),
-    Scope::Everything.command()
+    "TJ hasn't started this conversation: you haven't trusted {}.\nIts plugins can run commands as you. To trust it, run in a terminal{}\nTo trust every project on this computer: tj trust",
+    .untrusted,
+    advice(.folder)
 )]
 pub struct UntrustedError {
     /// The folder the agent would start in.
     folder: PathBuf,
     /// The first folder it needs a yes for: that one, its repository's or one above it.
-    untrusted: PathBuf,
+    untrusted: Subject,
 }
 
-/// How much one yes covers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Scope {
-    /// One repository or folder.
-    Alone,
-    /// Everything in a folder, now and later.
-    Everything,
-}
-
-impl Scope {
-    /// The command that asks for a yes of this scope, up to the folder's name.
-    fn command(self) -> &'static str {
-        match self {
-            Self::Alone => "tj trust",
-            Self::Everything => "tj trust --all",
-        }
-    }
-}
-
-/// How to run the command for `scope` on `folder`, to follow "in a terminal".
-/// The folder's name may be anyone's, so where no quoting makes it plain text to every shell of the
-/// system, the person goes there instead.
-pub fn advice(scope: Scope, folder: &Path) -> String {
-    let command = scope.command();
+/// How to answer for `folder`, to follow "in a terminal". Its name may be anyone's, so where no
+/// quoting makes it plain text to every shell of the system, the person goes there instead.
+pub(super) fn advice(folder: &Path) -> String {
     folder
         .to_str()
         .and_then(crate::escape::StrExt::shared_word)
         .map_or_else(
-            || format!(" opened in that folder: {command}"),
-            |word| format!(": {command} {word}"),
+            || " opened in that folder: tj trust .".to_owned(),
+            |word| format!(": tj trust {word}"),
         )
 }
 
-/// Something an agent would load from, which needs your yes first.
+/// What one question is about, and one yes for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
     place: Place,
-    /// The folder the question names.
-    folder: PathBuf,
     /// Outside Git, the agents' files the folder holds, which are why it needs a yes.
     files: Vec<String>,
 }
 
+impl From<Place> for Subject {
+    fn from(place: Place) -> Self {
+        Self {
+            place,
+            files: Vec::new(),
+        }
+    }
+}
+
 impl Subject {
-    /// The one folder `folder`, a path without links.
-    fn plain(folder: PathBuf) -> Self {
-        Self {
-            place: Place::Folder(folder.clone()),
-            folder,
-            files: Vec::new(),
-        }
+    /// Every project on this computer, now and later.
+    pub fn computer() -> Self {
+        Place::Computer.into()
     }
 
-    /// Everything in `folder`, a path without links.
-    fn everything(folder: PathBuf) -> Self {
-        Self {
-            place: Place::Everything(folder.clone()),
-            folder,
-            files: Vec::new(),
-        }
-    }
-
-    /// Whether it is everything in its folder, now and later.
-    pub fn is_everything(&self) -> bool {
-        matches!(self.place, Place::Everything(_))
-    }
-
-    /// Whether it is in `folder`: by its own folder, or by its repository's Git folder, since a
-    /// repository's yes covers its worktrees wherever they are.
-    fn is_in(&self, folder: &Path) -> bool {
-        self.folder.starts_with(folder)
-            || matches!(&self.place, Place::Repository(git) if git.starts_with(folder))
-    }
-
-    /// The folders trusted whole that it is in, besides itself.
-    fn covering(&self, yeses: &Yeses) -> Vec<PathBuf> {
-        yeses
-            .places()
-            .filter(|(place, folder)| {
-                matches!(place, Place::Everything(_)) && *place != self.place && self.is_in(folder)
-            })
-            .map(|(_, folder)| folder.to_path_buf())
-            .collect()
-    }
-
-    /// Whether you said yes to it, or to everything in a folder it is in.
-    fn is_trusted(&self, yeses: &Yeses) -> bool {
-        yeses.hold(&self.place) || !self.covering(yeses).is_empty()
+    /// How to ask about it again, as to take its yes back, to follow "in a terminal".
+    pub fn advice(&self) -> String {
+        self.place
+            .folder()
+            .map_or_else(|| ": tj trust".to_owned(), advice)
     }
 
     /// The question, up to where the answer goes.
     fn question(&self) -> String {
-        if self.is_everything() {
-            return format!(
-                "Do you trust everything in {}? Every project in it, and any added later, can run \
-                 commands as you through its files, hooks and plugins. A yes covers them all for \
-                 every agent TJ starts. [y/N] ",
-                self.folder.display()
-            );
-        }
         let why = match (&self.place, self.files.as_slice()) {
-            (Place::Repository(_), _) => {
+            (Place::Computer, _) => {
+                return format!(
+                    "Do you trust {self}? Any project here now, and any you download or clone \
+                     later, can then run commands as you through its files, hooks and plugins. A \
+                     yes covers them all for every agent TJ starts. [y/N] "
+                );
+            }
+            (Place::Everything(_), _) => {
+                return format!(
+                    "Do you trust {self}? Any project there now, and any added later, can then run \
+                     commands as you through its files, hooks and plugins. A yes covers them all \
+                     for every agent TJ starts. [y/N] "
+                );
+            }
+            (Place::Repository { .. }, _) => {
                 "Its files, hooks and plugins can run commands as you. A yes covers its worktrees"
                     .to_owned()
             }
-            (_, []) => {
+            (Place::Folder(_), []) => {
                 "Its files, hooks and plugins can run commands as you. A yes covers this folder"
                     .to_owned()
             }
-            (_, files) => format!(
+            (Place::Folder(_), files) => format!(
                 "Agents load its {} by themselves, which can run commands as you. A yes covers \
                  this folder",
                 files.join(", ")
             ),
         };
         format!(
-            "Do you trust {}? {why} for every agent TJ starts. [y/N] ",
-            self.folder.display()
+            "Do you trust {self}? {why} for every agent TJ starts. To trust every project \
+             instead, run tj trust. [y/N] "
         )
     }
 }
 
 impl Display for Subject {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        if self.is_everything() {
-            f.write_str("everything in ")?;
+        match &self.place {
+            Place::Computer => f.write_str("every project on this computer"),
+            Place::Everything(folder) => write!(f, "everything in {}", folder.display()),
+            Place::Repository { folder, .. } | Place::Folder(folder) => {
+                write!(f, "{}", folder.display())
+            }
         }
-        write!(f, "{}", self.folder.display())
     }
 }
 
 /// How a folder named to `tj trust` stands.
 #[derive(Debug)]
 pub struct Standing {
-    /// The folders trusted whole whose yes covers it, besides any this asks about.
-    pub covering: Vec<PathBuf>,
-    /// What to ask about.
+    /// The wider yeses that cover it.
+    pub covering: Vec<Subject>,
+    /// Whether a yes named the folder, so that there is one to take back.
+    pub recorded: bool,
+    /// What to ask about: everything in the folder, unless a wider yes makes that needless, then
+    /// what above it a start there needs.
     pub subjects: Vec<Subject>,
-}
-
-/// What came of asking for the folder that holds the user's projects.
-#[derive(Debug, Default)]
-pub struct Offer {
-    /// The folder now trusted with everything in it.
-    pub trusted: Option<PathBuf>,
-    /// What a start there also needs, and the user didn't say yes to.
-    pub refused: Vec<Subject>,
 }
 
 /// Which folders you trust.
@@ -248,6 +201,27 @@ struct Needed {
     own: Option<Subject>,
     /// Those of the folders above it that hold an agent's files, nearest first.
     above: Vec<Subject>,
+}
+
+impl Needed {
+    fn into_iter(self) -> impl Iterator<Item = Subject> {
+        self.own.into_iter().chain(self.above)
+    }
+
+    /// The yeses, besides that for `all`, everything in the folder these are for, that cover it or
+    /// give its own.
+    fn holding(&self, all: &Place, yeses: &Yeses) -> Vec<Subject> {
+        let gives_own = |yes: &Place| {
+            let own = self.own.as_ref().map(|own| &own.place);
+            own.is_some_and(|own| yes.is_same(own) || yes.covers(own))
+        };
+        yeses
+            .iter()
+            .filter(|yes| !yes.is_same(all) && (yes.covers(all) || gives_own(yes)))
+            .cloned()
+            .map(Subject::from)
+            .collect()
+    }
 }
 
 /// Every path that contributes to a trust decision, even parents with no agent files yet.
@@ -310,26 +284,12 @@ impl Trust {
     /// record it. Refused after any other answer, where no one can be asked, and once `stop` is
     /// set. Check the folder returned again with [`Trust::still_admits`] before starting there.
     pub fn admit(&self, folder: &Path, stop: &AtomicBool) -> Result<ResolvedFolder, AdmitError> {
-        self.admit_after(&[], folder, stop)
-    }
-
-    /// As [`Trust::admit`], where the user has just refused `refused`: a folder that needs one of
-    /// those is refused without asking anything.
-    pub fn admit_after(
-        &self,
-        refused: &[Subject],
-        folder: &Path,
-        stop: &AtomicBool,
-    ) -> Result<ResolvedFolder, AdmitError> {
         let resolved = ResolvedFolder::new(folder)?;
-        let mut missing = self.missing(&resolved)?;
-        // One already refused comes first, so no other is asked about in vain.
-        missing.sort_by_key(|subject| !refused.contains(subject));
-        for subject in missing {
-            if refused.contains(&subject) || subject.ask(stop) != Some(true) {
+        for subject in self.missing(&resolved)? {
+            if subject.ask(stop) != Some(true) {
                 return Err(AdmitError::Untrusted(UntrustedError {
                     folder: folder.to_path_buf(),
-                    untrusted: subject.folder,
+                    untrusted: subject,
                 }));
             }
             // The answer is about what the question named, not what the path leads to by now.
@@ -368,7 +328,7 @@ impl Trust {
         if let Some(subject) = self.missing(folder)?.into_iter().next() {
             return Err(AdmitError::Untrusted(UntrustedError {
                 folder: folder.given.clone(),
-                untrusted: subject.folder,
+                untrusted: subject,
             }));
         }
         Ok(())
@@ -376,85 +336,62 @@ impl Trust {
 
     /// Whether every yes an agent needs to start in `folder` is recorded.
     pub fn covers(&self, folder: &Path) -> Result<bool, CheckError> {
-        Ok(self.missing(&ResolvedFolder::new(folder)?)?.is_empty())
+        Ok(self.outstanding(folder)?.is_empty())
     }
 
-    /// How `folder`, a full path, stands for `tj trust`. It asks about the folder's own yes,
-    /// recorded or not, unless one for everything in a folder makes it needless, those above it
-    /// that are missing, and any recorded one whose question named the folder, even when the
-    /// folder or what needed the yes is gone.
+    /// The yeses an agent still needs to start in `folder`, as a start there asks for them.
+    pub fn outstanding(&self, folder: &Path) -> Result<Vec<Subject>, CheckError> {
+        self.missing(&ResolvedFolder::new(folder)?)
+    }
+
+    /// How `folder`, a full path, stands for `tj trust`. Once a yes named the folder, it is asked
+    /// about even when the folder is gone.
     pub fn standing(&self, folder: &Path) -> Result<Standing, CheckError> {
-        let (settled, Needed { own, above }) = self.found(folder)?;
+        let (settled, needed) = self.found(folder)?;
         let yeses = self.yeses()?;
-        let covering = match &own {
-            Some(own) => own.covering(&yeses),
-            None => Subject::plain(settled.clone()).covering(&yeses),
-        };
-        let mut subjects: Vec<Subject> = own
-            .into_iter()
-            .filter(|own| covering.is_empty() || yeses.hold(&own.place))
-            .chain(above.into_iter().filter(|above| !above.is_trusted(&yeses)))
-            .collect();
-        for (place, named) in yeses.places() {
-            if named == settled
-                && !matches!(place, Place::Everything(_))
-                && subjects.iter().all(|subject| subject.place != place)
-            {
-                subjects.push(Subject {
-                    place,
-                    ..Subject::plain(settled.clone())
-                });
-            }
-        }
-        Ok(Standing { covering, subjects })
-    }
-
-    /// How everything in `folder`, a full path, stands for `tj trust --all`. It asks about that
-    /// first, unless another such yes makes it needless, then about what else a start there needs,
-    /// which is above the folder. Once recorded it is asked about even when the folder is gone.
-    pub fn standing_of_all(&self, folder: &Path) -> Result<Standing, CheckError> {
-        let (settled, Needed { own, above }) = self.found(folder)?;
-        let yeses = self.yeses()?;
-        let all = Subject::everything(settled);
-        let recorded = yeses.hold(&all.place);
+        let all = Place::Everything(settled.clone());
+        let recorded = yeses.iter().any(|yes| all.takes_back(yes));
         if !recorded {
-            let found = fs::metadata(&all.folder).map_err(|source| CheckError::Folder {
-                folder: all.folder.clone(),
+            let found = fs::metadata(&settled).map_err(|source| CheckError::Folder {
+                folder: settled.clone(),
                 source,
             })?;
             if !found.is_dir() {
-                return Err(CheckError::NotFolder(all.folder));
+                return Err(CheckError::NotFolder(settled));
             }
         }
-        let covering = all.covering(&yeses);
-        let above: Vec<Subject> = own
+        let mut covering = needed.holding(&all, &yeses);
+        covering.retain(|yes| yes.place.is_wide());
+        let above: Vec<Subject> = needed
             .into_iter()
-            .chain(above)
-            .filter(|above| !above.is_in(&all.folder) && !above.is_trusted(&yeses))
+            .filter(|above| !all.covers(&above.place) && !yeses.trust(&above.place))
             .collect();
         let subjects = (recorded || covering.is_empty())
-            .then_some(all)
+            .then(|| all.into())
             .into_iter()
             .chain(above)
             .collect();
-        Ok(Standing { covering, subjects })
+        Ok(Standing {
+            covering,
+            recorded,
+            subjects,
+        })
     }
 
-    /// The folders trusted whole whose yes covers `subject`, besides its own.
-    pub fn covering(&self, subject: &Subject) -> Result<Vec<PathBuf>, CheckError> {
-        Ok(subject.covering(&self.yeses()?))
+    /// The yeses that still let an agent start in the folder of `subject`, which you just refused.
+    pub fn holding(&self, subject: &Subject) -> Result<Vec<Subject>, CheckError> {
+        let Some(folder) = subject.place.folder() else {
+            return Ok(Vec::new());
+        };
+        let (_, needed) = self.found(folder)?;
+        Ok(needed.holding(&subject.place, &self.yeses()?))
     }
 
-    /// What you said yes to in `subject`'s folder, besides `subject` itself.
-    pub fn inside(&self, subject: &Subject) -> Result<Vec<Subject>, CheckError> {
+    /// What else you said yes to that a yes for `subject` covers.
+    pub fn covered(&self, subject: &Subject) -> Result<Vec<Subject>, CheckError> {
         let yeses = self.yeses()?;
-        let recorded = yeses.places().map(|(place, folder)| Subject {
-            place,
-            ..Subject::plain(folder.to_path_buf())
-        });
-        Ok(recorded
-            .filter(|other| other.place != subject.place && other.is_in(&subject.folder))
-            .collect())
+        let covered = yeses.iter().filter(|yes| subject.place.covers(yes));
+        Ok(covered.cloned().map(Subject::from).collect())
     }
 
     /// `folder` as its links lead, and the yeses an agent needs to start there, none once it is
@@ -475,68 +412,25 @@ impl Trust {
         Ok((settled, needed))
     }
 
-    /// While no folder is trusted whole, ask which one holds the user's projects, and record a yes
-    /// for everything in it. Then ask about what else a start there needs. Enter, and nobody to
-    /// ask, record nothing.
-    pub fn offer(&self, stop: &AtomicBool) -> Result<Offer, AdmitError> {
-        let whole = |(place, _)| matches!(place, Place::Everything(_));
-        if self.yeses()?.places().any(whole) {
-            return Ok(Offer::default());
+    /// Ask about every project on this computer, unless a yes for that, or for everything in a
+    /// folder, is recorded. Whether you trust them all now.
+    pub fn offer(&self, stop: &AtomicBool) -> Result<bool, AdmitError> {
+        let all = Subject::computer();
+        let asks = !self.yeses()?.iter().any(Place::is_wide);
+        let agreed = asks && all.ask(stop) == Some(true);
+        if agreed {
+            self.record(&all)?;
         }
-        while let Some(typed) = answer(OFFER, stop) {
-            let typed = typed.trim();
-            if typed.is_empty() {
-                break;
-            }
-            let found = self
-                .named(typed)
-                .and_then(|folder| self.standing_of_all(&folder));
-            let subjects = match found {
-                Ok(standing) => standing.subjects,
-                Err(
-                    error @ (CheckError::Path(_)
-                    | CheckError::Folder { .. }
-                    | CheckError::NotFolder(_)),
-                ) => {
-                    eprintln!("{}", error.display_full().to_string().for_terminal());
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
-            };
-            let mut offer = Offer::default();
-            for subject in subjects {
-                // Naming the folder is the yes for everything in it.
-                if subject.is_everything() {
-                    self.record(&subject)?;
-                    offer.trusted = Some(subject.folder);
-                } else if subject.ask(stop) == Some(true) {
-                    self.record(&subject)?;
-                } else {
-                    offer.refused.push(subject);
-                }
-            }
-            return Ok(offer);
-        }
-        Ok(Offer::default())
-    }
-
-    /// The folder a person typed as `text`, where `~` is their home folder, as in a shell.
-    fn named(&self, text: &str) -> Result<PathBuf, CheckError> {
-        let typed = Path::new(text);
-        let folder = match (typed.strip_prefix("~"), &self.home) {
-            (Ok(rest), Some(home)) => home.join(rest),
-            _ => typed.to_path_buf(),
-        };
-        path::absolute(&folder).map_err(|source| CheckError::Folder { folder, source })
+        Ok(agreed)
     }
 
     /// Record your yes for `subject`.
     pub fn record(&self, subject: &Subject) -> Result<(), RecordError> {
-        self.answers
-            .record(&subject.place, &subject.folder, Utc::now())
+        self.answers.record(&subject.place, Utc::now())
     }
 
-    /// Take back your yes for `subject`, if there is one. Open conversations go on.
+    /// Take back your yes for `subject`, and for everything in a folder every other yes whose
+    /// question named that folder. Open conversations go on.
     pub fn forget(&self, subject: &Subject) -> Result<(), RecordError> {
         self.answers.forget(&subject.place)
     }
@@ -548,12 +442,11 @@ impl Trust {
 
     /// The yeses an agent needs to start in `folder` that aren't recorded.
     fn missing(&self, folder: &ResolvedFolder) -> Result<Vec<Subject>, CheckError> {
-        let Needed { own, above } = self.needed(folder);
         let yeses = self.yeses()?;
-        Ok(own
+        Ok(self
+            .needed(folder)
             .into_iter()
-            .chain(above)
-            .filter(|subject| !subject.is_trusted(&yeses))
+            .filter(|subject| !yeses.trust(&subject.place))
             .collect())
     }
 
@@ -577,7 +470,7 @@ impl Trust {
                 && own
                     .iter()
                     .chain(&above)
-                    .all(|known| known.place != subject.place)
+                    .all(|known| !known.place.is_same(&subject.place))
             {
                 above.push(subject);
             }
@@ -592,31 +485,30 @@ impl Trust {
         if self.home.as_deref() == Some(folder) {
             return None;
         }
-        if let Some((place, root)) = self.repository(folder) {
-            return Some(Subject {
-                place,
-                folder: root,
-                files: Vec::new(),
-            });
+        if let Some(place) = self.repository(folder) {
+            return Some(place.into());
         }
         let files = self.held(folder);
         (!files.is_empty()).then(|| Subject {
+            place: Place::Folder(folder.to_path_buf()),
             files,
-            ..Subject::plain(folder.to_path_buf())
         })
     }
 
-    /// Where the yes of the repository that `folder` is in is recorded, and the folder it
-    /// covers. `None` outside Git, and below a repository that holds your home folder, which
-    /// would otherwise answer for everything of yours.
+    /// What the yes of the repository that `folder` is in is for. `None` outside Git, and below a
+    /// repository that holds your home folder, which would otherwise answer for everything of
+    /// yours.
     ///
     /// No repository vouches for an unclaimed checkout, and a `.git` can be put in a folder
     /// after your yes for that folder alone, so each folder in one needs a yes of its own.
-    fn repository(&self, folder: &Path) -> Option<(Place, PathBuf)> {
+    fn repository(&self, folder: &Path) -> Option<Place> {
         let (root, checkout) = self.checkout(folder)?;
         Some(match checkout {
-            Checkout::Repository(git) => (Place::Repository(git), root.to_path_buf()),
-            Checkout::Unclaimed => (Place::Folder(folder.to_path_buf()), folder.to_path_buf()),
+            Checkout::Repository(git) => Place::Repository {
+                git,
+                folder: root.to_path_buf(),
+            },
+            Checkout::Unclaimed => Place::Folder(folder.to_path_buf()),
         })
     }
 
@@ -668,46 +560,37 @@ fn settled(folder: &Path) -> PathBuf {
 /// How often a question waiting for an answer checks whether it should stop.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
-/// What [`Trust::offer`] asks.
-const OFFER: &str = "Which folder holds your projects? TJ will trust everything in it, now and \
-                     later, so all of it can run commands as you. Press Enter to skip: ";
-
 impl Subject {
     /// Ask on the terminal: `None` when standard input isn't one, the answer can't be read, or
     /// `stop` is set while it waits.
     pub fn ask(&self, stop: &AtomicBool) -> Option<bool> {
-        let answer = answer(&self.question(), stop)?;
-        Some(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes" | "YES"))
-    }
-}
-
-/// The line typed on the terminal in answer to `question`: `None` when standard input isn't one,
-/// it can't be read, or `stop` is set while it waits.
-fn answer(question: &str, stop: &AtomicBool) -> Option<String> {
-    if !io::stdin().is_terminal() {
-        return None;
-    }
-    let mut terminal = io::stderr().lock();
-    write!(terminal, "{}", question.for_terminal()).ok()?;
-    terminal.flush().ok()?;
-    // A read can't be interrupted, so a thread of its own does it. When this process ends
-    // instead, the thread ends with it.
-    let (line, answers) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut answer = String::new();
-        if io::stdin()
-            .lock()
-            .read_line(&mut answer)
-            .is_ok_and(|read| read > 0)
-        {
-            let _ = line.send(answer);
+        if !io::stdin().is_terminal() {
+            return None;
         }
-    });
-    loop {
-        match answers.recv_timeout(STOP_POLL) {
-            Ok(answer) => return Some(answer),
-            Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::SeqCst) => {}
-            Err(_) => return None,
+        let mut terminal = io::stderr().lock();
+        write!(terminal, "{}", self.question().for_terminal()).ok()?;
+        terminal.flush().ok()?;
+        // A read can't be interrupted, so a thread of its own does it. When this process ends
+        // instead, the thread ends with it.
+        let (line, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut answer = String::new();
+            if io::stdin()
+                .lock()
+                .read_line(&mut answer)
+                .is_ok_and(|read| read > 0)
+            {
+                let _ = line.send(answer);
+            }
+        });
+        loop {
+            match answers.recv_timeout(STOP_POLL) {
+                Ok(answer) => {
+                    return Some(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes" | "YES"));
+                }
+                Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::SeqCst) => {}
+                Err(_) => return None,
+            }
         }
     }
 }
@@ -777,41 +660,47 @@ mod tests {
                 .trust
                 .missing(&ResolvedFolder::new(folder).unwrap())
                 .unwrap();
-            missing.into_iter().map(|subject| subject.folder).collect()
+            folders(missing)
         }
 
-        /// Say yes to everything `tj trust` asks about for `folder`.
+        /// Say yes to each question a start in `folder` asks, as `tj claude` does.
         fn say_yes(&self, folder: &Path) {
-            for subject in self.trust.standing(folder).unwrap().subjects {
+            let resolved = ResolvedFolder::new(folder).unwrap();
+            for subject in self.trust.missing(&resolved).unwrap() {
                 self.trust.record(&subject).unwrap();
             }
         }
 
-        /// Say no to everything `tj trust` asks about for `folder`, and which folders it named.
-        fn say_no(&self, folder: &Path) -> Vec<PathBuf> {
-            let subjects = self.trust.standing(folder).unwrap().subjects;
-            for subject in &subjects {
-                self.trust.forget(subject).unwrap();
-            }
-            subjects.into_iter().map(|subject| subject.folder).collect()
-        }
-
-        /// Say yes to everything in `folder`, and to nothing else `tj trust --all` asks about,
+        /// Say yes to everything in `folder`, and to nothing else `tj trust folder` asks about,
         /// which this returns.
         fn say_yes_to_all(&self, folder: &Path) -> Vec<PathBuf> {
-            let mut subjects = self.trust.standing_of_all(folder).unwrap().subjects;
+            let mut subjects = self.trust.standing(folder).unwrap().subjects;
             let all = subjects.remove(0);
-            assert!(all.is_everything());
+            assert!(matches!(all.place, Place::Everything(_)));
             self.trust.record(&all).unwrap();
-            subjects.into_iter().map(|subject| subject.folder).collect()
+            folders(subjects)
         }
 
-        /// What `tj trust` says covers `folder` already, and what it asks about.
-        fn standing(&self, folder: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-            let Standing { covering, subjects } = self.trust.standing(folder).unwrap();
-            let asked = subjects.into_iter().map(|subject| subject.folder);
-            (covering, asked.collect())
+        /// Say no to `tj trust folder`.
+        fn say_no(&self, folder: &Path) {
+            let subjects = self.trust.standing(folder).unwrap().subjects;
+            self.trust.forget(&subjects[0]).unwrap();
         }
+
+        /// What `tj trust folder` says covers the folder already, and what it asks about.
+        fn standing(&self, folder: &Path) -> (Vec<Subject>, Vec<Subject>) {
+            let standing = self.trust.standing(folder).unwrap();
+            (standing.covering, standing.subjects)
+        }
+    }
+
+    fn folders(subjects: Vec<Subject>) -> Vec<PathBuf> {
+        let folder = |subject: Subject| subject.place.folder().unwrap().to_path_buf();
+        subjects.into_iter().map(folder).collect()
+    }
+
+    fn everything(folder: &Path) -> Subject {
+        Place::Everything(folder.to_path_buf()).into()
     }
 
     fn git(folder: &Path, arguments: &[&str]) {
@@ -999,24 +888,83 @@ mod tests {
     }
 
     #[test]
-    fn a_no_takes_back_a_yes_even_when_what_needed_it_is_gone() {
+    fn a_no_to_a_folder_takes_back_every_yes_that_named_it_even_once_it_is_gone() {
         let machine = Machine::new();
         let tools = machine.load("tools");
         let project = machine.repository("project");
-        machine.say_yes(&tools);
-        machine.say_yes(&project);
-        fs::remove_file(tools.join(RULES)).unwrap();
-        fs::remove_dir_all(&project).unwrap();
-
         for folder in [&tools, &project] {
-            assert_eq!(machine.say_no(folder), from_ref(folder));
-            assert_eq!(machine.say_no(folder), NOTHING);
+            machine.say_yes(folder);
+            machine.trust.record(&everything(folder)).unwrap();
+            fs::remove_dir_all(folder).unwrap();
+
+            machine.say_no(folder);
+
+            let gone = machine.trust.standing(folder);
+            assert!(matches!(gone, Err(CheckError::Folder { .. })), "{gone:?}");
         }
 
         machine.load("tools");
         assert_eq!(machine.missing(&tools), [tools]);
         let again = machine.repository("project");
         assert_eq!(machine.missing(&again), [project]);
+    }
+
+    #[test]
+    fn a_yes_that_named_another_checkout_stays_after_a_no_and_is_named() {
+        let machine = Machine::new();
+        let project = machine.repository("project");
+        let part = machine.folder("project/part");
+        git(&project, &["worktree", "add", "--quiet", "../linked"]);
+        let linked = machine.root.join("linked");
+        machine.say_yes(&project);
+
+        for folder in [&linked, &part] {
+            machine.say_yes_to_all(folder);
+            machine.say_no(folder);
+
+            assert_eq!(machine.missing(folder), NOTHING);
+            let holding = machine.trust.holding(&everything(folder)).unwrap();
+            assert_eq!(folders(holding), from_ref(&project));
+        }
+    }
+
+    #[test]
+    fn a_yes_for_every_project_covers_a_start_anywhere_now_and_later() {
+        let machine = Machine::new();
+        let own = machine.repository("own");
+        machine.say_yes(&own);
+        machine.trust.record(&Subject::computer()).unwrap();
+
+        machine.load("");
+        let outside = machine.repository("outside/project");
+        let nested = machine.repository("outside/project/vendor/inner");
+        let at_home = machine.repository("home/project");
+        let plain = machine.load("tools");
+        let unclaimed = machine.folder("unpacked");
+        let git_folder = outside.join(".git");
+        fs::write(
+            unclaimed.join(".git"),
+            format!("gitdir: {}", git_folder.display()),
+        )
+        .unwrap();
+        for folder in [&own, &outside, &nested, &at_home, &plain, &unclaimed] {
+            assert_eq!(machine.missing(folder), NOTHING, "{}", folder.display());
+        }
+
+        let all = [Subject::computer()];
+        assert_eq!(machine.standing(&outside), (all.to_vec(), vec![]));
+        assert_eq!(
+            machine.standing(&own),
+            (all.to_vec(), vec![everything(&own)])
+        );
+        let kept = machine.trust.covered(&all[0]).unwrap();
+        assert_eq!(folders(kept), from_ref(&own));
+
+        machine.trust.forget(&all[0]).unwrap();
+
+        fs::remove_file(machine.root.join(RULES)).unwrap();
+        assert_eq!(machine.missing(&own), NOTHING);
+        assert_eq!(machine.missing(&outside), [outside]);
     }
 
     #[test]
@@ -1130,67 +1078,37 @@ mod tests {
         machine.say_yes_to_all(&work);
         let covered = machine.repository("work/covered");
         let plain = machine.folder("work/plain");
+        git(&covered, &["worktree", "add", "--quiet", "../../linked"]);
+        let linked = machine.root.join("linked");
 
-        for folder in [&work, &covered, &plain, &work.join("gone")] {
-            assert_eq!(machine.standing(folder), (vec![work.clone()], vec![]));
+        let wide = vec![everything(&work)];
+        for folder in [&covered, &plain, &linked] {
+            assert_eq!(machine.standing(folder), (wide.clone(), vec![]));
         }
         assert_eq!(
             machine.standing(&own),
-            (vec![work.clone()], vec![own.clone()])
+            (wide.clone(), vec![everything(&own)])
         );
-        // Another yes for all of it would change nothing.
-        let inner = machine.trust.standing_of_all(&covered).unwrap();
-        assert_eq!(
-            (inner.covering, inner.subjects),
-            (vec![work.clone()], vec![])
-        );
+        assert_eq!(machine.standing(&work), (vec![], wide.clone()));
 
-        let all = Subject::everything(work.clone());
-        let kept = machine.trust.inside(&all).unwrap();
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].folder, own);
-        machine.trust.forget(&all).unwrap();
+        let kept = machine.trust.covered(&wide[0]).unwrap();
+        assert_eq!(folders(kept), from_ref(&own));
+        machine.say_no(&work);
 
         assert_eq!(machine.missing(&own), NOTHING);
         assert_eq!(machine.missing(&covered), [covered]);
     }
 
     #[test]
-    fn a_yes_for_a_whole_folder_can_be_taken_back_once_the_folder_is_gone() {
-        let machine = Machine::new();
-        let work = machine.folder("work");
-        machine.say_yes_to_all(&work);
-        fs::remove_dir(&work).unwrap();
-
-        let subjects = machine.trust.standing_of_all(&work).unwrap().subjects;
-        assert_eq!(subjects, [Subject::everything(work.clone())]);
-        machine.trust.forget(&subjects[0]).unwrap();
-
-        let project = machine.repository("work/project");
-        assert_eq!(machine.missing(&project), [project]);
-    }
-
-    #[test]
-    fn only_a_folder_that_is_there_can_be_trusted_whole() {
+    fn only_a_folder_that_is_there_can_be_trusted() {
         let machine = Machine::new();
         let file = machine.root.join("file");
         fs::write(&file, "").unwrap();
 
-        let gone = machine.trust.standing_of_all(&machine.root.join("gone"));
+        let gone = machine.trust.standing(&machine.root.join("gone"));
         assert!(matches!(gone, Err(CheckError::Folder { .. })), "{gone:?}");
-        let file = machine.trust.standing_of_all(&file);
+        let file = machine.trust.standing(&file);
         assert!(matches!(file, Err(CheckError::NotFolder(_))), "{file:?}");
-    }
-
-    #[test]
-    fn a_typed_tilde_is_the_home_folder() {
-        let machine = Machine::new();
-        let home = machine.root.join("home");
-        let named = |text| machine.trust.named(text).unwrap();
-
-        assert_eq!(named("~"), home);
-        assert_eq!(named("~/my work"), home.join("my work"));
-        assert_eq!(named("~other"), path::absolute("~other").unwrap());
     }
 
     #[test]
@@ -1212,7 +1130,7 @@ mod tests {
                 "TJ hasn't started this conversation: you haven't trusted {folder}.\n\
                  Its plugins can run commands as you. To trust it, run in a terminal: \
                  tj trust {quote}{folder}{quote}\n\
-                 To trust everything in a folder, now and later: tj trust --all <folder>"
+                 To trust every project on this computer: tj trust"
             )
         );
         assert_eq!(machine.missing(&project), [project]);

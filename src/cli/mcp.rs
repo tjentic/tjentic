@@ -531,7 +531,7 @@ impl Tools {
                 if !trust.covers(directory)? {
                     bail!(
                         "you haven't trusted this folder, so TJ copies and saves no memory note \
-                         here: run `tj trust` here in a terminal"
+                         here: run `tj trust .` here in a terminal, or `tj trust` for every project"
                     );
                 }
                 let worktree = Worktree::discover_if_in_git(directory)?;

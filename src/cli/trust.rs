@@ -1,4 +1,4 @@
-//! The `trust` command: whether you trust a repository or folder, for every agent TJ starts.
+//! The `trust` command: whether you trust every project, or a folder, for every agent TJ starts.
 
 use std::{
     io::{self, IsTerminal as _, Write as _},
@@ -11,7 +11,7 @@ use clap::Args;
 use tj::{
     agents::{
         self,
-        trust::{Scope, Subject, Trust, advice},
+        trust::{Standing, Subject, Trust},
     },
     escape::StrExt as _,
 };
@@ -21,15 +21,12 @@ use super::Invocation;
 /// `tj trust`'s arguments. None answers for you, so nothing but a person at a terminal says yes.
 #[derive(Args)]
 pub(super) struct Trusting {
-    /// The repository or folder [default: the current one]
+    /// The folder to trust with everything in it [default: every project on this computer]
     folder: Option<PathBuf>,
-    /// Trust everything in the folder, now and later, such as the one that holds your projects
-    #[arg(long)]
-    all: bool,
 }
 
 impl Trusting {
-    /// Ask about each yes a start in the folder needs, and record the answers.
+    /// Ask about each yes the folder, or every project, needs, and record the answers.
     pub(super) fn run(self, invocation: &Invocation) -> Result<()> {
         if !invocation.context.is_person(&invocation.caller) {
             bail!("tj trust asks you, not an agent: run it in a terminal of your own");
@@ -37,43 +34,35 @@ impl Trusting {
         if !io::stdin().is_terminal() {
             bail!("tj trust asks on a terminal, and this one takes no answer");
         }
-        let folder = match self.folder {
-            // The current folder is known only where one is needed.
-            Some(folder) => path::absolute(&folder)
-                .with_context(|| format!("cannot find the folder {}", folder.display()))?,
-            None => invocation.directory()?.to_path_buf(),
-        };
         let folders = &invocation.folders;
         let trust = Trust::new(folders.state()?, folders.home(), agents::files());
-        let standing = if self.all {
-            trust.standing_of_all(&folder)?
-        } else {
-            trust.standing(&folder)?
+        let subjects = match self.folder {
+            None => vec![Subject::computer()],
+            Some(folder) => {
+                let folder = path::absolute(&folder)
+                    .with_context(|| format!("cannot find the folder {}", folder.display()))?;
+                let Standing {
+                    covering,
+                    recorded,
+                    subjects,
+                } = trust.standing(&folder)?;
+                for wide in &covering {
+                    say(&format!(
+                        "Your yes for {wide} covers {}. To take it back, answer \"No\" to this \
+                         in a terminal{}",
+                        folder.display(),
+                        wide.advice()
+                    ))?;
+                }
+                if recorded && !covering.is_empty() {
+                    say("You also said yes to that folder itself, which \"No\" here takes back.")?;
+                }
+                subjects
+            }
         };
-        for wide in &standing.covering {
-            say(&format!(
-                "Your yes for everything in {} covers {}. To take it back, answer \"No\" to \
-                 this in a terminal{}",
-                wide.display(),
-                folder.display(),
-                advice(Scope::Everything, wide)
-            ))?;
-        }
-        if standing.subjects.is_empty() && standing.covering.is_empty() {
-            return say(&format!(
-                "There is nothing to trust in {}: an agent loads nothing there that needs your \
-                 yes, and you gave none for it.",
-                folder.display()
-            ));
-        }
         // Ctrl-C ends the command itself, with nothing to end first.
         let never = AtomicBool::new(false);
-        for subject in standing.subjects {
-            if !trust.covering(&subject)?.is_empty() {
-                say(&format!(
-                    "You also said yes to {subject} on its own. \"No\" takes back only that yes."
-                ))?;
-            }
+        for subject in subjects {
             match subject.ask(&never) {
                 Some(true) => {
                     trust.record(&subject)?;
@@ -81,11 +70,8 @@ impl Trusting {
                 }
                 Some(false) => {
                     trust.forget(&subject)?;
-                    say(&refusal(&trust, &subject)?)?;
-                    // What is above the folder was only to be asked about for its sake.
-                    if subject.is_everything() {
-                        break;
-                    }
+                    // Whatever is left to ask about was only for the sake of this one.
+                    return say(&refusal(&trust, &subject)?);
                 }
                 None => bail!("no answer came, so nothing changed for {subject}"),
             }
@@ -94,38 +80,32 @@ impl Trusting {
     }
 }
 
-/// What "No" to `subject` leaves: whatever still covers it, and the yeses to single places in it.
+/// What "No" to `subject` leaves: whatever still covers it, and the other yeses in it.
 fn refusal(trust: &Trust, subject: &Subject) -> Result<String> {
-    let covering = trust.covering(subject)?;
-    if let Some(wide) = covering.first() {
-        return Ok(format!(
-            "You have no yes for {subject} on its own now. Your yes for everything in {} still \
-             covers it.",
-            wide.display()
-        ));
-    }
-    if !subject.is_everything() {
-        return Ok(format!(
-            "You don't trust {subject}. A conversation already open there goes on until it next \
-             starts."
-        ));
-    }
-    let mut text = format!(
-        "You don't trust {subject}, so each project in it needs its own yes. A conversation \
-         already open there goes on until it next starts."
+    let holding = trust.holding(subject)?;
+    let left = if holding.is_empty() {
+        "so TJ asks again before it starts an agent there. A conversation already open there goes \
+         on until it next starts."
+    } else {
+        "but these still cover it. To take one back too, answer \"No\" to its command in a \
+         terminal:"
+    };
+    let mut lines = vec![format!("You have no yes for {subject} now, {left}")];
+    lines.extend(
+        holding
+            .iter()
+            .map(|wide| format!("- {wide}{}", wide.advice())),
     );
-    let kept = trust.inside(subject)?;
+    let kept = trust.covered(subject)?;
     if !kept.is_empty() {
-        text.push_str(
-            "\nYou also said yes to these in it on their own, and still trust them. To take one \
-             back, run tj trust with its folder, or tj trust --all where it says everything:",
+        lines.push(
+            "You still trust these, each by a yes of its own. To take one back, run tj trust with \
+             its folder and answer no:"
+                .to_owned(),
         );
-        for kept in kept {
-            text.push_str("\n- ");
-            text.push_str(&kept.to_string());
-        }
     }
-    Ok(text)
+    lines.extend(kept.iter().map(|kept| format!("- {kept}")));
+    Ok(lines.join("\n"))
 }
 
 /// Print `text` as a line on standard output, safe for the terminal.

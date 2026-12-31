@@ -18,7 +18,7 @@ use super::{
     Reaper,
     claude::{EXIT, Rig},
     launch::{forge, register, trust_codex},
-    sql, state,
+    sql, state, trust_every_project,
 };
 
 const TASK: &str = "Design the parser";
@@ -96,6 +96,9 @@ fn a_tab_opens_on_the_other_client_while_the_lane_s_model_is_at_its_limit() {
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
     trust_codex(&rig);
+    // No yes for the project itself, only for every project.
+    fs::remove_file(state(rig.root.path()).join("trust.json")).unwrap();
+    trust_every_project(&state(rig.root.path()));
     claude_at_limit(&rig, &["Fable"]);
 
     let output = hand_off(&rig, &[]);

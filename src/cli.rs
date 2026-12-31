@@ -209,17 +209,16 @@ enum Action {
     /// until you do. A plugin that can't be had at its pin stops the start, naming it. Exits with
     /// Codex's own exit code. Resume a session with `tj recover`.
     Codex(arguments::Launch),
-    /// Say whether you trust a repository or folder, for every agent TJ starts.
+    /// Say whether you trust every project on this computer, or everything in one folder.
     ///
-    /// TJ starts no agent in a repository you haven't trusted, because what it holds can run
-    /// commands as you. `tj claude` and `tj codex` ask as they start; an app can't, so run this
-    /// first. A no takes back an earlier yes. Conversations already open go on until they next
-    /// start.
+    /// TJ starts no agent in a project you haven't trusted, because what it holds can run commands
+    /// as you. Without a folder, one yes covers every project on this computer, now and later, for
+    /// every agent TJ starts. With one, it covers that folder and everything in it, and TJ also
+    /// asks about any folder above it that needs a yes of its own.
     ///
-    /// With --all, one yes covers everything in the folder, now and later, such as every project
-    /// in the folder that holds them. In a folder such a yes covers, plain `tj trust` names that
-    /// yes and asks only about one the folder has of its own. To take back the yes for everything,
-    /// run `tj trust --all` with the folder it names and answer no.
+    /// Run it again and answer no to take the yes back. Other yeses stay, and TJ lists them. Where
+    /// a wider yes covers the folder, TJ names that one, and asks only about what that leaves.
+    /// Conversations already open go on until they next start.
     Trust(trust::Trusting),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),

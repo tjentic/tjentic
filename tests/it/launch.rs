@@ -386,13 +386,13 @@ pub(super) fn on_terminal(command: &mut Command, typed: &str) -> Output {
     output
 }
 
-/// `tj trust folder`, as from a plain shell in the rig's project.
-fn trusting(rig: &Rig, folder: &Path) -> Command {
+/// `tj trust` with `folder`, if any, as from a plain shell in the rig's project.
+fn trusting<'a>(rig: &Rig, folder: impl Into<Option<&'a Path>>) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
     scratch(&mut command, rig.root.path());
     command
         .arg("trust")
-        .arg(folder)
+        .args(folder.into())
         .current_dir(&rig.project)
         .env("HOME", rig.path("home"));
     command
@@ -458,103 +458,121 @@ fn one_yes_starts_every_client_and_a_no_takes_it_back() {
     let codex = rig.codex_command(&rig.project).output().unwrap();
     assert!(codex.status.success(), "{}", stderr(&codex));
 
-    let forgotten = on_terminal(&mut trusting(&rig, &rig.project), "n\n");
+    let forgotten = on_terminal(&mut trusting(&rig, rig.project.as_path()), "n\n");
     assert!(forgotten.status.success(), "{}", stderr(&forgotten));
     let codex = rig.codex_command(&rig.project).output().unwrap();
     assert!(stderr(&codex).contains("you haven't trusted"));
 
-    let trusted = on_terminal(&mut trusting(&rig, &rig.project), "y\n");
+    let trusted = on_terminal(&mut trusting(&rig, rig.project.as_path()), "y\n");
     assert!(trusted.status.success(), "{}", stderr(&trusted));
     let codex = rig.codex_command(&rig.project).output().unwrap();
     assert!(codex.status.success(), "{}", stderr(&codex));
 }
 
-#[test]
-fn one_yes_for_a_whole_folder_starts_every_client_in_a_project_added_later() {
-    let rig = Rig::untrusted();
-    let _reaper = Reaper(rig.root.path());
-    rig.with_codex();
-    let projects = fs::canonicalize(&rig.project)
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let later = projects.join("later");
-    let all = || {
-        let mut command = trusting(&rig, &projects);
-        command.arg("--all");
-        command
-    };
-    let everything = format!("everything in {}", projects.display());
-
-    let trusted = on_terminal(&mut all(), "y\n");
-    assert!(trusted.status.success(), "{}", stderr(&trusted));
-    assert!(stderr(&trusted).contains(&format!("Do you trust {everything}?")));
-    assert_eq!(stdout(&trusted), format!("You trust {everything}.\n"));
-
-    git(
-        &projects,
-        &["clone", "-q", rig.project.to_str().unwrap(), "later"],
-    );
-    for mut start in [rig.command(&later, None), rig.codex_command(&later)] {
-        let started = start.output().unwrap();
-        let said = stderr(&started);
-        assert!(!said.contains("you haven't trusted"), "{said}");
-    }
-    assert!(rig.path("args").exists(), "Claude didn't start");
-
-    let covered = on_terminal(&mut trusting(&rig, &later), "n\n");
-    assert!(covered.status.success(), "{}", stderr(&covered));
-    assert_eq!(stderr(&covered), "", "a question whose no changes nothing");
-    let said = stdout(&covered);
-    assert!(
-        said.contains(&format!(
-            "Your yes for {everything} covers {}",
-            later.display()
-        )),
-        "{said}"
-    );
-    assert!(said.contains("tj trust --all "), "{said}");
-
-    let forgotten = on_terminal(&mut all(), "n\n");
-    assert!(forgotten.status.success(), "{}", stderr(&forgotten));
-    let refused = rig.codex_command(&later).output().unwrap();
-    assert!(stderr(&refused).contains("tj trust --all <folder>"));
+/// What `tj trust` prints when the user types `typed`.
+fn answered(rig: &Rig, folder: Option<&Path>, typed: &str) -> String {
+    let output = on_terminal(&mut trusting(rig, folder), typed);
+    assert!(output.status.success(), "{}", stderr(&output));
+    stdout(&output)
 }
 
 #[test]
-fn an_own_yes_beside_one_for_a_whole_folder_is_shown_and_taken_back_apart() {
-    let rig = Rig::untrusted();
-    let project = fs::canonicalize(&rig.project).unwrap();
-    let projects = project.parent().unwrap();
-    let run = |folder: &Path, all: bool, typed: &str| {
-        let mut command = trusting(&rig, folder);
-        if all {
-            command.arg("--all");
-        }
-        let output = on_terminal(&mut command, typed);
-        assert!(output.status.success(), "{}", stderr(&output));
-        stdout(&output)
-    };
-    run(&project, false, "y\n");
-    run(projects, true, "y\n");
+fn one_yes_for_every_project_or_a_folder_starts_every_client_in_one_added_later() {
+    for whole in [true, false] {
+        let rig = Rig::untrusted();
+        let _reaper = Reaper(rig.root.path());
+        rig.with_codex();
+        let root = fs::canonicalize(rig.root.path()).unwrap();
+        let projects = root.join("projects");
+        fs::create_dir(&projects).unwrap();
+        let folder = (!whole).then_some(projects.as_path());
+        let subject = if whole {
+            "every project on this computer".to_owned()
+        } else {
+            format!("everything in {}", projects.display())
+        };
 
-    // Taking back the one for the whole folder names the one that stays.
-    let said = run(projects, true, "n\n");
+        let trusted = on_terminal(&mut trusting(&rig, folder), "y\n");
+        assert!(trusted.status.success(), "{}", stderr(&trusted));
+        assert!(stderr(&trusted).contains(&format!("Do you trust {subject}?")));
+        assert_eq!(stdout(&trusted), format!("You trust {subject}.\n"));
+
+        let later = projects.join("later");
+        git(
+            &projects,
+            &["clone", "-q", rig.project.to_str().unwrap(), "later"],
+        );
+        for mut start in [rig.command(&later, None), rig.codex_command(&later)] {
+            let said = stderr(&start.output().unwrap());
+            assert!(!said.contains("you haven't trusted"), "{said}");
+        }
+        assert!(rig.path("args").exists(), "Claude didn't start");
+        let outside = stderr(&rig.codex_command(&rig.project).output().unwrap());
+        assert_eq!(outside.contains("you haven't trusted"), !whole, "{outside}");
+
+        let covered = on_terminal(&mut trusting(&rig, later.as_path()), "n\n");
+        assert_eq!(stderr(&covered), "", "a question whose no changes nothing");
+        let said = stdout(&covered);
+        let covers = format!("Your yes for {subject} covers {}", later.display());
+        assert!(said.contains(&covers), "{said}");
+
+        let said = answered(&rig, folder, "n\n");
+        assert!(
+            said.contains(&format!("You have no yes for {subject} now")),
+            "{said}"
+        );
+        let refused = stderr(&rig.codex_command(&later).output().unwrap());
+        assert!(
+            refused.contains("every project on this computer: tj trust"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn each_yes_is_taken_back_by_its_own_command_and_names_what_stays() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let project = fs::canonicalize(&rig.project).unwrap();
+    // The project's own yes comes from a start, the others from `tj trust`.
+    let started = on_terminal(&mut rig.command(&rig.project, None), "y\n");
+    assert_eq!(started.status.code(), Some(EXIT), "{}", stderr(&started));
+    answered(&rig, None, "y\n");
+
+    let said = answered(&rig, None, "n\n");
     assert!(
         said.contains(&format!("\n- {}\n", project.display())),
         "{said}"
     );
-    let said = run(&project, false, "y\n");
-    assert!(!said.contains("Your yes for everything"), "{said}");
 
-    run(projects, true, "y\n");
-    let said = run(&project, false, "n\n");
-    assert!(said.contains("on its own"), "{said}");
-    assert!(said.contains("still covers it"), "{said}");
-    let said = run(&project, false, "n\n");
-    assert!(said.contains("Your yes for everything"), "{said}");
-    assert!(!said.contains("on its own"), "{said}");
+    answered(&rig, None, "y\n");
+    let said = answered(&rig, Some(&project), "n\n");
+    assert!(
+        said.contains("You also said yes to that folder itself"),
+        "{said}"
+    );
+    assert!(
+        said.contains("still cover it")
+            && said.contains("- every project on this computer: tj trust\n"),
+        "{said}"
+    );
+    let said = answered(&rig, None, "n\n");
+    assert!(!said.contains("You still trust these"), "{said}");
+    let refused = stderr(&rig.codex_command(&rig.project).output().unwrap());
+    assert!(refused.contains("you haven't trusted"), "{refused}");
+}
+
+#[test]
+fn tj_trust_has_no_option_for_everything() {
+    let rig = Rig::untrusted();
+
+    let refused = on_terminal(trusting(&rig, None).arg("--all"), "y\n");
+
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(said.contains("unexpected argument '--all'"), "{said}");
+    assert!(!state(rig.root.path()).join("trust.json").exists());
 }
 
 #[test]
@@ -608,16 +626,14 @@ fn a_program_cannot_speak_for_another_process_s_relay() {
 fn tj_trust_takes_no_answer_from_an_agent_or_without_a_terminal() {
     let rig = Rig::untrusted();
     let session = Uuid::new_v4().to_string();
-    for all in [None, Some("--all")] {
-        let mut inside = trusting(&rig, &rig.project);
+    for folder in [None, Some(rig.project.as_path())] {
+        let mut inside = trusting(&rig, folder);
         inside
-            .args(all)
             .env("CLAUDECODE", "1")
             .env("CLAUDE_CODE_SESSION_ID", &session);
 
         let from_an_agent = on_terminal(&mut inside, "y\n");
-        let without_a_terminal = trusting(&rig, &rig.project)
-            .args(all)
+        let without_a_terminal = trusting(&rig, folder)
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -1567,7 +1583,7 @@ fn app_probes_move_out_of_an_untrusted_repository_and_unknown_starts_are_refused
         assert!(output.stdout.is_empty(), "{output:?}");
         assert!(!output.stderr.is_empty(), "{output:?}");
     }
-    super::say_yes(rig.root.path(), &rig.path("state/tjentic"), &rig.project);
+    super::trust_every_project(&rig.path("state/tjentic"));
     let probe = run("tj-codex", &["--version"]);
     assert!(probe.status.success(), "{probe:?}");
     let stdout = String::from_utf8(probe.stdout).unwrap();

@@ -119,7 +119,7 @@ impl Drop for Server {
 }
 
 /// `tj mcp` with `arguments`, from `directory`, on scratch folders under `root`.
-fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
+pub(super) fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
     let mut command = super::tj(root);
     command
         .arg("mcp")
@@ -130,7 +130,7 @@ fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
 }
 
 /// `create_item`'s arguments with every field.
-fn item() -> Value {
+pub(super) fn item() -> Value {
     json!({
         "title": "Fix the login",
         "type": "Bug",

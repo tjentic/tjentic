@@ -15,6 +15,8 @@ mod development;
 #[cfg(test)]
 mod dispatch;
 #[cfg(test)]
+mod duplicates;
+#[cfg(test)]
 mod github;
 #[cfg(test)]
 mod hook;

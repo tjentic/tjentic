@@ -2660,6 +2660,8 @@ fn a_failed_claude_pass_says_its_result_not_its_json() {
     );
 }
 
+/// A review stated for L2, more capable than the L4 [`Forge::review`] states.
+const CORE_CHANGE: [&str; 4] = ["--lane", "L2", "--reason", "Core change"];
 /// A review stated for L1, which runs on Fable.
 const CRITICAL_DESIGN: [&str; 4] = ["--lane", "L1", "--reason", "Critical design"];
 
@@ -3754,6 +3756,92 @@ impl Forge {
     }
 }
 
+#[test]
+fn a_head_reviewed_on_one_lane_is_reviewed_whole_again_on_a_more_capable_one() {
+    let mut forge = Forge::new();
+    assert_eq!(code(&forge.review(&[])), 0);
+    let passes = forge.passes();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+
+    let output = forge.review(&CORE_CHANGE);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(
+            "this change was reviewed on lane L4, so lane L2 reviews the whole pull request again"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert!(forge.passes() > passes, "a reviewer ran");
+    assert_eq!(forge.since(), None);
+    assert_eq!(forge.states(), ["pending", "success", "pending", "failure"]);
+    let comment = forge.comments()[1].clone();
+    assert!(comment.contains("(lane L2: ` Core change `)"), "{comment}");
+    assert!(comment.contains("Round 2, failing 1 of 3."), "{comment}");
+
+    // The record now holds L2, so neither lane reviews the same head again.
+    let passes = forge.passes();
+    for lane in [&CORE_CHANGE[..], &[]] {
+        let output = forge.review(lane);
+        assert_eq!(code(&output), 1, "{}", stderr(&output));
+        assert!(
+            stdout(&output).starts_with("Already reviewed on lane L2: "),
+            "{}",
+            stdout(&output)
+        );
+    }
+    assert_eq!(forge.passes(), passes);
+
+    // Merging the base branch in changes nothing the author wrote.
+    forge.advance_main(&[("more.md", "more\n")]);
+    forge.merge_main();
+    forge.verdicts(&[("R2-1", true)], &[]);
+
+    let output = forge.review(&CRITICAL_DESIGN);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(forge.passes() > passes, "a reviewer ran");
+    assert_eq!(forge.since(), None);
+}
+
+#[test]
+fn a_run_that_leaves_a_more_capable_lane_unused_says_so() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    assert_eq!(code(&forge.review(&[])), 1);
+    let passes = forge.passes();
+    forge.tick("Waive R1-1");
+
+    let output = forge.review(&CORE_CHANGE);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes, "ticks need no reviewer");
+    assert!(
+        stderr(&output).contains("Run it again to use lane L2"),
+        "{}",
+        stderr(&output)
+    );
+
+    forge.answer("findings.json", &findings(&[]));
+    assert_eq!(code(&forge.review(&CORE_CHANGE)), 0);
+    assert!(forge.passes() > passes, "a reviewer ran");
+
+    let mut waiting = Forge::new();
+    waiting.fail(3);
+    let passes = waiting.passes();
+
+    let output = waiting.review(&CORE_CHANGE);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(waiting.passes(), passes);
+    assert!(
+        stderr(&output).contains("which lane L2 doesn't change"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 /// The file the blocker round `round` raises is on in [`Forge::fail`].
 fn blocked(round: u32) -> String {
     if round == 1 {
@@ -3893,6 +3981,19 @@ fn nothing_new_sets_the_status_again_with_no_reviewer_or_comment() {
     assert_eq!(forge.passes(), passes);
     assert_eq!(forge.comments().len(), 1);
     assert_eq!(forge.states(), ["pending", "failure", "failure"]);
+    assert!(
+        stderr(&output).contains(
+            "no reviewer ran, because nothing has changed since round 1 finished its review on \
+             lane L4, so this repeats that result"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).starts_with("Already reviewed on lane L4: "),
+        "{}",
+        stdout(&output)
+    );
     // A tick applies with nothing pushed.
     forge.tick("Waive R1-1");
     let output = forge.review(&[]);

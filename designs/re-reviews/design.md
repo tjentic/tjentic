@@ -116,6 +116,7 @@ text = "Post the comment, saying what comes next, and set the status"
 - **TJ's code answers every question** from Git and its own record. The agent's word counts for nothing, and only the reviewer's verdict closes a blocker.
 - **Ticks come first:** waived and filed findings stop counting before the questions.
 - **A round without progress,** which fixed no blocker and found a new one, takes the "yes" answer before the third failing round.
+- **A more capable lane** than the change was reviewed on sends "no" and "only main merged in" to the reviewer, who reads the whole pull request, unless this run applied ticked boxes.
 - **The first review** of a pull request has no record yet, so it goes straight to the reviewer and reads the whole pull request.
 
 ---
@@ -232,10 +233,12 @@ What each state looks like, and what you do:
 | A rebase, or any push that leaves the last reviewed commit out of the head's history | The whole pull request again |
 | A retarget to another base branch, even with nothing pushed | The whole pull request again |
 | A merge of the base that needed conflicts resolved | The whole pull request again |
-| Nothing new | Nothing: no reviewer runs |
+| Nothing new, on the same lane or a less capable one | Nothing: no reviewer runs, and TJ says it repeats the earlier result |
+| Nothing new, or only the base branch merged in, on a more capable lane than any part of the change was reviewed on | The whole pull request again, as the next round |
 
 - Both the built-in review and the review skill read the same range.
 - Every round takes each subject's procedure from the whole pull request's paths, not from the range it reads. Its caller states its lane, as for the first round, rated for the whole pull request, because its verdicts judge findings from all of it.
+- A more capable lane doesn't lift the [cap](#45-the-cap-and-the-handover), and a run that applies ticked boxes still runs no reviewer. TJ says the lane wasn't used.
 - In a re-review TJ's brief tells the reviewer to read only that range, whatever the procedure it follows says.
 
 ### 4.2 What's tracked
@@ -319,6 +322,7 @@ Earned rounds answer Tommy's request of 24 Dec 2026 ([#663](https://github.com/t
 | Small findings in the change | Tracked, with verdicts and boxes, unless the reviewer recommends filing one: then TJ files it | Untracked: small things get merged around, which the maintainer rejected | Nothing: they still don't block ([the status](#44-the-status)) |
 | "Outside this round" | By file and line, three lines either side | By file only: one changed line would let every small finding in the file through | Some findings near the change are tracked |
 | A rerun with nothing new | Set the status again, run nothing | A fresh review of the same code is the treadmill this fixes | – |
+| A rerun with nothing new on a more capable lane | Read the whole pull request once on that lane ([#982](https://github.com/tjentic/tjentic/issues/982)) | Repeating the earlier result: the lane stated would be dropped, and only a rebase would get the change read on it. A flag of its own: the lane already says it | One round for each more capable lane, at most five, within the cap |
 | What the record stores | `blocks`, `exposes`, `in_change` and a label to show | Severity and kind: one publisher's words, which TJ is dropping | – |
 | An unfinished review | Posts no record | Re-posting the old record at the new head would skip unreviewed code | – |
 | A conflicted merge of the base | Read the whole pull request | Reviewing the conflict-marker tree: the reviewer would see markers the author never wrote | One full round |
@@ -369,6 +373,7 @@ TJ had stopped at the cap 22 times, on 11 pull requests, by 24 Dec 2026. Each op
 | Partial waive, then a push | Fresh boxes for the rest; a push that changes the files of the rest is reviewed, any other waits | 5, 7 |
 | An exposing finding | No "File" box, and a "File" tick forged for it is ignored | Constraint |
 | Filing fails | The finding stays open, the comment says why, and nothing else changes | 5 |
+| A more capable lane, nothing pushed | The whole pull request is read once on it, as the next round. The same lane again, or a less capable one, runs no reviewer and says so | – |
 | Only `main` merged in | The record moves to the new commit, no reviewer, no round counted | 1 |
 | An unfinished review, then a push | The next review covers everything since the last finished one | 2 |
 | Forged ticks | Reviewer output holding a ticked box and the markers adds no tick; a record from a read-only author is ignored; a tick on an older comment is ignored | 6 |
@@ -419,8 +424,8 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 
 ```json
 {
-  "version": 1, "pull": 374, "round": 2,
-  "head": "e41d07c…", "base": "main", "merge_base": "a1b2c3d…",
+  "version": 3, "pull": 374, "round": 2,
+  "head": "e41d07c…", "base": "main", "merge_base": "a1b2c3d…", "lane": "L4",
   "origin": 7437832643,
   "failing": 2, "cap": 3, "limit": 3, "handover": false,
   "skipped": 0,
@@ -435,6 +440,7 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 ```
 
 - `head` is `P`. After a carry it's the new commit, whose own changes were all reviewed.
+- `lane` is the least capable lane any part of the change was reviewed on: a round that reads the whole pull request sets it, and one that reads only what changed can only lower it. A record from before version 3 has none, and any lane counts as more capable.
 - `origin` is the ID of the comment holding this chain's first record, so a ticked finding's item marker is unique to this record. The marker also holds the finding's place and summary, so an ID that a round reuses for another finding, after TJ falls back to an earlier record of the chain, never links the first finding's item.
 - `base` is the base branch's name. A different one at the next run means a retarget, so the whole pull request is read.
 - `failing` counts failing rounds and never resets. `limit` starts at `cap`. "Allow another round" sets it to the failing count at the tick plus one, and ticks that clear the last blocker while `handover` is set raise it to the failing count.

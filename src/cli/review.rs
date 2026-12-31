@@ -352,7 +352,7 @@ impl Review {
                 let _ = writeln!(
                     std::io::stderr().lock(),
                     "tj review: posting the review an earlier run finished, on the lane stated for \
-                     it, not the one stated now"
+                     it, not the one stated now. Run it again to use a more capable one"
                 );
                 return Ok(service::deliver(&pull, &keep, &unposted)
                     .transpose()
@@ -396,17 +396,31 @@ impl Review {
         } else {
             None
         };
-        let settled = match ledger.next(&candidate, since.as_ref()) {
+        let next = ledger.next(&candidate, since.as_ref(), self.lane);
+        let settled = match next {
             Next::Wait => Some(Settled::Wait),
             Next::Again => Some(Settled::Again),
             Next::Recount => Some(Settled::Recount),
-            Next::Proceed => None,
+            Next::Reread | Next::Proceed => None,
         };
         let candidate = match since {
-            Some(since) => candidate.with_since(since),
-            None => candidate,
+            Some(since) if next != Next::Reread => candidate.with_since(since),
+            _ => candidate,
         };
+        if next == Next::Reread {
+            let before = ledger.record().lane().map_or_else(
+                || "before TJ recorded a review's lane".to_owned(),
+                |lane| format!("on lane {lane}"),
+            );
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tj review: this change was reviewed {before}, so lane {} reviews the whole pull \
+                 request again",
+                self.lane
+            );
+        }
         if let Some(settled) = settled {
+            self.say_unused(settled, ledger.record());
             let concluded = if settled == Settled::Recount {
                 service::conclude(&pull, &backlog, settled, &mut ledger, &candidate)
             } else {
@@ -420,6 +434,7 @@ impl Review {
             )));
         }
         if candidate.since().is_some_and(Since::is_empty) {
+            self.say_unused(Settled::Carry, ledger.record());
             ledger.carry(&candidate);
             let concluded =
                 service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
@@ -494,6 +509,40 @@ impl Review {
         drop(checkout);
         drop(scratch);
         Ok(Some(code))
+    }
+
+    /// Say on the terminal that a run which `settled` on `record` used no reviewer, when its
+    /// result only repeats an earlier review's or it leaves a more capable lane unused.
+    fn say_unused(&self, settled: Settled, record: &Record) {
+        let lane = self.lane;
+        let why = match settled {
+            Settled::Again => {
+                let on = record
+                    .lane()
+                    .map_or_else(String::new, |lane| format!(" on lane {lane}"));
+                let more = if lane == Lane::L1 {
+                    ""
+                } else {
+                    ". State a more capable lane to have the whole pull request reviewed again"
+                };
+                format!(
+                    "nothing has changed since round {} finished its review{on}, so this repeats \
+                     that result{more}",
+                    record.round()
+                )
+            }
+            _ if !record.is_outranked_by(lane) => return,
+            _ if record.handover() => format!(
+                "the pull request waits for fixes or a decision, which lane {lane} doesn't change"
+            ),
+            Settled::Wait | Settled::Recount | Settled::Carry => {
+                format!("this run only applied the boxes ticked. Run it again to use lane {lane}")
+            }
+        };
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "tj review: no reviewer ran, because {why}"
+        );
     }
 
     /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or

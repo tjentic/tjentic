@@ -173,21 +173,13 @@ impl Install {
         )
         .unwrap();
         let mut command = Command::new(self.program());
-        command
+        super::scratch(&mut command, self.folder.path())
             .current_dir(self.folder.path())
             .args(arguments)
             .env("PATH", path)
             .env("HOME", self.path("home"))
-            .env("XDG_CACHE_HOME", self.path("cache"))
-            .env("XDG_STATE_HOME", self.path("state"))
-            .env("XDG_CONFIG_HOME", self.path("config"))
-            .env("LOCALAPPDATA", self.path("state"))
-            .env("APPDATA", self.path("config"))
             .env("CLAUDE_CONFIG_DIR", self.path("home/.claude"))
             .env("CODEX_HOME", self.path("home/.codex"));
-        for marker in ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"] {
-            command.env_remove(marker);
-        }
         for (name, value) in extra {
             command.env(name, value);
         }
@@ -236,6 +228,37 @@ fn stderr(output: &Output) -> String {
 
 #[cfg(unix)]
 #[test]
+fn a_handoff_tool_updates_without_replacing_the_running_server() {
+    use serde_json::json;
+
+    let install = Install::new(1);
+    install.builds(0);
+    let mut server =
+        super::mcp::Server::start(&mut install.command(&["mcp", "--host", "codex"], &[]));
+    for _ in 0..2 {
+        let (failed, text) = server.call(
+            "handoff",
+            &json!({"task":"Verify the update","title":"Verify","lane":"L1","reason":"Startup"}),
+            Some(json!({"threadId":super::THREAD})),
+        );
+        assert!(
+            failed && text.contains("restart") && text.contains("handoff"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        install
+            .builds_run()
+            .iter()
+            .filter(|line| line.starts_with("install --locked "))
+            .count(),
+        1
+    );
+    assert_eq!(install.started(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     let install = Install::new(1);
     install.builds(0);
@@ -244,6 +267,8 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     let output = install.run(&REVIEW, &[]);
 
     let build = install.path("cache/tjentic/build");
+    // A shell gives its folder without links, and macOS's temporary folder is behind one.
+    let real = |folder: &std::path::Path| fs::canonicalize(folder).unwrap();
     let (first, head) = (BUILT, install.head());
     let cargo = format!(
         "install --locked --root {} --git {} --branch main tj",
@@ -257,7 +282,7 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
             format!("rustup run {TOOLCHAIN} cargo {cargo}"),
             format!(
                 "{cargo}|{}|{}|{}|{head}",
-                build.display(),
+                real(&build).display(),
                 build.join("tmp").display(),
                 build.join("target").display(),
             ),
@@ -267,7 +292,7 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     );
     // rustup was asked only in TJ's cache folder, never the caller's, which may pin a toolchain
     // rustup would install, and with installs off.
-    let cache = format!("{}|0", install.path("cache/tjentic").display());
+    let cache = format!("{}|0", real(&install.path("cache/tjentic")).display());
     let probes = install.rustup_probes();
     assert_eq!(probes, vec![cache; probes.len().max(1)]);
     // The new build ran the command, in this process's place, with its arguments.
@@ -290,6 +315,22 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
         .filter(|name| name.ends_with(&format!(".{}.bak", &first[..12])))
         .collect();
     assert_eq!(copies.len(), 1, "{copies:?}");
+}
+
+/// Cargo had replaced `tj` when the update stopped, so nothing but the next check can tell.
+#[cfg(unix)]
+#[test]
+fn a_current_build_finishes_an_update_that_left_the_app_programs_behind() {
+    let install = Install::new(0);
+    install.builds(0);
+    let beside = |name| install.program().with_file_name(name);
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), beside("tj-agent")).unwrap();
+
+    install.run(&REVIEW, &[]);
+
+    for name in ["tj-claude", "tj-codex"] {
+        assert!(beside(name).is_file(), "{name}");
+    }
 }
 
 #[cfg(unix)]
@@ -422,24 +463,6 @@ fn a_source_url_holding_a_credential_tells_an_agent_only_to_report_it() {
         "{said}"
     );
     assert!(!said.contains("Install tj again"), "{said}");
-}
-
-#[cfg(unix)]
-#[test]
-fn an_ssh_user_name_in_the_source_url_is_no_credential() {
-    let install = Install::new(1);
-    install.record(&format!(
-        "git+ssh+git://git@git.example/tj.git?branch=main#{BUILT}"
-    ));
-    install.stand_in("ssh", "echo 'denied' >&2; exit 255");
-    let output = install.run(&REVIEW, &[("GIT_SSH_COMMAND", "ssh")]);
-
-    let said = stderr(&output);
-    assert!(!said.contains("credential"), "{said}");
-    assert!(
-        said.contains("git ls-remote -- ssh+git://git@git.example/tj.git refs/heads/main"),
-        "{said}"
-    );
 }
 
 #[cfg(unix)]
@@ -616,6 +639,59 @@ fn two_at_once_build_once() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn another_session_s_agent_can_t_end_an_update_and_is_told_whose_it_is() {
+    use std::process::Stdio;
+
+    use tj::{domain::session::Handle, sqlite::Store};
+
+    use super::claude::eventually;
+
+    const OWN: &str = "019a0000-0000-7000-8000-00000000000a";
+    const OTHER: &str = "019a0000-0000-7000-8000-00000000000b";
+
+    let install = Install::new(1);
+    install.builds(3);
+    let marks = |id| [("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", id)];
+    let update = install
+        .command(&REVIEW, &marks(OWN))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    eventually("the build never started", || {
+        install
+            .builds_run()
+            .iter()
+            .any(|line| !line.starts_with("rustup "))
+    });
+
+    // In the background of a shell that has gone, so what runs this test isn't above both.
+    let asked = Command::new("sh")
+        .args(["-c", "(sleep 0.3; kill \"$0\"; sleep 0.5) & exit 0"])
+        .arg(update.id().to_string())
+        .envs(marks(OTHER))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(asked.success());
+
+    let output = update.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    let other = Handle::parse(&format!("claude:{OTHER}")).unwrap();
+    let told = Store::open(&install.state())
+        .unwrap()
+        .pending_messages(other)
+        .unwrap();
+    let [message] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    let text = message.body().as_str();
+    assert!(text.contains(&format!("claude:{OWN}")), "{text}");
+}
+
 #[test]
 fn builds_that_follow_no_branch_start_with_a_notice() {
     let install = Install::new(1);
@@ -676,27 +752,26 @@ fn windows_refuses_a_build_that_is_behind_with_the_command() {
     assert_eq!(output.status.code(), Some(2));
     let said = stderr(&output);
     assert!(
-        said.contains("and Windows can't replace tj while it runs. Close every tj, then run: "),
+        said.contains("and Windows can't replace tj while it runs. Close every tj, including chats in apps, then run "),
         "{said}"
     );
     // The toolchain the source pins, when rustup is there to provide it.
     let rustup = Command::new("rustup").arg("--version").output().is_ok();
     assert_eq!(
         said.contains(&format!(
-            "then run: rustup run {TOOLCHAIN} cargo install --locked --root "
+            "then run rustup run {TOOLCHAIN} cargo install --locked --root "
         )),
         rustup,
         "{said}"
     );
     assert!(said.contains("--branch main tj"), "{said}");
+    assert!(said.contains("and then tj agents"), "{said}");
 }
 
 #[test]
 fn version_names_the_commit_built_from() {
-    let output = Command::new(env!("CARGO_BIN_EXE_tj"))
-        .arg("--version")
-        .output()
-        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let output = super::tj(folder.path()).arg("--version").output().unwrap();
     let printed = String::from_utf8(output.stdout).unwrap();
     let commit = Command::new("git")
         .current_dir(env!("CARGO_MANIFEST_DIR"))

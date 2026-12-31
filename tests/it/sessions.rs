@@ -1,3 +1,6 @@
+//! Exercises session registration, competing launches, recovery and claims against a scratch
+//! store.
+
 use chrono::Utc;
 use diesel::{
     RunQueryDsl, dsl, sql_query,
@@ -17,7 +20,7 @@ use tempfile::TempDir;
 use tj::{
     domain::{
         client::Client,
-        session::{EndReason, Handle, Launch, Placement, Session, State, Wrapper},
+        session::{EndReason, Handle, Host, Launch, Placement, Session, State, Wrapper},
     },
     processes::Table,
     sqlite::{
@@ -88,10 +91,8 @@ impl Bench {
         let root = tempfile::tempdir().unwrap();
         let codex = root.path().join("bin");
         let fixture = codex.join(executable("codex"));
-        compile(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/app_server.rs"),
-            &fixture,
-        );
+        fs::create_dir(&codex).unwrap();
+        super::stand_in("app_server", &fixture);
         Self {
             root,
             fixture,
@@ -219,7 +220,7 @@ impl Bench {
             client,
             cwd: cwd.to_path_buf(),
             worktree: None,
-            terminal: None,
+            host: None,
             title: None,
             item: None,
             parent: None,
@@ -284,6 +285,34 @@ fn workspace(bench: &Bench, name: &str) -> PathBuf {
     let directory = bench.path(name);
     fs::create_dir_all(&directory).unwrap();
     directory.canonicalize().unwrap()
+}
+
+#[test]
+fn the_store_preserves_the_host_when_a_launch_binds_to_a_session() {
+    let bench = Bench::new();
+    let wrapper = Wrapper::running(std::process::id(), &Table)
+        .unwrap()
+        .unwrap();
+    for (id, session, kind) in [(ONE, claude(), "kitty"), (TWO, codex(), "t3")] {
+        let host = Host::new(kind, Some("same-id")).unwrap();
+        let placement = Placement {
+            client: session.client(),
+            cwd: bench.root.path().to_owned(),
+            worktree: None,
+            host: Some(host.clone()),
+            title: None,
+            item: None,
+            parent: None,
+        };
+        let launch = Launch::start(launch_id(id), placement, wrapper, Utc::now());
+        bench
+            .store()
+            .open_launch(launch, None, &Table, Utc::now())
+            .unwrap();
+        assert_eq!(bench.bind(id, session).unwrap().host(), Some(&host));
+        let reloaded = bench.store().session(session).unwrap().unwrap();
+        assert_eq!(reloaded.host(), Some(&host));
+    }
 }
 
 #[test]
@@ -389,6 +418,64 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
 }
 
 #[test]
+fn the_sessions_an_update_leaves_behind_are_named_until_each_is_restarted() {
+    let mut bench = Bench::new();
+    let root = bench.root.path().to_path_buf();
+    let _reaper = super::Reaper(&root);
+    let work = workspace(&bench, "work");
+    let (claude_tj, codex_tj, ended_tj) = (bench.process(), bench.process(), bench.process());
+    bench
+        .open(ONE, Client::Claude, claude_tj, Some(claude()), &work)
+        .unwrap();
+    bench
+        .open(TWO, Client::Codex, codex_tj, None, &work)
+        .unwrap();
+    bench
+        .open(
+            "33333333-3333-4333-8333-333333333333",
+            Client::Codex,
+            ended_tj,
+            Some(codex()),
+            &work,
+        )
+        .unwrap();
+    bench.stop(ended_tj);
+    super::stores::outdate(&bench.state());
+
+    let updated = bench.run(bench.root.path(), &["sessions", "items"]);
+
+    text(&updated);
+    let recover = format!("tj recover {CLAUDE}");
+    let new_codex = format!("a new Codex session in {}", work.display());
+    let said = stderr(&updated);
+    assert!(said.contains("2 open sessions"), "{said}");
+    let listed = bench.ok(&["sessions", "outdated"]);
+    for list in [&said, &listed] {
+        assert!(list.contains(&recover), "{list}");
+        assert!(list.contains(&new_codex), "{list}");
+        assert!(!list.contains(CODEX), "{list}");
+    }
+
+    bench.stop(claude_tj);
+    let restarted = bench.process();
+    bench
+        .open(
+            "44444444-4444-4444-8444-444444444444",
+            Client::Claude,
+            restarted,
+            Some(claude()),
+            &work,
+        )
+        .unwrap();
+    let listed = bench.ok(&["sessions", "outdated"]);
+    assert!(!listed.contains(&recover), "{listed}");
+    assert!(listed.contains(&new_codex), "{listed}");
+    bench.stop(codex_tj);
+    let listed = bench.ok(&["sessions", "outdated"]);
+    assert!(!listed.contains("Codex"), "{listed}");
+}
+
+#[test]
 fn concurrent_resumes_of_one_session_bind_exactly_one_terminal() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");
@@ -448,7 +535,7 @@ fn a_claude_session_open_outside_tj_is_refused_until_its_process_exits() {
         stderr(&refused)
     );
     // Refused before TJ opened its store, so nothing was launched.
-    assert!(!bench.state().join("store.sqlite3").exists());
+    assert!(!super::store_file(&bench.state()).exists());
     bench.stop(native);
 }
 
@@ -474,7 +561,7 @@ fn a_codex_session_a_plain_codex_terminal_has_open_is_refused() {
         stderr(&refused)
     );
     // Refused before TJ opened its store, so nothing was launched.
-    assert!(!bench.state().join("store.sqlite3").exists());
+    assert!(!super::store_file(&bench.state()).exists());
 }
 
 #[test]

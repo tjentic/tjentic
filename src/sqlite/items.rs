@@ -5,24 +5,21 @@ use std::{
 
 use diesel::{
     ExpressionMethods, Insertable, JoinOnDsl, NullableExpressionMethods, OptionalExtension,
-    QueryDsl, Queryable, RunQueryDsl, Selectable, SelectableHelper,
-    dsl::{self, Nullable},
-    query_source::AliasedField,
-    sqlite::Sqlite,
-    upsert::excluded,
+    QueryDsl, Queryable, RunQueryDsl, Selectable, SelectableHelper, dsl::Nullable,
+    query_source::AliasedField, sqlite::Sqlite, upsert::excluded,
 };
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    DateTimeExt, ReadError, SqliteConnectionExt, Store, StrExt,
+    DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store, StrExt,
     rows::ReferenceColumns,
     schema::{item_requests, tracker_references},
 };
 use crate::domain::{
     item::{
-        Created, Destination, FieldError, FieldName, Item, Kind, Placement, Progress, Recorded,
-        Request, Title,
+        Created, Destination, FieldError, FieldName, Item, Kind, Placement, Progress, Request,
+        Title,
         description::{Description, Design, Details, DoneWhen, Problem},
         ports::{Requests, StoreError},
     },
@@ -30,6 +27,10 @@ use crate::domain::{
     priority::Priority,
     tracker::{Reference, Selection},
 };
+
+/// The file whose lock a `tj` holds while it works on any item request, as builds before the store
+/// had a name for each schema do too.
+pub(super) const REQUESTS_LOCK: &str = "store.sqlite3.items.lock";
 
 diesel::alias! {
     const PARENT_REFERENCES: Alias<ParentReferences> = tracker_references as parent_references;
@@ -97,53 +98,30 @@ impl TryFrom<RequestRow> for Request {
     type Error = ReadError;
 
     fn try_from(row: RequestRow) -> Result<Self, Self::Error> {
-        let RequestRow {
-            id,
-            provider,
-            scope,
-            destination,
-            title,
-            kind,
-            priority,
-            affects,
-            broken,
-            needs,
-            problem,
-            done_when,
-            design,
-            details,
-            fields,
-            requested_at,
-            state,
-            attempted_at,
-            detail,
-            url,
-            parent,
-            item,
-        } = row;
-        let requested_at = requested_at.time("requested_at")?;
-        let attempted_at = attempted_at
+        let requested_at = row.requested_at.time("requested_at")?;
+        let attempted_at = row
+            .attempted_at
             .as_deref()
             .map(|at| at.time("attempted_at"))
             .transpose()?;
-        let tracker =
-            Selection::new(&provider, &scope).map_err(|e| ReadError::invalid("item scope", e))?;
-        let destination = Destination::new(tracker, &destination);
+        let tracker = Selection::new(&row.provider, &row.scope)
+            .map_err(|e| ReadError::invalid("item scope", e))?;
+        let destination = Destination::new(tracker, &row.destination);
         let fields: BTreeMap<String, String> =
-            serde_json::from_str(&fields).map_err(|e| ReadError::invalid("item fields", e))?;
+            serde_json::from_str(&row.fields).map_err(|e| ReadError::invalid("item fields", e))?;
         let fields = fields
             .into_iter()
             .map(|(name, value)| Ok((FieldName::parse(&name)?, value)))
             .collect::<Result<Vec<_>, FieldError>>()
             .map_err(|e| ReadError::invalid("item fields", e))?;
-        let parent = Option::<Reference>::try_from(parent)?;
+        let parent = Option::<Reference>::try_from(row.parent)?;
         let placement =
             Placement::new(fields, parent).map_err(|e| ReadError::invalid("item fields", e))?;
         let list = |text: &str, what: &'static str| -> Result<Vec<String>, ReadError> {
             serde_json::from_str(text).map_err(|e| ReadError::invalid(what, e))
         };
-        let affects = list(&affects, "item affects")?;
-        let needs = list(&needs, "item needs")?;
+        let affects = list(&row.affects, "item affects")?;
+        let needs = list(&row.needs, "item needs")?;
         // The request was recorded with parts the repository listed then, so the row's own
         // names are the list its parts are checked against.
         let parts = Parts::new(
@@ -162,50 +140,49 @@ impl TryFrom<RequestRow> for Request {
                 .map_err(|e| ReadError::invalid("item needs", e))?
         };
         let description = Description::new(
-            Problem::new(&problem).map_err(|e| ReadError::invalid("item problem", e))?,
-            DoneWhen::new(&list(&done_when, "item done when")?)
+            Problem::new(&row.problem).map_err(|e| ReadError::invalid("item problem", e))?,
+            DoneWhen::new(&list(&row.done_when, "item done when")?)
                 .map_err(|e| ReadError::invalid("item done when", e))?,
-            design
+            row.design
                 .as_deref()
                 .map(Design::parse)
                 .transpose()
                 .map_err(|e| ReadError::invalid("item design", e))?,
-            details.as_deref().and_then(Details::new),
+            row.details.as_deref().and_then(Details::new),
         );
         let work = Item::new(
-            Title::parse(&title).map_err(|e| ReadError::invalid("item title", e))?,
-            Kind::parse(&kind).map_err(|e| ReadError::invalid("item type", e))?,
-            Priority::parse(&priority).map_err(|e| ReadError::invalid("item priority", e))?,
+            Title::parse(&row.title).map_err(|e| ReadError::invalid("item title", e))?,
+            Kind::parse(&row.kind).map_err(|e| ReadError::invalid("item type", e))?,
+            Priority::parse(&row.priority).map_err(|e| ReadError::invalid("item priority", e))?,
             parts
-                .affects(&affects, broken)
+                .affects(&affects, row.broken)
                 .map_err(|e| ReadError::invalid("item affects", e))?,
             needs,
             description,
         );
-        let item =
-            Option::<Reference>::try_from(item)?.map(|reference| Created::new(reference, url));
-        let progress = match (state.as_str(), attempted_at, item) {
-            ("requested", None, None) => Progress::Requested { refusal: detail },
-            ("attempted", Some(at), None) => Progress::Attempted { at, detail },
+        let item = Option::<Reference>::try_from(row.item)?
+            .map(|reference| Created::new(reference, row.url));
+        let progress = match (row.state.as_str(), attempted_at, item) {
+            ("requested", None, None) => Progress::Requested {
+                refusal: row.detail,
+            },
+            ("attempted", Some(at), None) => Progress::Attempted {
+                at,
+                detail: row.detail,
+            },
             ("created", None, Some(item)) => Progress::Created {
                 item,
-                pending: detail,
+                pending: row.detail,
             },
             ("complete", None, Some(item)) => Progress::Complete { item },
-            _ => return Err(ReadError::invalid("item state", ProgressError(state))),
+            _ => return Err(ReadError::invalid("item state", ProgressError(row.state))),
         };
-        let id = id
+        let id = row
+            .id
             .parse::<TypedUuid<Request>>()
             .map_err(|e| ReadError::invalid("request ID", e))?;
-        Request::restore(Recorded {
-            id,
-            destination,
-            item: work,
-            placement,
-            requested_at,
-            progress,
-        })
-        .map_err(|e| ReadError::invalid("item state", e))
+        Request::restore(id, destination, work, placement, requested_at, progress)
+            .map_err(|e| ReadError::invalid("item state", e))
     }
 }
 
@@ -237,60 +214,14 @@ struct NewRequest<'a> {
     url: Option<&'a str>,
 }
 
-type Requested = dsl::IntoBoxed<
-    'static,
-    dsl::Select<
-        dsl::LeftJoinOn<
-            dsl::LeftJoinOn<
-                item_requests::table,
-                diesel::query_source::Alias<ParentReferences>,
-                dsl::Eq<
-                    item_requests::parent,
-                    AliasedField<ParentReferences, tracker_references::id>,
-                >,
-            >,
-            diesel::query_source::Alias<ItemReferences>,
-            dsl::Eq<item_requests::reference, AliasedField<ItemReferences, tracker_references::id>>,
-        >,
-        dsl::AsSelect<RequestRow, Sqlite>,
-    >,
-    Sqlite,
->;
-
 impl Store {
-    /// The requests, with their parents and created items.
-    fn requested() -> Requested {
-        item_requests::table
-            .left_join(
-                PARENT_REFERENCES
-                    .on(item_requests::parent.eq(PARENT_REFERENCES.field(tracker_references::id))),
-            )
-            .left_join(
-                ITEM_REFERENCES
-                    .on(item_requests::reference.eq(ITEM_REFERENCES.field(tracker_references::id))),
-            )
-            .select(RequestRow::as_select())
-            .into_boxed()
-    }
-
-    /// Recorded requests whose item is not yet established, oldest first.
-    pub fn open_requests(&mut self) -> Result<Vec<Request>, ReadError> {
-        Self::requested()
-            .filter(item_requests::state.ne("complete"))
-            .order_by((item_requests::requested_at, item_requests::id))
-            .load::<RequestRow>(&mut self.connection)?
-            .into_iter()
-            .map(Request::try_from)
-            .collect()
-    }
-
     /// The file every caller locks while it works on any item request.
     fn requests_lock(&self) -> Result<File, StoreError> {
         OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.file.beside(".items.lock"))
+            .open(self.state.join(REQUESTS_LOCK))
             .map_err(StoreError::new)
     }
 }
@@ -314,11 +245,20 @@ impl Requests for Store {
     }
 
     fn request(&mut self, id: TypedUuid<Request>) -> Result<Option<Request>, StoreError> {
-        Self::requested()
+        item_requests::table
+            .left_join(
+                PARENT_REFERENCES
+                    .on(item_requests::parent.eq(PARENT_REFERENCES.field(tracker_references::id))),
+            )
+            .left_join(
+                ITEM_REFERENCES
+                    .on(item_requests::reference.eq(ITEM_REFERENCES.field(tracker_references::id))),
+            )
             .filter(item_requests::id.eq(id.to_string()))
-            .load::<RequestRow>(&mut self.connection)
+            .select(RequestRow::as_select())
+            .first(&mut self.connection)
+            .optional()
             .map_err(|e| StoreError::new(ReadError::from(e)))?
-            .pop()
             .map(Request::try_from)
             .transpose()
             .map_err(StoreError::new)
@@ -335,12 +275,13 @@ impl Requests for Store {
             .select(item_requests::id.assume_not_null())
             .first(&mut self.connection)
             .optional()
-            .map_err(StoreError::new)?;
+            .map_err(|e| StoreError::new(StorageError::from(e)))?;
         id.map(|id| id.parse().map_err(StoreError::new)).transpose()
     }
 
     fn record(&mut self, request: &Request) -> Result<(), StoreError> {
-        self.connection.write(StoreError::new, |tx| {
+        let failed = |e| StoreError::new(StorageError::from(e));
+        self.connection.write(failed, |tx| {
             let parent = request
                 .placement()
                 .parent()
@@ -412,7 +353,7 @@ impl Requests for Store {
                     item_requests::url.eq(excluded(item_requests::url)),
                 ))
                 .execute(tx)
-                .map_err(StoreError::new)?;
+                .map_err(failed)?;
             Ok(())
         })
     }

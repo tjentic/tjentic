@@ -1,4 +1,4 @@
-//! The saved conversations `tj recover` lists and opens again, in any terminal.
+//! Finds and validates saved conversations for recovery and named handoffs.
 
 use std::{
     collections::HashMap,
@@ -17,8 +17,9 @@ use crate::{
     },
     folders::{Folders, UnknownError},
     history::{Conversation, ProfileError, Profiles, Query},
+    ipc::runtime::Runtime,
     processes::Table,
-    sqlite::{OpenError, ReadError, Store},
+    sqlite::{OpenError, ReadError},
     workspace::{DiscoverError, Workspace},
 };
 
@@ -209,7 +210,7 @@ pub fn list(
     folders: &Folders,
 ) -> Result<Vec<Candidate>, ListError> {
     // A blank phrase searches for nothing in particular, so it lists every conversation.
-    let query = search.and_then(|text| Query::parse(text).ok());
+    let query = search.and_then(Query::parse);
     let scope = scope.map(Workspace::discover).transpose()?;
     let within = |conversation: &Conversation| {
         scope
@@ -241,7 +242,7 @@ pub fn list(
     }
     conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_at()));
     conversations.truncate(limit);
-    let mut store = Store::open(folders.state()?)?;
+    let mut store = Runtime::of(folders.state()?).store()?;
     let recorded: HashMap<Handle, Session> = store
         .sessions()?
         .into_iter()

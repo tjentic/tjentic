@@ -13,14 +13,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use easy_ext::ext;
 use serde::{Deserialize, de::IgnoredAny};
 use serde_with::{OneOrMany, serde_as};
 use thiserror::Error;
 
-use crate::domain::{
-    plugin::Revision,
-    standards::{self, SkillNameError, TagName},
+use crate::{
+    config::ErrorExt as _,
+    domain::{
+        plugin::Revision,
+        standards::{self, SkillNameError, TagName},
+    },
 };
 
 /// No tree of a revision is on disk where it should be.
@@ -157,17 +159,6 @@ pub struct Skills {
 
 /// The most of a skill's description Claude lists, by default.
 const DESCRIPTION_LIMIT: usize = 1536;
-
-#[ext(ErrorExt)]
-impl io::Error {
-    /// Nothing is at the path: it is missing, or a file stands where a folder above it belongs.
-    fn is_absent(&self) -> bool {
-        matches!(
-            self.kind(),
-            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-        )
-    }
-}
 
 /// A skill's `SKILL.md`: frontmatter for the clients, then the text a session sees.
 struct Skill(String);
@@ -366,17 +357,53 @@ impl Tree {
         }
     }
 
-    /// The conventions, as [`Files::conventions`] reads them.
+    /// The conventions: one for each `skills/conventions/<name>/SKILL.md`, in no order. Nothing
+    /// else is read: not its tasks, nothing outside `skills/` and nothing deeper, where Claude
+    /// finds no skill. An entry without a `SKILL.md` isn't a convention, and a tree without
+    /// `skills/conventions/` has none.
     pub fn conventions(&self) -> Result<Vec<standards::Skill>, ConventionsError> {
         let root = self.folder().map_err(ConventionsError::Missing)?;
-        Files::new(&TagName::from(self.revision.plugin().clone()), root).conventions()
+        let folder = root.join("skills").join("conventions");
+        let unread = |source| {
+            ConventionsError::File(SkillFileError::Read {
+                path: folder.clone(),
+                source,
+            })
+        };
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.is_absent() => return Ok(Vec::new()),
+            Err(source) => return Err(unread(source)),
+        };
+        let mut conventions = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(unread)?;
+            let Some(skill) =
+                Skill::read(&entry.path().join("SKILL.md")).map_err(ConventionsError::File)?
+            else {
+                continue;
+            };
+            let name = entry.file_name().into_string().map_err(|_| {
+                ConventionsError::File(SkillFileError::NotUtf8 { path: entry.path() })
+            })?;
+            let convention = standards::Skill::new(
+                self.revision.plugin().clone(),
+                name,
+                skill.text().to_owned(),
+            )
+            .map_err(|source| ConventionsError::Name {
+                path: entry.path(),
+                source,
+            })?;
+            conventions.push(convention);
+        }
+        Ok(conventions)
     }
 
-    /// The skills, as [`Files::skills`] reads them.
+    /// The skills, as [`Skills::installed`] reads them.
     pub fn skills(&self) -> Result<Skills, TreeSkillsError> {
         let root = self.folder().map_err(TreeSkillsError::Missing)?;
-        Files::new(&TagName::from(self.revision.plugin().clone()), root)
-            .skills()
+        Skills::installed(&TagName::from(self.revision.plugin().clone()), root)
             .map_err(TreeSkillsError::Skills)
     }
 
@@ -446,7 +473,7 @@ impl Install {
         }
     }
 
-    /// The skills, as [`Files::skills`] reads them.
+    /// The skills, as [`Skills::installed`] reads them.
     pub fn skills(&self) -> Result<Skills, SkillsError> {
         if !self.path.is_dir() {
             return Err(SkillsError::Uninstalled {
@@ -454,80 +481,7 @@ impl Install {
                 path: self.path.clone(),
             });
         }
-        Files::new(&self.plugin, &self.path).skills()
-    }
-}
-
-/// A plugin's files in the folder `root`, its skills under `skills/`.
-struct Files<'a> {
-    plugin: &'a TagName,
-    root: &'a Path,
-}
-
-impl<'a> Files<'a> {
-    fn new(plugin: &'a TagName, root: &'a Path) -> Self {
-        Self { plugin, root }
-    }
-
-    /// The conventions: one for each `skills/conventions/<name>/SKILL.md`, in no order. Nothing
-    /// else is read: not its tasks, nothing outside `skills/` and nothing deeper, where Claude
-    /// finds no skill. An entry without a `SKILL.md` isn't a convention, and a tree without
-    /// `skills/conventions/` has none.
-    fn conventions(&self) -> Result<Vec<standards::Skill>, ConventionsError> {
-        let folder = self.root.join("skills").join("conventions");
-        let unread = |source| {
-            ConventionsError::File(SkillFileError::Read {
-                path: folder.clone(),
-                source,
-            })
-        };
-        let entries = match fs::read_dir(&folder) {
-            Ok(entries) => entries,
-            Err(error) if error.is_absent() => return Ok(Vec::new()),
-            Err(source) => return Err(unread(source)),
-        };
-        let mut conventions = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(unread)?;
-            let Some(skill) =
-                Skill::read(&entry.path().join("SKILL.md")).map_err(ConventionsError::File)?
-            else {
-                continue;
-            };
-            let name = entry.file_name().into_string().map_err(|_| {
-                ConventionsError::File(SkillFileError::NotUtf8 { path: entry.path() })
-            })?;
-            let convention =
-                standards::Skill::new(self.plugin.clone(), name, skill.text().to_owned()).map_err(
-                    |source| ConventionsError::Name {
-                        path: entry.path(),
-                        source,
-                    },
-                )?;
-            conventions.push(convention);
-        }
-        Ok(conventions)
-    }
-
-    /// The skills, as [`Skills::read`] reads them: one for each folder directly in `skills/`, or
-    /// in a folder that the tree's `.claude-plugin/plugin.json` names under `skills`, such as
-    /// `skills/conventions/`, as Claude lists them. Nothing deeper is read, where Claude lists no
-    /// skill, and a manifest TJ can't read names no folder.
-    fn skills(&self) -> Result<Skills, SkillsError> {
-        let manifest: Manifest = fs::read(self.root.join(".claude-plugin").join("plugin.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let roots: BTreeSet<PathBuf> = iter::once(self.root.join("skills"))
-            .chain(manifest.skills.iter().map(|folder| self.root.join(folder)))
-            .collect();
-        let folders = roots
-            .iter()
-            .filter_map(|root| fs::read_dir(root).ok())
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path());
-        Skills::read(self.plugin, folders)
+        Skills::installed(&self.plugin, &self.path)
     }
 }
 
@@ -542,6 +496,27 @@ struct Manifest {
 }
 
 impl Skills {
+    /// The skills of `plugin`, whose files are in `root`, as [`Self::read`] reads them: one for
+    /// each folder directly in `skills/`, or in a folder that `.claude-plugin/plugin.json` names
+    /// under `skills`, such as `skills/conventions/`, as Claude lists them. Nothing deeper is
+    /// read, where Claude lists no skill, and a manifest TJ can't read names no folder.
+    fn installed(plugin: &TagName, root: &Path) -> Result<Self, SkillsError> {
+        let manifest: Manifest = fs::read(root.join(".claude-plugin").join("plugin.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let roots: BTreeSet<PathBuf> = iter::once(root.join("skills"))
+            .chain(manifest.skills.iter().map(|folder| root.join(folder)))
+            .collect();
+        let folders = roots
+            .iter()
+            .filter_map(|root| fs::read_dir(root).ok())
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path());
+        Self::read(plugin, folders)
+    }
+
     /// The skills of `plugin` in `folders`, each a skill's folder as a client lists it: the text
     /// of those whose frontmatter sets `metadata.always-on`, each named by its folder, and the
     /// most Claude's skill list spends on them all. A folder without a `SKILL.md` TJ can read

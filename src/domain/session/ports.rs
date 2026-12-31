@@ -1,10 +1,30 @@
-use std::path::Path;
-
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use super::{Handle, Screen, Start};
-use crate::domain::{client::Client, plugin::replica::Place};
+use super::{Handle, Role, Screen, Session, Start};
+use crate::domain::{client::Client, plugin::replica::Place, tracker::Reference};
+
+/// The ownership record. Several sessions may have roles on an item, but only one owns it.
+pub trait Ownership {
+    /// Reading the owner or a session failed.
+    type ReadError: std::error::Error + Send + Sync + 'static;
+    /// Recording a change failed, including when another session changed the owner first.
+    type WriteError;
+
+    /// Who is responsible for this item now.
+    fn item_owner(&mut self, item: &Reference) -> Result<Option<Handle>, Self::ReadError>;
+    /// The session as last recorded.
+    fn session(&mut self, handle: Handle) -> Result<Option<Session>, Self::ReadError>;
+    /// Change one role only if the owner still matches the one the gate checked.
+    fn record_role(
+        &mut self,
+        handle: Handle,
+        item: Reference,
+        role: Role,
+        expected: Option<Handle>,
+        now: DateTime<Utc>,
+    ) -> Result<(), Self::WriteError>;
+}
 
 /// The process table could not be read, so liveness is unknown; it never means "stopped".
 #[derive(Debug, Error)]
@@ -29,9 +49,6 @@ pub trait Driver {
     /// The client it drives.
     const CLIENT: Client;
 
-    /// Why the folder's trust can't be told.
-    type AdmitError: std::error::Error + Send + Sync + 'static;
-
     /// Why the screen can't be started.
     type StartError: std::error::Error + Send + Sync + 'static;
 
@@ -40,11 +57,6 @@ pub trait Driver {
 
     /// Where the client loads plugin copies from, which TJ holds at their pins there.
     fn place(&self) -> Place;
-
-    /// Whether the repository's own plugin selection may load in `folder`. When not, the
-    /// session loads no selected plugin. Codex asks the trust question here, on the
-    /// terminal, when neither Codex nor TJ's record answers it (R14).
-    async fn admits(&mut self, folder: &Path) -> Result<bool, Self::AdmitError>;
 
     /// The client's own screen for `start`: its program, arguments and environment, with TJ's
     /// plugins, instructions and tools, and the conversation it opens when the driver names it

@@ -17,6 +17,7 @@ use super::{
     revisions::copies::Archives,
 };
 use crate::{
+    development,
     domain::plugin::{
         Selection,
         ports::{Pins as _, PinsError, Reading},
@@ -31,7 +32,7 @@ use crate::{
     },
     processes::signals::AtomicBoolExt as _,
     sqlite::{
-        OpenError, Store,
+        OpenError,
         worker::{SpawnError, Worker},
     },
 };
@@ -45,16 +46,10 @@ pub struct Upstream {
     stop: Arc<AtomicBool>,
 }
 
-/// GitHub can't be read at the address a command was given.
+/// An installed `tj` was given another address than GitHub's own.
 #[derive(Debug, Error)]
-pub enum AddressError {
-    /// GitHub's own address isn't a URL.
-    #[error("cannot read GitHub's address")]
-    Parse(#[source] url::ParseError),
-    /// An installed `tj` was given another address.
-    #[error("only a development build of tj takes --github-api")]
-    Development,
-}
+#[error("only a development build of tj takes --github-api")]
+pub struct AddressError;
 
 /// The marketplace's pins couldn't be read.
 #[derive(Debug, Error)]
@@ -76,7 +71,7 @@ pub enum ReadError {
 /// A selection's plugins couldn't be held at their pins.
 #[derive(Debug, Error)]
 pub enum PrepareError {
-    /// The store couldn't be opened, or another process was still building or resetting it.
+    /// The store couldn't be opened, or another process was still updating it.
     #[error(transparent)]
     Store(OpenError),
     /// The store's thread couldn't be started.
@@ -108,9 +103,9 @@ impl Upstream {
         stop: &Arc<AtomicBool>,
     ) -> Result<Self, AddressError> {
         let api = match api {
-            None => Url::parse(Remote::GITHUB).map_err(AddressError::Parse)?,
-            Some(api) if cfg!(debug_assertions) => api.clone(),
-            Some(_) => return Err(AddressError::Development),
+            None => Url::parse(github::API).expect("GitHub's address is a URL"),
+            Some(api) if development::is_running().unwrap_or(false) => api.clone(),
+            Some(_) => return Err(AddressError),
         };
         Ok(Self {
             api,
@@ -135,8 +130,7 @@ impl Upstream {
 /// The marketplace's pins now, or as the store under `state` kept them last when GitHub can't
 /// be asked, saying why.
 pub fn pins(state: &Path, upstream: &Upstream) -> Result<Reading, ReadError> {
-    Runtime::of(state).reach_running();
-    let worker = Worker::spawn(Store::open(state)?)?;
+    let worker = Worker::spawn(Runtime::of(state).store()?)?;
     let pins = Followed::new(upstream.remote(), &worker);
     Ok(tokio()?.block_on(pins.read())?)
 }
@@ -151,10 +145,9 @@ pub fn prepare(
     upstream: &Upstream,
     stop: &AtomicBool,
 ) -> Result<Prepared, PrepareError> {
-    Runtime::of(state).reach_running();
-    let worker = Worker::spawn(Store::open(state).map_err(PrepareError::Store)?)?;
-    let connector = Runtime::of(state).connector()?;
-    let copies = Copies::new(connector, upstream.archives()).map_err(PrepareError::Store)?;
+    let runtime = Runtime::of(state);
+    let worker = Worker::spawn(runtime.store().map_err(PrepareError::Store)?)?;
+    let copies = Copies::new(runtime.connector()?, upstream.archives());
     let pins = Followed::new(upstream.remote(), &worker);
     let ports = Ports {
         pins: &pins,

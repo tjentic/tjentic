@@ -62,7 +62,7 @@ jobs:
           fi
           while IFS= read -r -d '' path; do
             case $path in
-              designs/* | docs/* | plans/* | README.md | VISION.md) ;;
+              designs/* | docs/* | plans/* | README.md) ;;
               *)
                 echo "$path isn't only a document, so every gate runs."
                 exit 0
@@ -74,8 +74,118 @@ jobs:
             echo "$gate=false" >> "$GITHUB_OUTPUT"
           done
 
-  checks:
-    name: checks (${{ matrix.os }})
+  # A job of its own, so that it runs while the tests do. The Windows tests take longest in a run.
+  lint:
+    name: Lint and standards (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and the branch it merges into, for the check on migrations.
+          fetch-depth: 2
+      - name: Check the tracked migration handoff in the checkout
+        run: |
+          set -euo pipefail
+          git grep -q '^@AGENTS[.]md$' HEAD -- CLAUDE.md
+          git grep -Fq '(plans/migration/PLAN.md#current-checkpoint)' HEAD -- AGENTS.md
+          git grep -q '^## Current checkpoint$' HEAD -- plans/migration/PLAN.md
+          git grep -Fq '(SOURCES.md)' HEAD -- plans/migration/PLAN.md
+          git grep -q '^# ' HEAD -- plans/migration/SOURCES.md
+      # The two checkers later steps run, built from source with the toolchain the crate pins.
+      # `cargo install` builds one only when Cargo's restored record lacks it at the version the
+      # command names. The key changes with those commands, the toolchain and the runner's system.
+      # They are saved before any of this repository's code runs, since a build script or a test
+      # could replace them, and Cargo trusts its record without checking the program. Only a push
+      # to `main` saves them, or a pull request could bring its own checkers to its later runs.
+      - name: Name the checkers' cache
+        id: checkers
+        run: |
+          set -euo pipefail
+          versions=$({ grep '^ *cargo install ' .github/workflows/ci.yml; cat rust-toolchain.toml; } | git hash-object --stdin)
+          echo "key=clean-checkers-$ImageOS-$RUNNER_ARCH-$versions" >> "$GITHUB_OUTPUT"
+      - name: Restore the checkers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        with:
+          path: |
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+            ~/.cargo/bin/check-rust-standards*
+            ~/.cargo/bin/diesel*
+          key: ${{ steps.checkers.outputs.key }}
+      - name: Install the Rust standards checker
+        run: |
+          cargo install --locked --git https://github.com/tommystandards/rust.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
+      - name: Install Diesel's command
+        if: runner.os == 'Linux'
+        run: |
+          cargo install diesel_cli --version 2.4.1 --no-default-features --features sqlite-bundled --locked
+      - name: Save the checkers
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        with:
+          # As restored above. The version of a cache includes these paths.
+          path: |
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+            ~/.cargo/bin/check-rust-standards*
+            ~/.cargo/bin/diesel*
+          key: ${{ steps.checkers.outputs.key }}
+      - name: Check the Rust crate
+        run: |
+          set -euo pipefail
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Check the Rust crate against the Rust standards
+        run: check-rust-standards --root .
+      # A store never runs a changed migration again, and runs one dated before its last out of the
+      # order a new store does. This compares with the base this run merged, so it misses one that
+      # merged since.
+      - name: Check that migrations are only added, after the last one
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          changed=$(git diff --no-renames --name-status --diff-filter=a HEAD^1 HEAD -- migrations)
+          if [[ -n $changed ]]; then
+            echo "::error::A merged migration can't change. Add a new one instead of changing:"
+            echo "$changed"
+            exit 1
+          fi
+          last=$(git ls-tree --name-only HEAD^1 migrations/ | sort | tail -n 1)
+          for file in $(git diff --no-renames --name-only HEAD^1 HEAD -- migrations); do
+            migration=$(cut -d/ -f1,2 <<< "$file")
+            if [[ ! $migration > $last ]]; then
+              echo "::error::$migration must be dated after $last, the last migration merged."
+              exit 1
+            fi
+          done
+      # `schema.rs` must describe the store the migrations build.
+      - name: Check the Diesel schema against a store the migrations built
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          diesel migration run --database-url "$(mktemp -d)/store.sqlite3"
+          git diff --exit-code -- src/sqlite/schema.rs
+      # The documentation standards publish their checker only as a Python package, run here by
+      # uv. Whether TJ waits for an action of theirs or drops it is design question 5, Tommy's.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: runner.os == 'Linux'
+        with:
+          version: "0.14.0"
+      - name: Check the documentation against the documentation standards
+        if: runner.os == 'Linux'
+        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@9930952155840305fcb52b998c3e9c4906a7ad8e#subdirectory=packages/check-docs" check-docs --root .
+
+  tests:
+    name: Tests (${{ matrix.os }})
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -89,43 +199,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the tracked migration handoff in the checkout
-        run: |
-          set -euo pipefail
-          git grep -q '^@AGENTS[.]md$' HEAD -- CLAUDE.md
-          git grep -Fq '(plans/migration/PLAN.md#current-checkpoint)' HEAD -- AGENTS.md
-          git grep -q '^## Current checkpoint$' HEAD -- plans/migration/PLAN.md
-          git grep -Fq '(SOURCES.md)' HEAD -- plans/migration/PLAN.md
-          git grep -q '^# ' HEAD -- plans/migration/SOURCES.md
-      - name: Check the Rust crate
-        run: |
-          set -euo pipefail
-          cargo fmt --all --check
-          cargo clippy --locked --all-targets --all-features -- -D warnings
-          cargo test --locked --all-features
-      # Installed from the checkout, so it builds with the toolchain the crate pins.
-      - name: Check the Rust crate against the Rust standards
-        run: |
-          set -euo pipefail
-          cargo install --locked --git https://github.com/tommystandards/rust.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
-          check-rust-standards --root .
-      # `schema.rs` must describe the store the baseline under `migrations/` builds.
-      - name: Check the Diesel schema against a store the baseline built
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          cargo install diesel_cli --version 2.4.1 --no-default-features --features sqlite-bundled --locked
-          diesel migration run --database-url "$(mktemp -d)/store.sqlite3"
-          git diff --exit-code -- src/sqlite/schema.rs
-      # The documentation standards publish their checker only as a Python package, run here by
-      # uv. Whether TJ waits for an action of theirs or drops it is design question 5, Tommy's.
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: runner.os == 'Linux'
+      - name: Restore the crates tj depends on
+        id: cargo
+        uses: ./.github/actions/cargo-cache
         with:
-          version: "0.14.0"
-      - name: Check the documentation against the documentation standards
-        if: runner.os == 'Linux'
-        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@92bea233e369037e9c9c2eaf00269e5527d60ee5#subdirectory=packages/check-docs" check-docs --root .
+          build: tests
+      - name: Test the Rust crate
+        run: cargo test --locked --all-features
+      - name: Save the crates tj depends on
+        if: steps.cargo.outputs.save == 'true'
+        uses: ./.github/actions/cargo-cache/save
+        with:
+          key: ${{ steps.cargo.outputs.key }}
 
   workflows:
     name: Workflows
@@ -225,6 +310,9 @@ jobs:
           ref: ${{ env.HEAD_SHA }}
           path: clone
           persist-credentials: false
+          # The branch install below fetches from a copy of this clone, which needs its whole history,
+          # as the repository people install from has.
+          fetch-depth: 0
       - name: Make Python fail, remove uv and empty the profiles
         run: |
           set -euo pipefail
@@ -299,7 +387,8 @@ jobs:
     if: always()
     needs:
       - changes
-      - checks
+      - lint
+      - tests
       - workflows
       - item-cases
       - native-delivery

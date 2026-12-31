@@ -1,17 +1,18 @@
-//! What a launch keeps from the environment and the repository it was started from, and what it
-//! does when it is asked to end or can't start, through `tj claude`, `tj codex` and the commands
-//! beside them, on the scratch user and local GitHub of the Claude rig.
+//! Exercises how TJ starts and stops clients with the repository's settings and the caller's
+//! environment.
 
 use std::{
-    fs::{self, File, TryLockError},
-    io::ErrorKind,
+    fs::{self, File},
+    io::{BufRead as _, BufReader, Write as _},
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::Duration,
 };
 
-use diesel::{RunQueryDsl, sql_query, sql_types::Text};
+use diesel::connection::SimpleConnection as _;
+use nix::sys::signal::Signal;
 use serde_json::{Value, json};
 use tj::{
     domain::{client::Client, session::Handle},
@@ -22,9 +23,14 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
-    limits, scratch, sql, state,
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, eventually, exit_within, git},
+    copy_of_tj, limits, output_of_a_copy, scratch, signal, stand_in, state, stores,
 };
+
+/// What `tj` printed to standard output.
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
 
 /// What `tj` printed to standard error.
 fn stderr(output: &Output) -> String {
@@ -48,38 +54,33 @@ fn a_client_never_inherits_the_variables_that_point_git_at_another_repository() 
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let another = rig.path("another-repository");
-    for variable in LOCATION_VARIABLES {
-        let output = rig
-            .command(&rig.project, None)
-            .env(variable, &another)
-            // What adjusts what Git reads isn't a location, and stays for the person who set it.
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .output()
-            .unwrap();
+    let output = rig
+        .command(&rig.project, None)
+        .envs(LOCATION_VARIABLES.map(|variable| (variable, &another)))
+        // What adjusts what Git reads isn't a location, and stays for the person who set it.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .output()
+        .unwrap();
 
-        assert_eq!(
-            output.status.code(),
-            Some(EXIT),
-            "{variable}: {}",
-            stderr(&output)
-        );
-        let inherited = fs::read_to_string(rig.path("git-env")).unwrap();
-        let has = |name: &str| {
-            inherited
-                .lines()
-                .any(|line| line.starts_with(&format!("{name}=")))
-        };
+    assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
+    let inherited = fs::read_to_string(rig.path("git-env")).unwrap();
+    let has = |name: &str| {
+        inherited
+            .lines()
+            .any(|line| line.starts_with(&format!("{name}=")))
+    };
+    for variable in LOCATION_VARIABLES {
         assert!(!has(variable), "{variable} reached the client: {inherited}");
-        assert!(has("GIT_NO_REPLACE_OBJECTS"), "{variable}: {inherited}");
-        // The project's own selection was read, not another repository's.
-        assert!(
-            rig.arguments()
-                .iter()
-                .any(|argument| argument.contains("revisions/example")),
-            "{variable}: {:#?}",
-            rig.arguments()
-        );
     }
+    assert!(has("GIT_NO_REPLACE_OBJECTS"), "{inherited}");
+    // The project's own selection was read, not another repository's.
+    assert!(
+        rig.arguments()
+            .iter()
+            .any(|argument| argument.contains("revisions/example")),
+        "{:#?}",
+        rig.arguments()
+    );
 }
 
 #[test]
@@ -89,6 +90,7 @@ fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_ski
     let folder = rig.path("corrupt");
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join(".git"), "gitdir: missing/metadata\n").unwrap();
+    rig.trust(&folder);
 
     let output = rig.claude(&folder, None);
 
@@ -100,7 +102,7 @@ fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_ski
 
 impl Rig {
     /// Replace the rig's `gh` with one that records being asked, in the file this returns.
-    fn record_gh(&self) -> PathBuf {
+    pub(super) fn record_gh(&self) -> PathBuf {
         let asked = self.path("bin/gh.asked");
         fs::write(
             self.path("bin/gh"),
@@ -137,34 +139,6 @@ fn a_folder_outside_git_starts_with_no_plugins_and_reads_nothing_from_github() {
             .any(|argument| argument.contains("revisions/")),
         "{arguments:#?}"
     );
-    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
-    assert!(!asked.exists(), "gh was asked for a token");
-}
-
-#[test]
-fn a_project_that_selects_a_plugin_asks_gh_for_a_token() {
-    let rig = Rig::new();
-    let _reaper = Reaper(rig.root.path());
-    let asked = rig.record_gh();
-
-    let output = rig.claude(&rig.project, None);
-
-    assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
-    assert!(asked.exists(), "gh was not asked for a token");
-}
-
-#[test]
-fn a_codex_folder_not_trusted_starts_with_no_plugins_and_reads_nothing_from_github() {
-    let rig = Rig::new();
-    let _reaper = Reaper(rig.root.path());
-    rig.with_codex();
-    // The project selects `example`, but Codex won't load an untrusted folder's selection.
-    rig.github.state().down = true;
-    let asked = rig.record_gh();
-
-    let output = rig.codex_command(&rig.project).output().unwrap();
-
-    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
     assert!(!asked.exists(), "gh was asked for a token");
 }
@@ -220,7 +194,6 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
         ],
         &[],
     );
-    trust_codex(&rig);
 
     let output = rig.codex_command(&rig.project).output().unwrap();
 
@@ -237,6 +210,7 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
 
 /// Have Codex trust `rig`'s project, where it loads the project's plugins only once trusted.
 pub(super) fn trust_codex(rig: &Rig) {
+    rig.trust(&rig.project);
     let codex = rig.path("codex");
     fs::create_dir_all(&codex).unwrap();
     fs::write(
@@ -301,7 +275,6 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_lo
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    trust_codex(&rig);
     codex_notes(&rig, Some("1.0.0"));
 
     let output = rig.codex_command(&rig.project).output().unwrap();
@@ -330,7 +303,6 @@ fn a_personal_plugin_codex_does_not_load_adds_nothing() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    trust_codex(&rig);
     codex_notes(&rig, None);
 
     let output = rig.codex_command(&rig.project).output().unwrap();
@@ -344,7 +316,6 @@ fn a_personal_plugin_codex_does_not_load_refuses_nothing_whatever_its_cache_hold
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    trust_codex(&rig);
     codex_notes(&rig, None);
     let cache = rig.path("codex/plugins/cache/journal/notes");
     fs::remove_dir_all(&cache).unwrap();
@@ -366,10 +337,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_the_marketplace_without_waiting_for_it_or_
         rig.github.state().stalled > 0
     });
 
-    Command::new("kill")
-        .args(["-INT", &launch.id().to_string()])
-        .status()
-        .unwrap();
+    signal(launch.id(), Signal::SIGINT);
     let ended = exit_within(&mut launch, ENDS_WITHIN);
     rig.github.state().stall = false;
     let _ = launch.kill();
@@ -383,7 +351,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_the_marketplace_without_waiting_for_it_or_
 
 #[test]
 fn ctrl_c_ends_a_launch_that_waits_on_the_trust_question() {
-    let rig = Rig::new();
+    let rig = Rig::untrusted();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
     // A terminal for the question, which TJ asks only of one.
@@ -399,15 +367,332 @@ fn ctrl_c_ends_a_launch_that_waits_on_the_trust_question() {
         fs::read_to_string(&asked).is_ok_and(|text| text.contains("Do you trust"))
     });
 
-    Command::new("kill")
-        .args(["-INT", &launch.id().to_string()])
-        .status()
-        .unwrap();
+    signal(launch.id(), Signal::SIGINT);
     let ended = exit_within(&mut launch, ENDS_WITHIN);
     let _ = launch.kill();
     drop(terminal.master);
 
     assert_eq!(ended.and_then(|status| status.code()), Some(143));
+}
+
+/// `command` run with a terminal as its standard input, on which the user types `typed`.
+pub(super) fn on_terminal(command: &mut Command, typed: &str) -> Output {
+    let terminal = nix::pty::openpty(None, None).unwrap();
+    let mut keyboard = File::from(terminal.master);
+    keyboard.write_all(typed.as_bytes()).unwrap();
+    // The keyboard stays open until the command has ended.
+    let output = output_of_a_copy(command.stdin(Stdio::from(terminal.slave)));
+    drop(keyboard);
+    output
+}
+
+/// `tj trust` with `folder`, if any, as from a plain shell in the rig's project.
+fn trusting<'a>(rig: &Rig, folder: impl Into<Option<&'a Path>>) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut command, rig.root.path());
+    command
+        .arg("trust")
+        .args(folder.into())
+        .current_dir(&rig.project)
+        .env("HOME", rig.path("home"));
+    command
+}
+
+#[test]
+fn an_untrusted_repository_starts_no_client_and_no_git_command_runs_in_it() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let git = rig.path("bin/git");
+    fs::write(
+        &git,
+        "#!/bin/sh\nprintf '%s %s\\n' \"$PWD\" \"$*\" >> \"$0.asked\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    // Codex's own record, which Codex can write without asking, doesn't count.
+    fs::create_dir_all(rig.path("codex")).unwrap();
+    let project = fs::canonicalize(&rig.project).unwrap();
+    fs::write(
+        rig.path("codex/config.toml"),
+        format!(
+            "[projects.'{}']\ntrust_level = \"trusted\"\n",
+            project.display()
+        ),
+    )
+    .unwrap();
+
+    for mut start in [
+        rig.command(&rig.project, None),
+        rig.codex_command(&rig.project),
+    ] {
+        let output = start.output().unwrap();
+
+        assert!(!output.status.success());
+        let said = stderr(&output);
+        assert!(said.contains("you haven't trusted"), "{said}");
+        assert!(said.contains("tj trust "), "{said}");
+    }
+
+    assert!(!rig.path("args").exists(), "Claude started");
+    assert!(!rig.path("app-server.env").exists(), "Codex started");
+    let asked = fs::read_to_string(rig.path("bin/git.asked")).unwrap_or_default();
+    let project = rig.project.to_str().unwrap();
+    assert!(!asked.contains(project), "Git ran in the project: {asked}");
+}
+
+#[test]
+fn one_yes_starts_every_client_and_a_no_takes_it_back() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+
+    let refused = on_terminal(&mut rig.command(&rig.project, None), "n\n");
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("Do you trust"));
+    assert!(!rig.path("args").exists(), "Claude started");
+
+    let started = on_terminal(&mut rig.command(&rig.project, None), "y\n");
+    assert_eq!(started.status.code(), Some(EXIT), "{}", stderr(&started));
+    // Neither client is asked about it again.
+    let codex = rig.codex_command(&rig.project).output().unwrap();
+    assert!(codex.status.success(), "{}", stderr(&codex));
+
+    let forgotten = on_terminal(&mut trusting(&rig, rig.project.as_path()), "n\n");
+    assert!(forgotten.status.success(), "{}", stderr(&forgotten));
+    let codex = rig.codex_command(&rig.project).output().unwrap();
+    assert!(stderr(&codex).contains("you haven't trusted"));
+
+    let trusted = on_terminal(&mut trusting(&rig, rig.project.as_path()), "y\n");
+    assert!(trusted.status.success(), "{}", stderr(&trusted));
+    let codex = rig.codex_command(&rig.project).output().unwrap();
+    assert!(codex.status.success(), "{}", stderr(&codex));
+}
+
+/// What `tj trust` prints when the user types `typed`.
+fn answered(rig: &Rig, folder: Option<&Path>, typed: &str) -> String {
+    let output = on_terminal(&mut trusting(rig, folder), typed);
+    assert!(output.status.success(), "{}", stderr(&output));
+    stdout(&output)
+}
+
+#[test]
+fn one_yes_for_every_project_or_a_folder_starts_every_client_in_one_added_later() {
+    for whole in [true, false] {
+        let rig = Rig::untrusted();
+        let _reaper = Reaper(rig.root.path());
+        rig.with_codex();
+        let root = fs::canonicalize(rig.root.path()).unwrap();
+        let projects = root.join("projects");
+        fs::create_dir(&projects).unwrap();
+        let folder = (!whole).then_some(projects.as_path());
+        let subject = if whole {
+            "every project on this computer".to_owned()
+        } else {
+            format!("everything in {}", projects.display())
+        };
+
+        let trusted = on_terminal(&mut trusting(&rig, folder), "y\n");
+        assert!(trusted.status.success(), "{}", stderr(&trusted));
+        assert!(stderr(&trusted).contains(&format!("Do you trust {subject}?")));
+        assert_eq!(stdout(&trusted), format!("You trust {subject}.\n"));
+
+        let later = projects.join("later");
+        git(
+            &projects,
+            &["clone", "-q", rig.project.to_str().unwrap(), "later"],
+        );
+        for mut start in [rig.command(&later, None), rig.codex_command(&later)] {
+            let said = stderr(&start.output().unwrap());
+            assert!(!said.contains("you haven't trusted"), "{said}");
+        }
+        assert!(rig.path("args").exists(), "Claude didn't start");
+        let outside = stderr(&rig.codex_command(&rig.project).output().unwrap());
+        assert_eq!(outside.contains("you haven't trusted"), !whole, "{outside}");
+
+        let covered = on_terminal(&mut trusting(&rig, later.as_path()), "n\n");
+        assert_eq!(stderr(&covered), "", "a question whose no changes nothing");
+        let said = stdout(&covered);
+        let covers = format!("Your yes for {subject} covers {}", later.display());
+        assert!(said.contains(&covers), "{said}");
+
+        let said = answered(&rig, folder, "n\n");
+        assert!(
+            said.contains(&format!("You have no yes for {subject} now")),
+            "{said}"
+        );
+        let refused = stderr(&rig.codex_command(&later).output().unwrap());
+        assert!(
+            refused.contains("every project on this computer: tj trust"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn each_yes_is_taken_back_by_its_own_command_and_names_what_stays() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let project = fs::canonicalize(&rig.project).unwrap();
+    // The project's own yes comes from a start, the others from `tj trust`.
+    let started = on_terminal(&mut rig.command(&rig.project, None), "y\n");
+    assert_eq!(started.status.code(), Some(EXIT), "{}", stderr(&started));
+    answered(&rig, None, "y\n");
+
+    let said = answered(&rig, None, "n\n");
+    assert!(
+        said.contains(&format!("\n- {}\n", project.display())),
+        "{said}"
+    );
+
+    answered(&rig, None, "y\n");
+    let said = answered(&rig, Some(&project), "n\n");
+    assert!(
+        said.contains(&format!("You already said yes to {}.", project.display())),
+        "{said}"
+    );
+    assert!(
+        said.contains("still cover it")
+            && said.contains("- every project on this computer: tj trust\n"),
+        "{said}"
+    );
+    let said = answered(&rig, None, "n\n");
+    assert!(!said.contains("You still trust these"), "{said}");
+    let refused = stderr(&rig.codex_command(&rig.project).output().unwrap());
+    assert!(refused.contains("you haven't trusted"), "{refused}");
+}
+
+#[test]
+fn tj_trust_says_first_that_no_takes_back_the_yes_a_folder_has() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    let project = fs::canonicalize(&rig.project).unwrap();
+    let warning = format!(
+        "You already said yes to {}. \"No\" here takes that back.\n",
+        project.display()
+    );
+    assert!(!answered(&rig, Some(&project), "n\n").contains(&warning));
+    let started = on_terminal(&mut rig.command(&rig.project, None), "y\n");
+    assert_eq!(started.status.code(), Some(EXIT), "{}", stderr(&started));
+
+    let said = answered(&rig, Some(&project), "n\n");
+
+    assert!(said.starts_with(&warning), "{said}");
+}
+
+#[test]
+fn tj_trust_names_the_repository_of_a_worktree_until_that_is_trusted() {
+    let rig = Rig::untrusted();
+    let project = fs::canonicalize(&rig.project).unwrap();
+    let linked = fs::canonicalize(rig.root.path()).unwrap().join("linked");
+    git(
+        &project,
+        &["worktree", "add", "-q", linked.to_str().unwrap()],
+    );
+    let advice = format!(
+        "{} is a worktree of {}. To trust that repository with all its worktrees instead, run in \
+         a terminal: tj trust {}\n",
+        linked.display(),
+        project.display(),
+        project.display()
+    );
+
+    // A yes for the worktree's folder leaves the others without one.
+    for typed in ["y\n", "n\n"] {
+        let said = answered(&rig, Some(&linked), typed);
+        assert!(said.starts_with(&advice), "{said}");
+    }
+    let said = answered(&rig, Some(&project), "y\n");
+    assert!(!said.contains("is a worktree of"), "{said}");
+    let said = answered(&rig, Some(&linked), "n\n");
+    assert!(!said.contains("is a worktree of"), "{said}");
+}
+
+#[test]
+fn tj_trust_has_no_option_for_everything() {
+    let rig = Rig::untrusted();
+
+    let refused = on_terminal(trusting(&rig, None).arg("--all"), "y\n");
+
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(said.contains("unexpected argument '--all'"), "{said}");
+    assert!(!state(rig.root.path()).join("trust.json").exists());
+}
+
+#[test]
+fn an_agent_with_a_terminal_cannot_trust_a_folder_by_starting_a_client() {
+    let rig = Rig::untrusted();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let session = Uuid::new_v4().to_string();
+    for (name, value) in [
+        ("CLAUDECODE", "1"),
+        ("CODEX_THREAD_ID", session.as_str()),
+        ("T3CODE_THREAD_ID", "thread"),
+    ] {
+        for mut start in [
+            rig.command(&rig.project, None),
+            rig.codex_command(&rig.project),
+        ] {
+            let refused = on_terminal(start.env(name, value), "y\n");
+
+            assert!(!refused.status.success(), "{name}");
+            let said = stderr(&refused);
+            assert!(said.contains("you haven't trusted"), "{name}: {said}");
+            assert!(!said.contains("Do you trust"), "{name}: {said}");
+        }
+    }
+    assert!(!state(rig.root.path()).join("trust.json").exists());
+}
+
+#[test]
+fn a_program_cannot_speak_for_another_process_s_relay() {
+    let rig = Rig::new();
+    let request = json!({
+        "agent":"codex", "pid":std::os::unix::process::parent_id(),
+        "launch":Uuid::new_v4(), "action":"Close"
+    });
+    let file = rig.path("request");
+    fs::write(&file, request.to_string()).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    let refused = scratch(&mut command, rig.root.path())
+        .args(["relay", "--protocol", "5"])
+        .stdin(File::open(file).unwrap())
+        .output()
+        .unwrap();
+
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(said.contains("only the relay"), "{said}");
+}
+
+#[test]
+fn tj_trust_takes_no_answer_from_an_agent_or_without_a_terminal() {
+    let rig = Rig::untrusted();
+    let session = Uuid::new_v4().to_string();
+    for folder in [None, Some(rig.project.as_path())] {
+        let mut inside = trusting(&rig, folder);
+        inside
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", &session);
+
+        let from_an_agent = on_terminal(&mut inside, "y\n");
+        let without_a_terminal = trusting(&rig, folder)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+
+        for (refused, why) in [
+            (from_an_agent, "not an agent"),
+            (without_a_terminal, "asks on a terminal"),
+        ] {
+            assert!(!refused.status.success());
+            assert!(stderr(&refused).contains(why), "{}", stderr(&refused));
+        }
+    }
+    assert!(!state(rig.root.path()).join("trust.json").exists());
 }
 
 #[test]
@@ -440,84 +725,14 @@ fn a_task_or_next_action_that_is_blank_is_refused_before_anything_is_offered() {
     }
 }
 
-/// Runs `command`, a program this test has just copied, to completion. Linux refuses to run a
-/// file that a process still has open for writing ("text file busy"), and another test thread
-/// that forks while the copy is being written holds that descriptor until it runs its own
-/// program, so the run is tried again for a moment.
-fn output_of_a_copy(command: &mut Command) -> Output {
-    for _ in 0..50 {
-        match command.output() {
-            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
-                thread::sleep(Duration::from_millis(100));
-            }
-            output => return output.unwrap(),
-        }
-    }
-    command.output().unwrap()
-}
-
-/// A runtime of an older build, which holds the store, and a store of a baseline this build
-/// replaces: the runtime was started from a copy of `tj` that an update has since replaced.
-fn an_older_build_holds_the_store(rig: &Rig) {
-    let installed = rig.path("installed");
-    fs::create_dir(&installed).unwrap();
-    let program = installed.join("tj");
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
-    let mut ensure = Command::new(&program);
-    scratch(&mut ensure, rig.root.path());
-    ensure.arg("ensure").env("HOME", rig.path("home"));
-    let started = output_of_a_copy(&mut ensure);
-    assert!(started.status.success(), "{}", stderr(&started));
-    // The runtime listens before it opens the store, which it then holds shared for as long as
-    // it runs.
-    let lock = File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(state(rig.root.path()).join("store.sqlite3.lock"))
-        .unwrap();
-    eventually("the runtime never opened the store", || {
-        match lock.try_lock() {
-            Err(TryLockError::WouldBlock) => true,
-            held => {
-                if held.is_ok() {
-                    lock.unlock().unwrap();
-                }
-                false
-            }
-        }
-    });
-    // The baseline another build recorded, while the runtime has the store open.
-    sql_query("UPDATE __diesel_schema_migrations SET version=?")
-        .bind::<Text, _>("20200101000000")
-        .execute(&mut sql(&state(rig.root.path())))
-        .unwrap();
-    // The update puts a new file in the program's place.
-    let update = installed.join("tj.new");
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &update).unwrap();
-    fs::rename(update, &program).unwrap();
-}
-
-/// The copies a reset left beside the store.
-fn copies(rig: &Rig) -> usize {
-    fs::read_dir(state(rig.root.path()))
-        .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".bak")
-        })
-        .count()
-}
-
 #[test]
-fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds() {
+fn every_command_runs_while_an_older_build_holds_its_store() {
     type Run = fn(&Rig) -> Output;
-    let commands: [(&str, Run); 5] = [
+    let commands: [(&str, Run); 8] = [
+        ("claude", |rig| rig.claude(&rig.project, None)),
         ("ensure", |rig| tj(rig, &["ensure"])),
+        ("sessions", |rig| tj(rig, &["sessions", "items"])),
+        ("report", |rig| tj(rig, &["report"])),
         ("selection", |rig| {
             tj(
                 rig,
@@ -542,7 +757,7 @@ fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds(
             forge(rig, "https://github.com/paper/widget/pull/17");
             register(rig, &Uuid::new_v4().to_string(), "Task")
         }),
-        // It waits for a notice, so it is ended once the store has been reset.
+        // It waits for a notice, so it is ended once it has updated the store.
         ("watch", |rig| {
             let mut watch = Command::new(env!("CARGO_BIN_EXE_tj"));
             scratch(&mut watch, rig.root.path());
@@ -556,7 +771,9 @@ fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds(
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
-            eventually("the watch never reset the store", || copies(rig) == 1);
+            eventually("the watch never updated the store", || {
+                stores::is_sealed(&state(rig.root.path()))
+            });
             watch.kill().unwrap();
             watch.wait_with_output().unwrap()
         }),
@@ -564,23 +781,325 @@ fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds(
     for (name, run) in commands {
         let rig = Rig::new();
         let _reaper = Reaper(rig.root.path());
-        an_older_build_holds_the_store(&rig);
+        let state = state(rig.root.path());
+        let _open = stores::Older::december_5(&state);
 
         let output = run(&rig);
 
         assert!(
-            !stderr(&output).contains("another TJ process"),
+            matches!(name, "watch")
+                || output.status.code() == Some(if name == "claude" { EXIT } else { 0 }),
             "{name}: {}",
             stderr(&output)
         );
-        assert_eq!(copies(&rig), 1, "{name}: the store wasn't reset");
+        assert!(stores::is_sealed(&state), "{name}: {}", stderr(&output));
     }
+}
+
+#[test]
+fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_still_polled() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    fs::create_dir(rig.path("installed")).unwrap();
+    let program = rig.path("installed/tj");
+    copy_of_tj(&program);
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let thread = Uuid::new_v4().to_string();
+    let registered = output_of_a_copy(&mut registration(&rig, &program, &thread, "Task", 7));
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    let started = || -> Vec<u32> {
+        fs::read_to_string(state.join("store-runtime.log"))
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("runtime ")?.split_once(" started on "))
+            .map(|(process, _)| process.parse().unwrap())
+            .collect()
+    };
+    let [old] = started().try_into().unwrap();
+
+    // `tj` updates itself, to a build whose store has another name.
+    stores::outdate(&state);
+    let next = rig.path("installed/tj.next");
+    copy_of_tj(&next);
+    fs::rename(next, &program).unwrap();
+    merge(&rig);
+    let mut items = items_with_the_forge(&rig, &program);
+    let updated = output_of_a_copy(&mut items);
+
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    assert!(stores::is_sealed(&state));
+    eventually("the old runtime stayed", || !runs(old));
+    assert_eq!(started().len(), 2, "one runtime took over");
+    eventually("the merge was never seen", || {
+        Store::open(&state).unwrap().waits().unwrap().is_empty()
+    });
+}
+
+/// `tj sessions items`, as the program `tj`, with the `gh` stand-in on the `PATH` it gives a runtime
+/// it starts.
+fn items_with_the_forge(rig: &Rig, tj: &Path) -> Command {
+    let mut command = Command::new(tj);
+    scratch(&mut command, rig.root.path());
+    let path = std::env::join_paths(
+        std::iter::once(rig.path("bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    command
+        .args(["sessions", "items"])
+        .env("PATH", path)
+        .env("HOME", rig.path("home"));
+    command
+}
+
+/// The runtimes that logged a start in the state folder `state`.
+fn started(state: &Path) -> usize {
+    fs::read_to_string(state.join("store-runtime.log"))
+        .unwrap_or_default()
+        .matches(" started on ")
+        .count()
+}
+
+/// Another install's `tj`, as `tests/it/fixtures/older_runtime.rs` plays it in `role`, once it is
+/// ready.
+fn older_install(rig: &Rig, role: &str, socket: &str) -> Child {
+    let fixture = rig.path(&format!("older-{role}"));
+    stand_in("older_runtime", &fixture);
+    let mut child = Command::new(fixture)
+        .arg(role)
+        .arg(socket)
+        .current_dir(state(rig.root.path()))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert!(
+        !ready.is_empty(),
+        "the other install's {role} never started"
+    );
+    child
+}
+
+#[test]
+fn another_install_s_runtime_on_the_replaced_store_is_ended_and_its_session_is_not() {
+    ends_another_install_s_runtime(|state| {
+        stores::outdate(state);
+        // The `tj` that updated the store stopped before it reached the runtime.
+        drop(Store::open(state).unwrap());
+    });
+}
+
+#[test]
+fn another_install_s_runtime_is_ended_though_no_store_was_replaced() {
+    ends_another_install_s_runtime(|_| {});
+}
+
+/// Another install's runtime answers once `store` has made this build's store what it is to be:
+/// `tj claude` ends it and starts one that polls the waits, and that install's session stays.
+fn ends_another_install_s_runtime(store: impl FnOnce(&Path)) {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let registered = register(&rig, &Uuid::new_v4().to_string(), "Task");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    let (_, socket) = log
+        .lines()
+        .next()
+        .unwrap()
+        .split_once(" started on ")
+        .unwrap();
+    drop(Reaper(rig.root.path()));
+    store(&state);
+    let mut runtime = older_install(&rig, "runtime", socket);
+    let mut session = older_install(&rig, "session", socket);
+    merge(&rig);
+
+    let launched = rig.claude(&rig.project, None);
+
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    assert_eq!(
+        launched.status.code(),
+        Some(EXIT),
+        "{}\n{log}",
+        stderr(&launched)
+    );
+    assert!(runtime.try_wait().unwrap().is_some());
+    assert!(session.try_wait().unwrap().is_none());
+    eventually("the merge was never seen", || {
+        Store::open(&state).unwrap().waits().unwrap().is_empty()
+    });
+    session.kill().unwrap();
+    session.wait().unwrap();
+}
+
+#[test]
+fn an_update_with_no_runtime_running_starts_one() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    let _open = stores::Older::december_5(&state);
+
+    let updated = tj(&rig, &["sessions", "items"]);
+
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    assert_eq!(started(&state), 1);
+}
+
+#[test]
+fn a_command_starts_the_runtime_that_an_update_cut_short_left_waits_without() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let registered = register(&rig, &Uuid::new_v4().to_string(), "Task");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    let (_, socket) = log
+        .lines()
+        .next()
+        .unwrap()
+        .split_once(" started on ")
+        .unwrap();
+    // The old runtime left as it read the seal, and the `tj` that wrote it was stopped.
+    drop(Reaper(rig.root.path()));
+    fs::remove_file(socket).unwrap();
+    merge(&rig);
+
+    let listed = items_with_the_forge(&rig, Path::new(env!("CARGO_BIN_EXE_tj")))
+        .output()
+        .unwrap();
+
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    eventually("the merge was never seen", || {
+        Store::open(&state).unwrap().waits().unwrap().is_empty()
+    });
+}
+
+#[test]
+fn a_runtime_on_this_build_s_store_stays_though_the_clock_was_set_back() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    let _open = stores::Older::december_5(&state);
+    let updated = tj(&rig, &["sessions", "items"]);
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    super::open(&state.join(stores::FIRST))
+        .batch_execute(
+            "UPDATE __diesel_schema_migrations SET run_on = '2099-01-01 00:00:00.000' \
+             WHERE version LIKE 'moved to %'",
+        )
+        .unwrap();
+
+    let listed = tj(&rig, &["sessions", "items"]);
+
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert_eq!(started(&state), 1);
+}
+
+#[test]
+fn a_command_that_needs_nothing_of_the_runtime_has_it_read_no_wait() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    fs::rename(rig.path("bin/gh"), rig.path("bin/gh-answers")).unwrap();
+    fs::write(
+        rig.path("bin/gh"),
+        "#!/bin/sh\necho >> \"${0%/*}/reads\"\nexec \"${0%/*}/gh-answers\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(rig.path("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let reads = || fs::read(rig.path("bin/reads")).map_or(0, |lines| lines.len());
+    let registered = register(&rig, &Uuid::new_v4().to_string(), "Task");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    // `register`'s own, then the runtime's first round.
+    eventually("the runtime never polled", || reads() >= 2);
+    thread::sleep(Duration::from_secs(1));
+    let before = reads();
+
+    for _ in 0..4 {
+        let listed = tj(&rig, &["sessions", "items"]);
+        assert!(listed.status.success(), "{}", stderr(&listed));
+        // Long enough for a round the command asked for.
+        thread::sleep(Duration::from_millis(700));
+    }
+
+    // One round of the runtime's own, 15 seconds after its first, may fall in between.
+    let more = reads() - before;
+    assert!(more <= 1, "{more} reads for 4 commands");
+}
+
+/// Whether `process` runs, rather than having ended.
+fn runs(process: u32) -> bool {
+    let state = Command::new("ps")
+        .args(["-o", "stat=", "-p", &process.to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&state.stdout);
+    !state.trim().is_empty() && !state.trim_start().starts_with('Z')
+}
+
+/// Have the `gh` stand-in answer that the pull request [`forge`] made is merged.
+fn merge(rig: &Rig) {
+    let file = rig.path("bin/forge.json");
+    let mut answer: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let pull = answer
+        .pointer_mut("/data/repository/issue/closedByPullRequestsReferences/nodes/0")
+        .unwrap();
+    pull["state"] = json!("MERGED");
+    pull["mergeCommit"] = json!({"oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"});
+    fs::write(file, answer.to_string()).unwrap();
+}
+
+#[test]
+fn a_watch_of_this_build_prints_why_it_ends_once_its_store_is_replaced() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut watch, rig.root.path());
+    let watch = watch
+        .args(["watch", "--host", "claude", "--thread"])
+        .arg(Uuid::new_v4().to_string())
+        .current_dir(&rig.project)
+        .env("HOME", rig.path("home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    eventually("the watch never listened", || {
+        fs::read_dir(&state).is_ok_and(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy().starts_with("watch-"))
+        })
+    });
+
+    stores::outdate(&state);
+    let updated = tj(&rig, &["sessions", "items"]);
+
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    let ended = watch.wait_with_output().unwrap();
+    let message =
+        "tj was updated: restart this session with tj recover, or update this tj if it is older";
+    assert_eq!(
+        String::from_utf8(ended.stdout.clone()).unwrap().trim(),
+        message
+    );
+    assert!(!ended.status.success());
+    assert!(stderr(&ended).contains(message), "{}", stderr(&ended));
 }
 
 /// A repository for a wait to be registered in: the rig's project, whose issue is closed by a
 /// pull request at its head, as the `gh` stand-in answers.
-fn forge(rig: &Rig, issue_closed_by: &str) {
-    fs::copy(compiled("gh"), rig.path("bin/gh")).unwrap();
+pub(super) fn forge(rig: &Rig, issue_closed_by: &str) {
+    stand_in("gh", &rig.path("bin/gh"));
     let head = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(&rig.project)
@@ -599,13 +1118,26 @@ fn forge(rig: &Rig, issue_closed_by: &str) {
 }
 
 /// `tj register` for the Codex thread `thread`, on the item `item`.
-fn register(rig: &Rig, thread: &str, item: &str) -> Output {
+pub(super) fn register(rig: &Rig, thread: &str, item: &str) -> Output {
     register_issue(rig, thread, item, 7)
 }
 
 /// As [`register`], for the issue `number`.
 fn register_issue(rig: &Rig, thread: &str, item: &str, number: u32) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    registration(
+        rig,
+        Path::new(env!("CARGO_BIN_EXE_tj")),
+        thread,
+        item,
+        number,
+    )
+    .output()
+    .unwrap()
+}
+
+/// `tj register`, as the program `tj`, for the issue `number`.
+fn registration(rig: &Rig, tj: &Path, thread: &str, item: &str, number: u32) -> Command {
+    let mut command = Command::new(tj);
     scratch(&mut command, rig.root.path());
     let path = std::env::join_paths(
         std::iter::once(rig.path("bin"))
@@ -620,9 +1152,8 @@ fn register_issue(rig: &Rig, thread: &str, item: &str, number: u32) -> Output {
         .arg(format!("https://github.com/paper/widget/issues/{number}"))
         .current_dir(&rig.project)
         .env("PATH", path)
-        .env("HOME", rig.path("home"))
-        .output()
-        .unwrap()
+        .env("HOME", rig.path("home"));
+    command
 }
 
 /// The launch that opens the handoff's recipient in the tests below.
@@ -976,7 +1507,7 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     // Stopping `tj` for longer than any pause is what it sees of a sleep.
     record("busy");
     thread::sleep(Duration::from_secs(2));
-    signal(session.id(), "-STOP");
+    signal(session.id(), Signal::SIGSTOP);
     let error = json!({
         "type": "assistant", "sessionId": cleared, "isApiErrorMessage": true,
         "message": {"content": [{"type": "text", "text": "API Error"}]},
@@ -985,19 +1516,12 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     fs::write(transcript, format!("{error}\n")).unwrap();
     record("shell");
     thread::sleep(Duration::from_secs(12));
-    signal(session.id(), "-CONT");
+    signal(session.id(), Signal::SIGCONT);
     after_waking(&rig, watched);
 
-    signal(session.id(), "-TERM");
+    signal(session.id(), Signal::SIGTERM);
     session.wait().unwrap();
     told(&rig, watched)
-}
-
-fn signal(process: u32, name: &str) {
-    let sent = Command::new("kill")
-        .args([name, &process.to_string()])
-        .status();
-    assert!(sent.unwrap().success());
 }
 
 /// The messages waiting for the conversation `id`.
@@ -1027,4 +1551,437 @@ fn a_session_closed_soon_after_the_computer_woke_is_told_nothing() {
     let messages = told_after_a_sleep(|_, _| thread::sleep(Duration::from_secs(3)));
 
     assert_eq!(messages, Vec::<String>::new());
+}
+
+/// A pair of installed names, with stand-ins that report where they ran.
+#[test]
+fn app_probes_move_out_of_an_untrusted_repository_and_unknown_starts_are_refused() {
+    let rig = Rig::untrusted();
+    let path = rig.path_with(
+        &["claude", "codex"],
+        "#!/bin/sh\npwd -P\nprintf '%s\\n' \"$@\"\n",
+    );
+    let program = rig.path("bin/tj");
+    copy_of_tj(&program);
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), rig.path("bin/tj-agent")).unwrap();
+    let run = |name: &str, args: &[&str]| {
+        let mut command = Command::new(rig.path("bin").join(name));
+        scratch(&mut command, rig.root.path());
+        command
+            .current_dir(&rig.project)
+            .env("HOME", rig.path("home"))
+            .env("PATH", &path)
+            .args(args);
+        output_of_a_copy(&mut command)
+    };
+    let names = run("tj", &["agents"]);
+    assert!(names.status.success(), "{names:?}");
+    let project = rig.project.to_str().unwrap();
+    for prompt in ["--cd=literal", "resume", "one question"] {
+        let probe = run("tj-codex", &["exec", "--", prompt]);
+        assert!(probe.status.success(), "{probe:?}");
+        let args = String::from_utf8(probe.stdout).unwrap();
+        assert_eq!(
+            args.lines().skip(1).collect::<Vec<_>>(),
+            ["exec", "--skip-git-repo-check", "--", prompt]
+        );
+    }
+    for (name, args) in [
+        ("tj-claude", vec!["auth", "status"]),
+        (
+            "tj-claude",
+            vec!["--no-session-persistence", "--continue", "-p", "a title"],
+        ),
+        ("tj-codex", vec!["login", "status"]),
+        ("tj-codex", vec!["exec", "--cd", project, "one question"]),
+    ] {
+        let output = run(name, &args);
+        assert!(output.status.success(), "{output:?}");
+        assert!(stderr(&output).contains("tj trust"), "{output:?}");
+        let printed = String::from_utf8(output.stdout).unwrap();
+        let cwd = Path::new(printed.lines().next().unwrap());
+        assert_eq!(
+            cwd.parent().unwrap(),
+            fs::canonicalize(rig.path("state/tjentic")).unwrap()
+        );
+        assert!(!cwd.exists());
+        if args[0] == "exec" {
+            assert!(printed.contains("--skip-git-repo-check"));
+            assert!(!printed.contains(project));
+        }
+    }
+    for (name, args) in [
+        ("tj-claude", vec!["-p", "--resume", "none"]),
+        (
+            "tj-claude",
+            vec!["--input-format", "stream-json", "--continue"],
+        ),
+        (
+            "tj-codex",
+            vec!["app-server", "--listen", "ws://127.0.0.1:8080"],
+        ),
+        ("tj-codex", vec!["exec", "resume"]),
+        ("tj-codex", vec!["mcp-server"]),
+        ("tj-codex", vec!["-C", "relative", "exec", "one question"]),
+    ] {
+        let output = run(name, &args);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(!output.stderr.is_empty(), "{output:?}");
+    }
+    super::trust_every_project(&rig.path("state/tjentic"));
+    let probe = run("tj-codex", &["--version"]);
+    assert!(probe.status.success(), "{probe:?}");
+    let stdout = String::from_utf8(probe.stdout).unwrap();
+    assert_eq!(
+        Path::new(stdout.lines().next().unwrap()),
+        fs::canonicalize(&rig.project).unwrap()
+    );
+}
+
+fn check_claude_tools(arguments: &str) {
+    let args: Vec<_> = arguments.split_terminator('\0').collect();
+    let tools = args
+        .windows(2)
+        .find(|pair| pair[0] == "--mcp-config")
+        .unwrap();
+    let servers: Value = serde_json::from_str(tools[1]).unwrap();
+    assert_eq!(servers["mcpServers"]["tj"]["args"], json!(["mcp", "--app"]));
+
+    let mut denied: Vec<_> = args
+        .iter()
+        .filter_map(|arg| arg.strip_prefix("--disallowedTools=mcp__"))
+        .collect();
+    denied.sort_unstable();
+    let mut expected = Vec::new();
+    for server in ["t3-code", "t3-code-direct"] {
+        for tool in [
+            "delegate_task",
+            "create_threads",
+            "t3_thread_launch",
+            "t3_thread_configure",
+        ] {
+            expected.push(format!("{server}__{tool}"));
+        }
+    }
+    expected.sort_unstable();
+    assert_eq!(denied, expected);
+}
+
+/// Both stand-ins echo the exact input and emit a last line only after EOF.
+#[test]
+fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let path = rig.path_with(
+        &["claude", "codex"],
+        "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$RELAY_ARGS\"\ncat\nprintf 'finished\\n'\n",
+    );
+    let plain = rig.path("plain");
+    fs::create_dir(&plain).unwrap();
+    copy_of_tj(&rig.path("bin/tj"));
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), rig.path("bin/tj-agent")).unwrap();
+    let run = |name: &str, args: &[&str], input: &str| {
+        let arguments = rig.path("arguments");
+        fs::write(&arguments, "").unwrap();
+        let file = rig.path("input");
+        fs::write(&file, input).unwrap();
+        let mut command = Command::new(rig.path("bin").join(name));
+        scratch(&mut command, rig.root.path())
+            .current_dir(&plain)
+            .env("HOME", rig.path("home"))
+            .env("RELAY_ARGS", &arguments)
+            .env("PATH", &path)
+            .stdin(File::open(file).unwrap())
+            .args(args);
+        let output = output_of_a_copy(&mut command);
+        assert!(output.status.success(), "{output:?}");
+        if name == "tj-claude" {
+            check_claude_tools(&fs::read_to_string(arguments).unwrap());
+        }
+        String::from_utf8(output.stdout).unwrap()
+    };
+    run("tj", &["agents"], "");
+    // A JSON round trip would lose the spacing and CRLF.
+    let wire = "  { \"method\":\"future/event\", \"type\":\"future\", \"params\":{} }\r\n";
+    let echoed = format!("{wire}finished\n");
+    assert_eq!(run("tj-codex", &["app-server"], wire), echoed);
+
+    // Only the first user message may claim a handoff. A later quote stays ordinary text.
+    let first = json!({"type":"user","message":{"content":"ordinary first turn"}});
+    let quote = json!({"type":"user","message":{"content":"TJ handoff example"}});
+    let messages = format!("{wire}{first}\n{quote}\n");
+    let initialize = json!({
+        "type":"control_request", "request_id":"app",
+        "request":{"subtype":"initialize","appendSystemPrompt":"from app","extra":{"future":true}}
+    });
+    // Claude needs one initialization, whether supplied by the app or inserted by TJ.
+    for init in [String::new(), format!("{initialize}\n")] {
+        let output = run(
+            "tj-claude",
+            &[
+                "--input-format",
+                "stream-json",
+                "--session-id",
+                &Uuid::new_v4().to_string(),
+            ],
+            &format!("{init}{messages}"),
+        );
+        let (first, rest) = output.split_once('\n').unwrap();
+        let request: Value = serde_json::from_str(first).unwrap();
+        assert_eq!(request["request"]["subtype"], "initialize");
+        if !init.is_empty() {
+            assert_eq!(request["request_id"], "app");
+            assert_eq!(request["request"]["extra"], initialize["request"]["extra"]);
+            assert!(
+                request["request"]["appendSystemPrompt"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("from app")
+            );
+        }
+        assert_eq!(rest, format!("{messages}finished\n"));
+    }
+}
+
+#[test]
+fn an_install_replaces_only_the_app_programs_tj_made() {
+    let rig = Rig::new();
+    copy_of_tj(&rig.path("bin/tj"));
+    let agent = rig.path("bin/tj-agent");
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), &agent).unwrap();
+    let [claude, codex] = ["bin/tj-claude", "bin/tj-codex"].map(|name| rig.path(name));
+    let own = "#!/bin/sh\necho my own\n";
+    fs::write(&claude, own).unwrap();
+    let mut older = fs::read(&agent).unwrap();
+    older.extend(b"an older build");
+    fs::write(&codex, older).unwrap();
+    let install = || {
+        let mut command = Command::new(rig.path("bin/tj"));
+        scratch(&mut command, rig.root.path())
+            .env("HOME", rig.path("home"))
+            .arg("agents");
+        output_of_a_copy(&mut command)
+    };
+
+    let refused = install();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(stderr(&refused).contains("isn't TJ's"), "{refused:?}");
+    assert_eq!(fs::read_to_string(&claude).unwrap(), own);
+    assert!(fs::read(&codex).unwrap() == fs::read(&agent).unwrap());
+
+    fs::remove_file(&claude).unwrap();
+    let installed = install();
+    assert!(installed.status.success(), "{installed:?}");
+    assert!(fs::read(&claude).unwrap() == fs::read(&agent).unwrap());
+}
+
+/// Supply replies a real pinned client wouldn't send, through the actual relay pipes.
+fn relay_fixture(rig: &Rig, client: &str, script: &str, input: &str) -> Command {
+    let path = rig.path_with(&[client], script);
+    let plain = rig.path("plain");
+    fs::create_dir(&plain).unwrap();
+    // Outside bin, the copy uses the same development store and trust as the rig.
+    let directory = rig.path("program");
+    fs::create_dir(&directory).unwrap();
+    copy_of_tj(&directory.join("tj"));
+    let program = directory.join(format!("tj-{client}"));
+    fs::copy(env!("CARGO_BIN_EXE_tj-agent"), &program).unwrap();
+    let file = rig.path("input");
+    fs::write(&file, input).unwrap();
+    let mut command = Command::new(program);
+    scratch(&mut command, rig.root.path())
+        .current_dir(plain)
+        .env("HOME", rig.path("home"))
+        .env("PATH", path)
+        .stdin(File::open(file).unwrap());
+    command
+}
+
+#[test]
+fn only_explicit_success_answers_the_relays_own_initialization() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let script = r#"#!/bin/sh
+IFS= read -r init
+id=$(printf '%s\n' "$init" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+cat >/dev/null
+printf '  {"type":"control_response","response":{"request_id":"app","subtype":"future"}}\r\n'
+printf '{"type":"control_response","response":{"request_id":"%s"%s}}\n' "$id" "$REPLY"
+"#;
+    let app = "  {\"type\":\"control_response\",\"response\":{\"request_id\":\"app\",\"subtype\":\"future\"}}\r\n";
+    let input = "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n";
+    let mut command = relay_fixture(&rig, "claude", script, input);
+    let session = Uuid::new_v4();
+    command.args([
+        "--input-format",
+        "stream-json",
+        "--session-id",
+        &session.to_string(),
+    ]);
+    for (reply, success) in [
+        (r#","subtype":"success","response":{"extra":1}"#, true),
+        (r#","subtype":"success""#, true),
+        (r#","subtype":"success","response":false"#, false),
+        (r#","subtype":"success","response":null"#, false),
+        (r#","subtype":"success","response":[]"#, false),
+        ("", false),
+        (r#","subtype":"future""#, false),
+        (r#","subtype":"success","error":"conflict""#, false),
+        (r#","subtype":{"success":null}"#, false),
+        (r#","subtype":"error","error":"refused""#, false),
+    ] {
+        let file = File::open(rig.path("input")).unwrap();
+        let output = output_of_a_copy(command.env("REPLY", reply).stdin(file));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let rest = stdout
+            .strip_prefix(app)
+            .unwrap_or_else(|| panic!("{output:?}"));
+        assert_eq!(output.status.success(), success, "{reply}: {output:?}");
+        if success {
+            assert_eq!(rest, "");
+        } else {
+            let error: Value = serde_json::from_str(rest).unwrap();
+            assert_eq!(error["session_id"], json!(session));
+            assert_eq!(error["is_error"], true);
+        }
+    }
+}
+
+#[test]
+fn claude_gets_no_parent_markers_and_its_settings_stay_out_of_its_arguments() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let seen = rig.path("seen");
+    let script = format!(
+        r#"#!/bin/sh
+cat >/dev/null
+while [ "$1" != --settings ]; do printf '%s\n' "$1"; shift; done > '{0}'
+cat "$2" > '{0}.settings'
+shift 2
+printf '%s\n' "$@" >> '{0}'
+env > '{0}.env'
+"#,
+        seen.display()
+    );
+    let input = "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n";
+    let mut command = relay_fixture(&rig, "claude", &script, input);
+    let settings = rig.path("app-settings.json");
+    fs::write(&settings, r#"{"env":{"TOKEN":"private value"}}"#).unwrap();
+    let output = output_of_a_copy(
+        command
+            .env("CODEX_THREAD_ID", Uuid::new_v4().to_string())
+            .env("TMUX", "/tmp/parent,1,0")
+            .env("T3CODE_THREAD_ID", "thread")
+            .args(["--input-format", "stream-json", "--session-id"])
+            .arg(Uuid::new_v4().to_string())
+            .arg("--settings")
+            .arg(&settings),
+    );
+    assert!(output.status.success(), "{output:?}");
+
+    let arguments = fs::read_to_string(&seen).unwrap();
+    assert!(!arguments.contains("private value"), "{arguments}");
+    let given: Value =
+        serde_json::from_slice(&fs::read(seen.with_extension("settings")).unwrap()).unwrap();
+    assert_eq!(given["env"]["TOKEN"], "private value");
+    let environment = fs::read_to_string(seen.with_extension("env")).unwrap();
+    let has = |name: &str| environment.lines().any(|line| line.starts_with(name));
+    assert!(!has("CODEX_THREAD_ID=") && !has("TMUX="), "{environment}");
+    assert!(has("T3CODE_THREAD_ID="), "{environment}");
+}
+
+#[test]
+fn an_aborted_claude_turn_leaves_the_handoff_available_for_retry() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let item = "Check parser errors";
+    let offered = rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[
+            item,
+            "--title=Parser",
+            "--lane=L4",
+            "--reason=Ordinary work",
+        ],
+    );
+    assert!(offered.status.success(), "{}", stderr(&offered));
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap();
+    let init =
+        json!({"type":"control_request","request_id":"app","request":{"subtype":"initialize"}});
+    let user = json!({"type":"user","message":{"content":format!("TJ handoff {transfer}")}});
+    let script = "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$REPLIES\"\n";
+    let mut command = relay_fixture(&rig, "claude", script, &format!("{init}\n{user}\n"));
+    let session = Uuid::new_v4();
+    command
+        .current_dir(&rig.project)
+        .env("TJ_TEST_GITHUB_API", rig.github.api().as_str())
+        .args([
+            "--input-format",
+            "stream-json",
+            "--session-id",
+            &session.to_string(),
+        ]);
+
+    for reason in ["aborted_tools", "aborted_streaming", "completed"] {
+        let prefix = if reason == "completed" {
+            String::new()
+        } else {
+            let aborted = json!({"type":"assistant","session_id":session,"aborted":true,
+                "parent_tool_use_id":null,"message":{"role":"assistant","content":[]}});
+            format!("  {aborted}\r\n")
+        };
+        let result = json!({"type":"result","session_id":session,"subtype":"success",
+            "is_error":false,"result":"","terminal_reason":reason,"extra":42});
+        let replies = format!("{prefix}  {result}\r\n");
+        let output = output_of_a_copy(
+            command
+                .env("REPLIES", &replies)
+                .stdin(File::open(rig.path("input")).unwrap()),
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, replies.as_bytes());
+        let status = rig.status(item);
+        if reason == "completed" {
+            assert_eq!(status["owner"], json!(session));
+            assert_eq!(status["transfers"][0]["state"], "accepted");
+        } else {
+            assert_eq!(status["transfers"][0]["state"], "offered", "{reason}");
+        }
+    }
+}
+
+#[test]
+fn codex_requires_an_unsubscribe_status_for_the_matching_request() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let script = r#"#!/bin/sh
+cat >/dev/null
+printf '  {"id":-5,"method":"future/request"}\r\n'
+printf '  {"id":0,"error":{"code":-1,"message":"refused"}}\r\n'
+printf '  {"id":"-5","result":{"status":"notSubscribed","extra":1}}\r\n'
+printf '{"id":-5,"result":{"status":"future"}}\n'
+"#;
+    let input = [json!(-5), json!("-5"), json!(0)]
+        .map(|id| {
+            format!(
+                "{}\n",
+                json!({"id":id,"method":"thread/unsubscribe","params":{"threadId":Uuid::new_v4()}})
+            )
+        })
+        .concat();
+    let output = output_of_a_copy(relay_fixture(&rig, "codex", script, &input).arg("app-server"));
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let rest = stdout
+        .strip_prefix(concat!(
+            "  {\"id\":-5,\"method\":\"future/request\"}\r\n",
+            "  {\"id\":0,\"error\":{\"code\":-1,\"message\":\"refused\"}}\r\n",
+            "  {\"id\":\"-5\",\"result\":{\"status\":\"notSubscribed\",\"extra\":1}}\r\n"
+        ))
+        .unwrap();
+    let error: Value = serde_json::from_str(rest).unwrap();
+    assert_eq!(error["id"], -5);
+    assert_eq!(error["error"]["code"], -32602);
 }

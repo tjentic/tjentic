@@ -25,6 +25,7 @@ use crate::{
         delivery::{self, Failure, Notice, Submission},
         forge::IssueRef,
         id::Id,
+        item::handoff,
         message::{Message, ports::PendingError},
         owner::Owner,
         session::Handle,
@@ -53,6 +54,9 @@ pub enum BindError {
     /// This name already belongs to another owner in the checkout.
     #[error("this item belongs to a different owner or worktree")]
     Owner,
+    /// The item waits for the recipient of an offer, whose work it becomes.
+    #[error("this item has an offer waiting, transfer {0}: cancel that first")]
+    Offered(String),
     /// The directory identity no longer matches the binding.
     #[error("the registered Git worktree has been replaced")]
     Worktree,
@@ -206,6 +210,16 @@ impl Store {
                 if Path::new(&bound_git_dir) != b.worktree.git_dir() {
                     return Err(BindError::Worktree);
                 }
+                let offered: Option<String> = schema::transfers::table
+                    .filter(schema::transfers::item.eq(&key))
+                    .filter(schema::transfers::state.eq(handoff::State::Offered.to_string()))
+                    .select(schema::transfers::id)
+                    .first(tx)
+                    .optional()
+                    .map_err(StorageError::from)?;
+                if let Some(transfer) = offered {
+                    return Err(BindError::Offered(transfer));
+                }
                 let device = b.worktree.device().to_string();
                 let inode = b.worktree.inode().to_string();
                 diesel::insert_into(worktree_ids::table)
@@ -287,10 +301,6 @@ impl Store {
                 if wait.generation() != previous {
                     let updated = diesel::update(pr_waits::table)
                         .filter(pr_waits::item.eq(&key))
-                        .filter(
-                            pr_waits::generation
-                                .eq(i64::try_from(previous).map_err(StorageError::from)?),
-                        )
                         .filter(exists(
                             schema::items::table
                                 .filter(schema::items::id.eq(&key))
@@ -347,9 +357,9 @@ impl Store {
         // Recheck after acquiring the writer; another process may have repaired or rebound the item.
         self.connection.write(ReadError::from, |tx| {
             let current = Scan::read(tx, host, owner)?;
-            for (id, error) in current.errors {
+            for (item, error) in current.errors {
                 diesel::update(pr_waits::table)
-                    .filter(rows::ScanRow::wait_id().eq(id))
+                    .filter(pr_waits::item.eq(item))
                     .set(pr_waits::last_error.eq(error))
                     .execute(tx)?;
             }

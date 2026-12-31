@@ -12,11 +12,7 @@ use display_full_error::DisplayFullErrorExt;
 use easy_ext::ext;
 use flate2::read::GzDecoder;
 use thiserror::Error;
-use ureq::{
-    Agent,
-    http::StatusCode,
-    tls::{RootCerts, TlsConfig},
-};
+use ureq::{Agent, http::StatusCode};
 use url::Url;
 
 use crate::{
@@ -30,6 +26,7 @@ use crate::{
         session::{Wrapper, ports::ProcessTableError},
     },
     folders::PathExt as _,
+    github,
     processes::Table,
     sqlite::{
         ReadError, StorageError, Store,
@@ -65,25 +62,12 @@ enum DownloadError {
 const LIMIT: u64 = 256 * 1024 * 1024;
 
 impl Archives {
-    /// GitHub's API.
-    pub const GITHUB: &str = "https://api.github.com/";
-
-    /// Download from the API at `api`, such as [`Self::GITHUB`], sending `token` when given.
+    /// Download from the API at `api`, such as [`github::API`], sending `token` when given.
     pub fn new(api: Url, token: Option<String>) -> Self {
-        // The platform's roots, as `gh` uses, so a proxy's or a company's root is trusted too.
-        let config = Agent::config_builder()
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .timeout_global(Some(Duration::from_mins(5)))
-            .http_status_as_error(false)
-            .build();
         Self {
             api,
             token,
-            agent: Agent::new_with_config(config),
+            agent: github::rest_agent(Duration::from_mins(5)),
         }
     }
 
@@ -180,6 +164,14 @@ pub enum SweepError {
     /// A folder that may hold copies couldn't be looked at.
     #[error(transparent)]
     Read(ReadFolderError),
+    /// TJ can't rule out another chat still using this copy.
+    #[error("cannot check whether a chat holds {}", .folder.display())]
+    Lease {
+        /// The copy or marketplace.
+        folder: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
     /// A folder stays on disk.
     #[error(transparent)]
     Remove(RemoveError),
@@ -254,6 +246,24 @@ impl Key {
     }
 }
 
+/// A private marketplace for a TJ copy, including one from another state
+/// folder that shares this Codex profile.
+pub(crate) fn is_copy(marketplace: &str) -> bool {
+    let Some((key, number)) = marketplace
+        .strip_prefix("tj-")
+        .and_then(|s| s.split_once('-'))
+    else {
+        return false;
+    };
+    key.len() == 16
+        && key.bytes().all(|b| b.is_ascii_hexdigit())
+        && number
+            .parse()
+            .ok()
+            .and_then(|n| Generation::new(n).ok())
+            .is_some_and(|generation| Key(key.to_owned()).marketplace(generation) == marketplace)
+}
+
 /// A Codex copy's folder, at `<marketplace>/<plugin>/<short commit>` where Codex looks for it in
 /// its cache. The marketplace folder is the copy's own.
 struct CodexFolder(PathBuf);
@@ -303,6 +313,23 @@ impl CodexFolder {
         found.sort();
         Ok(found)
     }
+}
+
+/// Lock the directory a sweep removes, outside the immutable plugin itself.
+pub(crate) fn lease(state: &Path, folder: &Path) -> io::Result<fs::File> {
+    let locks = state.join("revision-locks");
+    fs::create_dir_all(&locks)?;
+    let path = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let key = uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_OID,
+        path.as_os_str().as_encoded_bytes(),
+    );
+    fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(locks.join(key.to_string()))
 }
 
 /// The plugin copies the runtime writes for one state folder, and the process that holds the
@@ -359,8 +386,8 @@ impl<'a> Copies<'a> {
             .join(format!("tj-staging-{}", self.key.0))
     }
 
-    /// The highest generation a folder in `place` already has, or 0. A reset of the store
-    /// forgets every copy, so a folder a sweep couldn't remove keeps a number no new copy may
+    /// The highest generation a folder in `place` already has, or 0. A store made anew
+    /// knows of no copy, so a folder a sweep couldn't remove keeps a number no new copy may
     /// take.
     fn highest_on_disk(&self, place: &Place) -> Result<u64, ReadFolderError> {
         let names: Vec<String> = match place {
@@ -414,7 +441,7 @@ impl<'a> Copies<'a> {
         )
     }
 
-    /// Remove what a crash or a reset left behind, then every copy no process holds that isn't
+    /// Remove what a crash left behind, then every copy no process holds that isn't
     /// the newest of its plugin in its place. `homes` are Codex profiles to sweep besides those
     /// the store names. A staging folder is removed only here, while no copy is being written.
     ///
@@ -437,10 +464,25 @@ impl<'a> Copies<'a> {
                 problems.push(error);
             }
         };
-        let remove = |folder: &Path| folder.remove_folder().map_err(SweepError::Remove);
-        note(remove(&self.own_staging()));
+        let state = self.state.clone();
+        let remove = |folder: &Path| {
+            // A relay may still be using a copy from a store this runtime never opened.
+            let failed = |source| SweepError::Lease {
+                folder: folder.to_path_buf(),
+                source,
+            };
+            let lock = lease(&state, folder).map_err(failed)?;
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => return Ok(false),
+                Err(fs::TryLockError::Error(error)) => return Err(failed(error)),
+            }
+            folder.remove_folder().map_err(SweepError::Remove)?;
+            Ok(true)
+        };
+        note(remove(&self.own_staging()).map(drop));
         for home in &codex {
-            note(remove(&self.codex_staging(home)));
+            note(remove(&self.codex_staging(home)).map(drop));
         }
         // Rows whose folder is gone.
         let mut kept = Vec::new();
@@ -487,7 +529,7 @@ impl<'a> Copies<'a> {
                     match plugin.child_folders() {
                         Ok(folders) => {
                             for folder in folders.iter().filter(|each| unknown(each, &known)) {
-                                note(remove(folder));
+                                note(remove(folder).map(drop));
                             }
                         }
                         Err(error) => note(Err(SweepError::Read(error))),
@@ -506,7 +548,7 @@ impl<'a> Copies<'a> {
                             .and_then(|name| name.to_str())
                             .is_some_and(|name| name.starts_with(&prefix));
                         if ours && unknown(&marketplace, &known_marketplaces) {
-                            note(remove(&marketplace));
+                            note(remove(&marketplace).map(drop));
                         }
                     }
                 }
@@ -549,7 +591,13 @@ impl<'a> Copies<'a> {
                 None => copy.folder,
             };
             // A row goes only with its folder, so a folder left behind stays vouched for.
-            note(remove(&folder).and_then(|()| self.forget(copy.generation)));
+            note(remove(&folder).and_then(|removed| {
+                if removed {
+                    self.forget(copy.generation)
+                } else {
+                    Ok(())
+                }
+            }));
         }
         problems
     }
@@ -642,27 +690,24 @@ fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Conte
             continue;
         }
         let path = entry.path().map_err(UnpackError::Tarball)?.into_owned();
-        let mut parts = Vec::new();
-        let mut inside = true;
         // The first part is GitHub's top folder, `<owner>-<name>-<commit>`.
-        for component in path.components().skip(1) {
-            match component {
-                Component::Normal(part) => {
-                    match part.to_str().filter(|part| part.is_plain_name()) {
-                        Some(part) => parts.push(part.to_owned()),
-                        None => inside = false,
-                    }
-                }
-                _ => inside = false,
-            }
-        }
-        if !inside || parts.len() <= prefix.len() || parts[..prefix.len()] != prefix[..] {
+        let parts: Option<Vec<&str>> = path
+            .components()
+            .skip(1)
+            .map(|part| {
+                part.as_os_str()
+                    .to_str()
+                    .filter(|part| part.is_plain_name())
+            })
+            .collect();
+        let Some(relative) = parts
+            .as_deref()
+            .and_then(|parts| parts.strip_prefix(&prefix[..]))
+            .filter(|relative| !relative.is_empty())
+        else {
             continue;
-        }
-        let relative = &parts[prefix.len()..];
-        let target = relative
-            .iter()
-            .fold(into.to_path_buf(), |path, part| path.join(part));
+        };
+        let target = into.join(relative.iter().collect::<PathBuf>());
         if kind.is_dir() {
             fs::create_dir_all(&target).map_err(|source| write(&target, source))?;
             continue;
@@ -919,6 +964,8 @@ impl str {
 
 #[cfg(test)]
 mod tests {
+    use flate2::{Compression, write::GzEncoder};
+
     use super::*;
     #[cfg(target_os = "linux")]
     use crate::domain::{
@@ -927,11 +974,77 @@ mod tests {
     };
 
     #[test]
+    fn a_new_store_sweeps_a_copy_only_after_its_last_relay_releases_it() {
+        let state = tempfile::tempdir().unwrap();
+        let folder = state.path().join("revisions/example/old");
+        fs::create_dir_all(&folder).unwrap();
+        let first = lease(state.path(), &folder).unwrap();
+        let second = lease(state.path(), &folder).unwrap();
+        first.lock_shared().unwrap();
+        second.lock_shared().unwrap();
+        let mut store = Store::open(state.path()).unwrap();
+        let archives = Archives::new(github::API.parse().unwrap(), None);
+        let holder = Wrapper::new(std::process::id(), Utc::now());
+        let mut copies = Copies::new(
+            &mut store,
+            state.path(),
+            "current",
+            &archives,
+            holder,
+            Utc::now,
+        );
+        for lock in [first, second] {
+            assert_eq!(copies.sweep(&[]).len(), 0);
+            assert!(folder.is_dir());
+            drop(lock);
+        }
+        assert_eq!(copies.sweep(&[]).len(), 0);
+        assert!(!folder.exists());
+    }
+
+    #[test]
     fn only_a_plain_name_on_every_system_is_unpacked() {
         assert!("SKILL.md".is_plain_name());
         assert!(".claude-plugin".is_plain_name());
         for name in ["C:store.sqlite3", "a\\b", "..", ".", "", "a:b"] {
             assert!(!name.is_plain_name(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_tarball_s_folder_is_left_out() {
+        let root = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        for path in [
+            "top/plugins/example/SKILL.md",
+            "top/plugins/example/../../../out.md",
+            "top/plugins/example/../other/out.md",
+            "top/../out.md",
+            // On Windows a path that climbs out, and elsewhere a name no copy may hold.
+            "top/plugins/example/..\\..\\out.md",
+        ] {
+            // Its own setter refuses a path with `..`.
+            let mut header = tar::Header::new_gnu();
+            header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_size(4);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append(&header, &b"text"[..]).unwrap();
+        }
+        let tarball = builder.into_inner().unwrap().finish().unwrap();
+
+        for (folder, kept) in [
+            (Some("plugins/example"), "SKILL.md"),
+            (None, "plugins/example/SKILL.md"),
+        ] {
+            let into = root.path().join("into");
+            let contents = unpack(&tarball[..], folder, &into).unwrap();
+
+            let files: Vec<&str> = contents.files().map(|(path, _)| path).collect();
+            assert_eq!(files, [kept]);
+            assert!(into.join(kept).is_file());
+            fs::remove_dir_all(&into).unwrap();
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
         }
     }
 
@@ -962,7 +1075,7 @@ mod tests {
             home.push("d".repeat(200));
         }
         fs::create_dir_all(&home).unwrap();
-        let archives = Archives::new(Url::parse(Archives::GITHUB).unwrap(), None);
+        let archives = Archives::new(Url::parse(github::API).unwrap(), None);
         let holder = Wrapper::new(1, Utc::now());
         let mut copies = Copies::new(&mut store, root.path(), "k", &archives, holder, Utc::now);
         let from = copies.newest(&Place::Own, &plugin).unwrap().unwrap();

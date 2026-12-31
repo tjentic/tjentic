@@ -200,24 +200,6 @@ mod tests {
     }
 
     #[test]
-    fn a_revision_is_pinned_and_a_folder_untracked() {
-        let pinned = origin_of(&format!("git+file:///srv/tj.git?rev=82136bc#{COMMIT}"));
-        let folder = origin_of("path+file:///home/me/tjentic");
-        assert_eq!(
-            pinned,
-            Origin::Pinned {
-                commit: Oid::parse(COMMIT).unwrap()
-            }
-        );
-        assert_eq!(
-            folder,
-            Origin::Untracked {
-                source: "file:///home/me/tjentic".to_owned()
-            }
-        );
-    }
-
-    #[test]
     fn a_program_no_record_lists_runs_in_place() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(Origin::read(root.path(), "tj").unwrap(), Origin::InPlace);

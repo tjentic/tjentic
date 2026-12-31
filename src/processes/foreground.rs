@@ -1,9 +1,13 @@
 use std::{
     fs::{File, OpenOptions},
     io,
+    os::fd::AsFd as _,
+    thread,
+    time::{Duration, Instant},
 };
 
 use nix::{
+    poll::{PollFd, PollFlags, PollTimeout, poll},
     sys::{
         signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask},
         termios::{SetArg, Termios, tcgetattr, tcsetattr},
@@ -29,11 +33,6 @@ pub enum HandError {
     #[error("cannot hand over the terminal")]
     HandOver(#[source] io::Error),
 }
-
-/// The terminal couldn't be taken back from a group.
-#[derive(Debug, Error)]
-#[error("cannot take back the terminal")]
-pub(super) struct TakeBackError(#[source] io::Error);
 
 /// The controlling terminal, `/dev/tty`, whatever standard input is, and TJ's process group,
 /// whose foreground TJ hands a child and takes back, with the settings the terminal had when TJ
@@ -67,6 +66,28 @@ impl Foreground {
         Ok(tcgetpgrp(&self.terminal)? == self.ours)
     }
 
+    /// Wait up to `wait` for the terminal to go, as when its tab closes, and return whether it
+    /// has. A terminal that closes signals only its first process and its foreground, which is
+    /// the client's, so a `tj` under a shell or a script isn't told otherwise.
+    pub(super) fn is_gone_within(&self, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        let mut looks = [PollFd::new(self.terminal.as_fd(), PollFlags::empty())];
+        let timeout = PollTimeout::try_from(wait).unwrap_or(PollTimeout::MAX);
+        let polled = poll(&mut looks, timeout);
+        let said = looks[0].revents().unwrap_or(PollFlags::empty());
+        // Its first process may have ended and left it open, which only its foreground says.
+        if said.intersects(PollFlags::POLLHUP | PollFlags::POLLERR)
+            || tcgetpgrp(&self.terminal).is_err()
+        {
+            return true;
+        }
+        // macOS can't wait on a terminal, and says so at once.
+        if polled.is_ok_and(|ready| ready > 0) {
+            thread::sleep(until.saturating_duration_since(Instant::now()));
+        }
+        false
+    }
+
     /// Give `group` the foreground if TJ's group holds it, saving the terminal's settings first,
     /// then let it run in case it read the terminal before it had the foreground and was
     /// stopped. When TJ's group doesn't hold it, it isn't TJ's to give, and nothing changes.
@@ -87,21 +108,20 @@ impl Foreground {
     /// saved when it was handed over, if TJ ever handed it over and `group` holds it, or the
     /// group holding it has emptied, as when `group` has exited: otherwise the terminal is the
     /// shell's or another job's, and TJ leaves it alone.
-    pub(super) fn take_back(&self, group: Group) -> Result<(), TakeBackError> {
+    pub(super) fn take_back(&self, group: Group) -> io::Result<()> {
         let Some(saved) = &self.saved else {
             return Ok(());
         };
-        let take_back = |errno: nix::Error| TakeBackError(errno.into());
-        let group = Pid::try_from(group).map_err(|error| TakeBackError(io::Error::other(error)))?;
-        let holder = tcgetpgrp(&self.terminal).map_err(take_back)?;
+        let group = Pid::try_from(group).map_err(io::Error::other)?;
+        let holder = tcgetpgrp(&self.terminal)?;
         if holder != group && killpg(holder, None) != Err(nix::Error::ESRCH) {
             return Ok(());
         }
         quietly(|| {
             tcsetpgrp(&self.terminal, self.ours)?;
             tcsetattr(&self.terminal, SetArg::TCSANOW, saved)
-        })
-        .map_err(take_back)
+        })?;
+        Ok(())
     }
 }
 

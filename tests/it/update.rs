@@ -4,7 +4,7 @@
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -180,12 +180,16 @@ impl Install {
     }
 
     fn command(&self, arguments: &[&str], extra: &[(&str, &str)]) -> Command {
+        self.command_of(&self.program(), arguments, extra)
+    }
+
+    fn command_of(&self, program: &Path, arguments: &[&str], extra: &[(&str, &str)]) -> Command {
         let path = std::env::join_paths(
             std::iter::once(self.path("bin"))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
-        let mut command = Command::new(self.program());
+        let mut command = Command::new(program);
         super::scratch(&mut command, self.folder.path())
             .current_dir(self.folder.path())
             .args(arguments)
@@ -208,16 +212,12 @@ impl Install {
         let input = self.path("input");
         let message = serde_json::json!({"type": "user", "message": {"content": text}});
         fs::write(&input, format!("{message}\n")).unwrap();
-        let template = self.command(&[], &[]);
-        let mut chat = Command::new(relay);
-        for (name, value) in template.get_envs() {
-            match value {
-                Some(value) => chat.env(name, value),
-                None => chat.env_remove(name),
-            };
-        }
+        let mut chat = self.command_of(
+            &relay,
+            &["--input-format", "stream-json", "--resume", super::THREAD],
+            &[],
+        );
         chat.current_dir(self.path("home"))
-            .args(["--input-format", "stream-json", "--resume", super::THREAD])
             .stdin(fs::File::open(input).unwrap());
         super::output_of_a_copy(&mut chat)
     }

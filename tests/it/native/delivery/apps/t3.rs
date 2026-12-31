@@ -1370,11 +1370,13 @@ exec '{1}' "$@"
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     app.send(&json!({"id":"slow","method":"thread/resume","params":{"threadId":saved}}));
     let waiting = hold.with_extension("waiting");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // Starting Codex can take over ten seconds while the other cases run.
+    let started_by = std::time::Instant::now() + Duration::from_mins(1);
     while !waiting.exists() {
-        assert!(std::time::Instant::now() < deadline);
+        assert!(std::time::Instant::now() < started_by);
         std::thread::sleep(Duration::from_millis(20));
     }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
     app.send(&json!({"id":"fork","method":"thread/fork","params":{
         "threadId":source,
         "config":{"mcp_servers.docs.command":"true","mcp_servers.docs.cwd":other}

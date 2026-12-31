@@ -25,3 +25,7 @@ mode = "refuse"
 [gates.items.ownership]
 # A session doesn't take an item another open session owns.
 mode = "refuse"
+
+[gates.pull-requests.overlap]
+# A pull request that changes the files of an earlier open one is stacked on it, or says why not.
+mode = "refuse"

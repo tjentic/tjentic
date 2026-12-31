@@ -259,7 +259,7 @@ impl Environment {
         })
     }
 
-    /// Use the selected release's own instructions and context limits. The pinned
+    /// Use the selected release's own instructions and largest context. The pinned
     /// client also derives tools from model metadata, even when feature flags are off.
     pub(super) fn restrict(&mut self, pass: &Pass, model: &Model) -> Result<(), Cause> {
         self.check_profile()?;
@@ -473,6 +473,14 @@ impl Catalog {
                     | "supports_reasoning_effort_updates"
             )
         });
+        // Codex runs at the default unless told otherwise, and compacts a change that exceeds it.
+        if let Some(largest) = entry
+            .get("max_context_window")
+            .filter(|size| size.is_u64())
+            .cloned()
+        {
+            entry.insert("context_window".into(), largest);
+        }
         entry.insert("shell_type".into(), "disabled".into());
         entry.insert("node_repl_disabled".into(), true.into());
         entry.insert("experimental_supported_tools".into(), json!([]));
@@ -665,6 +673,31 @@ mod tests {
             let alias = root.path().join("alias");
             std::os::unix::fs::symlink(&checkout, &alias).unwrap();
             assert!(index_directory(&alias, &checkout).is_err());
+        }
+    }
+
+    #[test]
+    fn a_review_uses_the_largest_context_its_model_lists() {
+        let model = Model::new("chosen".into(), Effort::new("high".into()).unwrap()).unwrap();
+        for (listed, used) in [
+            (
+                json!({"context_window":272_000,"max_context_window":872_000}),
+                872_000,
+            ),
+            (
+                json!({"context_window":272_000,"max_context_window":null}),
+                272_000,
+            ),
+            (json!({"context_window":272_000}), 272_000),
+        ] {
+            let mut entry = listed.clone();
+            entry["slug"] = json!("chosen");
+            let other = json!({"slug":"other","context_window":1,"max_context_window":2});
+            let catalog: Catalog =
+                serde_json::from_value(json!({"models":[other, entry]})).unwrap();
+            let written: Value =
+                serde_json::from_slice(&catalog.restrict(&model).unwrap()).unwrap();
+            assert_eq!(written["models"][0]["context_window"], used, "{listed}");
         }
     }
 
@@ -877,7 +910,9 @@ required = true
                 0.into(),
             ),
         ]);
-        let model = Model::new("gpt-6.2-sol".into(), Effort::new("xhigh".into()).unwrap()).unwrap();
+        // Its default context is too small for the largest prompt below, and its maximum isn't.
+        let model =
+            Model::new("gpt-6.2-astra".into(), Effort::new("xhigh".into()).unwrap()).unwrap();
         environment.restrict(&pass, &model).unwrap();
         let prompt = format!(
             "{}\n@{}\nTJ_CHANGE_TAIL_MARKER",

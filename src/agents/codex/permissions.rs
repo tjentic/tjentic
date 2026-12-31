@@ -1,6 +1,7 @@
 use std::fmt;
 
 use serde::Deserialize;
+use serde_json::{Map, Value as Json};
 use serde_with::{DefaultOnError, serde_as};
 use toml::{Table, Value};
 
@@ -79,6 +80,8 @@ struct Active {
 struct Compiled {
     #[serde(rename = "type")]
     kind: String,
+    #[serde(flatten)]
+    rest: Map<String, Json>,
 }
 
 /// Its sandbox as Codex's older setting names it.
@@ -91,6 +94,18 @@ struct Policy {
 }
 
 impl Recorded {
+    /// These, which a switch at rest recorded after `turn`. It leaves out the older setting's
+    /// sandbox, which is still the turn's while what that came to is the same.
+    pub(super) fn after(self, turn: &Self) -> Self {
+        let profile = &self.permission_profile;
+        let same = profile.is_some() && *profile == turn.permission_profile;
+        let kept = turn.sandbox_policy.as_ref().filter(|_| same).cloned();
+        Self {
+            sandbox_policy: self.sandbox_policy.or(kept),
+            ..self
+        }
+    }
+
     /// The permissions these are; the strictest where they name none TJ can give another thread.
     pub(super) fn permissions(self) -> Permissions {
         if self.approval_policy.as_deref() == Some(UNTRUSTED) {

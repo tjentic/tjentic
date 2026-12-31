@@ -46,8 +46,8 @@ pub(super) struct Latest {
     pub(super) setting: Option<Setting>,
     /// Whether it is in Codex's Plan mode, or another that isn't the default.
     pub(super) planning: bool,
-    /// What it may do without asking.
-    pub(super) permissions: Option<Permissions>,
+    /// What it may do without asking, as the latest line that says so records it.
+    recorded: Option<Recorded>,
     /// What its own replies used.
     pub(super) spent: Spent,
 }
@@ -148,6 +148,11 @@ impl Settings {
 }
 
 impl Latest {
+    /// What it may do without asking, the strictest where it doesn't say.
+    pub(super) fn permissions(&self) -> Permissions {
+        self.recorded.clone().unwrap_or_default().permissions()
+    }
+
     /// Whether a turn goes on in the Codex that has run `since` then. One that began before was
     /// cut off with the Codex it ran in, which wrote no end of it.
     pub(super) fn in_turn(&self, since: DateTime<Utc>) -> bool {
@@ -168,7 +173,8 @@ impl Latest {
                 self.planning = settings
                     .collaboration_mode
                     .is_some_and(|mode| mode.mode != DEFAULT_MODE);
-                self.permissions = Some(settings.permissions.permissions());
+                let before = self.recorded.take().unwrap_or_default();
+                self.recorded = Some(settings.permissions.after(&before));
             }
             Line::EventMsg {
                 payload: Event::TaskStarted,
@@ -299,6 +305,36 @@ mod tests {
         let mut cut = event("task_started");
         cut["timestamp"] = json!(since - TimeDelta::seconds(1));
         assert_eq!(says(&[cut]), (false, None, false));
+    }
+
+    /// Codex 0.172.0 records the older setting's sandbox with a turn and not with a switch at rest.
+    #[test]
+    fn a_switch_at_rest_keeps_the_older_sandbox_until_it_changes_the_permissions() {
+        let profile = |writes: &str| json!({"type": "managed", "file_system": {"entries": [{"path": writes}]}});
+        let turn = json!({"type": "turn_context", "payload": {"approval_policy": "on-request",
+            "permission_profile": profile("/work"),
+            "sandbox_policy": {"type": "workspace-write", "network_access": false}}});
+        let switched = |policy: &str, profile: serde_json::Value| {
+            json!({"type": "event_msg", "payload": {"type": "thread_settings_applied",
+                "thread_settings": {"approval_policy": policy, "permission_profile": profile}}})
+        };
+        let mut latest = Latest::default();
+        let mut says = |line: &serde_json::Value| {
+            let line = serde_json::from_value(line.clone()).unwrap();
+            latest.add(line, Uuid::new_v4());
+            latest.permissions()
+        };
+
+        let began = says(&turn);
+        assert_ne!(began, Permissions::default());
+        assert_eq!(says(&switched("on-request", profile("/work"))), began);
+        let asks_less = says(&switched("never", profile("/work")));
+        assert_ne!(asks_less, began);
+        assert_ne!(asks_less, Permissions::default());
+        for other in [profile("/data"), json!(null)] {
+            says(&turn);
+            assert_eq!(says(&switched("on-request", other)), Permissions::default());
+        }
     }
 
     #[test]

@@ -81,8 +81,8 @@ impl records::Records for Records {
     fn last(&mut self, conversation: Uuid) -> Result<Last, records::ReadError> {
         let latest = self.latest(conversation)?.unwrap_or_default();
         Ok(Last {
+            permissions: latest.permissions().to_string(),
             setting: latest.setting,
-            permissions: latest.permissions.unwrap_or_default().to_string(),
         })
     }
 

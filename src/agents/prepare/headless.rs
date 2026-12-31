@@ -12,7 +12,7 @@ use url::Url;
 use super::{
     Awake, Cause, Child, Endings, Folders, LOOK, Launch, OpenError, Opened, Opening, Ready,
     RunError, Screen, Seat, Store, Tab, Title, Waited, Worker, Worktree, ending, lock, report,
-    settled,
+    settled, signals,
 };
 use crate::domain::{
     lane::{
@@ -25,6 +25,8 @@ use crate::domain::{
         ports::{Output, Runner, Subagents},
     },
 };
+#[cfg(unix)]
+use crate::terminal::tmux::ServerFolder;
 
 /// The store holds no whole record of a subagent.
 #[derive(Debug, Error)]
@@ -48,8 +50,9 @@ pub fn subagent<D: Runner, E: Into<Cause>>(
     folders: &Folders,
     api: Option<&Url>,
 ) -> Result<(), OpenError> {
-    let endings = Endings::take()?;
-    let store = Store::open(folders.state()?)?;
+    let state = folders.state()?;
+    let endings = Endings::take(signals::Work::Client, Store::refusing(state))?;
+    let store = Store::open(state)?;
     let (mut tab, link) = Tab::reach(folders, api, endings, store)?;
     let state = match tab.run_subagent(make, id) {
         Ok(Some(finished)) => State::Finished(finished),
@@ -185,6 +188,13 @@ impl Opened {
         let [out, errors] = ["printed", "errors"].map(|name| self.scratch.join(name));
         let create = |path| File::create(path).map_err(RunError::Output);
         let mut command = screen.command(&ready.start);
+        #[cfg(unix)]
+        let servers = self.servers(tab, screen.conversation)?;
+        #[cfg(unix)]
+        command.env(ServerFolder::VARIABLE, servers.path());
+        if let Some(conversation) = screen.conversation {
+            tab.endings.runs(conversation);
+        }
         command
             .stdin(Stdio::null())
             .stdout(create(&out)?)
@@ -211,6 +221,13 @@ impl Opened {
         if let (_, Err(error)) = ending::close(child) {
             report(&format!(
                 "ending what the client started: {}",
+                error.display_full()
+            ));
+        }
+        #[cfg(unix)]
+        if let Err(error) = servers.remove_unused() {
+            report(&format!(
+                "removing the folder of the subagent's tmux: {}",
                 error.display_full()
             ));
         }

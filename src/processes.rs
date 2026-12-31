@@ -1,3 +1,5 @@
+/// Which agent asked a process to end, and whether it may.
+pub mod asker;
 /// Children a session starts, each in a process group or job of its own.
 pub mod child;
 /// Ending a session's process groups, and those of a session process that died.
@@ -175,7 +177,8 @@ impl Ancestor {
         Self::of(std::process::id())
     }
 
-    /// The process `pid` and the ones it runs under, as [`Self::all`] gives them.
+    /// The process `pid` and the ones it runs under, nearest first, or none when they can't be
+    /// read.
     pub fn of(pid: u32) -> Vec<Self> {
         let mut table = Self::table();
         let mut found = Vec::new();

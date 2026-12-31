@@ -11,12 +11,13 @@ use std::{
 
 use chrono::Utc;
 use diesel::connection::SimpleConnection as _;
+use nix::sys::signal::Signal;
 use serde_json::json;
 
 use super::{
     Reaper,
     claude::{Rig, after, eventually, git, in_kitty},
-    scratch, sql, state,
+    scratch, signal, sql, state,
 };
 
 fn stderr(output: &Output) -> String {
@@ -141,8 +142,7 @@ impl<'a> Open<'a> {
 
     /// End the tab, which ends the client.
     pub(super) fn end(mut self) {
-        let ended = Command::new("kill").arg(self.tab.id().to_string()).status();
-        assert!(ended.unwrap().success());
+        signal(self.tab.id(), Signal::SIGTERM);
         self.tab.wait().unwrap();
     }
 }

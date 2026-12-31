@@ -12,6 +12,7 @@ use std::{
 };
 
 use chrono::Utc;
+use nix::sys::signal::Signal;
 use serde_json::json;
 use uuid::Uuid;
 use zbus::{
@@ -24,6 +25,7 @@ use super::{
     claude::{Rig, eventually},
     restarts::Open,
     review::{Forge, silent_bus},
+    signal,
     subagents::{ASKS, worker, working},
 };
 
@@ -229,8 +231,7 @@ fn a_session_holds_sleep_off_while_it_works_and_not_while_it_rests() {
         gnome.at("-a TJ session is working").is_some()
     });
 
-    let ended = Command::new("kill").arg(session.id().to_string()).status();
-    assert!(ended.unwrap().success());
+    signal(session.id(), Signal::SIGTERM);
     session.wait().unwrap();
 }
 

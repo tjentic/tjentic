@@ -27,7 +27,7 @@ use tj::{
             Lane,
             judgement::{self, Answer, Call, Door, Judgement, Reason},
         },
-        session::Handle,
+        session::{Handle, Launch},
         tab::Items,
         tracker::Reference,
         usage::{Asked, Place},
@@ -40,7 +40,9 @@ use tj::{
         Store,
         handoffs::{self, NewItem, Offer},
     },
-    terminal::{self, Tab, TabError, Terminal, recover, script::Script, system::System},
+    terminal::{
+        self, Tab, TabError, Terminal, recover, script::Script, system::System, tmux::ServerFolder,
+    },
     update::{gate, program},
     worktree::Worktree,
 };
@@ -54,8 +56,9 @@ use super::{
 /// What comes before the model a tab opens on, where that isn't its lane's own.
 const OPENING: &str = "opening on";
 
-/// The variables the recipient's tab gets from the sender, so it runs on the same folders and
-/// profiles, since a terminal starts a tab from its own environment.
+/// The variables the recipient's tab gets from the sender, or has cleared where the sender has
+/// none, so it runs on the same folders and profiles, since a terminal starts a tab from its own
+/// environment.
 const PASSED: [&str; 9] = [
     "PATH",
     "HOME",
@@ -67,6 +70,9 @@ const PASSED: [&str; 9] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
 ];
+
+/// The variables by which a program finds the tmux server it runs in or uses.
+const SERVER: [&str; 3] = ["TMUX", "TMUX_PANE", "TMUX_TMPDIR"];
 
 /// The full help of the option that takes a delegation's lane: what each lane is for.
 pub(super) fn lane_help() -> String {
@@ -136,6 +142,80 @@ pub(crate) struct StatusArgs {
     /// Print structured results.
     #[arg(long)]
     json: bool,
+}
+
+/// Where a handoff comes from, by which TJ finds the terminal to open the recipient's tab in.
+struct Sender {
+    /// The processes it runs under, nearest first.
+    ancestors: Vec<Ancestor>,
+    /// Its variables.
+    environment: Vec<(OsString, OsString)>,
+}
+
+impl Sender {
+    /// The `tj` that runs the client of the session `caller`, as it started, since its client
+    /// isn't given the terminal's address and adds variables of its own; or this process, when
+    /// no such `tj` runs or its variables can't be read. TJ's state folder is `state`.
+    fn find(store: &mut Store, caller: Option<Handle>, state: &Path) -> Result<Self> {
+        // The client's process group names that `tj` before the client's session is known. A
+        // handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
+        // the recorded session names it.
+        let ancestors = Ancestor::all();
+        let clients = store.groups()?;
+        let recorded = match caller {
+            Some(handle) => store.session(handle)?,
+            None => None,
+        };
+        // A client gives its commands another conversation after `/clear`, and a tmux server its
+        // agent started is under no `tj`. The folder of that server still names the session.
+        let servers = ServerFolder::of_this_process(state);
+        let named = match &servers {
+            Some(servers) => store.open_launches()?.into_iter().rev().find(|launch| {
+                let conversation = launch.session().map(Handle::native_id);
+                servers.is_of(launch.id().into_untyped_uuid())
+                    || conversation.is_some_and(|id| servers.is_of(id))
+            }),
+            None => None,
+        };
+        let above = ancestors.iter().find_map(|ancestor| {
+            clients
+                .iter()
+                .map(|(wrapper, _)| *wrapper)
+                .find(|wrapper| wrapper.pid() == ancestor.pid)
+        });
+        // The first that still runs: a conversation may be recorded under a `tj` that has ended.
+        let started = [
+            above,
+            recorded.and_then(|session| session.wrapper()),
+            named.as_ref().map(Launch::wrapper),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|wrapper| Some((wrapper, Table.environment(wrapper)?)));
+        Ok(match started {
+            Some((wrapper, environment)) => Self {
+                ancestors: Ancestor::of(wrapper.pid()),
+                environment,
+            },
+            None => Self {
+                ancestors,
+                environment: std::env::vars_os()
+                    // The user doesn't see what opens in an agent's own tmux.
+                    .filter(|(name, _)| {
+                        servers.is_none() || !SERVER.iter().any(|address| name == address)
+                    })
+                    .collect(),
+            },
+        })
+    }
+
+    /// The value of its variable `name`.
+    fn variable(&self, name: &str) -> Option<OsString> {
+        self.environment
+            .iter()
+            .find(|(set, _)| set == name || cfg!(windows) && set.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    }
 }
 
 impl Handoff {
@@ -756,13 +836,12 @@ impl Checked {
     }
 }
 
-/// How a recipient's tab opens from here: the terminals to try, best first, and the variables
-/// the sender's `tj` started with, without what its client added for what it runs.
+/// How a recipient's tab opens from here: the terminals to try, best first.
 pub(super) struct Opener {
     terminals: Vec<Box<dyn Terminal>>,
-    sender: Vec<(OsString, OsString)>,
-    /// The recipient's.
-    environment: Vec<(OsString, OsString)>,
+    sender: Sender,
+    /// The recipient's variables, where one without a value is cleared.
+    environment: [(OsString, Option<OsString>); PASSED.len()],
 }
 
 /// An offer and what became of its tab.
@@ -783,33 +862,8 @@ impl Opener {
         store: &mut Store,
         caller: Option<Handle>,
     ) -> Result<Self> {
-        let ancestors = Ancestor::all();
-        // The client's process group names its `tj` before the client's session is known. A
-        // handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
-        // the recorded session names it.
-        let clients = store.groups()?;
-        let recorded = match caller {
-            Some(handle) => store.session(handle)?,
-            None => None,
-        };
-        let sender: Vec<_> = ancestors
-            .iter()
-            .find_map(|ancestor| {
-                clients
-                    .iter()
-                    .map(|(wrapper, _)| *wrapper)
-                    .find(|wrapper| wrapper.pid() == ancestor.pid)
-            })
-            .or_else(|| recorded?.wrapper())
-            .and_then(|wrapper| Table.environment(wrapper))
-            .unwrap_or_else(|| std::env::vars_os().collect());
-        // Codex starts its tool servers with few of its own variables.
-        let variable = |name: &str| {
-            std::env::var_os(name).or_else(|| {
-                let (_, value) = sender.iter().find(|(key, _)| key == name)?;
-                Some(value.clone())
-            })
-        };
+        let sender = Sender::find(store, caller, invocation.folders.state()?)?;
+        let variable = |name: &str| sender.variable(name);
         let settings = config::File::new(invocation.folders.config()?);
         let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
             // The desktop starts it there, so there must be one.
@@ -818,7 +872,7 @@ impl Opener {
             }
             vec![Box::new(template)]
         } else {
-            let (found, default) = terminal::detect(variable, &ancestors);
+            let (found, default) = terminal::detect(variable, &sender.ancestors);
             if found.is_empty() {
                 default.with_context(|| {
                     format!(
@@ -830,10 +884,15 @@ impl Opener {
             }
             found
         };
-        let environment = PASSED
-            .iter()
-            .filter_map(|name| variable(name).map(|value| ((*name).into(), value)))
-            .collect();
+        // A client may keep its profile's folder from the commands it runs, while the transfer is
+        // in the store that this process's own folders name.
+        let environment = PASSED.map(|name| {
+            let value = std::env::var_os(name).or_else(|| {
+                let is_profile = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name);
+                is_profile.then(|| sender.variable(name)).flatten()
+            });
+            (name.into(), value)
+        });
         Ok(Self {
             terminals,
             sender,
@@ -924,7 +983,7 @@ impl Opener {
             match terminal::open(
                 terminal.as_ref(),
                 tab,
-                &self.sender,
+                &self.sender.environment,
                 &AtomicBool::new(false),
             ) {
                 Ok(()) => {

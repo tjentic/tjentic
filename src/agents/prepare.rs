@@ -31,6 +31,8 @@ use std::{
 
 use chrono::{DateTime, TimeDelta, Utc};
 use display_full_error::DisplayFullErrorExt as _;
+#[cfg(unix)]
+use newtype_uuid::GenericUuid as _;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use url::Url;
@@ -83,7 +85,7 @@ use crate::{
         Ancestor, CodexScreens, Table,
         child::{self, Child, Seat, WaitError, Waited},
         ending,
-        signals::{AtomicBoolExt as _, Endings, EndingsError},
+        signals::{self, AtomicBoolExt as _, Endings, EndingsError},
     },
     project::{
         items,
@@ -100,6 +102,9 @@ use crate::{
     update::{gate, outdated::Outdated},
     worktree::{DiscoverError, LOCATION_VARIABLES, Worktree},
 };
+
+#[cfg(unix)]
+use crate::terminal::tmux::{ServerFolder, ServerFolderError};
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.
@@ -257,6 +262,10 @@ pub enum RunError {
     /// The launch couldn't be recorded.
     #[error(transparent)]
     Record(Cause),
+    /// The folder of the session's own tmux servers couldn't be created.
+    #[cfg(unix)]
+    #[error(transparent)]
+    Tmux(#[from] ServerFolderError),
     /// The client's program couldn't be started.
     #[error(transparent)]
     Child(#[from] child::StartError),
@@ -905,7 +914,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         });
     }
     // Taken before anything starts, so a closed tab still ends what this launch started.
-    let endings = Endings::take()?;
+    let endings = Endings::take(signals::Work::Client, Store::refusing(state))?;
     let mut store = Store::open(state)?;
     Outdated::announce(&mut store);
     let (mut tab, link) = Tab::reach(folders, api, endings, store)?;
@@ -1684,6 +1693,19 @@ impl Opened {
         }
     }
 
+    /// The folder of the tmux servers its agent starts, named for `conversation`, so recovering
+    /// that finds one its agent left running.
+    #[cfg(unix)]
+    fn servers(
+        &self,
+        tab: &Tab<'_>,
+        conversation: Option<Handle>,
+    ) -> Result<ServerFolder, ServerFolderError> {
+        let id = conversation.map_or(*self.launch.as_untyped_uuid(), Handle::native_id);
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        ServerFolder::create(id, runtime.as_deref(), tab.state)
+    }
+
     /// Run `screen` for `start`, in the foreground in a process group of its own, until it exits,
     /// this process is asked to end, or a restart it is due is ready to take over; then end
     /// everything it started.
@@ -1698,7 +1720,14 @@ impl Opened {
     ) -> Result<Ran, RunError> {
         let (runtime, endings) = (&tab.runtime, &tab.endings);
         let conversation = screen.conversation;
-        let command = screen.command(start);
+        let mut command = screen.command(start);
+        #[cfg(unix)]
+        let servers = self.servers(tab, conversation)?;
+        #[cfg(unix)]
+        command.env(ServerFolder::VARIABLE, servers.path());
+        if let Some(conversation) = conversation {
+            endings.runs(conversation);
+        }
         // Asked first, since a terminal can be slow to answer.
         let terminal = terminal::renames(|name| std::env::var_os(name), &Ancestor::all());
         // The last moment an ending stops the client before it starts; held notices then stay
@@ -1768,9 +1797,18 @@ impl Opened {
                 process: group.leader(),
                 since,
             };
+            #[cfg(unix)]
+            let (with_servers, no_client) = mpsc::channel();
+            #[cfg(unix)]
+            scope.spawn({
+                let servers = &servers;
+                move || servers.keep(&no_client)
+            });
             let waited = tab.wait(driver, &mut child, client, self, start, conversation);
             stopped.store(true, Ordering::Release);
             drop(running);
+            #[cfg(unix)]
+            drop(with_servers);
             // At once, since a client that gives way may begin another turn. The threads take up
             // to half a second to stop.
             let closed = ending::close(child);
@@ -1780,6 +1818,13 @@ impl Opened {
         if let Err(error) = ended {
             report(&format!(
                 "ending what the client started: {}",
+                error.display_full()
+            ));
+        }
+        #[cfg(unix)]
+        if let Err(error) = servers.remove_unused() {
+            report(&format!(
+                "removing the folder of the session's tmux: {}",
                 error.display_full()
             ));
         }
@@ -1820,7 +1865,12 @@ impl Screen {
         // No parent session's markers: the client marks its own session. Nor Git's location
         // variables, which a hook or alias that started `tj` exports: the client's own Git
         // commands would act on that repository, not the folder's.
-        for name in Caller::MARKERS.into_iter().chain(LOCATION_VARIABLES) {
+        // Nor the terminal's address, by which it could close another session's tab.
+        for name in Caller::MARKERS
+            .into_iter()
+            .chain(LOCATION_VARIABLES)
+            .chain(terminal::ADDRESS)
+        {
             command.env_remove(name);
         }
         command.envs(self.environment.iter().map(|(name, value)| (name, value)));

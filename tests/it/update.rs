@@ -610,6 +610,59 @@ fn two_at_once_build_once() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn another_session_s_agent_can_t_end_an_update_and_is_told_whose_it_is() {
+    use std::process::Stdio;
+
+    use tj::{domain::session::Handle, sqlite::Store};
+
+    use super::claude::eventually;
+
+    const OWN: &str = "019a0000-0000-7000-8000-00000000000a";
+    const OTHER: &str = "019a0000-0000-7000-8000-00000000000b";
+
+    let install = Install::new(1);
+    install.builds(3);
+    let marks = |id| [("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", id)];
+    let update = install
+        .command(&REVIEW, &marks(OWN))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    eventually("the build never started", || {
+        install
+            .builds_run()
+            .iter()
+            .any(|line| !line.starts_with("rustup "))
+    });
+
+    // In the background of a shell that has gone, so what runs this test isn't above both.
+    let asked = Command::new("sh")
+        .args(["-c", "(sleep 0.3; kill \"$0\"; sleep 0.5) & exit 0"])
+        .arg(update.id().to_string())
+        .envs(marks(OTHER))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(asked.success());
+
+    let output = update.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    let other = Handle::parse(&format!("claude:{OTHER}")).unwrap();
+    let told = Store::open(&install.state())
+        .unwrap()
+        .pending_messages(other)
+        .unwrap();
+    let [message] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    let text = message.body().as_str();
+    assert!(text.contains(&format!("claude:{OWN}")), "{text}");
+}
+
 #[test]
 fn builds_that_follow_no_branch_start_with_a_notice() {
     let install = Install::new(1);

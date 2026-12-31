@@ -296,8 +296,9 @@ impl Child {
         }
     }
 
-    /// Wait for up to `time` until it exits, unless this process is asked to end first. Once it
-    /// has, or this process is to, end it with [`super::ending::end`], which also ends what it left
+    /// Wait for up to `time` until it exits, unless this process is asked to end or the terminal
+    /// the child was given has gone first. Once it has exited, or this process is to end, end it
+    /// with [`super::ending::end`], which also ends what it left
     /// running.
     pub fn wait_for(&mut self, time: Duration, endings: &Endings) -> Result<Waited, WaitError> {
         let until = Instant::now() + time;
@@ -305,7 +306,14 @@ impl Child {
             if let Some(status) = self.try_wait()? {
                 return Ok(Waited::Exited(status));
             }
-            if endings.wait(POLL) {
+            #[cfg(unix)]
+            let ends = match &self.foreground {
+                Some(terminal) => terminal.is_gone_within(POLL) || endings.asked(),
+                None => endings.wait(POLL),
+            };
+            #[cfg(windows)]
+            let ends = endings.wait(POLL);
+            if ends {
                 return Ok(Waited::Asked);
             }
             if Instant::now() >= until {

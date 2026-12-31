@@ -114,7 +114,7 @@ A session that is already running stays on its model when that reaches a limit.
 
 A handoff works from any terminal, on Linux, macOS and Windows. TJ writes a script that runs the recipient, and the system opens it in your default terminal. A terminal that TJ starts itself gets the variables your own `tj` started with, not what your client added for the commands it runs. The window outlives your session, and waits at the end so you can read the last words.
 
-Three terminals take a command that opens a tab beside yours, so TJ tries that first when your session runs in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). When the terminal refuses, TJ says so and opens your default terminal instead.
+Three terminals take a command that opens a tab beside yours, so TJ tries that first when your session's `tj` started in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). This is the terminal your session's `tj` is in, also when your agent hands off from a tmux of its own. When the terminal refuses, TJ says so and opens your default terminal instead.
 
 - **On Linux**, the default terminal is `$TERMINAL`, or else what `xdg-terminal-exec` or `x-terminal-emulator` starts. TJ runs `$TERMINAL` with `-e`. When none of them is there, TJ refuses the handoff before it records anything, and asks you to set `$TERMINAL`.
 - **Over SSH, or with no screen**, the recipient runs in a tmux session, and TJ's answer gives the command that attaches to it. Without tmux, and on Windows over SSH, TJ refuses the handoff before it records anything.
@@ -130,7 +130,7 @@ On Linux and macOS, a command that is the terminal itself goes on after your ses
 
 On Windows, the desktop starts this command, with the desktop's variables, so that it doesn't end with your session. Over SSH there is no desktop, and TJ refuses the handoff. TJ then can't see a failure after the start, such as a terminal that wasn't running to be asked. The recipient's offer waits, and `tj handoff --retry` opens it again.
 
-`{command}` stands for the command that runs the script, which sets the folder, the title and the variables itself. An argument that is only `{command}` becomes one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold it.
+`{command}` stands for the command that runs the script, which sets the title and the variables itself. The recipient opens in the item's worktree, whatever folder the window starts in. An argument that is only `{command}` becomes one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold it.
 
 ## Wait for a linked pull request
 
@@ -235,16 +235,26 @@ A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a sec
 - The pull request changes nothing against its base branch's tip.
 - Its newest record was written by a newer `tj`.
 
-Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When TJ can't post the comment, it sets `error` and prints the whole comment in the terminal, so its findings aren't lost, and says why:
+Ctrl-C, closing the terminal or a `SIGTERM`, unless [another session's agent](../sessions/README.md#what-an-agent-can-do-to-other-sessions) sent it, stops the passes and sets `error`. When TJ can't post the comment, it sets `error` and prints the whole comment in the terminal, so its findings aren't lost, and says why:
 
 - GitHub refused the comment, TJ couldn't read the comments to find the newest record, or the record is too large for a comment.
 - GitHub refused a later part of a continued comment. TJ deletes the parts it posted before it, so no reader meets findings a retry numbers again. Any part TJ can't delete is named, for you to delete.
-- GitHub's reply to a part was lost. TJ lists the comments: when the part is there, it counts as posted and TJ goes on. When it isn't, TJ deletes the parts before it as for a refused part. When the list can't be read, TJ deletes nothing and names the parts it posted, since GitHub may have posted the last one.
+- GitHub's reply to a part was lost. TJ never posts that part again in the same run. It lists the comments, up to 5 times over 15 seconds: when the part is there, it counts as posted and TJ goes on. When it isn't, TJ deletes the parts before it as for a refused part. When the list can't be read, TJ deletes nothing and names the parts it posted, since GitHub may have posted the last one.
+
+When the connection to GitHub fails, TJ makes the same call again after 1, 2, 4 and 8 seconds before the review gives up. Ctrl-C ends the pauses. This covers reading the pull request, fetching its commits, setting the status and posting the comment, but not a call GitHub leaves unanswered for a minute.
+
+A finished review whose comment wasn't posted is kept in TJ's state folder on your machine, and the terminal says so. Run `tj review` again: TJ posts it and sets its status without running a reviewer.
+
+- It first deletes any part of that comment an earlier run left on the pull request, so none is there twice.
+- It files nothing more. A finding that can wait stays open, with a File box to tick.
+- When GitHub refuses the kept review's text, or refuses to delete a part an earlier run left, TJ prints the review, drops it and reviews again on the next run. The terminal says so.
+- TJ drops the kept review and reviews again when the head, the base branch or its tip, the newest record or a ticked box has changed. It reads them again just before posting.
+- A review that didn't finish is never kept.
 
 While a review runs, from its start until its verdict is posted, TJ [keeps the computer awake](../sessions/README.md#keep-the-computer-awake):
 
 - When the computer refuses, or takes longer than 15 seconds to answer, `tj review` prints one line saying why and goes on. Ctrl-C stops the wait, and the whole review, before any status is set.
-- When the computer slept all the same and the review didn't finish, its status is `error` until it starts again by itself, from the start, once the computer has been awake for 30 seconds. Ctrl-C stops that wait too.
+- When the computer slept all the same and the review didn't finish, its status is `error` until it starts again by itself, once the computer has been awake for 30 seconds: from the start, or by posting the review it kept when only posting failed. Ctrl-C stops that wait too.
 
 A status belongs to one commit, so a new push needs a new review. When the pull request moves on while a review runs, `tj review` and its comment say so. A repository's ruleset can require the `review` status.
 

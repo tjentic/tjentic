@@ -1048,9 +1048,10 @@ fn fail_commits(profile: &Profile) -> std::path::PathBuf {
     let real = profile.folder("program/real");
     // The folder marks a development build, which keeps to the same store as the others here.
     std::fs::create_dir_all(real.join("examples")).unwrap();
-    std::fs::rename(&tj, real.join("tj")).unwrap();
+    std::fs::hard_link(&tj, real.join("tj")).unwrap();
+    let script = tj.with_extension("script");
     std::fs::write(
-        &tj,
+        &script,
         format!(
             r#"#!/bin/sh
 if [ "$1" != relay ]; then exec '{0}' "$@"; fi
@@ -1065,12 +1066,14 @@ exec '{0}' "$@" < "$request"
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&tj, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         &failing,
         "\"commit\":true\n\"action\":\"Close\"\n\"Standards\":{\"digest\":\\[\n",
     )
     .unwrap();
+    // In one step, as a chat that is starting may run `tj` at any moment.
+    std::fs::rename(script, tj).unwrap();
     failing
 }
 

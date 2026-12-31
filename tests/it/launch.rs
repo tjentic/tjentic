@@ -381,7 +381,7 @@ pub(super) fn on_terminal(command: &mut Command, typed: &str) -> Output {
     let mut keyboard = File::from(terminal.master);
     keyboard.write_all(typed.as_bytes()).unwrap();
     // The keyboard stays open until the command has ended.
-    let output = command.stdin(Stdio::from(terminal.slave)).output().unwrap();
+    let output = output_of_a_copy(command.stdin(Stdio::from(terminal.slave)));
     drop(keyboard);
     output
 }
@@ -552,7 +552,7 @@ fn an_own_yes_beside_one_for_a_whole_folder_is_shown_and_taken_back_apart() {
     let said = run(&project, false, "n\n");
     assert!(said.contains("on its own"), "{said}");
     assert!(said.contains("still covers it"), "{said}");
-    let said = run(&project, false, "");
+    let said = run(&project, false, "n\n");
     assert!(said.contains("Your yes for everything"), "{said}");
     assert!(!said.contains("on its own"), "{said}");
 }

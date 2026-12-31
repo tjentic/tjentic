@@ -5,7 +5,7 @@ mod service;
 pub(super) mod stream;
 pub(super) mod threads;
 
-use super::trust::{Trust, advice};
+use super::trust::{Scope, Trust, advice};
 use crate::{
     command::Group,
     development::{self, CommandExt as _},
@@ -490,7 +490,7 @@ impl Relay {
         }
         eprintln!(
             "tj: using an empty folder for this request. To trust the project, run in a terminal{}",
-            advice("tj trust", folder)
+            advice(Scope::Alone, folder)
         );
         Ok(Some(self.empty()?))
     }

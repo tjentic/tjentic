@@ -537,6 +537,65 @@ fn a_development_build_needs_an_installed_tj_on_path_and_not_itself() {
     }
 }
 
+/// Make `folder` one that Git takes for a repository.
+#[cfg(unix)]
+fn repository(folder: &std::path::Path) {
+    fs::create_dir_all(folder.join(".git/refs")).unwrap();
+    fs::write(folder.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_asks_again_for_a_folder_mistyped_with_dots_in_it() {
+    let machine = Machine::new();
+    machine.clients();
+    let home = fs::canonicalize(machine.root.path().join("home")).unwrap();
+    fs::create_dir(home.join("code")).unwrap();
+
+    let output = crate::launch::on_terminal(&mut machine.command(), "~/cdoe/../code\n~/code\n");
+
+    let asked = String::from_utf8(output.stderr).unwrap();
+    assert!(asked.contains("without . or .."), "{asked}");
+    let said = String::from_utf8(output.stdout).unwrap();
+    let folder = home.join("code");
+    assert!(
+        said.contains(&format!("You trust everything in {}", folder.display())),
+        "{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_asks_no_second_time_about_a_folder_you_refused_and_still_about_another() {
+    let machine = Machine::new();
+    machine.clients();
+    let home = fs::canonicalize(machine.root.path().join("home")).unwrap();
+    let above = home.join("code");
+    let (inside, other) = (above.join("team/app"), home.join("other"));
+    for folder in [&inside, &other] {
+        repository(folder);
+    }
+    fs::write(above.join("CLAUDE.md"), "").unwrap();
+    let refused = format!("Do you trust {}?", above.display());
+    let setup = |project: &PathBuf, typed: &str| {
+        let output = crate::launch::on_terminal(machine.command().current_dir(project), typed);
+        let [said, asked] =
+            [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+        assert_eq!(asked.matches(&refused).count(), 1, "{asked}");
+        (said, asked)
+    };
+
+    let (said, _) = setup(&inside, "~/code/team\nn\nn\n");
+    let untrusted = format!("you haven't trusted {}", above.display());
+    assert!(said.contains(&untrusted), "{said}");
+
+    fs::remove_file(machine.root.path().join("state/tjentic/trust.json")).unwrap();
+    let (said, asked) = setup(&other, "~/code/team\nn\ny\n");
+    let question = format!("Do you trust {}?", other.display());
+    assert!(asked.contains(&question), "{asked}");
+    assert!(!said.contains("you haven't trusted"), "{said}");
+}
+
 #[cfg(unix)]
 #[test]
 fn setup_asks_once_for_the_folder_that_holds_your_projects_and_then_for_none_in_it() {
@@ -547,8 +606,7 @@ fn setup_asks_once_for_the_folder_that_holds_your_projects_and_then_for_none_in_
     machine.clients();
     let home = fs::canonicalize(machine.root.path().join("home")).unwrap();
     let project = home.join("code/project");
-    fs::create_dir_all(project.join(".git/refs")).unwrap();
-    fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    repository(&project);
     fs::write(home.join("file"), "").unwrap();
     let above = home.parent().unwrap();
     fs::write(above.join("CLAUDE.md"), "").unwrap();
@@ -587,7 +645,8 @@ fn setup_asks_once_for_the_folder_that_holds_your_projects_and_then_for_none_in_
         "{said}"
     );
 
-    let again = on_terminal(&mut setup(), "");
+    // The answers end any question that comes back.
+    let again = on_terminal(&mut setup(), "\nn\n");
     assert_eq!(String::from_utf8_lossy(&again.stderr), "");
 }
 

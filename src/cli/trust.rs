@@ -11,7 +11,7 @@ use clap::Args;
 use tj::{
     agents::{
         self,
-        trust::{Subject, Trust, advice},
+        trust::{Scope, Subject, Trust, advice},
     },
     escape::StrExt as _,
 };
@@ -56,7 +56,7 @@ impl Trusting {
                  this in a terminal{}",
                 wide.display(),
                 folder.display(),
-                advice("tj trust --all", wide)
+                advice(Scope::Everything, wide)
             ))?;
         }
         if standing.subjects.is_empty() && standing.covering.is_empty() {

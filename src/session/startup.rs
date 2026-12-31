@@ -1768,9 +1768,9 @@ impl Opened {
     ) -> Result<Ran, RunError> {
         let (runtime, endings) = (&tab.runtime, &tab.endings);
         let conversation = screen.conversation;
-        let mut command = screen.command(start);
+        let command = screen.command(start);
         #[cfg(unix)]
-        let servers = self.servers(tab, conversation)?;
+        let (servers, mut command) = (self.servers(tab, conversation)?, command);
         #[cfg(unix)]
         command.env(ServerFolder::VARIABLE, servers.path());
         if let Some(conversation) = conversation {

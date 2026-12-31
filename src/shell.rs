@@ -36,8 +36,12 @@ pub struct Reading {
     /// Each command it runs, in order.
     pub runs: Vec<Run>,
     /// Each folder it runs `git commit` in, or the one it starts in where only the shell could
-    /// tell.
+    /// tell. Not one in a repository the text starts in a folder it makes, which has no changes
+    /// from before it.
     pub commits: Vec<PathBuf>,
+    /// Whether it commits to a repository whose folder its text doesn't tell, which
+    /// [`Self::commits`] leaves out.
+    pub unplaced: bool,
     /// Whether any of its text is not Bash that TJ can read, so what that does is not here.
     pub unread: bool,
 }
@@ -91,6 +95,7 @@ impl Reading {
             home,
             started: folder,
             made: HashSet::new(),
+            begun: HashSet::new(),
             options: ParserOptions::default(),
             scope: Scope {
                 folder: Some(folder.to_path_buf()),
@@ -137,6 +142,11 @@ impl Scope {
             self.arguments.clear();
         }
         self.locals.extend(other.locals.iter().cloned());
+        for (name, body) in &other.functions {
+            if !self.functions.contains_key(name) {
+                self.functions.insert(name.clone(), body.clone());
+            }
+        }
         let names: HashSet<String> = self
             .variables
             .keys()
@@ -163,6 +173,8 @@ struct Reader<'a> {
     started: &'a Path,
     /// The folders the text makes.
     made: HashSet<PathBuf>,
+    /// The roots of the repositories the text starts with `git init` in folders it makes.
+    begun: HashSet<PathBuf>,
     options: ParserOptions,
     scope: Scope,
     /// How many more commands are read.
@@ -263,7 +275,7 @@ impl Reader<'_> {
                     .values
                     .iter()
                     .flatten()
-                    .map(|value| self.expand(&value.value))
+                    .flat_map(|value| self.words(&value.value))
                     .collect();
                 let name = &clause.variable_name;
                 for value in values.iter().flatten() {
@@ -376,7 +388,7 @@ impl Reader<'_> {
                         input = Some(text);
                     }
                 }
-                CommandPrefixOrSuffixItem::Word(word) => words.push(reader.expand(&word.value)),
+                CommandPrefixOrSuffixItem::Word(word) => words.extend(reader.words(&word.value)),
                 CommandPrefixOrSuffixItem::AssignmentWord(assignment, word) => {
                     let (name, value) = reader.assignment(assignment);
                     if alone {
@@ -450,6 +462,24 @@ impl Reader<'_> {
             (None, "PWD") => folder(self.scope.folder.as_deref()),
             (None, _) => None,
         }
+    }
+
+    /// The words the shell makes of `word`: each argument for one that is only `$@`, and else one.
+    fn words(&mut self, word: &str) -> Vec<Word> {
+        let quoted = match word {
+            "\"$@\"" | "\"${@}\"" => true,
+            "$@" | "${@}" | "$*" | "${*}" => false,
+            _ => return vec![self.expand(word)],
+        };
+        if self.scope.arguments.is_empty() {
+            // Perhaps because only the shell could tell them.
+            return vec![None];
+        }
+        let one = |word: &Word| {
+            let word = word.clone();
+            word.filter(|word| quoted || !word.contains(char::is_whitespace))
+        };
+        self.scope.arguments.iter().map(one).collect()
     }
 
     /// The text the shell makes of a word, reading the commands substituted in it.
@@ -543,18 +573,24 @@ struct Wrapper {
     valued: &'static [&'static str],
     /// How many words of its own come before the command.
     operands: usize,
+    /// Its option that names the folder the command runs in.
+    folder: Option<Named>,
 }
+
+/// An option by its two names, the short one without its `-`.
+type Named = (char, &'static str);
 
 const WRAPPERS: [Wrapper; 12] = [
     Wrapper::new("builtin", &[], 0),
     Wrapper::new("caffeinate", &["-t", "-w"], 0),
     Wrapper::new("command", &[], 0),
-    Wrapper::new("env", &["-u", "--unset", "-C", "--chdir"], 0),
+    Wrapper::new("env", &["-u", "--unset", "-C", "--chdir"], 0).entering(('C', "--chdir")),
     Wrapper::new("exec", &["-a"], 0),
     Wrapper::new("nice", &["-n", "--adjustment"], 0),
     Wrapper::new("nohup", &[], 0),
     Wrapper::new("stdbuf", &["-i", "-o", "-e"], 0),
-    Wrapper::new("sudo", &["-u", "-g", "-h", "-p", "-C", "-D"], 0),
+    Wrapper::new("sudo", &["-u", "-g", "-h", "-p", "-C", "-D", "--chdir"], 0)
+        .entering(('D', "--chdir")),
     Wrapper::new("time", &["-f", "-o"], 0),
     Wrapper::new("timeout", &["-s", "--signal", "-k", "--kill-after"], 1),
     Wrapper::new(
@@ -570,11 +606,17 @@ impl Wrapper {
             program,
             valued,
             operands,
+            folder: None,
         }
     }
 
-    /// The command in `arguments`, if they hold one it runs.
-    fn command<'a>(&self, arguments: &'a [Word]) -> Option<&'a [Word]> {
+    const fn entering(mut self, folder: Named) -> Self {
+        self.folder = Some(folder);
+        self
+    }
+
+    /// The words of its own in `arguments` and then the command, if they hold one it runs.
+    fn split<'a>(&self, arguments: &'a [Word]) -> Option<(&'a [Word], &'a [Word])> {
         // `command -v git` only says where it is.
         let asks = |word: &Word| matches!(word.as_deref(), Some("-v" | "-V"));
         if self.program == "command" && arguments.first().is_some_and(asks) {
@@ -591,7 +633,7 @@ impl Wrapper {
             } else if own > 0 {
                 own -= 1;
             } else {
-                return Some(&arguments[index..]);
+                return Some(arguments.split_at(index));
             }
             index += 1;
         }
@@ -621,45 +663,104 @@ fn operands(arguments: &[Word], takes: impl Fn(&str) -> bool) -> Vec<Option<&str
     found
 }
 
+/// The value `arguments` give the option `named`, beside it or as the next word, if they have it.
+fn value(arguments: &[Word], (short, long): Named) -> Option<Word> {
+    let own = arguments
+        .iter()
+        .take_while(|word| word.as_deref() != Some("--"));
+    own.enumerate().find_map(|(at, word)| {
+        let word = word.as_deref()?;
+        let beside = letters(word)
+            .and_then(|letters| letters.strip_prefix(short))
+            .or_else(|| match word.strip_prefix(long)? {
+                "" => Some(""),
+                rest => rest.strip_prefix('='),
+            })?;
+        Some(if beside.is_empty() {
+            arguments.get(at + 1).cloned().flatten()
+        } else {
+            Some(beside.to_owned())
+        })
+    })
+}
+
 /// The letters of a group of short options, such as `pi` of `-pi`, or `None` for another word.
 fn letters(word: &str) -> Option<&str> {
     let letters = word.strip_prefix('-')?;
     (!letters.is_empty() && !letters.starts_with('-')).then_some(letters)
 }
 
-/// Whether `word` is `program`'s option to edit files in place, as `-i`, `-pi` and `-i.bak` are.
-fn edits_in_place(program: &str, word: &str) -> bool {
-    if word == "--in-place" || word.starts_with("--in-place=") {
-        return true;
+/// An interpreter's or in-place editor's short options that hold a value, by their letters.
+struct Letters {
+    /// Those before code or a file of it.
+    code: &'static str,
+    /// Its long options before the same.
+    long: &'static [&'static str],
+    /// The others that take the next word when nothing is written beside them.
+    next: &'static str,
+    /// The rest, whose value is only what is written beside them, or whose next word is the
+    /// script, as Python's `-m` has it.
+    beside: &'static str,
+}
+
+impl Letters {
+    fn of(program: &str) -> Self {
+        let (code, long, next, beside): (_, &[_], _, _) = match program {
+            "sed" => ("ef", &["--expression", "--file"], "", "i"),
+            "perl" => ("eE", &[], "I", "CDFMimx"),
+            "ruby" => ("e", &[], "CEIr", "FKTWix"),
+            "node" => ("e", &["--eval"], "Cr", ""),
+            _ => ("c", &[], "WX", "m"),
+        };
+        Self {
+            code,
+            long,
+            next,
+            beside,
+        }
     }
-    letters(word).is_some_and(|letters| {
-        // A module or folder is written with its option, and may hold an `i`.
-        let named =
-            letters.starts_with(['M', 'I']) || program == "ruby" && letters.starts_with('r');
-        letters.contains('i') && !named
-    })
-}
 
-/// Whether `word` is an option of an in-place editor followed by code, as `-e` and `-pe` are.
-fn takes_code(word: &str) -> bool {
-    matches!(word, "--expression" | "--file")
-        || letters(word).is_some_and(|letters| {
-            letters.ends_with(['e', 'E', 'f']) && !letters.contains(['i', 'M', 'I'])
+    /// The first option of the group `word` that holds a value, with what is written beside it,
+    /// which may be more letters.
+    fn valued<'w>(&self, word: &'w str) -> Option<(char, &'w str)> {
+        let letters = letters(word)?;
+        letters.char_indices().find_map(|(at, letter)| {
+            let valued = [self.code, self.next, self.beside]
+                .iter()
+                .any(|letters| letters.contains(letter));
+            valued.then(|| (letter, &letters[at + letter.len_utf8()..]))
         })
-}
+    }
 
-/// Whether `word` is `program`'s option before inline code, as `-c`, `-e` and `-ne` are.
-fn precedes_code(program: &str, word: &str) -> bool {
-    // The letters it follows, and those that hold their value, which may end in the same letter.
-    let (code, valued): (&[char], &[char]) = match program {
-        "perl" => (&['e', 'E'], &['I', 'M', 'm']),
-        "ruby" => (&['e'], &['I', 'W', 'r']),
-        "node" => (&['e'], &[]),
-        _ => (&['c'], &['W', 'X', 'm']),
-    };
-    word == "--eval"
-        || letters(word)
-            .is_some_and(|letters| letters.ends_with(code) && !letters.starts_with(valued))
+    /// Whether `arguments` have the option to edit files in place, as `-i`, `-pi` and `-i.bak` do.
+    fn edit_in_place(&self, arguments: &[Word]) -> bool {
+        arguments.iter().flatten().any(|word| {
+            word == "--in-place"
+                || word.starts_with("--in-place=")
+                || matches!(self.valued(word), Some(('i', _)))
+        })
+    }
+
+    /// The code after the option `word`, or `None` for another word: what is written beside it,
+    /// or nothing where the next word holds it.
+    fn code<'w>(&self, word: &'w str) -> Option<&'w str> {
+        self.long
+            .iter()
+            .find_map(|option| match word.strip_prefix(option)? {
+                "" => Some(""),
+                rest => rest.strip_prefix('='),
+            })
+            .or_else(|| {
+                let (letter, beside) = self.valued(word)?;
+                self.code.contains(letter).then_some(beside)
+            })
+    }
+
+    /// Whether the option `word` takes the next word.
+    fn takes_next(&self, word: &str) -> bool {
+        self.code(word) == Some("")
+            || matches!(self.valued(word), Some((letter, "")) if self.next.contains(letter))
+    }
 }
 
 /// The files an `apply_patch` patch adds, updates, deletes or moves to.
@@ -770,8 +871,15 @@ impl Reader<'_> {
             "mkdir" => {
                 let folders = operands(arguments, |option| option == "-m");
                 let folders = folders.into_iter().flatten();
-                self.made
-                    .extend(folders.filter_map(|folder| self.scope.path(folder)));
+                for folder in folders.filter_map(|folder| self.scope.path(folder)) {
+                    // With `-p` it makes those above that are missing. Without, it fails there.
+                    let missing = folder
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|above| !self.started.starts_with(above) && !above.exists());
+                    self.made.extend(missing.map(Path::to_path_buf));
+                    self.made.insert(folder);
+                }
             }
             "set" => {
                 if let Some(at) = arguments
@@ -780,8 +888,12 @@ impl Reader<'_> {
                 {
                     // An unknown word may be several. zsh's `${=words}` comes as text.
                     let known = |word: &Word| word.clone().filter(|word| !word.starts_with('$'));
-                    let words = arguments[at + 1..].iter().map_while(known);
-                    self.scope.arguments = words.map(Some).collect();
+                    let given = &arguments[at + 1..];
+                    let mut held: Vec<Word> = given.iter().map_while(known).map(Some).collect();
+                    if held.len() < given.len() {
+                        held.push(None);
+                    }
+                    self.scope.arguments = held;
                 }
             }
             "shift" => {
@@ -803,33 +915,28 @@ impl Reader<'_> {
             })),
             "cp" | "mv" => self.put(arguments),
             "git" => self.git(arguments, input),
-            "patch" => match operands(arguments, |option| {
-                matches!(option, "-i" | "-d" | "-p" | "-o" | "-r")
-            })
-            .first()
-            {
-                Some(file) => self.write(*file),
-                None => self.diff(input),
-            },
+            "patch" => {
+                let files = operands(arguments, |option| {
+                    matches!(option, "-i" | "-d" | "--directory" | "-p" | "-o" | "-r")
+                });
+                let folder = value(arguments, ('d', "--directory"));
+                self.within(folder, |reader| match files.first() {
+                    Some(file) => reader.write(*file),
+                    None => reader.diff(input),
+                });
+            }
             "apply_patch" => {
                 let patch = arguments.first().and_then(Option::as_deref).or(input);
                 for file in patch.into_iter().flat_map(patched) {
                     self.write(Some(file));
                 }
             }
-            "sed" | "perl" | "ruby"
-                if arguments
-                    .iter()
-                    .flatten()
-                    .any(|word| edits_in_place(name, word)) =>
-            {
-                let code = arguments.iter().flatten().any(|word| {
-                    takes_code(word)
-                        || word.starts_with("--expression=")
-                        || word.starts_with("--file=")
-                });
+            "sed" | "perl" | "ruby" if Letters::of(name).edit_in_place(arguments) => {
+                let letters = Letters::of(name);
+                let mut words = arguments.iter().flatten();
+                let code = words.any(|word| letters.code(word).is_some());
                 // BSD's `-i ''` gives the backup's ending as a word of its own.
-                let files = operands(arguments, takes_code)
+                let files = operands(arguments, |word| letters.takes_next(word))
                     .into_iter()
                     .filter(|file| *file != Some(""));
                 self.write_each(files.skip(usize::from(!code)));
@@ -838,11 +945,26 @@ impl Reader<'_> {
             _ if name.starts_with("python") => self.script(name, arguments, input),
             _ => {
                 let wrapper = WRAPPERS.iter().find(|wrapper| wrapper.program == name);
-                if let Some(command) = wrapper.and_then(|wrapper| wrapper.command(arguments)) {
-                    self.run(command, input);
+                if let Some(wrapper) = wrapper
+                    && let Some((own, command)) = wrapper.split(arguments)
+                {
+                    let folder = wrapper.folder.and_then(|folder| value(own, folder));
+                    self.within(folder, |reader| reader.run(command, input));
                 }
             }
         }
+    }
+
+    /// Do `read` in `folder`, which an option names, or in the folder the shell is in without one.
+    /// A command there leaves the shell where it is.
+    fn within(&mut self, folder: Option<Word>, read: impl FnOnce(&mut Self)) {
+        let Some(folder) = folder else {
+            return read(self);
+        };
+        let folder = folder.and_then(|folder| self.scope.path(&folder));
+        let started = mem::replace(&mut self.scope.folder, folder);
+        read(self);
+        self.scope.folder = started;
     }
 
     fn write_each<'w>(&mut self, files: impl IntoIterator<Item = Option<&'w str>>) {
@@ -888,18 +1010,12 @@ impl Reader<'_> {
         let mut named = operands(arguments, |option| {
             matches!(option, "-t" | "--target-directory" | "-S" | "--suffix")
         });
-        let folder = arguments.iter().enumerate().find_map(|(at, word)| {
-            let word = word.as_deref()?;
-            match word.strip_prefix("--target-directory=") {
-                Some(folder) => Some(Some(folder)),
-                None if matches!(word, "-t" | "--target-directory") => {
-                    Some(arguments.get(at + 1).and_then(Option::as_deref))
-                }
-                None => None,
-            }
-        });
+        let folder = value(arguments, ('t', "--target-directory"));
         let into = folder.is_some();
-        let Some(target) = folder.or_else(|| named.pop()).flatten() else {
+        let Some(target) = (match &folder {
+            Some(folder) => folder.as_deref(),
+            None => named.pop().flatten(),
+        }) else {
             return;
         };
         let Some(path) = self.scope.path(target) else {
@@ -923,6 +1039,7 @@ impl Reader<'_> {
 
     fn git(&mut self, arguments: &[Word], input: Option<&str>) {
         let started = self.scope.folder.clone();
+        let (mut directory, mut tree) = (None, None);
         let mut words = arguments.iter();
         while let Some(word) = words.next() {
             match word.as_deref() {
@@ -930,18 +1047,52 @@ impl Reader<'_> {
                     let folder = words.next().and_then(Option::as_deref);
                     self.scope.folder = folder.and_then(|folder| self.scope.path(folder));
                 }
-                Some("-c" | "--git-dir" | "--work-tree" | "--namespace") => {
+                // It may name the repository too.
+                None => directory = Some(None),
+                Some("--git-dir") => directory = Some(words.next().cloned().flatten()),
+                Some("--work-tree") => tree = Some(words.next().cloned().flatten()),
+                Some("-c" | "--namespace") => {
                     words.next();
                 }
+                Some(option) if option.starts_with("--git-dir=") => {
+                    directory = Some(option.strip_prefix("--git-dir=").map(str::to_owned));
+                }
+                Some(option) if option.starts_with("--work-tree=") => {
+                    tree = Some(option.strip_prefix("--work-tree=").map(str::to_owned));
+                }
                 Some(option) if option.starts_with('-') => {}
-                Some("commit") => {
-                    let mut folder = self.scope.folder.as_deref().unwrap_or(self.started);
-                    if self.made.contains(folder) {
-                        // One the text makes is in the repository of the folder it is made in.
-                        let there = folder.ancestors().find(|above| above.exists());
-                        folder = there.unwrap_or(folder);
+                Some("commit") if directory.is_some() || tree.is_some() => {
+                    match self.repository(directory, tree) {
+                        Some(folder) => self.commit(&folder),
+                        None => self.reading.unplaced = true,
                     }
-                    self.reading.commits.push(folder.to_path_buf());
+                    break;
+                }
+                Some("commit") => {
+                    let folder = self.scope.folder.clone();
+                    self.commit(folder.as_deref().unwrap_or(self.started));
+                    break;
+                }
+                Some("init") if directory.is_none() => {
+                    let named = operands(words.as_slice(), |option| {
+                        matches!(
+                            option,
+                            "-b" | "--initial-branch"
+                                | "--template"
+                                | "--separate-git-dir"
+                                | "--object-format"
+                                | "--ref-format"
+                        )
+                    });
+                    let folder = match named.first() {
+                        Some(named) => named.and_then(|named| self.scope.path(named)),
+                        None => self.scope.folder.clone(),
+                    };
+                    // A folder that is there already may hold files, or be in a repository.
+                    self.begun
+                        .extend(folder.filter(|folder| {
+                            !self.started.starts_with(folder) && !folder.exists()
+                        }));
                     break;
                 }
                 Some("mv") => {
@@ -963,6 +1114,49 @@ impl Reader<'_> {
         self.scope.folder = started;
     }
 
+    /// Commit in the repository that holds `folder`.
+    fn commit(&mut self, mut folder: &Path) {
+        let root = folder
+            .ancestors()
+            .find(|above| self.begun.contains(*above) || above.join(".git").exists());
+        if root.is_some_and(|root| self.begun.contains(root)) {
+            return;
+        }
+        if self.made.contains(folder) {
+            // One the text makes is in the repository of the folder it is made in.
+            folder = folder
+                .ancestors()
+                .find(|above| above.exists())
+                .unwrap_or(folder);
+        }
+        self.reading.commits.push(folder.to_path_buf());
+    }
+
+    /// The root of the checkout that Git's `--git-dir` and `--work-tree`, where given, name.
+    /// `None` where they put the files elsewhere, such as in a home whose repository is
+    /// `~/.dotfiles`, since what a checkout has changed is asked of the checkout alone.
+    fn repository(&self, directory: Option<Word>, tree: Option<Word>) -> Option<PathBuf> {
+        let folder = self.scope.folder.as_deref();
+        let tree = match tree {
+            Some(tree) => Some(self.scope.path(&tree?)?),
+            None => None,
+        };
+        let (root, tree) = match directory {
+            Some(directory) => {
+                let directory = self.scope.path(&directory?)?;
+                if directory.file_name()? != ".git" {
+                    return None;
+                }
+                // Without a work tree named, the folder Git runs in is the whole of it.
+                let tree = tree.or_else(|| folder.map(Path::to_path_buf))?;
+                (directory.parent()?.to_path_buf(), tree)
+            }
+            None => (folder?.repository()?.to_path_buf(), tree?),
+        };
+        let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        (real(&root) == real(&tree)).then_some(root)
+    }
+
     /// Write the files the unified diff `input` changes, named without Git's `a/` or `b/`.
     fn diff(&mut self, input: Option<&str>) {
         for file in input.into_iter().flat_map(changed) {
@@ -976,14 +1170,26 @@ impl Reader<'_> {
 
     /// Python, Node, Ruby or Perl: the code after `-c` or `-e`, or its input without a script.
     fn script(&mut self, program: &str, arguments: &[Word], input: Option<&str>) {
-        let given = arguments.iter().position(|word| {
-            word.as_deref()
-                .is_some_and(|word| precedes_code(program, word))
+        let letters = Letters::of(program);
+        let mut before = "";
+        // Those after the script, or the `-` that stands for it, are the script's own.
+        let mut own = arguments.iter().enumerate().take_while(|(_, word)| {
+            let word = word.as_deref().unwrap_or_default();
+            let before = mem::replace(&mut before, word);
+            // A long option may take the word after it.
+            let long = before.starts_with("--") && !before.contains('=');
+            let value = long || letters.takes_next(before);
+            !matches!(word, "-" | "--") && (word.is_empty() || word.starts_with('-') || value)
+        });
+        let given = own.find_map(|(at, word)| {
+            let beside = letters.code(word.as_deref()?)?;
+            Some((at, beside))
         });
         let code = match given {
-            Some(at) => arguments.get(at + 1).and_then(Option::as_deref),
+            Some((at, "")) => arguments.get(at + 1).and_then(Option::as_deref),
+            Some((_, beside)) => Some(beside),
             None => input.filter(|_| {
-                let script = operands(arguments, |option| matches!(option, "-W" | "-X" | "-r"));
+                let script = operands(arguments, |option| letters.takes_next(option));
                 // The code's own arguments follow a `-`.
                 script.first().is_none_or(|word| *word == Some("-"))
             }),
@@ -1040,6 +1246,13 @@ mod tests {
             ("mv -t src a/x.rs", &["src/x.rs"]),
             ("git -C sub mv a.rs b.rs", &["sub/b.rs"]),
             ("mkdir -p a/new && cp x.rs a/new", &["a/new/x.rs"]),
+            ("mkdir -p a/new/deep && cp x.rs a/new", &["a/new/x.rs"]),
+            ("env -C sub touch x.rs; touch y.rs", &["sub/x.rs", "y.rs"]),
+            ("env --chdir=sub touch x.rs", &["sub/x.rs"]),
+            ("env touch -C sub", &["sub"]),
+            ("sudo -u me -D sub touch x.rs", &["sub/x.rs"]),
+            ("patch -d sub x.rs < fix.patch", &["sub/x.rs"]),
+            ("patch -dsub x.rs < fix.patch", &["sub/x.rs"]),
             ("bash.exe -c 'echo > x.rs'", &["x.rs"]),
         ]);
     }
@@ -1055,6 +1268,11 @@ mod tests {
             ("sed -n 's/a/b/p' x.rs", &[]),
             ("perl -0pi -e 's/a/b/' x.rs", &["x.rs"]),
             ("perl -MList::Util -ne 'print' x.rs", &[]),
+            ("sed -i -e's/a/b/' x.rs", &["x.rs"]),
+            ("sed -e's/this/that/' x.rs y.rs", &[]),
+            ("sed -i -fedit.sed x.rs", &["x.rs"]),
+            ("perl -F: -lani -e 'print' x.rs", &["x.rs"]),
+            ("perl -i -pe's/a/b/' x.rs", &["x.rs"]),
         ]);
     }
 
@@ -1099,6 +1317,22 @@ mod tests {
                 &["x.rs"],
             ),
             ("python3 tool.py <<'EOF'\n'x.rs' 'w'\nEOF", &[]),
+            (
+                "python3 - --file data.json <<'EOF'\nopen('x.rs', 'w')\nEOF",
+                &["x.rs"],
+            ),
+            (
+                "python3 - -source x <<'EOF'\nopen('x.rs', 'w')\nEOF",
+                &["x.rs"],
+            ),
+            (
+                "node --require m --eval \"fs.writeFileSync('x.js', '')\"",
+                &["x.js"],
+            ),
+            (
+                "node -C development -e \"fs.writeFileSync('x.js', '')\"",
+                &["x.js"],
+            ),
             ("python3 -E -Wignore -c \"open('x.rs', 'w')\"", &["x.rs"]),
             (
                 "perl -MFile::Basename -e 'open(F, \">\", \"x.pl\")'",
@@ -1106,6 +1340,7 @@ mod tests {
             ),
             ("ruby -rdate -e 'File.write(\"x.rb\", \"\")'", &["x.rb"]),
             ("python3 -Ic \"open('x.rs', 'w')\"", &["x.rs"]),
+            ("python3 -c\"open('x.rs', 'w')\"", &["x.rs"]),
             ("perl -We 'open(F, \">\", \"x.pl\")'", &["x.pl"]),
             ("node -e \"fs.appendFileSync('x.js', '')\"", &["x.js"]),
             (
@@ -1204,6 +1439,15 @@ mod tests {
             ("f() { [ x ] && shift; echo > $1; }; f a b", &[]),
             ("set -- a.rs b.rs; echo > $2", &["b.rs"]),
             ("set -- a.rs $X b.rs; echo > $1 > $3", &["a.rs"]),
+            ("set -- a.rs $X; cp \"$@\"", &[]),
+            ("f() { \"$@\"; }; f touch a.rs", &["a.rs"]),
+            ("f() { touch $@ x.rs; }; f a.rs 'b c.rs'", &["a.rs", "x.rs"]),
+            (
+                "f() { for a in \"$@\"; do touch \"$a\"; done; }; f a.rs 'b c.rs'",
+                &["a.rs", "b c.rs"],
+            ),
+            ("f() { touch \"$@\"; }; f \"$(ls)\" a.rs", &["a.rs"]),
+            ("if x; then f() { touch a.rs; }; fi; f", &["a.rs"]),
             (
                 "F=a.rs; f() { local F=b.rs; echo > $F; }; f; echo > $F",
                 &["b.rs", "a.rs"],
@@ -1276,8 +1520,56 @@ mod tests {
                 vec![work.to_path_buf()],
             ),
             ("git log --grep commit", vec![]),
+            (
+                "run() { echo \"+ $*\"; \"$@\"; }; run git -C sub commit -am x",
+                vec![work.join("sub")],
+            ),
+            ("env -C sub git commit", vec![work.join("sub")]),
+            (
+                "git --git-dir=sub/.git --work-tree=sub commit",
+                vec![work.join("sub")],
+            ),
+            ("git --git-dir .git -C sub commit", vec![work.join("sub")]),
+            // A repository the text starts in a folder it makes has no changes from before it.
+            ("mkdir -p a/b && cd a && git init && git commit", vec![]),
+            (
+                "git init && git add . && git commit",
+                vec![work.to_path_buf()],
+            ),
+            (
+                "git init; cd \"$(git rev-parse --show-toplevel)\"; git commit",
+                vec![work.to_path_buf()],
+            ),
+            ("git init -b main a && cd a && git commit", vec![]),
+            ("git -C a init && git -C a commit", vec![]),
+            (
+                "git --git-dir ../other init && git commit",
+                vec![work.to_path_buf()],
+            ),
+            (
+                "git init a && git commit && mkdir a/b && cd a/b && git commit",
+                vec![work.to_path_buf()],
+            ),
         ] {
-            assert_eq!(read(command).commits, folders, "{command}");
+            let reading = read(command);
+            assert_eq!(reading.commits, folders, "{command}");
+            assert!(!reading.unplaced, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_commit_to_a_repository_its_options_do_not_place_is_told() {
+        for command in [
+            "git --git-dir=dotfiles --work-tree=. commit",
+            "git --git-dir=sub/.git --work-tree=other commit",
+            "git --work-tree=../other commit",
+            // Git takes the folder it runs in as the whole work tree.
+            "git --git-dir=../other/.git commit -a",
+            "cd sub && git --git-dir=../.git commit -a",
+            "git --git-dir=\"$(ls)\" commit",
+        ] {
+            let reading = read(command);
+            assert!(reading.unplaced && reading.commits.is_empty(), "{command}");
         }
     }
 

@@ -89,8 +89,8 @@ fn a_claude_chat_stops_a_covered_step_once_with_the_whole_skill() {
     args.extend(["--session-id", &session]);
     let mut app = user.open("claude", &args);
     let mut ask = |prompt: &str| {
-        user.model.call_when_asked(prompt);
         let call = user.write_with_claude();
+        user.model.only_when_asked(prompt);
         app.send(
             &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
             "message":{"role":"user","content":prompt}}),
@@ -109,10 +109,18 @@ fn a_claude_chat_stops_a_covered_step_once_with_the_whole_skill() {
 
 /// Opens a thread as an app does, by `method`, with every call allowed.
 fn thread(app: &mut App, method: &str, folder: &Path, id: Option<&Value>) -> Value {
-    let mut params = json!({"cwd":folder,"approvalPolicy":"never","sandbox":"danger-full-access"});
+    let mut params = json!({});
     if let Some(id) = id {
         params["threadId"] = id.clone();
     }
+    thread_with(app, method, folder, params)
+}
+
+/// As [`thread`], with `params` of the app's own.
+fn thread_with(app: &mut App, method: &str, folder: &Path, mut params: Value) -> Value {
+    params["cwd"] = json!(folder);
+    params["approvalPolicy"] = json!("never");
+    params["sandbox"] = json!("danger-full-access");
     app.call(method, &params)["thread"]["id"].clone()
 }
 
@@ -124,8 +132,8 @@ fn a_codex_chat_stops_a_covered_step_once_with_the_whole_skill_after_it_is_resum
     app.initialize();
     let id = thread(&mut app, "thread/start", &user.project, None);
     let ask = |app: &mut App, prompt: &str| {
-        user.model.call_when_asked(prompt);
         let call = user.write_with_codex();
+        user.model.only_when_asked(prompt);
         app.turn(&id, prompt);
         call
     };
@@ -139,4 +147,146 @@ fn a_codex_chat_stops_a_covered_step_once_with_the_whole_skill_after_it_is_resum
     app.until(|message| message["method"] == "turn/completed");
     std::fs::remove_file(&user.page).unwrap();
     user.check_stopped(&ask(&mut app, "Write it once more."));
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_codex_call_that_names_its_own_folder_is_checked_there() {
+    let user = User::new();
+    let mut app = user.open("codex", &["app-server"]);
+    app.initialize();
+    let id = thread(&mut app, "thread/start", &user.project, None);
+    let command = json!({"cmd": "echo x > page.md", "workdir": user.project.join("docs")});
+    let call = user.model.call_codex(None, "exec_command", command);
+    user.model.only_when_asked("Write the page.");
+
+    app.turn(&id, "Write the page.");
+
+    user.check_stopped(&call);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_codex_chat_runs_the_app_s_own_hook_beside_tj_s_however_the_app_writes_it() {
+    let user = User::new();
+    let seen = user.project.join("app-seen");
+    let hook = json!([{"hooks": [
+        {"type": "command", "command": format!("echo call >> '{}'", seen.display())},
+    ]}]);
+    // Codex names and hashes the app's hook, and the app trusts it by those.
+    let group = format!(
+        "hooks.PreToolUse=[{{hooks=[{{type=\"command\",command={}}}]}}]",
+        hook[0]["hooks"][0]["command"]
+    );
+    let mut plain = user.profile.command("codex");
+    plain.current_dir(&user.project);
+    plain.args(["-c", &group, "app-server"]);
+    let mut plain = App::run(plain);
+    plain.initialize();
+    let listed = plain.call("hooks/list", &json!({"cwds": [user.project]}));
+    let listed = &listed["data"][0]["hooks"][0];
+    let hash = listed["currentHash"].as_str().unwrap();
+    let hash = hash.split('/').next().unwrap();
+    let state = json!({listed["key"].as_str().unwrap(): {"trusted_hash": hash}});
+    drop(plain);
+
+    let mut app = user.open("codex", &["app-server"]);
+    app.initialize();
+    for (at, config) in [
+        json!({"hooks": {"PreToolUse": hook, "state": state}}),
+        json!({"hooks": {"state": state}, "hooks.PreToolUse": hook}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let params = json!({"config": config});
+        let id = thread_with(&mut app, "thread/start", &user.project, params);
+        let prompt = format!("Write the page, {at}.");
+        let call = user.write_with_codex();
+        user.model.only_when_asked(&prompt);
+
+        app.turn(&id, &prompt);
+
+        user.check_stopped(&call);
+        let calls = std::fs::read_to_string(&seen).unwrap_or_default();
+        assert_eq!(calls.lines().count(), at + 1, "{config}");
+    }
+}
+
+/// Pins `notes` at `commit`, where its skills are `skills`, each covering the folder of its name.
+fn pin(github: &GitHub, commit: char, skills: &[&str]) {
+    let commit = commit.to_string().repeat(40);
+    let skills: Vec<(String, String)> = skills
+        .iter()
+        .map(|name| {
+            let text = format!(
+                "---\nname: {name}\ndescription: Use for {name}.\nmetadata:\n  \
+                 covers-files: \"{name}/**\"\n---\nThe text of {name}.\n"
+            );
+            (format!("skills/{name}/SKILL.md"), text)
+        })
+        .collect();
+    let manifest = (".codex-plugin/plugin.json", r#"{"name": "notes"}"#);
+    let files = skills.iter().map(|(path, text)| (&**path, &**text));
+    let files: Vec<_> = [manifest].into_iter().chain(files).collect();
+    github.marketplace(&commit, &[("notes", &commit)]);
+    github.publish("notes", &commit, &files, &[]);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_codex_chat_resumed_while_it_is_open_gets_the_skills_of_the_new_pin() {
+    let user = User::new();
+    pin(&user.github, 'a', &["docs"]);
+    let mut app = user.open("codex", &["app-server"]);
+    app.initialize();
+    let id = thread(&mut app, "thread/start", &user.project, None);
+    let write = |app: &mut App, prompt: &str, file: &str| {
+        let command = json!({"cmd": format!("mkdir -p plans && echo x > {file}")});
+        let call = user.model.call_codex(None, "exec_command", command);
+        user.model.only_when_asked(prompt);
+        app.turn(&id, prompt);
+        user.model.output(&call).unwrap()
+    };
+    write(&mut app, "Write a plan.", "plans/first.md");
+    assert!(user.project.join("plans/first.md").exists());
+
+    pin(&user.github, 'b', &["plans"]);
+    thread(&mut app, "thread/resume", &user.project, Some(&id));
+
+    let answer = write(&mut app, "Write another.", "plans/second.md");
+    assert!(
+        answer.contains("notes:plans covers plans/second.md"),
+        "{answer}"
+    );
+    write(&mut app, "Write a page.", "docs/page.md");
+    assert!(user.page.exists(), "the new pin has no skill for pages");
+
+    pin(&user.github, 'c', &[]);
+    thread(&mut app, "thread/resume", &user.project, Some(&id));
+    app.call("thread/compact/start", &json!({"threadId":id}));
+    app.until(|message| message["method"] == "turn/completed");
+    write(&mut app, "Write a third.", "plans/third.md");
+    assert!(user.project.join("plans/third.md").exists());
+    let report = user.profile.tj(&user.project, &["report"]);
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(report.contains("No reports"), "{report}");
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_codex_chat_that_opened_without_a_hook_reports_the_skills_it_can_not_check() {
+    let user = User::new();
+    pin(&user.github, 'a', &[]);
+    let mut app = user.open("codex", &["app-server"]);
+    app.initialize();
+    let id = thread(&mut app, "thread/start", &user.project, None);
+    app.turn(&id, "Say hello.");
+
+    pin(&user.github, 'b', &["docs"]);
+    thread(&mut app, "thread/resume", &user.project, Some(&id));
+
+    let report = user.profile.tj(&user.project, &["report"]);
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(report.contains("opened without TJ's hook"), "{report}");
 }

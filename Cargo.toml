@@ -64,6 +64,8 @@ wait-timeout = "0.2"
 which = "8"
 
 [target.'cfg(windows)'.dependencies]
+# Asks a client to close, with Ctrl+Break to its own process group.
+send_ctrlc = "0.6"
 # Check a settings file's hard links without unstable Windows metadata APIs.
 winapi-util = "0.1.11"
 # Standard handles that children don't inherit (#391).
@@ -96,6 +98,10 @@ too_many_lines = "allow"
 unwrap_used = "deny"
 mod_module_files = "warn"
 module_name_repetitions = "warn"
+
+[dev-dependencies]
+portable-pty = "0.9"
+vt100 = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", default-features = false, features = ["poll", "process", "signal", "term", "user"] }

@@ -3,8 +3,6 @@
 //! harness: a client's first request reaches the loopback model with the prompt and the
 //! project's instructions, once each.
 
-use serde_json::Value;
-
 #[cfg(unix)]
 mod apps;
 /// TJ's hook from a folder whose name a shell would split, on both platforms.
@@ -14,11 +12,15 @@ mod hook;
 mod launch;
 /// The skill that covers a step, in each client's own screen.
 #[cfg(unix)]
-mod skills;
+pub(super) mod skills;
 #[cfg(unix)]
 mod trust;
 
-use super::{client::Client, model::Model, profile::Profile};
+use super::{
+    client::Client,
+    model::{Model, occurrences},
+    profile::Profile,
+};
 
 /// A line only this project's instructions hold.
 const RULE: &str = "Name every fixture after the loopback model.";
@@ -42,16 +44,6 @@ fn sends_the_prompt_with_the_projects_instructions_once(client: Client) {
         )
     });
     assert_eq!(occurrences(&request, RULE), 1, "{client:?}: {request:#}");
-}
-
-/// How many times `text` occurs in the strings anywhere in `value`.
-fn occurrences(value: &Value, text: &str) -> usize {
-    match value {
-        Value::String(string) => string.matches(text).count(),
-        Value::Array(items) => items.iter().map(|item| occurrences(item, text)).sum(),
-        Value::Object(fields) => fields.values().map(|item| occurrences(item, text)).sum(),
-        _ => 0,
-    }
 }
 
 #[test]

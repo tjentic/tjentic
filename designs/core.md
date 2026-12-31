@@ -138,7 +138,7 @@ flowchart TB
 - **Codex is driven through its app-server, and its terminal is relayed.** Codex's own terminal connects through TJ, which adds TJ's tools and standards to every thread ✔.
 - **Claude is driven with stream-json, but your main conversation stays in Claude's own screen until step 9.** That screen offers no control while it runs ✔. So until then a merge reaches a running main Claude conversation only when it next starts. The 29 Nov failure stays unfixed there until step 9 replaces the screen with TJ's own view ([decision D5](#decisions-before-building)).
 - **A merge reaches running sessions.** One marketplace pins every plugin, so a publisher's merge means one pin pull request there. Once it merges, every running Codex session and every headless Claude session, in every project, reloads within 10 seconds when idle, or as soon as its current turn ends; nothing is deleted while a session still uses it. Until TJ opens that pull request itself, Renovate opens it, about every four hours ([decision D7](#decisions-before-building)).
-- **Every subagent runs on a lane through TJ.** No agent picks a model. The agent states each delegation's lane and its reason, TJ refuses a delegation that has no lane, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)). Whether to delegate at all is still the agent's choice: TJ deciding when is a goal, not yet designed, and its design comes before step 5 ([decision D6](#decisions-before-building)). Native spawning is off in both clients, and TJ's delegate tools keep everything Codex's own subagent tools offer. You can open any subagent, watch it and type to it from its own view.
+- **Every subagent runs on a lane through TJ.** No agent picks a model. The agent states each delegation's lane and its reason, TJ refuses a delegation that has no lane, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)). TJ's code decides when work is judged, and the agent judges where it runs and its lane ([lanes design](lanes/design.md)). Native spawning is off in both clients, and TJ's own tools replace it. You can open any subagent, watch it and type to it from its own view.
 
 ### Decisions before building
 
@@ -151,7 +151,7 @@ Tommy decided all seven on 30 Nov 2026, each as recommended. Open a decision's d
 | D3 | Where a repository names its plugins | **Decided:** the clients' own settings, with personal additions in `.git/tjentic/config.toml` | Done |
 | D4 | Whether the `tj watch` monitor is an allowed exception | **Decided:** allowed, for notices only, until TJ's driver delivers them | Done |
 | D5 | Whether TJ's own view for Claude (option C) is a numbered step | **Decided:** yes, step 9, inside the core | Done |
-| D6 | Whether "TJ decides when to delegate" stays a principle | **Decided:** it stays a goal, designed before step 5 | Done |
+| D6 | Whether "TJ decides when to delegate" stays a principle | **Decided:** it stays a goal, designed before step 5. The [lanes design](lanes/design.md), accepted 25 Dec 2026, is that design | Done |
 | D7 | What moves the marketplace's pins until TJ opens pin pull requests itself | **Decided:** Renovate, installed 30 Nov 2026 | Done |
 
 <details>
@@ -229,7 +229,7 @@ The principles say TJ "draws the conversation itself", and only option C fixes t
 <details>
 <summary>D6. Does "TJ decides when to delegate" stay a principle?</summary>
 
-**Decided (Tommy, 30 November 2026): it stays a goal, and its design comes before step 5.** The vision marks the "when" as not yet designed, and step 5 has a gate that says so ([step 5](#65-step-5-delegation-on-codex-and-tj-open)). Until the design exists, whether to delegate is still the agent's choice, guided by the `lanes` task. *Since 12 Dec 2026, by TJ's own lane descriptions.* The options as they were weighed:
+**Decided (Tommy, 30 November 2026): it stays a goal, and its design comes before step 5.** The vision marks the "when" as not yet designed, and step 5 has a gate that says so ([step 5](#65-step-5-delegation-on-codex-and-tj-open)). Until the design exists, whether to delegate is still the agent's choice, guided by the `lanes` task. *Since 12 Dec 2026, by TJ's own lane descriptions.* *Since 25 Dec 2026, the [lanes design](lanes/design.md) is that design, and the gate is met.* The options as they were weighed:
 
 The vision says TJ decides when work is delegated, and the plan requires the design to say how. It doesn't: nothing in steps 1 to 8 does it.
 
@@ -1051,7 +1051,7 @@ A pin moved by hand is a defect. On 29 Nov 2026 the lane rules merged in tommyst
 
 The agent can't skip the lane, and never picks a model. The agent states the lane and its reason, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)):
 
-1. A delegate call carries the task, a lane and the reason for it, and no model. The agent assesses the lane from the lanes TJ itself describes, as `tj handoff` and its hint do, not from a standards task.
+1. A delegate call carries the task, a lane and the reason for it, and no model. The agent assesses the lane from the skill the repository names, or from TJ's own description of the lanes when it names none ([lanes design](lanes/design.md)).
 2. TJ refuses a call with no lane, no reason or an unknown lane, naming the lanes. It records the `Assessment`: the lane and the reason.
 3. TJ starts the subagent on the lane's model and effort from the `Ladder`.
 4. TJ shows the lane, model, effort and reason wherever the subagent appears, for example `L3 · Opus, high · open choice of how to split skills`: in the delegate call's result in your conversation, in `list_agents`, in `tj status` and in the title of the `tj open` view.
@@ -1074,7 +1074,7 @@ Native spawning is off in both clients, and TJ's delegate tools replace it. They
 
 A subagent gets TJ's tools except the delegate set, so delegation is one level deep until a need for more appears.
 
-**Not yet designed: when to delegate.** Everything above governs a delegation that has been made. Whether to delegate at all is still the agent's choice. TJ deciding when work is delegated is a goal, and its design comes before step 5 starts ([decision D6](#decisions-before-building)).
+**When to delegate.** The [lanes design](lanes/design.md) decides it, and is the current plan for this section: TJ's `lane` tool takes the place of `delegate`, `wait` and `stop` those of `wait_agent` and `close_agent`, and the other companion tools wait for a need.
 
 The terminal's own `codex_tui` tools pass through the relay. If one of them can start work on another thread, the relay leaves it out so every subagent stays on a lane ([Codex driver step](#63-step-3-codex-driver-and-relay)).
 
@@ -1155,7 +1155,7 @@ A subagent asks permission the way its client always does, and with no screen of
 | Claude, headless | A `can_use_tool` control request on stdout, because TJ starts it with `--permission-prompt-tool stdio`. It came for a command that writes (`touch`), not for `echo` ✔. |
 | Codex | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` or `item/permissions/requestApproval`, sent to the connection that started the thread, which is TJ's driver ✔ |
 
-Someone must answer, including when no `tj open` view is attached. The options:
+Until `tj open` is built there is nowhere to show the question, so a call that needs a person's yes is refused and the subagent's result names it ([lanes design](lanes/design.md#12-decisions), accepted by Tommy, 25 Dec 2026). From then on, someone must answer, including when no `tj open` view is attached. The options:
 
 | Who answers | Chosen | Rejected because |
 | --- | --- | --- |
@@ -1166,7 +1166,7 @@ Someone must answer, including when no `tj open` view is attached. The options:
 
 The default policy, in order:
 
-1. **The client's own rules decide first.** A subagent starts with the permission mode, approval policy and sandbox TJ launched its parent with, and the repository's and your client settings apply as usual. Only what they leave to a person reaches TJ, so a subagent never gets more than its parent.
+1. **The client's own rules decide first.** A subagent starts with the permission mode, approval policy and sandbox its parent has at that moment ([lanes design](lanes/design.md#34-the-launcher)), and the repository's and your client settings apply as usual. Only what they leave to a person reaches TJ, so a subagent never gets more than its parent.
 2. **TJ's fixed answers.** TJ allows calls to its own tools. Commands TJ disallows at launch, such as `gh pr merge` and pattern kills, are refused by the client before they would ever ask.
 3. **Everything else waits for you.** TJ never answers "allow" itself, and no tool lets an agent answer.
    - With a `tj open` view attached, the view shows the prompt and you answer there.
@@ -1577,7 +1577,9 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 
 ### 6.5 Step 5: delegation on Codex and `tj open`
 
-**Gate: design first** ([decision D6](#decisions-before-building)). Step 5 doesn't start until a design for how TJ decides when work is delegated is written and Tommy has approved it. The design weighs the control points TJ has: the driver sees every tool call and how full the context is, and TJ chooses which tools the main thread gets. Its acceptance case is the failure of 29 Nov 2026, a main conversation reading files across several repositories itself and filling its context. Until then, whether to delegate stays the agent's choice.
+**Gate met:** the [lanes design](lanes/design.md), accepted by Tommy on 25 Dec 2026, says when work is judged ([decision D6](#decisions-before-building)) and what this step and step 7 build first. The failure of 29 Nov 2026, a main conversation reading files across several repositories itself, is counted and shown, not stopped.
+
+The lanes design's [tests](lanes/design.md#5-tests) replace the rows below on `delegate`, its companion tools and showing a lane. The rows on opening a subagent and on waiting prompts stand, for when `tj open` is built.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
@@ -1612,6 +1614,8 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Merge tool ([D1](#decisions-before-building)) | The step 3 merge tool and "Reviewed before ready" cases, for headless Claude | Integration against a fake `gh`, then native |
 
 ### 6.7 Step 7: Claude's own screen, Claude delegation and the ACP subagent view
+
+The lanes design's [tests](lanes/design.md#5-tests) replace the rows below on offering `delegate`, stray spawning and TJ's lane.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |

@@ -22,6 +22,11 @@ impl Context {
         Self(app::current())
     }
 
+    /// None: a subagent works out of sight of the app or tab that shows its parent.
+    pub(super) fn apart() -> Self {
+        Self(None)
+    }
+
     /// The host to associate with this conversation, if known.
     pub fn host(&self) -> Option<&Host> {
         self.0.as_ref()

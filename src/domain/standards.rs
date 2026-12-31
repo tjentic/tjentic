@@ -13,6 +13,7 @@ use std::{
 
 use thiserror::Error;
 
+use self::coverage::Covered;
 use super::plugin::Name;
 
 /// One skill of a plugin revision, such as a convention: the text of its `SKILL.md` after the
@@ -126,6 +127,32 @@ impl Skills {
             }
         }
         Ok(())
+    }
+
+    /// Adds a plugin of another marketplace: its `always_on` skills here, and the `covering` ones
+    /// to `covered`, those of the session that say what they cover. Refuses one whose plugin and
+    /// skill names are already in either, since an agent couldn't tell the two apart.
+    pub(crate) fn join(
+        &mut self,
+        covered: &mut Vec<Covered>,
+        always_on: Vec<Skill>,
+        covering: Vec<Covered>,
+    ) -> Result<(), TwiceError> {
+        let covers = |plugin: &TagName, name: &str| {
+            covered
+                .iter()
+                .any(|skill| (skill.plugin(), skill.name()) == (plugin, name))
+        };
+        let new = always_on.iter().map(|skill| (&skill.plugin, &*skill.name));
+        for (plugin, name) in new.chain(covering.iter().map(|new| (new.plugin(), new.name()))) {
+            let key = (plugin.clone(), name.to_owned());
+            if covers(plugin, name) || self.texts.contains_key(&key) {
+                let (plugin, name) = key;
+                return Err(TwiceError { plugin, name });
+            }
+        }
+        covered.extend(covering);
+        self.add(always_on)
     }
 
     /// Each skill's name, `<plugin>:<name>`, as its tag gives it.

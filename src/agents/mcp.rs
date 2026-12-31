@@ -5,8 +5,10 @@ use crate::domain::client::Client;
 
 /// Where the client will start TJ's tool server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Host {
+pub enum Host {
+    /// For the session in a terminal tab.
     Terminal,
+    /// For an app's chats, which may share one.
     App,
 }
 

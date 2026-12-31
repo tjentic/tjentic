@@ -528,12 +528,11 @@ impl Tools {
                 let directory = invocation.directory()?;
                 let folders = &invocation.folders;
                 let trust = Trust::new(folders.state()?, folders.home(), agents::files());
-                if let Some(untrusted) = trust.outstanding(directory)?.first() {
+                if let Some(refusal) = trust.refusal(directory)? {
                     bail!(
-                        "you haven't trusted {untrusted}, so TJ copies and saves no memory note \
-                         here. To trust it, run in a terminal{}\nTo trust every project on this \
-                         computer: tj trust",
-                        untrusted.advice()
+                        "you haven't trusted {}, so TJ copies and saves no memory note here.\n{}",
+                        refusal.untrusted,
+                        refusal.remedy
                     );
                 }
                 let worktree = Worktree::discover_if_in_git(directory)?;

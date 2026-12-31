@@ -486,13 +486,12 @@ impl Relay {
     }
 
     pub(super) fn one_off(&self, folder: &Path) -> Result<Option<tempfile::TempDir>> {
-        let Some(untrusted) = self.trust.outstanding(folder)?.into_iter().next() else {
+        let Some(refusal) = self.trust.refusal(folder)? else {
             return Ok(None);
         };
         let said = format!(
-            "tj: using an empty folder for this request, because you haven't trusted {untrusted}. \
-             To trust it, run in a terminal{}",
-            untrusted.advice()
+            "tj: using an empty folder for this request, because you haven't trusted {}.\n{}",
+            refusal.untrusted, refusal.remedy
         );
         eprintln!("{}", said.for_terminal());
         Ok(Some(self.empty()?))

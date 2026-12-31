@@ -130,15 +130,15 @@ Your answers are in `trust.json` in TJ's state folder, so a store that starts ag
 
 ### Where you haven't said yes
 
-- **When TJ asks.** `tj claude`, `tj codex`, `tj recover` and a handoff's new tab ask before they start anything. That yes covers the repository, its worktrees and the folders inside it, for every agent, so in a worktree the question names the repository's main folder. A repository inside it needs its own.
+- **When TJ asks.** `tj claude`, `tj codex`, `tj recover` and a handoff's new tab ask before they start anything. That yes covers the repository, its worktrees and the folders inside it, for every agent, so in a worktree the question names the repository's main folder. It names the Git folder instead for a bare repository, for a submodule with worktrees, and where the main folder is or holds your home folder. A repository inside it needs its own.
 - **Outside Git,** TJ asks only about a folder that holds an agent's files, such as `.claude/`, `.codex/`, `.mcp.json`, `CLAUDE.md` or `AGENTS.md`. The yes is for that folder alone. A folder whose `.git` leads to no repository that names it counts the same way: each folder inside needs its own.
 - **Folders above** the one you start in are asked about too when they hold such files, because agents load them. Your home folder is never asked about.
-- **After "no",** or where no one can answer, nothing starts, and TJ says which folder needs a yes and the command that gives it. An app shows the same.
+- **After "no",** or where no one can answer, nothing starts, and TJ says which folder needs a yes and how to give it. For a folder that isn't a repository, `tj claude` or `tj codex` in the folder you start in asks about it alone, while `tj trust <folder>` trusts everything in it. An app shows the same.
 
 ### What a yes for a folder covers
 
 - **Your home folder** covers every project in it.
-- **Worktrees** of a repository in the folder are covered wherever they are. A yes for a worktree's own folder covers that worktree alone, and `tj trust` then names the command for the whole repository.
+- **Worktrees** of a repository in the folder are covered wherever they are. A yes for a worktree's own folder covers that worktree alone, and `tj trust` then names the command for the whole repository, with its main or Git folder.
 - **What is outside still needs its own yes.** That includes where a link in the folder leads, and a folder above it that holds an agent's files, which TJ asks about in the same run.
 
 ### Take a yes back

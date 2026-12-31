@@ -591,8 +591,8 @@ fn tj_trust_names_the_repository_of_a_worktree_until_that_is_trusted() {
         &["worktree", "add", "-q", linked.to_str().unwrap()],
     );
     let advice = format!(
-        "{} is a worktree of {}. To trust that repository with all its worktrees, run this in a \
-         terminal instead: tj trust {}\n",
+        "{} is a worktree of {}. To trust that repository with all its worktrees instead, run in \
+         a terminal: tj trust {}\n",
         linked.display(),
         project.display(),
         project.display()

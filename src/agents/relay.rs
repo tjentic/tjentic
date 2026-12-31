@@ -12,8 +12,8 @@ use crate::{
     domain::{
         client::Client,
         plugin::{Identity, Marketplace, replica::Place},
-        session::{Caller, Start, Wrapper},
-        standards::Skills,
+        session::{Caller, Session, Start, State, Wrapper},
+        standards::{Skills, coverage::Covered},
     },
     escape::StrExt as _,
     folders::{Folders, PathExt as _},
@@ -67,6 +67,7 @@ pub(super) trait Protocol {
         _directory: &Path,
         _personal: &[Identity],
         _pinned: &Skills,
+        _covered: &[Covered],
     ) -> Result<bool> {
         Ok(false)
     }
@@ -304,6 +305,18 @@ pub fn runs(process: Wrapper) -> bool {
         name.and_then(|name| name.strip_prefix("tj-"))
             .is_some_and(|agent| Client::parse(agent).is_ok())
     })
+}
+
+/// Whether an app shows `session`, or showed it last: its relay may have ended with the app. One
+/// whose `tj` was killed before it recorded an end is taken for that too.
+pub fn shows(session: &Session) -> bool {
+    if matches!(session.state(), State::Ended { .. }) {
+        return session.detached_from_relay();
+    }
+    session.host().is_some()
+        && session
+            .wrapper()
+            .is_none_or(|wrapper| runs(wrapper) || !wrapper.is_running(&Table).unwrap_or(true))
 }
 
 /// Start the unmodified client indicated by the name under which the app ran us.

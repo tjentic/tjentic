@@ -15,9 +15,10 @@ use crate::{
     },
     app,
     domain::{
+        item::handoff,
         plugin::{Identity, replica::Place},
         session::Start,
-        standards::Skills,
+        standards::{Skills, coverage::Covered},
     },
     folders::Folders,
     update::program,
@@ -139,13 +140,14 @@ impl Protocol for StreamJson {
         directory: &Path,
         personal: &[Identity],
         pinned: &Skills,
+        covered: &[Covered],
     ) -> Result<bool> {
         Driver::add_personal(
             folders.claude()?,
             directory,
             personal,
             &mut pinned.clone(),
-            &mut Vec::new(),
+            &mut covered.to_vec(),
         )?;
         Ok(true)
     }
@@ -177,7 +179,7 @@ impl Protocol for StreamJson {
         let mut config = driver.settings(start, listing)?;
         driver.add_hook(start, covered, &mut config)?;
         Ok(Settings {
-            instructions: Driver::instructions(start, &body),
+            instructions: Driver::instructions(&handoff::chat_hint(), start, &body),
             arguments,
             config,
             ..Settings::default()

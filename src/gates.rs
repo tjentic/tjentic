@@ -106,6 +106,11 @@ impl Settings {
             })
     }
 
+    /// Whether an item like one already in the tracker may be filed.
+    pub fn item_duplicates(self) -> Mode {
+        self.items.duplicates.mode
+    }
+
     /// Whether a session may take an item another open session owns.
     pub fn item_ownership(self) -> Mode {
         self.items.ownership.mode
@@ -153,11 +158,8 @@ mod tests {
     #[test]
     fn this_repository_s_own_gates_are_valid() {
         let text = include_str!("../.tjentic/config.toml");
-        assert_eq!(
-            Settings::parse(text, "the checkout")
-                .unwrap()
-                .item_ownership(),
-            Mode::Refuse
-        );
+        let gates = Settings::parse(text, "the checkout").unwrap();
+        assert_eq!(gates.item_duplicates(), Mode::Refuse);
+        assert_eq!(gates.item_ownership(), Mode::Refuse);
     }
 }

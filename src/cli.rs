@@ -213,11 +213,13 @@ enum Action {
     ///
     /// TJ starts no agent in a repository you haven't trusted, because what it holds can run
     /// commands as you. `tj claude` and `tj codex` ask as they start; an app can't, so run this
-    /// first. It asks each time, and a no takes back an earlier yes. Conversations already open
-    /// go on until they next start.
+    /// first. A no takes back an earlier yes. Conversations already open go on until they next
+    /// start.
     ///
     /// With --all, one yes covers everything in the folder, now and later, such as every project
-    /// in the folder that holds them.
+    /// in the folder that holds them. In a folder such a yes covers, plain `tj trust` names that
+    /// yes and asks only about one the folder has of its own. To take back the yes for everything,
+    /// run `tj trust --all` with the folder it names and answer no.
     Trust(trust::Trusting),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),

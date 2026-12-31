@@ -70,9 +70,10 @@ pub enum AdmitError {
 /// You haven't trusted what an agent would load in a folder.
 #[derive(Debug, Error)]
 #[error(
-    "TJ hasn't started this conversation: you haven't trusted {}.\nIts plugins can run commands as you. To trust it, run in a terminal{}\nTo trust everything in a folder, now and later: tj trust --all <folder>",
+    "TJ hasn't started this conversation: you haven't trusted {}.\nIts plugins can run commands as you. To trust it, run in a terminal{}\nTo trust everything in a folder, now and later: {} <folder>",
     .untrusted.display(),
-    advice("tj trust", .folder)
+    advice(Scope::Alone, .folder),
+    Scope::Everything.command()
 )]
 pub struct UntrustedError {
     /// The folder the agent would start in.
@@ -81,10 +82,30 @@ pub struct UntrustedError {
     untrusted: PathBuf,
 }
 
-/// How to run `command`, one of `tj trust`'s forms, on `folder`, to follow "in a terminal".
+/// How much one yes covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// One repository or folder.
+    Alone,
+    /// Everything in a folder, now and later.
+    Everything,
+}
+
+impl Scope {
+    /// The command that asks for a yes of this scope, up to the folder's name.
+    fn command(self) -> &'static str {
+        match self {
+            Self::Alone => "tj trust",
+            Self::Everything => "tj trust --all",
+        }
+    }
+}
+
+/// How to run the command for `scope` on `folder`, to follow "in a terminal".
 /// The folder's name may be anyone's, so where no quoting makes it plain text to every shell of the
 /// system, the person goes there instead.
-pub fn advice(command: &str, folder: &Path) -> String {
+pub fn advice(scope: Scope, folder: &Path) -> String {
+    let command = scope.command();
     folder
         .to_str()
         .and_then(crate::escape::StrExt::shared_word)
@@ -201,6 +222,15 @@ pub struct Standing {
     pub subjects: Vec<Subject>,
 }
 
+/// What came of asking for the folder that holds the user's projects.
+#[derive(Debug, Default)]
+pub struct Offer {
+    /// The folder now trusted with everything in it.
+    pub trusted: Option<PathBuf>,
+    /// What a start there also needs, and the user didn't say yes to.
+    pub refused: Vec<Subject>,
+}
+
 /// Which folders you trust.
 #[derive(Debug, Clone)]
 pub struct Trust {
@@ -280,9 +310,23 @@ impl Trust {
     /// record it. Refused after any other answer, where no one can be asked, and once `stop` is
     /// set. Check the folder returned again with [`Trust::still_admits`] before starting there.
     pub fn admit(&self, folder: &Path, stop: &AtomicBool) -> Result<ResolvedFolder, AdmitError> {
+        self.admit_after(&[], folder, stop)
+    }
+
+    /// As [`Trust::admit`], where the user has just refused `refused`: a folder that needs one of
+    /// those is refused without asking anything.
+    pub fn admit_after(
+        &self,
+        refused: &[Subject],
+        folder: &Path,
+        stop: &AtomicBool,
+    ) -> Result<ResolvedFolder, AdmitError> {
         let resolved = ResolvedFolder::new(folder)?;
-        for subject in self.missing(&resolved)? {
-            if subject.ask(stop) != Some(true) {
+        let mut missing = self.missing(&resolved)?;
+        // One already refused comes first, so no other is asked about in vain.
+        missing.sort_by_key(|subject| !refused.contains(subject));
+        for subject in missing {
+            if refused.contains(&subject) || subject.ask(stop) != Some(true) {
                 return Err(AdmitError::Untrusted(UntrustedError {
                     folder: folder.to_path_buf(),
                     untrusted: subject.folder,
@@ -434,10 +478,10 @@ impl Trust {
     /// While no folder is trusted whole, ask which one holds the user's projects, and record a yes
     /// for everything in it. Then ask about what else a start there needs. Enter, and nobody to
     /// ask, record nothing.
-    pub fn offer(&self, stop: &AtomicBool) -> Result<Option<PathBuf>, AdmitError> {
+    pub fn offer(&self, stop: &AtomicBool) -> Result<Offer, AdmitError> {
         let whole = |(place, _)| matches!(place, Place::Everything(_));
         if self.yeses()?.places().any(whole) {
-            return Ok(None);
+            return Ok(Offer::default());
         }
         while let Some(typed) = answer(OFFER, stop) {
             let typed = typed.trim();
@@ -449,22 +493,31 @@ impl Trust {
                 .and_then(|folder| self.standing_of_all(&folder));
             let subjects = match found {
                 Ok(standing) => standing.subjects,
-                Err(error @ (CheckError::Folder { .. } | CheckError::NotFolder(_))) => {
+                Err(
+                    error @ (CheckError::Path(_)
+                    | CheckError::Folder { .. }
+                    | CheckError::NotFolder(_)),
+                ) => {
                     eprintln!("{}", error.display_full().to_string().for_terminal());
                     continue;
                 }
                 Err(error) => return Err(error.into()),
             };
-            for subject in &subjects {
+            let mut offer = Offer::default();
+            for subject in subjects {
                 // Naming the folder is the yes for everything in it.
-                if subject.is_everything() || subject.ask(stop) == Some(true) {
-                    self.record(subject)?;
+                if subject.is_everything() {
+                    self.record(&subject)?;
+                    offer.trusted = Some(subject.folder);
+                } else if subject.ask(stop) == Some(true) {
+                    self.record(&subject)?;
+                } else {
+                    offer.refused.push(subject);
                 }
             }
-            let all = subjects.into_iter().find(Subject::is_everything);
-            return Ok(all.map(|all| all.folder));
+            return Ok(offer);
         }
-        Ok(None)
+        Ok(Offer::default())
     }
 
     /// The folder a person typed as `text`, where `~` is their home folder, as in a shell.

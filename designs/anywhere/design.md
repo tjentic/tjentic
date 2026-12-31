@@ -413,7 +413,7 @@ These leave `cli/` for the library, so what they take from `cli` today, such as 
    - TJ needs a new answer. Before your first chat in an app, run `tj trust --all` for the folder that holds your projects, or `tj trust` in one repository.
 3. In T3 Code, set each agent's program to the path `tj agents` prints. Do the same on each machine.
 
-**To go back,** clear those settings, revert the pull request and put the store's copy back.
+**To go back,** clear those settings, take back each yes for a whole folder with `tj trust --all <folder>`, revert the pull request and put the store's copy back. A `tj` from before that yes can't read it.
 
 ---
 

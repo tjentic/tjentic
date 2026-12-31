@@ -14,7 +14,7 @@ use url::Url;
 use crate::{
     agents::{
         self, relay,
-        trust::{Trust, advice},
+        trust::{Scope, Trust, advice},
     },
     app,
     command::Group,
@@ -208,19 +208,21 @@ pub fn run(folders: &Folders, directory: &Path, api: Option<&Url>) -> Report {
     };
     let trust = Trust::new(state, folders.home(), agents::files());
     let never = AtomicBool::new(false);
-    match trust.offer(&never) {
-        Ok(Some(folder)) => report.note(format!(
-            "You trust everything in {}. To take it back, answer \"No\" to this in a terminal{}",
-            folder.display(),
-            advice("tj trust --all", &folder)
-        )),
-        Ok(None) => {}
+    let offer = match trust.offer(&never) {
+        Ok(offer) => offer,
         Err(error) => {
             report.problem(error.display_full().to_string());
             return report;
         }
+    };
+    if let Some(folder) = &offer.trusted {
+        report.note(format!(
+            "You trust everything in {}. To take it back, answer \"No\" to this in a terminal{}",
+            folder.display(),
+            advice(Scope::Everything, folder)
+        ));
     }
-    if let Err(error) = trust.admit(directory, &never) {
+    if let Err(error) = trust.admit_after(&offer.refused, directory, &never) {
         report.problem(error.display_full().to_string());
         return report;
     }

@@ -230,6 +230,8 @@ pkill -f 'tj runtime$'                # Linux and macOS
 taskkill /IM tj.exe /F              # Windows, once no tj review is running
 ```
 
+If you [trust a whole folder](#trust-a-whole-folder) and the earlier build has no `tj trust --all`, take that yes back first. That build can't read it and would start nothing. Run `tj trust --all <folder>`, answer no, and trust single repositories with `tj trust` instead. If the earlier build is already installed, delete each entry whose `kind` is `everything` from `trust.json` in TJ's state folder.
+
 Then install the earlier build pinned to its full 40-digit commit; in a clone, `git rev-parse` gives it from the 12 digits in a `.bak` name:
 
 ```sh

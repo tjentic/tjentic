@@ -253,11 +253,12 @@ enum Action {
     ///
     /// The project is the Git worktree of the current folder. Its selection is read from
     /// .claude/settings.json and .codex/config.toml, which must enable the same plugins unless
-    /// Codex's enables none: those of the default branch, and those this branch adds. They come from the marketplace on GitHub
-    /// that .claude/settings.json declares under extraKnownMarketplaces; plugins of any other are
-    /// left out and named. The plugins listed in tjentic/config.toml in the repository's Git
-    /// folder are added, and it can declare a marketplace too. The pins are the marketplace's on
-    /// GitHub now, or as TJ last read them when GitHub can't be asked.
+    /// Codex's enables none: those of the default branch, and those this branch adds. They come
+    /// from the marketplace on GitHub that .claude/settings.json declares under
+    /// extraKnownMarketplaces; plugins of any other are left out and named. The plugins listed in
+    /// tjentic/config.toml in the repository's Git folder are added, and it can declare a
+    /// marketplace too. The pins are the marketplace's on GitHub now, or as TJ last read them when
+    /// GitHub can't be asked.
     Selection(arguments::GitHubApi),
     /// Print every error TJ recorded, by number, with its session, the tj and client versions,
     /// the command and its output.

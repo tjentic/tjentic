@@ -267,7 +267,8 @@ mod tests {
 
     #[test]
     fn a_session_s_server_folder_is_its_own_and_stays_while_a_server_listens_in_it() {
-        let root = tempfile::tempdir().unwrap();
+        // macOS's own temporary folder is too long for a socket's path.
+        let root = tempfile::tempdir_in("/tmp").unwrap();
         let (runtime, state) = (root.path().join("run"), root.path().join("state"));
         fs::create_dir(&runtime).unwrap();
         let id: Uuid = "019a0000-0000-7000-8000-000000000001".parse().unwrap();

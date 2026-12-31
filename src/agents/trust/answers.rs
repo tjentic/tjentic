@@ -24,6 +24,8 @@ pub(super) enum Place {
     Repository(PathBuf),
     /// One folder, by its path without links.
     Folder(PathBuf),
+    /// Everything in one folder, now and later, by its path without links.
+    Everything(PathBuf),
 }
 
 /// The answers couldn't be read.
@@ -108,12 +110,14 @@ struct Yes {
     answered_at: DateTime<Utc>,
 }
 
-/// What a [`Yes`] is for.
+/// What a [`Yes`] is for. A `tj` from before a kind refuses the whole file, so adding one needs no new
+/// [`VERSION`]: files without it stay readable to both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Repository,
     Folder,
+    Everything,
 }
 
 impl Yes {
@@ -127,6 +131,7 @@ impl Yes {
         match self.kind {
             Kind::Repository => Place::Repository(path),
             Kind::Folder => Place::Folder(path),
+            Kind::Everything => Place::Everything(path),
         }
     }
 }
@@ -136,6 +141,7 @@ impl Place {
         match self {
             Self::Repository(path) => (Kind::Repository, path),
             Self::Folder(path) => (Kind::Folder, path),
+            Self::Everything(path) => (Kind::Everything, path),
         }
     }
 }
@@ -150,12 +156,11 @@ impl Yeses {
         self.0.iter().any(|yes| yes.is_for(place))
     }
 
-    /// What was said yes to when the question named `folder`.
-    pub(super) fn asked_as<'a>(&'a self, folder: &'a Path) -> impl Iterator<Item = Place> + 'a {
+    /// What each is for, with the folder its question named.
+    pub(super) fn places(&self) -> impl Iterator<Item = (Place, &Path)> {
         self.0
             .iter()
-            .filter(move |yes| Path::new(&yes.folder) == folder)
-            .map(Yes::place)
+            .map(|yes| (yes.place(), Path::new(&yes.folder)))
     }
 }
 
@@ -261,17 +266,21 @@ impl Answers {
 mod tests {
     use super::*;
 
-    fn places() -> [Place; 2] {
+    fn places() -> [Place; 3] {
         // One path, so only the kind tells them apart.
         let path = PathBuf::from("/work/widget/.git");
-        [Place::Repository(path.clone()), Place::Folder(path)]
+        [
+            Place::Repository(path.clone()),
+            Place::Folder(path.clone()),
+            Place::Everything(path),
+        ]
     }
 
     #[test]
     fn a_yes_holds_for_its_place_alone_until_it_is_taken_back() {
         let state = tempfile::tempdir().unwrap();
         let answers = Answers::new(&state.path().join("tjentic"));
-        let [repository, folder] = places();
+        let [repository, folder, everything] = places();
         let asked = Path::new("/work/widget");
         assert!(!answers.read().unwrap().hold(&repository));
 
@@ -281,10 +290,10 @@ mod tests {
 
         let yeses = answers.read().unwrap();
         assert!(yeses.hold(&repository));
-        assert!(!yeses.hold(&folder));
+        assert!(!yeses.hold(&folder) && !yeses.hold(&everything));
         assert_eq!(
-            yeses.asked_as(asked).collect::<Vec<_>>(),
-            std::slice::from_ref(&repository)
+            yeses.places().collect::<Vec<_>>(),
+            [(repository.clone(), asked)]
         );
 
         answers.forget(&repository).unwrap();
@@ -316,6 +325,34 @@ mod tests {
     }
 
     #[test]
+    fn a_file_from_before_a_whole_folder_could_be_trusted_keeps_its_yeses_beside_a_new_one() {
+        let state = tempfile::tempdir().unwrap();
+        let answers = Answers::new(state.path());
+        let file = state.path().join("trust.json");
+        let earlier = r#"{"version": 1, "trusted": [
+            {"kind": "repository", "path": "/work/widget/.git", "folder": "/work/widget",
+             "answered_at": "2026-12-24T09:00:00Z"},
+            {"kind": "folder", "path": "/tools", "folder": "/tools",
+             "answered_at": "2026-12-24T09:00:00Z"}]}"#;
+        fs::write(&file, earlier).unwrap();
+        let [repository, _, _] = places();
+        let everything = Place::Everything("/projects".into());
+
+        answers
+            .record(&everything, Path::new("/projects"), Utc::now())
+            .unwrap();
+
+        let yeses = answers.read().unwrap();
+        for place in [&repository, &Place::Folder("/tools".into()), &everything] {
+            assert!(yeses.hold(place), "{place:?}");
+        }
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(saved["version"], 1);
+        assert_eq!(saved["trusted"][2]["kind"], "everything");
+    }
+
+    #[test]
     fn a_file_tj_did_not_write_is_refused_by_name_and_kept() {
         let state = tempfile::tempdir().unwrap();
         let answers = Answers::new(state.path());
@@ -325,7 +362,7 @@ mod tests {
             (r#"{"version": 2, "answers": []}"#, "layout 2"),
         ] {
             fs::write(&file, text).unwrap();
-            let [place, _] = places();
+            let [place, ..] = places();
 
             let refused = answers.record(&place, Path::new("/work"), Utc::now());
 

@@ -9,7 +9,10 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use tj::{
-    agents::{self, trust::Trust},
+    agents::{
+        self,
+        trust::{Subject, Trust, advice},
+    },
     escape::StrExt as _,
 };
 
@@ -20,6 +23,9 @@ use super::Invocation;
 pub(super) struct Trusting {
     /// The repository or folder [default: the current one]
     folder: Option<PathBuf>,
+    /// Trust everything in the folder, now and later, such as the one that holds your projects
+    #[arg(long)]
+    all: bool,
 }
 
 impl Trusting {
@@ -39,8 +45,21 @@ impl Trusting {
         };
         let folders = &invocation.folders;
         let trust = Trust::new(folders.state()?, folders.home(), agents::files());
-        let subjects = trust.subjects(&folder)?;
-        if subjects.is_empty() {
+        let standing = if self.all {
+            trust.standing_of_all(&folder)?
+        } else {
+            trust.standing(&folder)?
+        };
+        for wide in &standing.covering {
+            say(&format!(
+                "Your yes for everything in {} covers {}. To take it back, answer \"No\" to \
+                 this in a terminal{}",
+                wide.display(),
+                folder.display(),
+                advice("tj trust --all", wide)
+            ))?;
+        }
+        if standing.subjects.is_empty() && standing.covering.is_empty() {
             return say(&format!(
                 "There is nothing to trust in {}: an agent loads nothing there that needs your \
                  yes, and you gave none for it.",
@@ -49,25 +68,64 @@ impl Trusting {
         }
         // Ctrl-C ends the command itself, with nothing to end first.
         let never = AtomicBool::new(false);
-        for subject in subjects {
-            let folder = subject.folder().display();
+        for subject in standing.subjects {
+            if !trust.covering(&subject)?.is_empty() {
+                say(&format!(
+                    "You also said yes to {subject} on its own. \"No\" takes back only that yes."
+                ))?;
+            }
             match subject.ask(&never) {
                 Some(true) => {
                     trust.record(&subject)?;
-                    say(&format!("You trust {folder}."))?;
+                    say(&format!("You trust {subject}."))?;
                 }
                 Some(false) => {
                     trust.forget(&subject)?;
-                    say(&format!(
-                        "You don't trust {folder}. A conversation already open there goes on \
-                         until it next starts."
-                    ))?;
+                    say(&refusal(&trust, &subject)?)?;
+                    // What is above the folder was only to be asked about for its sake.
+                    if subject.is_everything() {
+                        break;
+                    }
                 }
-                None => bail!("no answer came, so nothing changed for {folder}"),
+                None => bail!("no answer came, so nothing changed for {subject}"),
             }
         }
         Ok(())
     }
+}
+
+/// What "No" to `subject` leaves: whatever still covers it, and the yeses to single places in it.
+fn refusal(trust: &Trust, subject: &Subject) -> Result<String> {
+    let covering = trust.covering(subject)?;
+    if let Some(wide) = covering.first() {
+        return Ok(format!(
+            "You have no yes for {subject} on its own now. Your yes for everything in {} still \
+             covers it.",
+            wide.display()
+        ));
+    }
+    if !subject.is_everything() {
+        return Ok(format!(
+            "You don't trust {subject}. A conversation already open there goes on until it next \
+             starts."
+        ));
+    }
+    let mut text = format!(
+        "You don't trust {subject}, so each project in it needs its own yes. A conversation \
+         already open there goes on until it next starts."
+    );
+    let kept = trust.inside(subject)?;
+    if !kept.is_empty() {
+        text.push_str(
+            "\nYou also said yes to these in it on their own, and still trust them. To take one \
+             back, run tj trust with its folder, or tj trust --all where it says everything:",
+        );
+        for kept in kept {
+            text.push_str("\n- ");
+            text.push_str(&kept.to_string());
+        }
+    }
+    Ok(text)
 }
 
 /// Print `text` as a line on standard output, safe for the terminal.

@@ -12,7 +12,10 @@ use strum::VariantArray as _;
 use url::Url;
 
 use crate::{
-    agents::{self, relay, trust::Trust},
+    agents::{
+        self, relay,
+        trust::{Trust, advice},
+    },
     app,
     command::Group,
     domain::{client::Client, plugin::Selection, standards::Skills},
@@ -204,7 +207,20 @@ pub fn run(folders: &Folders, directory: &Path, api: Option<&Url>) -> Report {
         }
     };
     let trust = Trust::new(state, folders.home(), agents::files());
-    if let Err(error) = trust.admit(directory, &AtomicBool::new(false)) {
+    let never = AtomicBool::new(false);
+    match trust.offer(&never) {
+        Ok(Some(folder)) => report.note(format!(
+            "You trust everything in {}. To take it back, answer \"No\" to this in a terminal{}",
+            folder.display(),
+            advice("tj trust --all", &folder)
+        )),
+        Ok(None) => {}
+        Err(error) => {
+            report.problem(error.display_full().to_string());
+            return report;
+        }
+    }
+    if let Err(error) = trust.admit(directory, &never) {
         report.problem(error.display_full().to_string());
         return report;
     }

@@ -13,6 +13,7 @@ use crate::{
 use easy_ext::ext;
 use file_id::FileId;
 use std::{
+    collections::BTreeSet,
     collections::{HashMap, HashSet},
     fs,
     hash::{Hash, Hasher},
@@ -317,6 +318,53 @@ fn rev_parse(
     Answer::ask(git, &["rev-parse", option], LOCAL_TIMEOUT, stop)?.line()
 }
 
+/// The addresses of a clone's remotes, in lower case, as GitHub ignores it.
+pub(crate) struct Remotes(BTreeSet<String>);
+
+impl Remotes {
+    /// Those `git remote -v` lists.
+    pub(crate) fn parse(listed: &str) -> Self {
+        let addresses = listed.lines().filter_map(|line| {
+            let address = line.split_whitespace().nth(1)?.trim_end_matches('/');
+            Some(address.trim_end_matches(".git").to_lowercase())
+        });
+        Self(addresses.collect())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether one is of `repository`, such as `owner/name`, on any host, since an SSH alias
+    /// hides which.
+    pub(crate) fn include(&self, repository: &str) -> bool {
+        let repository = repository.to_lowercase();
+        self.0.iter().any(|address| {
+            address
+                .strip_suffix(&repository)
+                .is_some_and(|before| before.ends_with(['/', ':']))
+        })
+    }
+
+    /// Whether one's host is github.com, or an SSH alias that names GitHub.
+    pub(crate) fn name_github(&self) -> bool {
+        self.0.iter().any(|address| {
+            let address = address
+                .split_once("://")
+                .map_or(&**address, |(_, rest)| rest);
+            // A user name and token can come before the host, as in `me:token@github.com/o/r`.
+            let host = address.split('/').next().unwrap_or(address);
+            let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+            let host = host.split(':').next().unwrap_or(host);
+            let alias = host.contains("github") && !host.contains('.');
+            // An alias for a second account is often `github.com-work`.
+            let named = host.strip_prefix("github.com");
+            let named = named.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+            alias || named || host.ends_with(".github.com")
+        })
+    }
+}
+
 impl Worktree {
     /// Resolve the same binding from the root or any subdirectory of a linked checkout.
     pub fn discover(directory: &Path) -> Result<Self, DiscoverError> {
@@ -423,7 +471,7 @@ impl Worktree {
     /// first commit.
     pub(crate) fn default_branch(&self) -> Result<Option<Branch>, DefaultBranchError> {
         const PRIMARY: &str = "main-worktree/HEAD";
-        let remotes = self.remotes().map_err(DefaultBranchError::Query)?;
+        let remotes = self.remote_names().map_err(DefaultBranchError::Query)?;
         let Some(RemoteHead { remote, target }) = self
             .remote_head(&remotes)
             .map_err(DefaultBranchError::Query)?
@@ -460,8 +508,21 @@ impl Worktree {
         }))
     }
 
-    /// The remotes, by name.
-    fn remotes(&self) -> Result<Vec<String>, QueryError> {
+    /// Where the clone's remotes are.
+    pub(crate) fn remotes(&self) -> Result<Remotes, GitError> {
+        let listed = self.git(&["remote", "-v"]).and_then(Answer::printed)?;
+        Ok(Remotes::parse(&String::from_utf8_lossy(&listed)))
+    }
+
+    /// Whether the checked-out branch's history holds `commit`. One this clone never fetched
+    /// isn't in it.
+    pub(crate) fn contains(&self, commit: &Oid) -> bool {
+        self.head()
+            .is_ok_and(|head| self.is_ancestor(commit, &head).unwrap_or(false))
+    }
+
+    /// The remotes' names.
+    fn remote_names(&self) -> Result<Vec<String>, QueryError> {
         let remotes = self
             .git(&["remote"])
             .and_then(Answer::printed)

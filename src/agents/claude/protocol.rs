@@ -395,6 +395,10 @@ enum Control {
     CancelAsyncMessage {
         message_uuid: String,
     },
+    Interrupt {
+        #[serde(default)]
+        cancel_queued: Value,
+    },
     #[serde(other)]
     Other,
 }
@@ -460,6 +464,7 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
             | Control::RegisterRepoRoot {}
             | Control::ReloadPlugins { .. }
             | Control::CancelAsyncMessage { .. }
+            | Control::Interrupt { .. }
             | Control::Other => json!({}),
         };
         relay::reply(&granted_control(&request_id, &response))?;

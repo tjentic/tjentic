@@ -264,7 +264,7 @@ impl Job {
 pub(super) struct Requests<'a> {
     submit: std::sync::mpsc::SyncSender<Job>,
     ready: std::sync::mpsc::Receiver<(Job, Result<Opening<'a>>)>,
-    preparing: HashMap<RequestId, Option<Uuid>>,
+    preparing: HashMap<RequestId, Origin>,
 
     relay: &'a Relay,
     folder: PathBuf,
@@ -344,8 +344,9 @@ impl<'a> Requests<'a> {
                     return Err("send the handoff as the first turn of its chat".into());
                 }
                 // Codex starts a queued message by itself, and has no field in one for these.
-                if self.threads.awaits_standards(queued.thread_id) {
-                    // The turn on its way may be bringing them.
+                if self.reopens(queued.thread_id) || self.threads.awaits_standards(queued.thread_id)
+                {
+                    // The turn on its way may be bringing them, and a resume may change them.
                     self.available(queued.thread_id, Operation::Transition)?;
                     return Err("Codex doesn't have this chat's current project standards yet. Send a message without queueing it first, so that Codex gets them".into());
                 }
@@ -379,11 +380,24 @@ impl<'a> Requests<'a> {
             .pending
             .values()
             .any(|pending| pending.blocks(thread, operation))
-            || self.preparing.values().any(|v| *v == Some(thread))
+            || self
+                .preparing
+                .values()
+                .any(|origin| origin.original() == Some(thread))
         {
             return Err("wait for Codex to answer the pending request for this thread".into());
         }
         Ok(())
+    }
+
+    /// Whether a resume of `thread` still waits for its answer.
+    fn reopens(&self, thread: Uuid) -> bool {
+        self.preparing
+            .values()
+            .any(|origin| origin.resume() == Some(thread))
+            || self.pending.values().any(|pending| {
+                matches!(pending, Pending::Open { opening, .. } if opening.resumes(thread))
+            })
     }
 
     fn check_folders(&self, params: &Value) -> Result<()> {
@@ -421,7 +435,7 @@ impl<'a> Requests<'a> {
                 origin,
             })
             .map_err(|_| "Codex preparation queue unavailable")?;
-        self.preparing.insert(request, original);
+        self.preparing.insert(request, origin);
         Ok(Delivery::Consumed)
     }
 

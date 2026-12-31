@@ -215,6 +215,9 @@ enum Action {
     /// commands as you. `tj claude` and `tj codex` ask as they start; an app can't, so run this
     /// first. It asks each time, and a no takes back an earlier yes. Conversations already open
     /// go on until they next start.
+    ///
+    /// With --all, one yes covers everything in the folder, now and later, such as every project
+    /// in the folder that holds them.
     Trust(trust::Trusting),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),

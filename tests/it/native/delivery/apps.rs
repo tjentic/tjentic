@@ -181,7 +181,7 @@ fn withdraw(profile: &Profile, folder: &Path) {
         Some(&profile.folder("home")),
         tj::agents::files(),
     );
-    for subject in trust.subjects(folder).unwrap() {
+    for subject in trust.standing(folder).unwrap().subjects {
         trust.forget(&subject).unwrap();
     }
 }

@@ -264,7 +264,8 @@ fn shallow_temp() -> tempfile::TempDir {
 /// `root/home`, in TJ's state folder `state`.
 fn say_yes(root: &Path, state: &Path, folder: &Path) {
     let trust = Trust::new(state, Some(&root.join("home")), agents::files());
-    for subject in trust.subjects(folder).expect("the folder can be checked") {
+    let standing = trust.standing(folder).expect("the folder can be checked");
+    for subject in standing.subjects {
         trust.record(&subject).expect("the yes is recorded");
     }
 }

@@ -537,6 +537,60 @@ fn a_development_build_needs_an_installed_tj_on_path_and_not_itself() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn setup_asks_once_for_the_folder_that_holds_your_projects_and_then_for_none_in_it() {
+    use crate::launch::on_terminal;
+
+    let question = "Which folder holds your projects?";
+    let machine = Machine::new();
+    machine.clients();
+    let home = fs::canonicalize(machine.root.path().join("home")).unwrap();
+    let project = home.join("code/project");
+    fs::create_dir_all(project.join(".git/refs")).unwrap();
+    fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(home.join("file"), "").unwrap();
+    let above = home.parent().unwrap();
+    fs::write(above.join("CLAUDE.md"), "").unwrap();
+    let setup = || {
+        let mut command = machine.command();
+        command.current_dir(&project);
+        command
+    };
+    let trust = state(machine.root.path()).join("trust.json");
+    let installed = machine.root.path().join("state/tjentic/trust.json");
+
+    let inside = on_terminal(setup().env("CLAUDECODE", "1"), "~/code\n");
+    assert!(!inside.status.success());
+    assert!(!String::from_utf8_lossy(&inside.stderr).contains(question));
+
+    // Enter goes on to the project's own question.
+    let skipped = on_terminal(&mut setup(), "\nn\n");
+    let asked = String::from_utf8(skipped.stderr).unwrap();
+    assert!(asked.contains(question), "{asked}");
+    assert!(asked.contains("Do you trust "), "{asked}");
+    assert!(!trust.exists() && !installed.exists());
+
+    let answered = on_terminal(&mut setup(), "~/gone\n~/file\n~/code\ny\n");
+    let asked = String::from_utf8(answered.stderr).unwrap();
+    assert!(asked.contains("cannot find the folder"), "{asked}");
+    assert!(asked.contains("isn't a folder"), "{asked}");
+    // Only what is above the folder is asked about, since a start there loads it.
+    let questions: Vec<_> = asked.matches("Do you trust ").collect();
+    assert_eq!(questions.len(), 1, "{asked}");
+    let question_above = format!("Do you trust {}?", above.display());
+    assert!(asked.contains(&question_above), "{asked}");
+    let said = String::from_utf8(answered.stdout).unwrap();
+    let folder = home.join("code");
+    assert!(
+        said.contains(&format!("You trust everything in {}", folder.display())),
+        "{said}"
+    );
+
+    let again = on_terminal(&mut setup(), "");
+    assert_eq!(String::from_utf8_lossy(&again.stderr), "");
+}
+
 #[test]
 fn untrusted_setup_runs_neither_git_nor_any_probe() {
     let machine = Machine::new();

@@ -490,7 +490,7 @@ impl Relay {
         }
         eprintln!(
             "tj: using an empty folder for this request. To trust the project, run in a terminal{}",
-            advice(folder)
+            advice("tj trust", folder)
         );
         Ok(Some(self.empty()?))
     }

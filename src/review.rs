@@ -2,13 +2,20 @@
 //! checkout, apart from the developer's session and TJ state, stopped with everything it
 //! started at its deadline or on Ctrl-C.
 
+pub mod adapter;
+mod brief;
+pub mod selection;
+
 /// Claude Code's two passes, with `claude -p`.
 pub mod claude;
+pub mod codex;
+
+/// The file that keeps a finished review until GitHub has it.
+pub mod unposted;
 
 use std::{
     collections::BTreeMap,
     env, fmt,
-    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -29,27 +36,43 @@ use process_wrap::std::JobObject;
 #[cfg(unix)]
 use process_wrap::std::ProcessGroup;
 use process_wrap::std::{ChildWrapper, CommandWrap, KillOnDrop};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::Error as _};
+use serde_json::value::RawValue;
+use serde_with::{DeserializeAs, MapPreventDuplicates, serde_as};
 use thiserror::Error;
 
+#[cfg(unix)]
+use crate::terminal::tmux::ServerFolder;
 use crate::{
-    command::Reading,
+    command::{Reading, Writing},
+    development::CommandExt as _,
     domain::part::{self, NameError, Parts},
     domain::review::{
-        Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
+        Blank, Change, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
         ports::{Cause, PassError, Said},
         record::{Action, FindingId, FindingIdError, Recommendation, Record, Verdict},
     },
+    domain::session::Caller,
     domain::standards::Skills,
+    terminal,
     worktree::CommandExt as _,
 };
 
-/// The variables by which TJ and the clients recognise a session. A reviewer started with
-/// them would act as the developer's session.
+/// Where a checkout holds the change's diff, relative to its root, for a pass that has no
+/// shell. It is inside `.git`, so it is never part of the checkout's status.
+pub const DIFF: &str = ".git/tj-review.diff";
+/// Where a checkout holds the diff of the change since an earlier review, relative to its root,
+/// for a later review, which reads that change in full and the whole [`DIFF`] for context.
+pub const SINCE_DIFF: &str = ".git/tj-review-since.diff";
+/// How a pass reads [`DIFF`], which can be longer than one read returns.
+const WHOLE_DIFF: &str = "Read all of it: when one read can't return the whole file, read it \
+                          in parts with offset and limit until you reach its end.";
+
+/// A client's process and turn identifiers, in addition to the session markers TJ reads.
 const SESSION_VARIABLES: [&str; 4] = [
-    "CLAUDE_CODE_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CODEX_SESSION_ID",
+    "CODEX_TOOL_CALL_ID",
     "TJ_HOST",
 ];
 /// GitHub tokens and the Azure DevOps token TJ files with, which a reviewer the pull request
@@ -66,9 +89,10 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long a finished or stopped pass gets to release its output.
 const RELEASE: Duration = Duration::from_secs(10);
 
-/// The shape of what the second pass returns, as a JSON schema, with no convention named, no
-/// earlier finding to give a verdict on and none to reopen. Every property is required.
-const SHAPE: &str = r#"{"type":"object","additionalProperties":false,"required":["verdicts","findings","dismissed","gaps","unread"],"properties":{"verdicts":{"type":"object","additionalProperties":false,"required":[],"properties":{}},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native","scope","exposes","reopens","recommendation"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"],"enum":[null]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"},"reopens":{"type":["string","null"],"enum":[null]},"recommendation":{"type":"object","additionalProperties":false,"required":["action","reason"],"properties":{"action":{"type":"string","enum":["fix","waive","file"]},"reason":{"type":"string","minLength":1}}}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
+/// The shape of what the second pass returns, as a JSON schema, with no convention or part
+/// named, no earlier finding to give a verdict on and none to reopen. Every property is
+/// required.
+const SHAPE: &str = r#"{"type":"object","additionalProperties":false,"required":["verdicts","findings","dismissed","gaps","unread"],"properties":{"verdicts":{"type":"object","additionalProperties":false,"required":[],"properties":{}},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native","scope","exposes","reopens","recommendation","part"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"],"enum":[null]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"},"reopens":{"type":["string","null"],"enum":[null]},"recommendation":{"type":"object","additionalProperties":false,"required":["action","reason"],"properties":{"action":{"type":"string","enum":["fix","waive","file"]},"reason":{"type":"string","minLength":1}}},"part":{"type":"null"}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
 
 /// What a finding's `part` holds, as the reviewer reads it.
 const PART: &str =
@@ -123,11 +147,6 @@ impl Schema {
                 "description": PART,
             })
         };
-        if let Some(required) = schema["properties"]["findings"]["items"]["required"].as_array_mut()
-        {
-            required.push("part".into());
-        }
-        let finding = &mut schema["properties"]["findings"]["items"]["properties"];
         let settled: Vec<serde_json::Value> = record
             .tracked()
             .iter()
@@ -137,9 +156,7 @@ impl Schema {
             .collect();
         finding["reopens"]["enum"] = serde_json::Value::Array(settled);
         let open: Vec<String> = record
-            .tracked()
-            .iter()
-            .filter(|tracked| tracked.is_open())
+            .open()
             .map(|tracked| tracked.id().to_string())
             .collect();
         // A verdict that says not fixed recommends what to do, as a new finding does.
@@ -202,6 +219,7 @@ impl fmt::Display for Schema {
 /// Where and how each pass of one review runs.
 #[derive(Debug, Clone)]
 pub struct Pass {
+    change: Arc<Change>,
     checkout: PathBuf,
     scratch: PathBuf,
     deadline: Duration,
@@ -218,8 +236,10 @@ impl Pass {
         scratch: &Path,
         deadline: Duration,
         interrupted: Arc<AtomicBool>,
+        change: &Change,
     ) -> Self {
         Self {
+            change: Arc::new(change.clone()),
             checkout: checkout.to_owned(),
             scratch: scratch.to_owned(),
             deadline,
@@ -232,6 +252,11 @@ impl Pass {
     #[must_use]
     pub fn listing(self, parts: Parts) -> Self {
         Self { parts, ..self }
+    }
+
+    /// The checked manifest of paths, held files, renderings and unread files for both passes.
+    pub fn change(&self) -> &Change {
+        &self.change
     }
 
     /// The parts the base branch lists.
@@ -253,7 +278,15 @@ impl Pass {
         if let Ok(path) = env::join_paths(absolute) {
             command.env("PATH", path);
         }
-        for variable in SESSION_VARIABLES.into_iter().chain(TOKEN_VARIABLES) {
+        command.on_own_profiles();
+        // The parent needs its identity to select a reviewer. Each child starts without it.
+        for variable in Caller::MARKERS
+            .into_iter()
+            .chain(SESSION_VARIABLES)
+            .chain(crate::app::SESSION_VARIABLES)
+            .chain(TOKEN_VARIABLES)
+            .chain(terminal::ADDRESS)
+        {
             command.env_remove(variable);
         }
         command.without_repository();
@@ -263,6 +296,9 @@ impl Pass {
             "XDG_STATE_HOME"
         };
         command.env(state, self.scratch.join("state"));
+        // Nor does a tmux it runs find the developer's server.
+        #[cfg(unix)]
+        command.env(ServerFolder::VARIABLE, &self.scratch);
         // Git in the checkout runs neither the pull request's hooks nor a file monitor.
         command
             .env("GIT_CONFIG_COUNT", "2")
@@ -302,12 +338,9 @@ impl Pass {
             source: source.into(),
         })?;
         if let Some(input) = input {
-            let mut stdin = child.stdin().take().expect("stdin is piped");
-            let input = input.to_owned();
+            let stdin = child.stdin().take().expect("stdin is piped");
             // A client that exits early stops reading; its exit status reports why.
-            thread::spawn(move || {
-                let _ = stdin.write_all(input.as_bytes());
-            });
+            drop(Writing::start(stdin, input.into()));
         }
         let stdout = Reading::start(child.stdout().take().expect("stdout is piped"));
         let stderr = Reading::start(child.stderr().take().expect("stderr is piped"));
@@ -380,12 +413,11 @@ impl Pass {
         let stdout = stdout.finish_by(release);
         if status.success() {
             // Output that stayed open past the release is lost, not empty.
-            return stdout
-                .map(|stdout| String::from_utf8_lossy(&stdout).into_owned())
-                .ok_or_else(|| PassError::Lost {
-                    program,
-                    source: "its output stayed open after it exited".into(),
-                });
+            let bytes = stdout.ok_or_else(|| PassError::Lost {
+                program,
+                source: "its output stayed open after it exited".into(),
+            })?;
+            return String::from_utf8(bytes).map_err(unreadable("result"));
         }
         let stdout = String::from_utf8_lossy(&stdout.unwrap_or_default()).into_owned();
         let stderr =
@@ -414,12 +446,36 @@ impl Pass {
     }
 }
 
+/// Serde also accepts a positional array for a struct. Review evidence must name
+/// its fields. Decode the original JSON so duplicate fields remain visible.
+struct JsonObject;
+
+impl JsonObject {
+    fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> serde_json::Result<T> {
+        if !text.trim_start().starts_with('{') {
+            return Err(serde_json::Error::custom("expected a review object"));
+        }
+        serde_json::from_str(text)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> DeserializeAs<'de, T> for JsonObject {
+    fn deserialize_as<D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
+        let raw = <&RawValue>::deserialize(deserializer)?;
+        Self::parse(raw.get()).map_err(D::Error::custom)
+    }
+}
+
 /// The second pass's findings, as the client returns them in its [`Schema`].
+#[serde_as]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Returned {
+    #[serde_as(as = "MapPreventDuplicates<_, JsonObject>")]
     verdicts: BTreeMap<String, Judged>,
+    #[serde_as(as = "Vec<JsonObject>")]
     findings: Vec<Reported>,
+    #[serde_as(as = "Vec<JsonObject>")]
     dismissed: Vec<Dropped>,
     gaps: Vec<String>,
     unread: Vec<String>,
@@ -431,7 +487,7 @@ pub(crate) struct Returned {
 struct Judged {
     fixed: bool,
     evidence: String,
-    #[serde(deserialize_with = "present")]
+    #[serde(deserialize_with = "serde_with::As::<Option<JsonObject>>::deserialize")]
     recommendation: Option<Recommended>,
 }
 
@@ -496,6 +552,7 @@ struct Reported {
     exposes: bool,
     #[serde(deserialize_with = "present")]
     reopens: Option<String>,
+    #[serde(deserialize_with = "JsonObject::deserialize_as")]
     recommendation: Recommended,
     #[serde(deserialize_with = "present")]
     part: Option<String>,
@@ -558,7 +615,7 @@ impl From<Graded> for Severity {
     }
 }
 
-/// One built-in finding the client dropped.
+/// One first-pass finding the client dropped.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Dropped {
@@ -669,7 +726,7 @@ mod tests {
     };
 
     fn parse(json: &str) -> serde_json::Result<Returned> {
-        serde_json::from_str(json)
+        JsonObject::parse(json)
     }
 
     /// A first review's record.
@@ -723,6 +780,31 @@ mod tests {
         format!(
             r#"{{"verdicts":{{}},"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","convention":null,"summary":"s","consequence":"c","native":0,"scope":"change","exposes":false,"reopens":null,"recommendation":{{"action":"file","reason":"r"}},"part":null{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"],"unread":[]}}"#
         )
+    }
+
+    #[test]
+    fn conflicting_verdicts_cannot_clear_a_blocker() {
+        let conflicting = document("").replace(
+            r#""verdicts":{}"#,
+            r#""verdicts":{"R1-1":{"fixed":false,"evidence":"Still here","recommendation":{"action":"fix","reason":"Fix it"}},"R1-1":{"fixed":true,"evidence":"Gone","recommendation":null}}"#,
+        );
+        assert!(parse(&conflicting).is_err());
+    }
+
+    #[test]
+    fn review_objects_cannot_be_positional_arrays() {
+        let valid = document("");
+        for malformed in [
+            "[{},[],[],[],[]]".to_owned(),
+            valid.replace(r#"{"native":1,"reason":"r"}"#, r#"[1,"r"]"#),
+            valid.replace(r#"{"action":"file","reason":"r"}"#, r#"["file","r"]"#),
+            valid.replace(
+                r#""verdicts":{}"#,
+                r#""verdicts":{"R1-1":[true,"Gone",null]}"#,
+            ),
+        ] {
+            assert!(parse(&malformed).is_err(), "{malformed}");
+        }
     }
 
     #[test]

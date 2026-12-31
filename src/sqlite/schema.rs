@@ -98,11 +98,12 @@ diesel::table! {
 }
 
 diesel::table! {
-    loaded (copy, process, started) {
+    loaded (copy, process, started, launch) {
         copy -> BigInt,
         process -> BigInt,
         started -> BigInt,
         held_at -> Text,
+        launch -> Text,
     }
 }
 
@@ -226,6 +227,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    session_standards (host, native_id) {
+        host -> Text,
+        native_id -> Text,
+        digest -> Binary,
+    }
+}
+
+diesel::table! {
     sessions (id) {
         id -> Nullable<BigInt>,
         host -> Text,
@@ -256,6 +265,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    transfer_assignments (host, native_id) {
+        host -> Text,
+        native_id -> Text,
+        transfer -> Text,
+    }
+}
+
+diesel::table! {
     transfers (id) {
         id -> Text,
         item -> Text,
@@ -267,15 +284,6 @@ diesel::table! {
         detail -> Nullable<Text>,
         action_message -> Nullable<Text>,
         action_error -> Nullable<Text>,
-    }
-}
-
-diesel::table! {
-    trusted_folders (profile, path) {
-        profile -> Text,
-        path -> Text,
-        trusted -> Bool,
-        answered_at -> Text,
     }
 }
 
@@ -307,6 +315,7 @@ diesel::joinable!(recipient_launches -> transfers (transfer));
 diesel::joinable!(session_links -> sessions (session));
 diesel::joinable!(session_links -> tracker_references (reference));
 diesel::joinable!(session_resumes -> sessions (session));
+diesel::joinable!(transfer_assignments -> transfers (transfer));
 diesel::joinable!(transfers -> items (item));
 diesel::joinable!(worktree_claims -> sessions (session));
 diesel::joinable!(worktree_ids -> items (item));
@@ -330,10 +339,11 @@ diesel::allow_tables_to_appear_in_same_query!(
     reports,
     session_links,
     session_resumes,
+    session_standards,
     sessions,
     tracker_references,
+    transfer_assignments,
     transfers,
-    trusted_folders,
     worktree_claims,
     worktree_ids,
 );

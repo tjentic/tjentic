@@ -119,14 +119,54 @@ The list is read from the tracker, so it includes items filed outside TJ, such a
 
 | State | Meaning |
 | --- | --- |
-| `running` | Its `tj` runs, or it is the session that asks |
+| `running` | Its `tj` runs, it is the session that asks, or its T3 Code thread is open, even if idle |
 | `outside TJ` | Claude or Codex has it open without `tj` |
 | `closed` | Nothing has it open |
-| `unknown` | TJ can't read its process, or it is a Codex session that no `tj` is recorded for, and a Codex runs that may show it: one that has run since TJ recorded the session, or one opened with `codex resume` and no session ID. A new `tj codex` session is one of these until it closes |
+| `unknown` | TJ cannot read its process or confirm its T3 Code thread, including a deleted thread. Without a definite answer, a Codex process that might show this conversation also counts as unknown |
 
 Codex doesn't say which session it shows when you pick one inside it, so a closed session you reopen that way still shows as `closed`. So does one that `tj` opened before, when you reopen it with a plain `codex resume` and no ID.
 
-Owners are recorded on this machine only. An item has at most one owner. A session becomes it when the item is filed for it, when it takes a handoff of the item, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. The last two take the item from the session that had it, which stays linked as `former-owner`. When the pull request it waits for merges, TJ records that the item has no owner any more. An item `tj review` files shows no owner until one of those happens.
+Owners are recorded on this machine only. An item has at most one owner. A session becomes it when the item is filed for it, when it takes a handoff of the item, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. The last two take the item from a session that had it, as far as [the repository lets them](#keep-an-item-with-its-owner), and that session stays linked as `former-owner`. When the pull request it waits for merges, TJ records that the item has no owner any more. An item `tj review` files shows no owner until one of those happens.
+
+## Keep an item with its owner
+
+The `[gates.items.ownership]` table controls what happens when a session takes an item from another that has it open. Set it in `.tjentic/config.toml` and merge it: TJ reads it from the main branch, so a branch can't change it.
+
+```toml
+[gates.items.ownership]
+mode = "refuse"
+```
+
+| Value | What TJ does |
+| --- | --- |
+| `refuse` | Stops it, changes nothing, and names the session that owns the item |
+| `warn`, the default | Lets it, and names the session it was taken from |
+| `off` | Lets it, and says nothing |
+
+- **What it covers:** `tj sessions link`, a role other than `owner` for the session that owns the item, `watch_pull_request`, and `tj register` when an agent runs it. `tj handoff` and `tj item create` always refuse an item another session owns.
+- **Which owners count as open:** all but `closed` ones. An `unknown` owner may be open, so its item is held too.
+- **What it lets through:** an item its owner gives away, one that passes between a Claude conversation and the one `/clear` opened in its place, and any change you make in your own terminal, outside a session.
+- **Which repository decides:** the one the owner works in. An owner outside any repository gets the default. When TJ can't tell which repository that is, such as after its worktree was removed, or can't read its `[gates]`, a session is refused whatever the value.
+- **What it can't stop:** it catches mistakes. An agent that hides its session from `tj` counts as your own terminal, and a Claude session opened without `tj` in another `CLAUDE_CONFIG_DIR` counts as `closed`.
+
+Several sessions can link to the same item. For example, a second session can review #42 while the first still owns it.
+
+```sh
+tj sessions link --session claude:REVIEWER_UUID --item '#42' --role reviewer
+```
+
+A fork has its own identity. A terminal opened by a handoff starts without the sender's T3 Code thread ID.
+
+- **Linking a session.** A session can supply its own missing thread ID. Linking another session never assigns it the caller's thread.
+- **Resuming in T3 Code.** When a conversation resumes and identifies itself, TJ keeps its links and checks the new thread. A different conversation still needs a transfer unless TJ can verify a continuation.
+- **Checking activity.** A running TJ wrapper or a client showing this conversation keeps the item. Otherwise TJ checks the thread through T3 Code's CLI. Outside the app it looks under `~/.t3/bin/`.
+- **Releasing an item.** A settled or archived thread with no active run counts as closed if local checks find no live owner. An unrelated Codex screen without a session ID cannot override that answer.
+
+To move an item between open sessions, run this in your own terminal, or have its owner run it:
+
+```sh
+tj sessions link --session claude:SESSION_UUID --item '#42'
+```
 
 ## Where the fields are kept
 

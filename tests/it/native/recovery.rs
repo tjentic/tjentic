@@ -36,6 +36,17 @@ fn finds_a_conversation_by_its_id(client: Client) {
     let (turn, project) = hold(client, &profile);
     let session = format!("{}:{}", client.name(), turn.session);
 
+    // A print-mode Codex thread isn't listed, as the module says.
+    if matches!(client, Client::Claude) {
+        let listed = succeeded(&profile.tj(&project, &["recover", "--json"]), "tj recover");
+        let listed: Vec<Value> = serde_json::from_str(&listed).unwrap();
+        let found = listed
+            .iter()
+            .find(|candidate| candidate["id"] == turn.session.as_str())
+            .unwrap_or_else(|| panic!("tj recover didn't list {}: {listed:#?}", turn.session));
+        names(found, client, &project);
+    }
+
     let link = [
         "sessions",
         "link",
@@ -65,7 +76,7 @@ fn finds_a_conversation_by_its_id(client: Client) {
 
 #[test]
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
-fn tj_finds_a_claude_conversation_by_its_id() {
+fn tj_finds_a_claude_conversation_by_its_id_and_lists_it() {
     finds_a_conversation_by_its_id(Client::Claude);
 }
 
@@ -73,23 +84,6 @@ fn tj_finds_a_claude_conversation_by_its_id() {
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
 fn tj_finds_a_codex_conversation_by_its_id() {
     finds_a_conversation_by_its_id(Client::Codex);
-}
-
-#[test]
-#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
-fn tj_recover_lists_a_claude_conversation_held_in_the_project() {
-    let model = Model::start();
-    let profile = Profile::new(&model);
-    let (turn, project) = hold(Client::Claude, &profile);
-
-    let listed = succeeded(&profile.tj(&project, &["recover", "--json"]), "tj recover");
-
-    let listed: Vec<Value> = serde_json::from_str(&listed).unwrap();
-    let found = listed
-        .iter()
-        .find(|candidate| candidate["id"] == turn.session.as_str())
-        .unwrap_or_else(|| panic!("tj recover didn't list {}: {listed:#?}", turn.session));
-    names(found, Client::Claude, &project);
 }
 
 #[test]

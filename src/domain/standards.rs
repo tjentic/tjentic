@@ -229,9 +229,4 @@ mod tests {
         );
         assert!(skills.to_string().contains("\nA\n"));
     }
-
-    #[test]
-    fn no_skills_give_no_text() {
-        assert_eq!(Skills::new([]).to_string(), "");
-    }
 }

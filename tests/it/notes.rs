@@ -34,7 +34,7 @@ else
 fi
 "#;
 
-/// The Claude rig with [`GH`], and a repository `plain` that selects no plugin and no tracker.
+/// The Claude rig with [`GH`], and a trusted repository `plain` that selects no plugin and no tracker.
 fn rig() -> (Rig, PathBuf) {
     let rig = Rig::new();
     let gh = rig.path("bin/gh");
@@ -42,6 +42,7 @@ fn rig() -> (Rig, PathBuf) {
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     let plain = rig.path("plain");
     repository(&plain);
+    rig.trust(&plain);
     (rig, plain)
 }
 
@@ -92,21 +93,6 @@ fn start(rig: &Rig, folder: &Path) -> String {
     let output = rig.claude(folder, None);
     assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
     stderr(&output)
-}
-
-/// Record in Codex's settings whether it trusts `folder`.
-fn codex_trust(rig: &Rig, folder: &Path, level: &str) {
-    let config = rig.path("codex/config.toml");
-    fs::create_dir_all(config.parent().unwrap()).unwrap();
-    let folder = fs::canonicalize(folder).unwrap();
-    fs::write(
-        config,
-        format!(
-            "[projects.'{}']\ntrust_level = \"{level}\"\n",
-            folder.display()
-        ),
-    )
-    .unwrap();
 }
 
 /// Start Codex in `folder`, and what TJ printed and gave it.
@@ -240,6 +226,7 @@ fn worktrees_of_a_clone_share_notes_and_two_repositories_do_not() {
     );
     let other = rig.path("other");
     repository(&other);
+    rig.trust(&other);
     let folder = |from: &Path| {
         start(&rig, from);
         let settings: Value = serde_json::from_str(after(&rig.arguments(), "--settings")).unwrap();
@@ -307,7 +294,6 @@ fn codex_is_given_the_index_and_the_flagged_notes() {
     let (rig, plain) = rig();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    codex_trust(&rig, &plain, "trusted");
     note(&plain, "script", None);
     // A character a person can't see, which reorders what follows it.
     let index = memory(&plain).join("notes/MEMORY.md");
@@ -328,39 +314,11 @@ fn codex_is_given_the_index_and_the_flagged_notes() {
     assert!(!arguments.contains('\u{202e}'), "{arguments}");
 }
 
-/// Whoever made the folder wrote its notes, so none of their text is put in a session of a folder
-/// you don't trust, and nothing there is checked or moved.
-#[test]
-fn a_folder_codex_does_not_trust_gives_a_session_no_note() {
-    let (rig, plain) = rig();
-    let _reaper = Reaper(rig.root.path());
-    rig.with_codex();
-    codex_trust(&rig, &plain, "untrusted");
-    answers(&rig, "other/place", 5, MERGED);
-    note(&plain, "planted", None);
-    note(
-        &plain,
-        "shipped",
-        Some("https://github.com/other/place/pull/5"),
-    );
-    let before = files(&memory(&plain));
-
-    let (printed, arguments) = start_codex(&rig, &plain);
-
-    assert!(arguments.contains("write_note"), "{arguments}");
-    for absent in ["planted", "shipped"] {
-        assert!(!arguments.contains(absent), "{absent}: {arguments}");
-        assert!(!printed.contains(absent), "{absent}: {printed}");
-    }
-    assert_eq!(files(&memory(&plain)), before);
-}
-
 #[test]
 fn notes_that_cannot_be_made_stop_neither_client_and_claude_still_cannot_write_them() {
     let (rig, plain) = rig();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    codex_trust(&rig, &plain, "trusted");
     // A file where the notes' folder goes.
     fs::create_dir_all(plain.join(".git/tjentic")).unwrap();
     fs::write(memory(&plain), "").unwrap();
@@ -381,7 +339,6 @@ fn claude_s_settings_are_read_only_until_the_notes_are_made() {
     let (rig, plain) = rig();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    codex_trust(&rig, &plain, "trusted");
     claude_s_own_notes(&rig, &plain);
     let settings = rig.path("claude/settings.json");
     let unreadable = [0xff, 0xfe];

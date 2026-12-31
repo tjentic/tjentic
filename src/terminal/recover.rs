@@ -1,4 +1,4 @@
-//! The saved conversations `tj recover` lists and opens again, in any terminal.
+//! Finds and validates saved conversations for recovery and named handoffs.
 
 use std::{
     collections::HashMap,
@@ -210,7 +210,7 @@ pub fn list(
     folders: &Folders,
 ) -> Result<Vec<Candidate>, ListError> {
     // A blank phrase searches for nothing in particular, so it lists every conversation.
-    let query = search.and_then(|text| Query::parse(text).ok());
+    let query = search.and_then(Query::parse);
     let scope = scope.map(Workspace::discover).transpose()?;
     let within = |conversation: &Conversation| {
         scope

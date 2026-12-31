@@ -1,0 +1,560 @@
+//! Matches Codex replies to pending requests so each thread can open, move and accept work
+//! independently.
+
+use super::{
+    Refusal, parameters,
+    parameters::{Input, Request, Target},
+};
+use crate::{
+    agents::{
+        codex::{
+            Program,
+            server::Server,
+            wire::{Call, Resumed},
+        },
+        relay::{
+            self, Relay, Result,
+            stream::{self, Delivery, Handler},
+            threads::{self, Opening, Origin, Threads, Update},
+        },
+    },
+    app,
+};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde_json::{Value, json};
+use serde_with::DeserializeFromStr;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+use strum::EnumString;
+use uuid::Uuid;
+
+impl Handler for Requests<'_> {
+    fn preparing(&self) -> bool {
+        !self.preparing.is_empty()
+    }
+    fn drain_limit(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_secs(10))
+    }
+    fn ready(&mut self) -> Result<Option<Delivery>> {
+        use std::sync::mpsc::TryRecvError;
+        let (mut job, result) = match self.ready.try_recv() {
+            Ok(pair) => pair,
+            Err(TryRecvError::Empty) => return Ok(None),
+            Err(TryRecvError::Disconnected) => {
+                return Err("Codex preparation worker stopped".into());
+            }
+        };
+        self.preparing.remove(&job.request);
+        match result.and_then(|opening| self.open(&mut job, opening)) {
+            Ok(()) => Ok(Some(Delivery::Replace(job.message))),
+            Err(error) => {
+                refuse(&job.request, &error.to_string())?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn app(&mut self, message: serde_json::Result<Value>) -> Result<Delivery> {
+        let Ok(msg) = message else {
+            return refuse(&Value::Null, "unreadable Codex request");
+        };
+        let id = msg["id"].clone();
+        match self.request(msg) {
+            Ok(delivery) => Ok(delivery),
+            Err(error) => refuse(&id, &error.to_string()),
+        }
+    }
+
+    fn agent(&mut self, msg: &Value) -> Result<Delivery> {
+        // Server requests use an independent ID space, even with a matching ID.
+        if let Some(method) = msg.get("method") {
+            // Codex also unloads a thread the app didn't unsubscribe from, as when it archives one.
+            let unloaded = method == "thread/closed"
+                || (method == "thread/status/changed"
+                    && msg["params"]["status"]["type"] == "notLoaded");
+            if unloaded
+                && let Ok(closed) = result_object::<parameters::Subscription>(&msg["params"])
+            {
+                self.closed(closed.thread_id);
+            }
+            return Ok(Delivery::Pass);
+        }
+        let Ok(id) = RequestId::deserialize(&msg["id"]) else {
+            return Ok(Delivery::Pass);
+        };
+        let Some(pending) = self.pending.remove(&id) else {
+            return Ok(Delivery::Pass);
+        };
+        if msg.get("error").is_some() {
+            return Ok(Delivery::Pass);
+        }
+        match self.answer(pending, &msg["result"]) {
+            Ok(()) => Ok(Delivery::Pass),
+            Err(error) => refuse(&id, &error.to_string()),
+        }
+    }
+}
+
+fn refuse(id: &impl Serialize, why: &str) -> Result<Delivery> {
+    relay::reply(&json!({"id":id,"error":{"code":-32602,"message":why}}))?;
+    Ok(Delivery::Consumed)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(untagged)]
+enum RequestId {
+    Number(i64),
+    Text(String),
+}
+
+// Serde can also decode a struct from a positional array, which app-server never sends.
+fn result_object<'de, T: Deserialize<'de>>(value: &'de Value) -> Result<T> {
+    if !value.is_object() {
+        return Err("expected an object in the Codex result".into());
+    }
+    Ok(T::deserialize(value)?)
+}
+
+#[derive(Deserialize)]
+struct Thread {
+    id: Uuid,
+    cwd: PathBuf,
+    #[serde(rename = "turns")]
+    _turns: Vec<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct Turn {
+    id: String,
+    status: TurnStatus,
+    error: Option<IgnoredAny>,
+    #[serde(rename = "items")]
+    _items: Vec<IgnoredAny>,
+}
+
+#[derive(EnumString, DeserializeFromStr)]
+#[strum(serialize_all = "camelCase")]
+enum TurnStatus {
+    InProgress,
+    Completed,
+    Interrupted,
+    Failed,
+}
+
+#[derive(EnumString, DeserializeFromStr)]
+#[strum(serialize_all = "camelCase")]
+enum SubscriptionStatus {
+    Unsubscribed,
+    NotSubscribed,
+    NotLoaded,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Read {
+    thread_id: Uuid,
+    include_turns: bool,
+}
+impl Call for Read {
+    const METHOD: &'static str = "thread/read";
+    type Answer = Resumed;
+}
+
+enum Pending<'a> {
+    Open {
+        opening: Box<Opening<'a>>,
+        access: Option<app::Access>,
+        host: Option<String>,
+    },
+    Update {
+        update: Update,
+        change: Change,
+    },
+    Close(Uuid),
+    RetiredTurn,
+}
+
+enum Change {
+    Settings,
+    Turn,
+}
+
+impl Change {
+    fn confirm(&self, result: &Value) -> Result<()> {
+        if !result.is_object() {
+            return Err("missing Codex update result".into());
+        }
+        if let Self::Turn = self {
+            let turn: Turn = result_object(&result["turn"])?;
+            if turn.id.is_empty()
+                || !matches!(turn.status, TurnStatus::InProgress)
+                || turn.error.is_some()
+            {
+                return Err("Codex did not start the turn".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Transition,
+    SettingsOnly,
+    Unsubscribe,
+}
+
+impl Pending<'_> {
+    // A resume must wait even for a turn that only delivers standards.
+    // Otherwise its reply could credit a different selection.
+    fn blocks(&self, id: Uuid, operation: Operation) -> bool {
+        match self {
+            Self::Open { opening, .. } => opening.resumes(id),
+            Self::Update { update, .. } => {
+                update.thread() == id
+                    && match operation {
+                        Operation::Transition => true,
+                        Operation::SettingsOnly | Operation::Unsubscribe => {
+                            !update.only_standards()
+                        }
+                    }
+            }
+            Self::Close(thread) => *thread == id,
+            Self::RetiredTurn => false,
+        }
+    }
+}
+
+/// A slow update or plugin download must not stop traffic for open chats.
+struct Job {
+    request: RequestId,
+    message: Value,
+    folder: Option<PathBuf>,
+    origin: Origin,
+}
+
+impl Job {
+    fn prepare<'a>(&mut self, relay: &'a Relay, empty: &Path) -> Result<Opening<'a>> {
+        // Reading an uncached thread starts another app-server and can take
+        // just as long as installing the plugins for its folder.
+        let folder = match &self.folder {
+            Some(folder) => folder.clone(),
+            None => Self::saved(empty, self.origin.original().ok_or(Refusal::OtherThread)?)?,
+        };
+        self.message["params"]["cwd"] = json!(folder);
+        Opening::prepare(relay, &folder, self.origin)
+    }
+    fn saved(empty: &Path, id: Uuid) -> Result<PathBuf> {
+        let mut command = Program::find()?.command();
+        command.current_dir(empty);
+        let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
+        let read = server.call(&Read {
+            thread_id: id,
+            include_turns: false,
+        })?;
+        if read.thread.id != id.to_string() {
+            return Err("Codex read another thread".into());
+        }
+        Ok(read.thread.cwd)
+    }
+}
+
+pub(super) struct Requests<'a> {
+    submit: std::sync::mpsc::SyncSender<Job>,
+    ready: std::sync::mpsc::Receiver<(Job, Result<Opening<'a>>)>,
+    preparing: HashMap<RequestId, Option<Uuid>>,
+
+    relay: &'a Relay,
+    folder: PathBuf,
+    pending: HashMap<RequestId, Pending<'a>>,
+    threads: Threads<'a>,
+}
+
+impl Drop for Requests<'_> {
+    fn drop(&mut self) {
+        self.threads.shutdown(|| {
+            self.pending.clear();
+            self.ready.try_iter().for_each(drop);
+        });
+    }
+}
+
+impl<'a> Requests<'a> {
+    pub(super) fn run(
+        command: std::process::Command,
+        relay: &'a Relay,
+        folder: PathBuf,
+        empty: &'a Path,
+    ) -> Result<std::process::ExitCode> {
+        std::thread::scope(|scope| {
+            let (submit, jobs) = std::sync::mpsc::sync_channel::<Job>(64);
+            let (done, ready) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                for mut job in jobs {
+                    let opening = job.prepare(relay, empty);
+                    if done.send((job, opening)).is_err() {
+                        break;
+                    }
+                }
+            });
+            let requests = Requests {
+                submit,
+                ready,
+                preparing: HashMap::new(),
+                relay,
+                folder,
+                threads: Threads::default(),
+                pending: HashMap::new(),
+            };
+            stream::run(relay, command, requests)
+        })
+    }
+
+    fn request(&mut self, msg: Value) -> Result<Delivery> {
+        if msg.get("method").is_none()
+            && (msg.get("result").is_some() || msg.get("error").is_some())
+        {
+            return Ok(Delivery::Pass);
+        }
+        let request = Request::read(&msg)?;
+        let id = RequestId::deserialize(&msg["id"]).ok();
+        if id
+            .as_ref()
+            .is_some_and(|id| self.pending.contains_key(id) || self.preparing.contains_key(id))
+        {
+            return Err(Refusal::RequestId.into());
+        }
+        let params = &msg["params"];
+        let id = id.ok_or(Refusal::RequestId);
+        match request {
+            Request::Inspect => Ok(Delivery::Pass),
+            Request::Other => {
+                parameters::check_paths(params, &self.relay.trust)?;
+                Ok(Delivery::Pass)
+            }
+            Request::Queue { params: queued } => {
+                if queued
+                    .input
+                    .iter()
+                    .filter_map(Input::text)
+                    .any(threads::offers_handoff)
+                {
+                    return Err("send the handoff as the first turn of its chat".into());
+                }
+                // Codex starts a queued message by itself, and has no field in one for these.
+                if self.threads.awaits_standards(queued.thread_id) {
+                    // The turn on its way may be bringing them.
+                    self.available(queued.thread_id, Operation::Transition)?;
+                    return Err("Codex doesn't have this chat's current project standards yet. Send a message without queueing it first, so that Codex gets them".into());
+                }
+                parameters::check_paths(params, &self.relay.trust)?;
+                Ok(Delivery::Pass)
+            }
+            Request::Unsubscribe {
+                params: subscription,
+            } => {
+                let id = id?;
+                self.available(subscription.thread_id, Operation::Unsubscribe)?;
+                parameters::check_paths(params, &self.relay.trust)?;
+                self.pending
+                    .insert(id, Pending::Close(subscription.thread_id));
+                Ok(Delivery::Pass)
+            }
+            Request::Start { params } => self.schedule(id?, msg, params.cwd, Origin::New),
+            Request::Resume { params } => {
+                self.schedule(id?, msg, params.cwd, Origin::Resume(params.thread_id))
+            }
+            Request::Fork { params } => {
+                self.schedule(id?, msg, params.cwd, Origin::Fork(params.thread_id))
+            }
+            Request::Turn { params } => self.update(id?, msg, &params.target, Some(&params.input)),
+            Request::Settings { params } => self.update(id?, msg, &params, None),
+        }
+    }
+
+    fn available(&self, thread: Uuid, operation: Operation) -> Result<()> {
+        if self
+            .pending
+            .values()
+            .any(|pending| pending.blocks(thread, operation))
+            || self.preparing.values().any(|v| *v == Some(thread))
+        {
+            return Err("wait for Codex to answer the pending request for this thread".into());
+        }
+        Ok(())
+    }
+
+    fn check_folders(&self, params: &Value) -> Result<()> {
+        // The chat checks its own cwd against the path it admitted.
+        for (key, value) in params.as_object().ok_or(Refusal::Parameters)? {
+            if key != "cwd" {
+                parameters::check_field(key, value, &self.relay.trust)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn schedule(
+        &mut self,
+        request: RequestId,
+        message: Value,
+        cwd: Option<PathBuf>,
+        origin: Origin,
+    ) -> Result<Delivery> {
+        let original = origin.original();
+        if let Some(thread) = original {
+            self.available(thread, Operation::Transition)?;
+        }
+        self.check_folders(&message["params"])?;
+        let folder = cwd.or_else(|| match original {
+            Some(id) => self.threads.folder(id).map(Path::to_path_buf),
+            None => Some(self.folder.clone()),
+        });
+
+        self.submit
+            .try_send(Job {
+                request: request.clone(),
+                message,
+                folder,
+                origin,
+            })
+            .map_err(|_| "Codex preparation queue unavailable")?;
+        self.preparing.insert(request, original);
+        Ok(Delivery::Consumed)
+    }
+
+    fn open(&mut self, job: &mut Job, opening: Opening<'a>) -> Result<()> {
+        let params = &mut job.message["params"];
+        let (access, host) = parameters::configure(params, opening.settings()?)?;
+        // The app can withdraw trust while this opening is queued.
+        parameters::check_paths(params, &self.relay.trust)?;
+        self.pending.insert(
+            job.request.clone(),
+            Pending::Open {
+                opening: Box::new(opening),
+                access,
+                host,
+            },
+        );
+        Ok(())
+    }
+
+    fn update(
+        &mut self,
+        request: RequestId,
+        mut message: Value,
+        target: &Target,
+        input: Option<&[Input]>,
+    ) -> Result<Delivery> {
+        let id = target.thread_id;
+        self.check_folders(&message["params"])?;
+        let cwd = target.cwd.as_deref();
+        let (update, change) = if let Some(input) = input {
+            self.available(id, Operation::Transition)?;
+            let turn = self
+                .threads
+                .turn(id, cwd, input.iter().filter_map(Input::text))?;
+            (turn, Change::Turn)
+        } else {
+            let relocation = self.threads.relocate(id, cwd)?;
+            let operation = if relocation.is_some() {
+                Operation::Transition
+            } else {
+                Operation::SettingsOnly
+            };
+            self.available(id, operation)?;
+            (relocation, Change::Settings)
+        };
+        let Some(update) = update else {
+            return Ok(Delivery::Pass);
+        };
+        let delivery = if let Some(text) = update.standards() {
+            parameters::standards(&mut message["params"], text)?;
+            Delivery::Replace(message)
+        } else {
+            Delivery::Pass
+        };
+        self.pending
+            .insert(request, Pending::Update { update, change });
+        Ok(delivery)
+    }
+
+    fn answer(&mut self, pending: Pending<'a>, result: &Value) -> Result<()> {
+        match pending {
+            Pending::Open {
+                opening,
+                access,
+                host,
+            } => {
+                let reply = result_object::<Thread>(&result["thread"])
+                    .map(|thread| (thread.id, thread.cwd));
+                self.threads.opened(*opening, reply, host, access)?;
+            }
+            Pending::Update { update, change } => {
+                self.threads.confirm(update, change.confirm(result))?;
+            }
+            Pending::RetiredTurn => Change::Turn.confirm(result)?,
+            Pending::Close(id) => match SubscriptionStatus::deserialize(&result["status"])? {
+                SubscriptionStatus::Unsubscribed
+                | SubscriptionStatus::NotSubscribed
+                | SubscriptionStatus::NotLoaded => self.closed(id),
+            },
+        }
+        Ok(())
+    }
+
+    /// End TJ's side of a thread Codex closed.
+    fn closed(&mut self, id: Uuid) {
+        // Keep the request ID reserved until its reply arrives, but never
+        // credit a reopened chat with the closed chat's standards.
+        for pending in self.pending.values_mut() {
+            if let Pending::Update { update, .. } = pending
+                && update.thread() == id
+                && update.only_standards()
+            {
+                *pending = Pending::RetiredTurn;
+            }
+        }
+        self.threads.close(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_reply_must_carry_an_array_of_turns() {
+        let mut thread = json!({"id":Uuid::new_v4(),"cwd":"/project","turns":false});
+        assert!(result_object::<Thread>(&thread).is_err());
+        thread["turns"] = json!([{"extra":true}]);
+        assert!(result_object::<Thread>(&thread).is_ok());
+    }
+
+    #[test]
+    fn only_a_started_turn_can_deliver_standards_or_confirm_a_move() {
+        let turn = Change::Turn;
+        for result in [
+            Value::Null,
+            json!({}),
+            json!({"turn":{"id":"real","status":"inProgress","items":false}}),
+            json!({"turn":{"id":"id","status":"inProgress"}}),
+            json!({"turn":{"id":"id","status":"inProgress","items":{}}}),
+            json!({"turn":["id","inProgress",null,[]]}),
+            json!({"turn":{"id":"","status":"inProgress","items":[]}}),
+            json!({"turn":{"id":"id","status":{"inProgress":null},"items":[]}}),
+            json!({"turn":{"id":"id","status":"failed","items":[]}}),
+            json!({"turn":{"id":"id","status":"inProgress","items":[],"error":{"message":"failed"}}}),
+        ] {
+            assert!(turn.confirm(&result).is_err(), "{result}");
+        }
+        turn.confirm(
+            &json!({"turn":{"id":"opaque","status":"inProgress","items":[{"type":"future"}],"error":null,"extra":42}}),
+        )
+        .unwrap();
+        Change::Settings.confirm(&json!({})).unwrap();
+        assert!(Change::Settings.confirm(&Value::Null).is_err());
+    }
+}

@@ -7,7 +7,7 @@ use tj::{
             Created, Destination, Item, Kind, Placement, Progress, Revision, Saved,
             ports::{
                 CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
-                ReadError, SendError, Tracker,
+                ReadError, Requests, SendError, Tracker,
             },
             service::{self, CreateError, Outcome, Resolution, Source, Unresolved},
         },
@@ -131,9 +131,9 @@ fn a_single_identical_issue_remains_a_candidate_until_the_actual_item_is_identif
     drop(store);
 
     let mut store = Store::open(state.path()).unwrap();
-    let pending = store.open_requests().unwrap();
-    assert_eq!(pending.len(), 1);
-    assert!(matches!(pending[0].progress(), Progress::Attempted { .. }));
+    assert_eq!(super::pending_requests(state.path()), [request]);
+    let pending = store.request(request).unwrap().unwrap();
+    assert!(matches!(pending.progress(), Progress::Attempted { .. }));
     service::resolve(&mut store, request, Resolution::Created(actual.clone())).unwrap();
     let outcome = submit(&mut store, &tracker, Utc::now).unwrap();
     assert_eq!(outcome.source, Source::Recorded);

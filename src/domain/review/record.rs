@@ -687,6 +687,21 @@ impl Decisions {
         }
     }
 
+    /// Whether another round is allowed.
+    pub fn another_round(&self) -> bool {
+        self.another_round
+    }
+
+    /// The findings to waive.
+    pub fn waive(&self) -> &[FindingId] {
+        &self.waive
+    }
+
+    /// The findings to file.
+    pub fn file(&self) -> &[FindingId] {
+        &self.file
+    }
+
     /// Whether nothing is ticked.
     pub fn is_empty(&self) -> bool {
         !self.another_round && self.waive.is_empty() && self.file.is_empty()
@@ -828,7 +843,10 @@ impl Progress {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum RoundError {
     /// The reviewer gave no verdict on these open findings.
-    #[error("the reviewer gave no verdict on {}", Listed(.0))]
+    #[error(
+        "the reviewer gave no verdict on {}",
+        .0.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+    )]
     Missing(Vec<FindingId>),
     /// The reviewer gave a verdict on a finding that isn't open.
     #[error("the reviewer gave a verdict on {0}, which isn't open")]
@@ -836,16 +854,6 @@ pub enum RoundError {
     /// A verdict moved a finding its standing doesn't allow.
     #[error(transparent)]
     Transition(TransitionError),
-}
-
-/// IDs, separated by commas.
-struct Listed<'a>(&'a [FindingId]);
-
-impl fmt::Display for Listed<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let ids: Vec<String> = self.0.iter().map(ToString::to_string).collect();
-        f.write_str(&ids.join(", "))
-    }
 }
 
 /// A record read from GitHub breaks one of its rules, so it isn't one TJ wrote.
@@ -1220,12 +1228,7 @@ impl Record {
         findings: &mut Findings,
         checkout: &[String],
     ) -> Result<Progress, RoundError> {
-        let earlier: Vec<FindingId> = self
-            .tracked
-            .iter()
-            .filter(|tracked| tracked.is_open())
-            .map(|tracked| tracked.id)
-            .collect();
+        let earlier: Vec<FindingId> = self.open().map(Tracked::id).collect();
         let missing: Vec<FindingId> = earlier
             .iter()
             .filter(|id| !findings.verdicts.contains_key(id))
@@ -1457,11 +1460,6 @@ impl Posted {
     pub fn comment(&self) -> &Comment {
         &self.comment
     }
-
-    /// How many newer records couldn't be read, so this one counts.
-    pub fn skipped(&self) -> usize {
-        self.skipped
-    }
 }
 
 /// A comment on the pull request: its ID, and where it is.
@@ -1655,6 +1653,11 @@ impl Ledger {
         self.read.is_none()
     }
 
+    /// The boxes of the comment the record was read from that are applied to it.
+    pub(crate) fn ticked(&self) -> &Decisions {
+        &self.ticked
+    }
+
     pub(crate) fn decisions_applied(&self) -> &Decided {
         &self.decided
     }
@@ -1727,11 +1730,6 @@ impl<'a> Settlement<'a> {
     /// Whether TJ can file a finding ticked to file, so its comment offers that box.
     pub(crate) fn follows_up(&self) -> bool {
         self.follows_up
-    }
-
-    /// The comment holding the record before this run.
-    pub(crate) fn previous(&self) -> Option<&'a Comment> {
-        self.ledger.read()
     }
 
     /// Whether it posts a comment: only when it changed the record.

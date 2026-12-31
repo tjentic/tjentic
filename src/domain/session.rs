@@ -149,6 +149,11 @@ impl EndReason {
         Self::parse("relay-stopped").expect("the relay stop reason is a valid slug")
     }
 
+    /// The client never opened.
+    pub fn not_started() -> Self {
+        Self::parse("not-started").expect("the reason is a valid slug")
+    }
+
     /// Accept any lowercase reason.
     pub fn parse(text: &str) -> Result<Self, slug::ParseError> {
         Slug::parse(text).map(Self)

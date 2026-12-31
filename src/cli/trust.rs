@@ -14,6 +14,7 @@ use tj::{
         trust::{Standing, Subject, Trust},
     },
     escape::StrExt as _,
+    folders::PathExt as _,
 };
 
 use super::Invocation;
@@ -44,18 +45,28 @@ impl Trusting {
                 let Standing {
                     covering,
                     recorded,
+                    repository,
                     subjects,
                 } = trust.standing(&folder)?;
+                let folder = folder.visible();
                 for wide in &covering {
                     say(&format!(
-                        "Your yes for {wide} covers {}. To take it back, answer \"No\" to this \
-                         in a terminal{}",
-                        folder.display(),
+                        "Your yes for {wide} covers {folder}. To take it back, answer \"No\" to \
+                         this in a terminal{}",
                         wide.advice()
                     ))?;
                 }
-                if recorded && !covering.is_empty() {
-                    say("You also said yes to that folder itself, which \"No\" here takes back.")?;
+                if let Some(repository) = repository {
+                    say(&format!(
+                        "{folder} is a worktree of {repository}. To trust that repository with \
+                         all its worktrees instead, run in a terminal{}",
+                        repository.advice()
+                    ))?;
+                }
+                if recorded {
+                    say(&format!(
+                        "You already said yes to {folder}. \"No\" here takes that back."
+                    ))?;
                 }
                 subjects
             }

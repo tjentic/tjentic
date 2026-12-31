@@ -28,8 +28,10 @@ pub(super) enum Place {
     Repository {
         /// Its Git folder.
         git: PathBuf,
-        /// The checkout the question names.
+        /// The folder the question names, which stands for all of it.
         folder: PathBuf,
+        /// The checkout an agent would start in, or once saved, the folder the question named.
+        checkout: PathBuf,
     },
     /// One folder alone.
     Folder(PathBuf),
@@ -64,12 +66,13 @@ impl Place {
     pub(super) fn covers(&self, other: &Self) -> bool {
         match self {
             Self::Computer => !self.is_same(other),
-            Self::Everything(folder) if !self.is_same(other) => {
-                other
-                    .folder()
-                    .is_some_and(|other| other.starts_with(folder))
-                    || matches!(other, Self::Repository { git, .. } if git.starts_with(folder))
-            }
+            Self::Everything(folder) if !self.is_same(other) => match other {
+                Self::Computer => false,
+                Self::Everything(other) | Self::Folder(other) => other.starts_with(folder),
+                Self::Repository { git, checkout, .. } => {
+                    git.starts_with(folder) || checkout.starts_with(folder)
+                }
+            },
             _ => false,
         }
     }
@@ -186,7 +189,7 @@ impl Yes {
         Ok(match place {
             Place::Computer => Self::Computer { answered_at },
             Place::Everything(folder) => Self::Everything(located(folder, folder)?),
-            Place::Repository { git, folder } => Self::Repository(located(git, folder)?),
+            Place::Repository { git, folder, .. } => Self::Repository(located(git, folder)?),
             Place::Folder(folder) => Self::Folder(located(folder, folder)?),
         })
     }
@@ -198,6 +201,7 @@ impl Yes {
             Self::Repository(at) => Place::Repository {
                 git: PathBuf::from(&at.path),
                 folder: PathBuf::from(&at.folder),
+                checkout: PathBuf::from(&at.folder),
             },
             Self::Folder(at) => Place::Folder(PathBuf::from(&at.path)),
         }
@@ -319,6 +323,7 @@ mod tests {
         Place::Repository {
             git: "/work/widget/.git".into(),
             folder: "/work/widget".into(),
+            checkout: "/work/widget".into(),
         }
     }
 

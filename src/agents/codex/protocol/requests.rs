@@ -64,7 +64,7 @@ impl Handler for Requests<'_> {
         let id = msg["id"].clone();
         match self.request(msg) {
             Ok(delivery) => Ok(delivery),
-            Err(error) => refuse(&id, &error.to_string()),
+            Err(error) => refuse(&id, &error.display_full().to_string()),
         }
     }
 
@@ -93,7 +93,7 @@ impl Handler for Requests<'_> {
         }
         match self.answer(pending, &msg["result"]) {
             Ok(()) => Ok(Delivery::Pass),
-            Err(error) => refuse(&id, &error.to_string()),
+            Err(error) => refuse(&id, &error.display_full().to_string()),
         }
     }
 }

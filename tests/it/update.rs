@@ -199,15 +199,15 @@ impl Install {
         command
     }
 
-    /// Resume a Claude chat as an app does, through the program beside the installed `tj`.
+    /// Resume a Claude chat and send it `text`, as an app does, through the program beside the installed `tj`.
     #[cfg(unix)]
-    fn resume_chat(&self) -> Output {
+    fn resume_chat(&self, text: &str) -> Output {
         let relay = self.program().with_file_name("tj-claude");
         fs::copy(env!("CARGO_BIN_EXE_tj-agent"), &relay).unwrap();
         super::trust_every_project(&self.state());
         let input = self.path("input");
-        let message = "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n";
-        fs::write(&input, message).unwrap();
+        let message = serde_json::json!({"type": "user", "message": {"content": text}});
+        fs::write(&input, format!("{message}\n")).unwrap();
         let template = self.command(&[], &[]);
         let mut chat = Command::new(relay);
         for (name, value) in template.get_envs() {
@@ -364,7 +364,7 @@ fn a_chat_in_an_app_reopens_through_an_update() {
         &format!("cat >/dev/null; touch '{}'", opened.display()),
     );
 
-    let output = install.resume_chat();
+    let output = install.resume_chat("hello");
 
     assert!(output.status.success() && opened.exists(), "{output:?}");
     assert!(
@@ -376,20 +376,34 @@ fn a_chat_in_an_app_reopens_through_an_update() {
 #[cfg(unix)]
 #[test]
 fn a_chat_that_cant_read_tjs_answer_says_what_it_was_reading() {
-    let install = Install::new(0);
-    let program = install.program();
-    install.stand_in("tj", "cat >/dev/null; printf '\\n  1.101.0 unchanged\\n{}'");
-    fs::rename(install.path("bin/tj"), &program).unwrap();
-    install.stand_in("claude", "cat >/dev/null");
+    let handoff = format!("TJ handoff {}", super::THREAD);
+    for (unreadable, text) in [("Prepare", "hello"), ("Handoff", &handoff)] {
+        let install = Install::new(0);
+        let program = install.program();
+        let real = install.path("next");
+        fs::create_dir(&real).unwrap();
+        fs::rename(&program, real.join("tj")).unwrap();
+        install.stand_in(
+            "tj",
+            &format!(
+                "cat > '{0}/request'\n\
+                 if grep -q '\"{unreadable}\"' '{0}/request'; then printf '\\n  1.101.0 unchanged\\n{{}}'; exit; fi\n\
+                 exec '{0}/tj' \"$@\" < '{0}/request'",
+                real.display()
+            ),
+        );
+        fs::rename(install.path("bin/tj"), &program).unwrap();
+        install.stand_in("claude", "cat >/dev/null");
 
-    let output = install.resume_chat();
+        let output = install.resume_chat(text);
 
-    let said = String::from_utf8_lossy(&output.stdout);
-    let answer = format!("can't read the answer {} relay gave", program.display());
-    assert!(
-        said.contains(&answer) && said.contains("line 2 column 8"),
-        "{output:?}"
-    );
+        let said = String::from_utf8_lossy(&output.stdout);
+        let answer = format!("can't read the answer {} relay gave", program.display());
+        assert!(
+            said.contains(&answer) && said.contains("line 2 column 8"),
+            "{unreadable}: {output:?}"
+        );
+    }
 }
 
 /// Cargo had replaced `tj` when the update stopped, so nothing but the next check can tell.

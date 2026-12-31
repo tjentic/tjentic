@@ -1948,6 +1948,31 @@ env > '{0}.env'
 }
 
 #[test]
+fn a_claude_chat_with_unreadable_settings_is_refused_naming_them() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let started = rig.path("started");
+    let script = format!("#!/bin/sh\ncat >/dev/null; touch '{}'\n", started.display());
+    let input = "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n";
+    let mut command = relay_fixture(&rig, "claude", &script, input);
+    let output = output_of_a_copy(
+        command
+            .args(["--input-format", "stream-json", "--session-id"])
+            .arg(Uuid::new_v4().to_string())
+            .args(["--settings", "{\"env\":"]),
+    );
+
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let why = answer["result"].as_str().unwrap();
+    assert_eq!(answer["is_error"], true);
+    assert!(
+        why.contains("--settings") && why.contains("line 1 column 7"),
+        "{why}"
+    );
+    assert!(!started.exists());
+}
+
+#[test]
 fn an_aborted_claude_turn_leaves_the_handoff_available_for_retry() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());

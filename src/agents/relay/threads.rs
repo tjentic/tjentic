@@ -5,6 +5,7 @@ use super::{
     chat::{self, Chat, FirstTurn, Reservation},
 };
 use crate::{agents::trust::ResolvedFolder, app};
+use display_full_error::DisplayFullErrorExt as _;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -43,7 +44,8 @@ enum Refusal {
     #[error("the client opened another folder")]
     OtherFolder,
     #[error(
-        "Codex or Claude has started this handoff but TJ couldn't record who took it: {why}. Reopen this chat in {} to try again",
+        "Codex or Claude has started this handoff but TJ couldn't record who took it: {}. Reopen this chat in {} to try again",
+        .why.display_full(),
         .folder.display()
     )]
     Unrecorded { folder: PathBuf, why: Failure },
@@ -285,7 +287,10 @@ impl<'a> Threads<'a> {
         if let Some(text) = standards
             && let Err(error) = running.chat.delivered(&text)
         {
-            eprintln!("tj: recording this chat's standards: {error}");
+            eprintln!(
+                "tj: recording this chat's standards: {}",
+                error.display_full()
+            );
         }
         Ok(())
     }

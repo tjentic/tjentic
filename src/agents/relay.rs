@@ -23,6 +23,7 @@ use crate::{
     update::program,
     worktree::CommandExt as _,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -457,7 +458,7 @@ impl Relay {
     /// Record that the chat `launch` ended, or keep it for the next request to try again.
     fn close(&self, launch: Uuid) {
         if let Err(error) = self.installed.request(launch, Action::Close) {
-            eprintln!("tj: ending chat: {error}");
+            eprintln!("tj: ending chat: {}", error.display_full());
             self.unclosed().push(launch);
         }
     }

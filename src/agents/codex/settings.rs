@@ -10,7 +10,7 @@ use crate::{
     agents::mcp::Host,
     domain::{
         client::Client,
-        plugin::{Marketplace, replica::Replica},
+        plugin::{Managed, replica::Replica},
     },
     folders::{Folders, NotUnicodeError, PathExt as _},
 };
@@ -29,18 +29,19 @@ pub struct Loading {
 }
 
 impl Loading {
-    /// What a start in `folder` loads: TJ's `copies` on, as Codex knows them, and every other copy of a `@tommystandards`
-    /// plugin, and every plugin of a marketplace it replaced, that `configured` turns on, off. Plugins of
-    /// other marketplaces stay as Codex's settings have them.
+    /// What a start in `folder` loads: TJ's `copies` on, as Codex knows
+    /// them, and every plugin `managed` covers that `configured` turns on, off. Every other plugin
+    /// stays as Codex's settings have it.
     pub fn new(
         folder: PathBuf,
         copies: &[Replica],
+        managed: &Managed,
         configured: &BTreeMap<String, PluginSetting>,
     ) -> Self {
         let mut plugins: BTreeMap<String, bool> = configured
             .iter()
             .filter(|(identity, setting)| {
-                setting.enabled != Some(false) && Marketplace::covers(identity)
+                setting.enabled != Some(false) && managed.covers(identity)
             })
             .map(|(identity, _)| (identity.clone(), false))
             .collect();
@@ -236,6 +237,10 @@ mod tests {
         )
     }
 
+    fn managed() -> Managed {
+        Managed::new(Some("acme".to_owned()), std::collections::BTreeSet::new())
+    }
+
     fn folder() -> PathBuf {
         PathBuf::from("/home/me/.cache/work")
     }
@@ -258,31 +263,39 @@ mod tests {
     }
 
     #[test]
-    fn tj_s_copies_are_on_and_every_other_copy_of_a_marketplace_or_replaced_plugin_is_off() {
+    fn tj_s_copies_are_on_and_every_other_plugin_of_the_marketplace_is_off() {
         let configured = BTreeMap::from([
-            ("example@tommystandards".to_owned(), setting(Some(true))),
-            ("omega@tommystandards".to_owned(), setting(None)),
-            ("alpha@tommystandards".to_owned(), setting(Some(false))),
-            ("example@tjentic-rust".to_owned(), setting(Some(true))),
+            ("example@acme".to_owned(), setting(Some(true))),
+            ("omega@acme".to_owned(), setting(None)),
+            ("alpha@acme".to_owned(), setting(Some(false))),
             ("tool@elsewhere".to_owned(), setting(Some(true))),
         ]);
 
-        let loading = Loading::new(folder(), &[copy("example", "tj-k-7")], &configured);
+        let loading = Loading::new(
+            folder(),
+            &[copy("example", "tj-k-7")],
+            &managed(),
+            &configured,
+        );
 
         assert_eq!(
             loading.plugins,
             BTreeMap::from([
-                ("omega@tommystandards".to_owned(), false),
+                ("omega@acme".to_owned(), false),
                 ("example@tj-k-7".to_owned(), true),
-                ("example@tommystandards".to_owned(), false),
-                ("example@tjentic-rust".to_owned(), false),
+                ("example@acme".to_owned(), false),
             ])
         );
     }
 
     #[test]
     fn only_the_hooks_of_tj_s_copies_are_trusted_by_the_hash_before_the_slash() {
-        let mut loading = Loading::new(folder(), &[copy("example", "tj-k-7")], &BTreeMap::new());
+        let mut loading = Loading::new(
+            folder(),
+            &[copy("example", "tj-k-7")],
+            &managed(),
+            &BTreeMap::new(),
+        );
         let hooks: HooksAnswer = serde_json::from_value(serde_json::json!({"data": [{"hooks": [
             {"key": "example@tj-k-7:hooks/hooks.json:session_start:0:0",
              "currentHash": "sha256:ab/cd", "pluginId": "example@tj-k-7"},

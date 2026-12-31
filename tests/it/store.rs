@@ -31,7 +31,7 @@ const TABLES: [&str; 26] = [
     "lane_decisions",
     "launches",
     "loaded",
-    "marketplace",
+    "marketplaces",
     "messages",
     "offers",
     "pr_decisions",
@@ -181,7 +181,8 @@ fn schema(db: &mut SqliteConnection) -> Vec<String> {
 }
 
 /// The records of `root`'s own store are those of the copy taken of the store before it, apart
-/// from requests to create tracker items, and so are the numbers it won't use again.
+/// from requests to create tracker items and the marketplace last read, and so are the numbers it
+/// won't use again.
 fn assert_holds_every_row(root: &Path) {
     let mut db = open(&own(root));
     sql_query("ATTACH ? AS old")
@@ -195,6 +196,7 @@ fn assert_holds_every_row(root: &Path) {
                 *table,
                 "item_requests"
                     | "__diesel_schema_migrations"
+                    | "marketplaces"
                     | "session_standards"
                     | "transfer_assignments"
             )
@@ -231,6 +233,8 @@ fn assert_holds_every_row(root: &Path) {
     assert_eq!(count(&mut db, "SELECT count(*) FROM session_standards"), 0);
     assert_eq!(count(&mut db, "SELECT count(*) FROM old.item_requests"), 1);
     assert_eq!(count(&mut db, "SELECT count(*) FROM item_requests"), 0);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM old.marketplace"), 1);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM marketplaces"), 0);
 }
 
 #[test]

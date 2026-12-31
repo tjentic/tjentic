@@ -1,6 +1,7 @@
 //! The plugins a project's sessions load, each at the commit the marketplace pins it to.
 
 use std::{
+    collections::BTreeMap,
     io::{self, Write as _},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
@@ -11,7 +12,7 @@ use url::Url;
 
 use super::selection::{self, Checkout};
 use crate::{
-    domain::plugin::{Plugin, ResolveError, Selection},
+    domain::plugin::{Name, Plugin, ResolveError, Resolved, Selection, Unpinned, Unvouched},
     escape::StrExt as _,
     folders::{Folders, UnknownError},
     plugins::upstream::{self, AddressError, Upstream},
@@ -65,8 +66,9 @@ pub enum ReadError {
 
 impl Pinned {
     /// The plugins the project of the worktree at `directory` selects, each with its pin in the
-    /// tommystandards marketplace on GitHub, read through `api` where a development build is
-    /// given one. Prints a note for each plugin left out, and one when GitHub couldn't be asked.
+    /// marketplace its settings declare, read from GitHub through `api` where a development build
+    /// is given one. Prints a note for each plugin left out, and one when GitHub couldn't be
+    /// asked.
     pub fn read(directory: &Path, folders: &Folders, api: Option<&Url>) -> Result<Self, ReadError> {
         let worktree = Worktree::discover(directory).map_err(|source| ReadError::Worktree {
             directory: directory.to_path_buf(),
@@ -75,33 +77,31 @@ impl Pinned {
         let selection = Checkout::new(worktree).selection()?;
         print_notes(&selection)?;
         // A project that selects nothing needs no pins, so it needs no marketplace either.
-        if selection.is_empty() {
+        let Some(origin) = selection.marketplace() else {
             return Ok(Self {
                 selection,
                 plugins: Vec::new(),
             });
-        }
+        };
         // `tj selection` handles no Ctrl-C, so the terminal's ends it at once.
         let upstream = Upstream::new(api, &selection, &Arc::new(AtomicBool::new(false)))?;
-        let reading = upstream::pins(folders.state()?, &upstream)?;
+        let reading = upstream::pins(folders.state()?, &upstream, origin)?;
         if let Some(stale) = &reading.stale {
             writeln!(
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "used the tommystandards marketplace at {}, as TJ last read it: {stale}",
+                    "used the {} marketplace at {}, as TJ last read it: {stale}",
+                    origin.name(),
                     reading.commit.as_str()
                 )
                 .for_terminal()
             )
             .map_err(PrintError)?;
         }
-        let plugins = reading
-            .marketplace
-            .resolve(&selection)?
-            .into_iter()
-            .cloned()
-            .collect();
+        let Resolved { plugins, unpinned } = reading.marketplace.resolve(&selection)?;
+        print_unpinned(Some(origin.name()), &unpinned)?;
+        let plugins = plugins.into_iter().cloned().collect();
         Ok(Self { selection, plugins })
     }
 }
@@ -112,12 +112,7 @@ impl Pinned {
 pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
     let unread = selection.unread().iter().map(|location| {
         format!(
-            "could not read {location}, where this branch left the default branch: it counts as enabling nothing there"
-        )
-    });
-    let left_out = selection.replaced().map(|(identity, location)| {
-        format!(
-            "left out {identity}, which {location} enables: the tommystandards marketplace replaced its marketplace"
+            "could not read {location}, where this branch left the default branch: it counts as holding nothing there"
         )
     });
     let others = selection.others().map(|(identity, location)| {
@@ -130,8 +125,39 @@ pub fn print_notes(selection: &Selection) -> Result<(), PrintError> {
             "{identity}, which {location} names, comes from its own marketplace: TJ neither pins it nor reviews against it, and the client loads it as its own settings say"
         )
     });
+    let unvouched = selection
+        .marketplace()
+        .zip(selection.unvouched())
+        .map(|(origin, unvouched)| {
+            let (name, repository) = (origin.name(), origin.repository());
+            match unvouched {
+                Unvouched::Branch => format!(
+                    "only this branch takes the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until the default branch declares it there, and Claude runs them in a folder you trust"
+                ),
+                Unvouched::NoDefault => format!(
+                    "this clone doesn't know its remote's default branch, so TJ can't tell whether that declares the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until it does, and Claude runs them in a folder you trust. `git remote set-head origin --auto` records the branch"
+                ),
+            }
+        });
     let mut errors = std::io::stderr().lock();
-    for note in unread.chain(left_out).chain(others).chain(personal) {
+    for note in unread.chain(others).chain(personal).chain(unvouched) {
+        writeln!(errors, "{}", note.for_terminal()).map_err(PrintError)?;
+    }
+    Ok(())
+}
+
+/// Print to standard error a note for each of `unpinned`, the plugins of
+/// `marketplace` that TJ leaves to the client.
+pub fn print_unpinned(
+    marketplace: Option<&str>,
+    unpinned: &BTreeMap<Name, Unpinned>,
+) -> Result<(), PrintError> {
+    let marketplace = marketplace.unwrap_or_default();
+    let mut errors = io::stderr().lock();
+    for (plugin, reason) in unpinned {
+        let note = format!(
+            "TJ can't pin {plugin}@{marketplace}, since {reason}: the client loads it as its own settings say"
+        );
         writeln!(errors, "{}", note.for_terminal()).map_err(PrintError)?;
     }
     Ok(())

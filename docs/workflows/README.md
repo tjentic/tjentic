@@ -186,7 +186,7 @@ TJ requires Codex to confirm included subscription usage before review and again
 TJ finds the plugins itself.
 
 - **Which plugins.** Those the base branch's `.claude/settings.json` and `.codex/config.toml` select, plus those the pull request adds, plus your clone's personal layer. TJ adds no standards plugin of its own.
-- **At their pins.** TJ reads the [tommystandards marketplace](https://github.com/tommystandards/marketplace)'s pins from GitHub, or uses the pins it last read when GitHub can't be reached and says so. It holds each plugin in its own copy at its pin, through the state folder's runtime, as a session does.
+- **At their pins.** TJ reads the pins of the [marketplace the base branch declares](../project-standards/README.md#which-marketplace-tj-pins) from GitHub, or uses the pins it last read when GitHub can't be reached and says so. It holds each plugin in its own copy at its pin, through the state folder's runtime, as a session does.
 - **Checked copies.** A copy that doesn't hold exactly its pin's files is fetched again, once. A plugin the marketplace doesn't list, or that TJ can't fetch or check, stops the review before anything is posted.
 - **No plugins.** A review that applies no plugin doesn't read the marketplace or ask `gh` for a token.
 
@@ -235,7 +235,7 @@ Each key is optional:
 
 Both passes use the same agent, model and effort. TJ checks the first pass ran the agent's native reviewer, Codex's `review/start` or Claude Code's `/code-review`. If the operation is unavailable, fails or returns an unverified or malformed result, TJ stops before the standards pass. A review procedure such as `dev:review` builds on the native review.
 
-The second pass checks the change against the conventions a session in your clone loads. TJ uses its own copy of each plugin at its marketplace pin and returns findings in TJ's JSON format. It applies only plugins from `tommystandards` and lists skipped plugins from other marketplaces in the comment. A plugin from a replaced marketplace, such as `<plugin>@tjentic`, gets its own line unless the same plugin from `tommystandards` applies. Select it from `tommystandards` to apply it.
+The second pass checks the change against the conventions a session in your clone loads. TJ uses its own copy of each plugin at its marketplace pin and returns findings in TJ's JSON format. It applies only the plugins of the [marketplace the base branch declares](../project-standards/README.md#which-marketplace-tj-pins), and the comment lists each other plugin the repository selects as not reviewed against.
 
 Codex receives the [detached inputs](../architecture/README.md#large-codex-review-inputs) as text in two independent ephemeral threads without an execution environment. Claude loads no settings or MCP servers and gets only Read, Grep and Glob in the review's repository, with the diff from TJ. Claude always adds the signed-in account's email to each pass. Text in a pull request could steer the reviewer to repeat it in a finding. The [plan](../../plans/migration/PLAN.md) records that gap. Neither pass gets a GitHub or Azure DevOps token from your environment (`GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and the like).
 

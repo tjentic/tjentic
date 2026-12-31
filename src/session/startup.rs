@@ -79,7 +79,7 @@ use crate::{
     },
     project::{
         items,
-        pinned::{PrintError, print_notes},
+        pinned::{PrintError, print_notes, print_unpinned},
         selection::{self, Checkout},
     },
     sqlite::{
@@ -1019,6 +1019,7 @@ impl Preparation<'_> {
             None => Selection::default(),
         };
         print_notes(&selection)?;
+        let vouched = selection.unvouched().is_none();
         let personal = selection
             .personal()
             .map(|(identity, _)| identity.clone())
@@ -1055,13 +1056,15 @@ impl Preparation<'_> {
         if let Some(stale) = &prepared.stale {
             writeln!(
                 io::stderr().lock(),
-                "tj: used the tommystandards marketplace at {}, as last read, because GitHub \
-             couldn't be asked: {}",
+                "tj: used the {} marketplace at {}, as last read, because GitHub couldn't be \
+                 asked: {}",
+                stale.marketplace,
                 stale.commit.as_str(),
                 stale.reason
             )
             .map_err(OpenError::Stale)?;
         }
+        print_unpinned(prepared.managed.marketplace(), &prepared.unpinned)?;
         let skills = prepared
             .replicas
             .iter()
@@ -1086,6 +1089,8 @@ impl Preparation<'_> {
                 conversation: Conversation::New,
                 folder: folder.to_path_buf(),
                 plugins: prepared.replicas,
+                managed: prepared.managed,
+                vouched,
                 always_on,
                 listing,
                 personal,

@@ -25,7 +25,11 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{Reaper, local_github::GitHub, say_yes, scratch, signal, stand_in, state};
+use super::{
+    Reaper,
+    local_github::{GitHub, settings},
+    say_yes, scratch, signal, stand_in, state,
+};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -138,10 +142,10 @@ impl Rig {
             );
         }
         let project = root.path().join("project");
-        let settings = r#"{"enabledPlugins": {"example@tommystandards": true, "old@tjentic-rust": true, "other@elsewhere": true}}"#;
-        let codex = "[plugins.\"example@tommystandards\"]\nenabled = true\n";
+        let settings = &settings(&["example@acme", "other@elsewhere"]);
+        let codex = "[plugins.\"example@acme\"]\nenabled = true\n";
         for (path, text) in [
-            (".claude/settings.json", settings),
+            (".claude/settings.json", settings.as_str()),
             (".codex/config.toml", codex),
         ] {
             let file = project.join(path);
@@ -293,6 +297,38 @@ pub(super) fn after<'a>(arguments: &'a [String], flag: &str) -> &'a str {
 }
 
 #[test]
+fn codex_trusts_a_copys_hooks_only_where_the_default_branch_declares_its_marketplace() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let launched = || {
+        let output = rig.codex_command(&rig.project).output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{said}");
+        let arguments = rig.codex_arguments().join("\n");
+        assert!(arguments.contains("example@tj-"), "{arguments}");
+        (arguments, said)
+    };
+
+    let (arguments, _) = launched();
+    assert!(arguments.contains("trusted_hash"), "{arguments}");
+
+    // The default branch, `origin`'s, declares nothing, so only this branch does.
+    let upstream = rig.path("upstream");
+    git(&upstream, &["init", "--quiet", "-b", "main"]);
+    git(
+        &upstream,
+        &["commit", "--quiet", "--allow-empty", "-m", "Start"],
+    );
+    git(&rig.project, &["remote", "add", "origin", "../upstream"]);
+    git(&rig.project, &["fetch", "--quiet", "origin"]);
+    git(&rig.project, &["remote", "set-head", "origin", "main"]);
+    let (arguments, said) = launched();
+    assert!(!arguments.contains("trusted_hash"), "{arguments}");
+    assert!(said.contains("only this branch takes"), "{said}");
+}
+
+#[test]
 fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
@@ -345,10 +381,12 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         fs::read_to_string(Path::new(monitor).join("monitors").join("monitors.json")).unwrap();
     assert!(monitors.contains(" watch"), "{monitors}");
     let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
-    for identity in ["example@tommystandards", "old@tjentic-rust"] {
-        assert_eq!(settings["enabledPlugins"][identity], false, "{settings}");
-    }
-    assert!(settings["enabledPlugins"].get("other@elsewhere").is_none());
+    // An install of the plugin never takes the place of TJ's copy, and another marketplace's
+    // plugin is left as the client has it.
+    assert_eq!(
+        settings["enabledPlugins"],
+        serde_json::json!({"example@acme": false})
+    );
     let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
     assert_eq!(
         tools["mcpServers"]["tj"]["args"],

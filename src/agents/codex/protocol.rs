@@ -62,7 +62,12 @@ impl Protocol for AppServer {
     }
     fn settings(&self, start: &Start, _: &Folders) -> Result<Settings> {
         let mut command = Program::find()?.command();
-        let initial = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
+        let initial = Loading::new(
+            start.folder.clone(),
+            &start.plugins,
+            &start.managed,
+            &BTreeMap::new(),
+        );
         command
             .current_dir(&start.scratch)
             .args(settings::arguments(&initial.settings()?));
@@ -78,6 +83,7 @@ impl Protocol for AppServer {
             instructions,
             standards: Some(skills.to_string()),
             config,
+            managed: (&start.managed).into(),
             ..Settings::default()
         })
     }
@@ -141,11 +147,11 @@ impl Protocol for AppServer {
             return Err(Refusal::Arguments.into());
         }
         let empty = relay.empty()?;
-        let mut args = parameters::arguments(args);
+        let (mut args, chosen) = parameters::arguments(args);
         let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
         replace_cd(&mut args[..end], empty.path());
         command.args(args).current_dir(empty.path());
-        Requests::run(command, relay, folder, empty.path())
+        Requests::run(command, relay, folder, empty.path(), chosen)
     }
 }
 

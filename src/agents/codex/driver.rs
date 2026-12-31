@@ -283,9 +283,17 @@ impl Driver {
                 .flat_map(|entry| entry.skills)
                 .collect()
         };
-        let mut loading =
-            Loading::new(start.folder.clone(), &start.plugins, &config.config.plugins);
-        loading.trust_hooks(&hooks);
+        let mut loading = Loading::new(
+            start.folder.clone(),
+            &start.plugins,
+            &start.managed,
+            &config.config.plugins,
+        );
+        // A yes to the folder accepts what its default branch accepted, not a marketplace that
+        // only the checked-out branch names.
+        if start.vouched {
+            loading.trust_hooks(&hooks);
+        }
         let skills = Self::always_on(start, &listed)?;
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
@@ -299,7 +307,12 @@ impl Driver {
     /// Codex's screen for `start`, as [`Port::start`] gives it.
     fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
-        let first = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
+        let first = Loading::new(
+            start.folder.clone(),
+            &start.plugins,
+            &start.managed,
+            &BTreeMap::new(),
+        );
         if let Conversation::Resume(handle) = start.conversation {
             self.check_free(&first, handle.native_id(), &start.folder)?;
         }

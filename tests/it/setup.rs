@@ -10,7 +10,11 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::{Reaper, local_github::GitHub, output_of_a_copy, say_yes, scratch, stand_in, state};
+use crate::{
+    Reaper,
+    local_github::{GitHub, settings},
+    output_of_a_copy, say_yes, scratch, stand_in, state,
+};
 
 struct Machine {
     #[cfg(target_os = "macos")]
@@ -261,12 +265,12 @@ fn only_a_trusted_project_fetches_and_reads_the_selected_pin() {
     fs::create_dir(folder.join(".codex")).unwrap();
     fs::write(
         folder.join(".claude/settings.json"),
-        r#"{"enabledPlugins":{"paper@tommystandards":true}}"#,
+        settings(&["paper@acme"]),
     )
     .unwrap();
     fs::write(
         folder.join(".codex/config.toml"),
-        "[plugins.'paper@tommystandards']\nenabled = true\n",
+        "[plugins.'paper@acme']\nenabled = true\n",
     )
     .unwrap();
     fs::write(machine.programs.join(".cargo-lock"), "").unwrap();

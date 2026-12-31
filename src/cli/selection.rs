@@ -9,8 +9,9 @@ use tj::{escape::StrExt, project::pinned::Pinned, worktree::Worktree};
 
 use super::{Invocation, TableExt, arguments::GitHubApi};
 
-/// Print the plugins the project of the current folder's worktree selects, each with its pin
-/// in the tommystandards marketplace on GitHub through `api`, and a note for each plugin left out.
+/// Print the plugins the project of the current folder's worktree selects, each with its pin in
+/// the marketplace its settings declare, read from GitHub through `api`, and a note for each
+/// plugin left out.
 pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
     let directory = invocation.directory()?;
     // Read from the root, or from the folder itself where Git finds none.

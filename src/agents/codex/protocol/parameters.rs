@@ -7,11 +7,15 @@ use crate::{
         trust::Trust,
     },
     app,
+    domain::plugin::Managed,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 use strum::EnumString;
 use uuid::Uuid;
 
@@ -129,9 +133,12 @@ impl Input {
     }
 }
 
+/// Add TJ's `settings` to `params`, which open a thread. `chosen` are the plugins the app server's
+/// own arguments name, which TJ turns off where the thread's project has their marketplace pinned.
 pub(super) fn configure(
     params: &mut Value,
     settings: &Settings,
+    chosen: &BTreeSet<String>,
 ) -> Result<(Option<app::Access>, Option<String>)> {
     let config = &mut params["config"];
     if config.is_null() {
@@ -140,7 +147,11 @@ pub(super) fn configure(
     if !config.is_object() {
         return Err("Codex config must be an object".into());
     }
-    app_plugins(config);
+    let managed = Managed::from(&settings.managed);
+    app_plugins(config, &managed);
+    for identity in chosen.iter().filter(|identity| managed.covers(identity)) {
+        config["plugins"][identity] = json!({"enabled":false});
+    }
     let (access, host) = servers(config)?;
     let own = settings
         .config
@@ -328,28 +339,29 @@ pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
     Ok(())
 }
 
-fn app_plugins(config: &mut Value) {
+fn app_plugins(config: &mut Value, managed: &Managed) {
     if let Some(table) = config.as_object_mut() {
         if let Some(plugins) = table.get_mut("plugins") {
-            relay::app_plugins(plugins);
+            relay::app_plugins(plugins, managed);
         }
         // Codex also accepts dotted overrides alongside whole tables.
-        table.retain(|key, _| !names_managed_plugin(key));
+        table.retain(|key, _| !named_plugin(key).is_some_and(|name| relay::managed(name, managed)));
     }
 }
 
-/// Whether the dotted setting `key` is about a plugin whose loading TJ decides.
-fn names_managed_plugin(key: &str) -> bool {
-    key.strip_prefix("plugins.").is_some_and(|name| {
-        let identity = name.strip_suffix(".enabled").unwrap_or(name);
-        relay::managed(identity.trim_matches(['"', '\'']))
-    })
+/// The plugin the dotted setting `key` is about, if any.
+fn named_plugin(key: &str) -> Option<&str> {
+    let name = key.strip_prefix("plugins.")?;
+    let identity = name.strip_suffix(".enabled").unwrap_or(name);
+    Some(identity.trim_matches(['"', '\'']))
 }
 
-/// The app server's own `args`, without the settings that choose a plugin whose loading TJ
-/// decides. They would apply to every thread, whatever its project selects.
-pub(super) fn arguments(args: Vec<String>) -> Vec<String> {
+/// The app server's own `args`, without the settings that choose a TJ copy of a plugin, and the
+/// other plugins they name. They apply to every thread, whatever its project selects, so
+/// [`configure`] turns off those a thread's project has pinned.
+pub(super) fn arguments(args: Vec<String>) -> (Vec<String>, BTreeSet<String>) {
     let mut kept = Vec::with_capacity(args.len());
+    let mut chosen = BTreeSet::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--" {
@@ -365,7 +377,7 @@ pub(super) fn arguments(args: Vec<String>) -> Vec<String> {
         };
         match setting {
             Some(setting) => {
-                if let Some(setting) = without_managed_plugins(setting) {
+                if let Some(setting) = without_copies(setting, &mut chosen) {
                     kept.extend(["-c".to_owned(), setting]);
                 }
             }
@@ -373,17 +385,26 @@ pub(super) fn arguments(args: Vec<String>) -> Vec<String> {
         }
     }
     kept.extend(args);
-    kept
+    (kept, chosen)
 }
 
-/// The `key=value` setting without TJ's plugins, or `None` when nothing else is left of it.
-fn without_managed_plugins(setting: String) -> Option<String> {
+/// The `key=value` setting without TJ's copies, or `None` when nothing else is left of it. Every
+/// other plugin it names goes into `chosen`.
+fn without_copies(setting: String, chosen: &mut BTreeSet<String>) -> Option<String> {
     let Some((key, value)) = setting.split_once('=') else {
         return Some(setting);
     };
+    let none = Managed::default();
+    let mut keep = |identity: &str| {
+        let kept = !relay::managed(identity, &none);
+        if kept {
+            chosen.insert(identity.to_owned());
+        }
+        kept
+    };
     let key = key.trim();
-    if names_managed_plugin(key) {
-        return None;
+    if let Some(identity) = named_plugin(key) {
+        return keep(identity).then_some(setting);
     }
     if key != "plugins" {
         return Some(setting);
@@ -393,7 +414,7 @@ fn without_managed_plugins(setting: String) -> Option<String> {
         return Some(setting);
     };
     if let Some(plugins) = table.get_mut(key).and_then(toml::Value::as_table_mut) {
-        plugins.retain(|identity, _| !relay::managed(identity));
+        plugins.retain(|identity, _| keep(identity));
     }
     table.get(key).map(|plugins| format!("{key}={plugins}"))
 }
@@ -526,17 +547,17 @@ mod tests {
     fn only_unrelated_app_plugin_overrides_survive() {
         let mut config = json!({
             "plugins": {
-                "other@tommystandards":{"enabled":true},
-                "old@tjentic-rust":{"enabled":true},
+                "other@acme":{"enabled":true},
                 "other@tj-0123456789abcdef-0000000007":{"enabled":true},
                 "extra@elsewhere":{"enabled":true}
             },
-            "plugins.other@tommystandards.enabled":true,
-            "plugins.\"old@tjentic\".enabled":true,
+            "plugins.other@acme.enabled":true,
+            "plugins.\"quoted@acme\".enabled":true,
             "plugins.extra@elsewhere.enabled":true,
             "features.plugins":true
         });
-        app_plugins(&mut config);
+        let managed = Managed::new(Some("acme".to_owned()), BTreeSet::new());
+        app_plugins(&mut config, &managed);
         assert_eq!(
             config,
             json!({
@@ -548,34 +569,52 @@ mod tests {
     }
 
     #[test]
-    fn the_app_servers_own_arguments_cannot_choose_a_managed_plugin() {
+    fn a_plugin_the_app_servers_own_arguments_choose_is_off_where_its_marketplace_is_pinned() {
         let args = [
             "-c",
-            "plugins.\"old@tjentic\".enabled=true",
+            "plugins.\"notes@tj-0123456789abcdef-0000000007\".enabled=true",
             "app-server",
-            "--config=plugins.other@tommystandards.enabled=true",
+            "--config=plugins.other@acme.enabled=true",
             "-cmodel=\"x\"",
             "--config",
-            "plugins={\"old@tjentic\"={enabled=true},\"extra@elsewhere\"={enabled=true}}",
+            "plugins={\"notes@tj-0123456789abcdef-0000000007\"={enabled=true},\"extra@elsewhere\"={enabled=true}}",
             "--",
             "-c",
-            "plugins.old@tjentic.enabled=true",
+            "plugins.last@acme.enabled=true",
         ];
-        let kept = arguments(args.map(str::to_owned).to_vec());
+        let (kept, chosen) = arguments(args.map(str::to_owned).to_vec());
 
         assert_eq!(
             kept,
             [
                 "app-server",
                 "-c",
+                "plugins.other@acme.enabled=true",
+                "-c",
                 "model=\"x\"",
                 "-c",
                 "plugins={ \"extra@elsewhere\" = { enabled = true } }",
                 "--",
                 "-c",
-                "plugins.old@tjentic.enabled=true",
+                "plugins.last@acme.enabled=true",
             ]
         );
+        for (pinned, off) in [
+            (Some("acme"), json!({"other@acme":{"enabled":false}})),
+            (None, Value::Null),
+        ] {
+            let managed = Managed::new(pinned.map(str::to_owned), BTreeSet::new());
+            let settings = Settings {
+                config: json!({}),
+                managed: (&managed).into(),
+                ..Settings::default()
+            };
+            let mut params = json!({});
+
+            configure(&mut params, &settings, &chosen).unwrap();
+
+            assert_eq!(params["config"]["plugins"], off);
+        }
     }
 
     #[test]
@@ -630,7 +669,7 @@ mod tests {
             "model_reasoning_effort":"high"
         }});
 
-        configure(&mut params, &settings).unwrap();
+        configure(&mut params, &settings, &BTreeSet::new()).unwrap();
 
         assert_eq!(
             params["config"],

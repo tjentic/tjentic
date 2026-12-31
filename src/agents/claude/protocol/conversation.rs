@@ -10,6 +10,7 @@ use crate::{
     },
     agents::trust::Trust,
     app,
+    domain::plugin::Managed,
 };
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
@@ -22,6 +23,7 @@ pub(super) struct Conversation<'a> {
     id: Uuid,
     trust: &'a Trust,
     threads: Threads<'a>,
+    managed: Managed,
     init: Option<(Vec<String>, String)>,
     own: Option<String>,
     pending: Option<Update>,
@@ -38,6 +40,7 @@ impl<'a> Conversation<'a> {
         id: Uuid,
         trust: &'a Trust,
         threads: Threads<'a>,
+        managed: Managed,
         init: Vec<String>,
         instructions: String,
     ) -> Self {
@@ -45,6 +48,7 @@ impl<'a> Conversation<'a> {
             id,
             trust,
             threads,
+            managed,
             init: Some((init, instructions)),
             own: None,
             pending: None,
@@ -366,7 +370,7 @@ impl Handler for Conversation<'_> {
             if matches!(request, Control::ApplyFlagSettings {}) {
                 // The project selects these, whatever the app's own settings say.
                 if let Some(plugins) = msg["request"]["settings"].get_mut("enabledPlugins") {
-                    relay::app_plugins(plugins);
+                    relay::app_plugins(plugins, &self.managed);
                 }
                 return Ok(Delivery::Replace(msg));
             }

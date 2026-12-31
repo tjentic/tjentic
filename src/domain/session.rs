@@ -19,7 +19,7 @@ use super::{
     client::{self, Client},
     lane,
     note::Briefing,
-    plugin::{Identity, replica::Replica},
+    plugin::{Identity, Managed, replica::Replica},
     slug::{self, Slug},
     standards::Skills,
     tracker::Reference,
@@ -1115,6 +1115,11 @@ pub struct Start {
     pub folder: PathBuf,
     /// Each plugin it loads, held at its pin where this client loads it.
     pub plugins: Vec<Replica>,
+    /// Which of the client's own plugins it turns off for those.
+    pub managed: Managed,
+    /// Whether trust in the repository covers these plugins' hooks: its default branch, or this
+    /// clone, declares their marketplace.
+    pub vouched: bool,
     /// The text of the selected plugins' always-on skills, which goes into TJ's instructions.
     /// Every other skill reaches the session, and its subagents, through the client's own
     /// skill list.

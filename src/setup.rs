@@ -168,21 +168,23 @@ impl Report {
         state: &Path,
         api: Option<&Url>,
     ) -> Result<Skills, Failure> {
-        let mut pinned = Skills::new([]);
+        let mut verified = Skills::new([]);
         if selection.is_empty() {
             self.note("This project selects no pinned plugins");
-            return Ok(pinned);
+            return Ok(verified);
         }
         let stop = Arc::new(AtomicBool::new(false));
         let upstream = Upstream::new(api, &selection, &stop)?;
         let prepared = upstream::prepare(selection, state, &upstream, &stop)?;
         if let Some(stale) = prepared.stale {
             self.note(format!(
-                "Using cached marketplace {} because {}",
+                "Using the {} marketplace at {}, as last read, because {}",
+                stale.marketplace,
                 stale.commit.as_str(),
                 stale.reason
             ));
         }
+        pinned::print_unpinned(prepared.managed.marketplace(), &prepared.unpinned)?;
         for copy in prepared.replicas {
             let skills = Tree::new(copy.revision().clone(), copy.folder()).skills()?;
             self.note(format!(
@@ -190,9 +192,9 @@ impl Report {
                 copy.revision(),
                 skills.always_on.len()
             ));
-            pinned.add(skills.always_on)?;
+            verified.add(skills.always_on)?;
         }
-        Ok(pinned)
+        Ok(verified)
     }
 }
 

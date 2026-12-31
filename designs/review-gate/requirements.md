@@ -28,7 +28,7 @@
 | 6 | The ruleset change lands only after `tj review` is released, so merging is never blocked with no way to pass. |
 | 7 | Deterministic steps live in TJ's code: the checkout, the range, the convention resolution, the comment and the status. The standards keep only judgment: how to review. TJ says what each severity means, since severity decides what blocks (Tommy, 24 Dec 2026). |
 
-TJ has yet to resolve requirement 2's conventions at the head. Until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions), they are those of the `tommystandards` marketplace that a session in your clone loads ([D14](design.md#3-decisions)). The comment names selected plugins from other marketplaces that TJ skipped. The [plan](../../plans/migration/PLAN.md) records that gap.
+TJ has yet to resolve requirement 2's conventions at the head. Until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions), they are those of the marketplace the base branch declares ([D14](design.md#3-decisions)). The comment names selected plugins from other marketplaces that TJ skipped. The [plan](../../plans/migration/PLAN.md) records that gap.
 
 Tommy clarified requirement 2 on 27 December 2026 ([#870](https://github.com/tjentic/tjentic/issues/870)). Every agent must run its native reviewer first. The review procedure and conventions apply on top of that review. TJ must verify the native result before the second pass can start. Tommy also asked TJ to use a model the user provides or, by default, the one active in T3 Code or the terminal.
 

@@ -148,9 +148,16 @@ impl DiscoverError {
 pub(crate) struct Branch {
     name: String,
     commit: Oid,
+    guessed: bool,
 }
 
 impl Branch {
+    /// Whether no remote vouches that it is the default branch: none records which of its
+    /// branches is, or only one of several that isn't `origin`, and may be anyone's fork.
+    pub(crate) fn is_guessed(&self) -> bool {
+        self.guessed
+    }
+
     /// The ref it was read from, short enough to show.
     pub(crate) fn name(&self) -> &str {
         &self.name
@@ -416,15 +423,19 @@ impl Worktree {
     /// first commit.
     pub(crate) fn default_branch(&self) -> Result<Option<Branch>, DefaultBranchError> {
         const PRIMARY: &str = "main-worktree/HEAD";
-        let Some(RemoteHead { remote, target }) =
-            self.remote_head().map_err(DefaultBranchError::Query)?
+        let remotes = self.remotes().map_err(DefaultBranchError::Query)?;
+        let Some(RemoteHead { remote, target }) = self
+            .remote_head(&remotes)
+            .map_err(DefaultBranchError::Query)?
         else {
             let primary = self.commit(PRIMARY).map_err(DefaultBranchError::Query)?;
             return Ok(primary.map(|commit| Branch {
                 name: PRIMARY.to_owned(),
                 commit,
+                guessed: !remotes.is_empty(),
             }));
         };
+        let guessed = remote != "origin" && remotes.len() > 1;
         let Some(commit) = self.commit(&target).map_err(DefaultBranchError::Query)? else {
             return Err(DefaultBranchError::Dangling { remote, target });
         };
@@ -439,25 +450,33 @@ impl Worktree {
             return Ok(Some(Branch {
                 name: branch.to_owned(),
                 commit: local,
+                guessed,
             }));
         }
         Ok(Some(Branch {
             name: target.trim_start_matches("refs/remotes/").to_owned(),
             commit,
+            guessed,
         }))
     }
 
-    /// The `HEAD` that names the default branch: `origin`'s, or else the only remote's. A
-    /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
-    fn remote_head(&self) -> Result<Option<RemoteHead>, QueryError> {
+    /// The remotes, by name.
+    fn remotes(&self) -> Result<Vec<String>, QueryError> {
         let remotes = self
             .git(&["remote"])
             .and_then(Answer::printed)
             .map_err(QueryError::Git)?;
         let remotes = String::from_utf8(remotes)
             .map_err(|source| QueryError::Git(GitError::Encoding(source)))?;
+        Ok(remotes.lines().map(str::to_owned).collect())
+    }
+
+    /// The `HEAD` that names the default branch: `origin`'s, or else the only one of `remotes`
+    /// with one. A `HEAD` whose branch is gone still counts, and one that names no branch
+    /// doesn't.
+    fn remote_head(&self, remotes: &[String]) -> Result<Option<RemoteHead>, QueryError> {
         let mut heads = Vec::new();
-        for remote in remotes.lines() {
+        for remote in remotes {
             let head = format!("refs/remotes/{remote}/HEAD");
             // A remote can be named by a URL, as a partial fetch from one writes it. No ref is
             // under such a name, and asking for one is an error.

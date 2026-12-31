@@ -1137,6 +1137,8 @@ mod tests {
     /// which is the folder the refusal names and `needed`.
     fn say_yes_as_refused(machine: &Machine, folder: &Path, needed: &Path) {
         let refused = machine.trust.admit_unasked(folder).unwrap_err().to_string();
+        // Windows prints the `/` a case joined its folders with, and TJ only `\`.
+        let needed = &needed.components().collect::<PathBuf>();
         let named = format!("you haven't trusted {}.\n", needed.display());
         assert!(refused.contains(&named), "{refused}");
         let command = format!("in a terminal{}\n", advice(needed));

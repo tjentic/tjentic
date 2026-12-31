@@ -36,7 +36,8 @@ pub struct Reading {
     /// Each command it runs, in order.
     pub runs: Vec<Run>,
     /// Each folder it runs `git commit` in, or the one it starts in where only the shell could
-    /// tell. Not one in a repository the text itself starts, which has no changes from before it.
+    /// tell. Not one in a repository the text starts in a folder it makes, which has no changes
+    /// from before it.
     pub commits: Vec<PathBuf>,
     /// Whether it commits to a repository whose folder its text doesn't tell, which
     /// [`Self::commits`] leaves out.
@@ -1529,7 +1530,7 @@ mod tests {
                 vec![work.join("sub")],
             ),
             ("git --git-dir .git -C sub commit", vec![work.join("sub")]),
-            // A repository the text starts has no changes from before it.
+            // A repository the text starts in a folder it makes has no changes from before it.
             ("mkdir -p a/b && cd a && git init && git commit", vec![]),
             (
                 "git init && git add . && git commit",

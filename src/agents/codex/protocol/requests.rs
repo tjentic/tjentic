@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::DeserializeFromStr;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
 };
 use strum::EnumString;
@@ -337,6 +337,8 @@ pub(super) struct Requests<'a> {
 
     relay: &'a Relay,
     folder: PathBuf,
+    /// The plugins the app server's own arguments name.
+    chosen: BTreeSet<String>,
     pending: HashMap<RequestId, Pending<'a>>,
     threads: Threads<'a>,
     loaded: HashMap<Uuid, Loaded>,
@@ -360,6 +362,7 @@ impl<'a> Requests<'a> {
         relay: &'a Relay,
         folder: PathBuf,
         empty: &'a Path,
+        chosen: BTreeSet<String>,
     ) -> Result<std::process::ExitCode> {
         std::thread::scope(|scope| {
             let (submit, jobs) = std::sync::mpsc::sync_channel::<Job>(64);
@@ -379,6 +382,7 @@ impl<'a> Requests<'a> {
                 deliveries: VecDeque::new(),
                 relay,
                 folder,
+                chosen,
                 threads: Threads::default(),
                 pending: HashMap::new(),
                 loaded: HashMap::new(),
@@ -520,7 +524,7 @@ impl<'a> Requests<'a> {
     fn open(&mut self, job: &mut Job, opening: Opening<'a>) -> Result<()> {
         let params = &mut job.message["params"];
         let asked = params.clone();
-        let (access, host) = parameters::configure(params, opening.settings()?)?;
+        let (access, host) = parameters::configure(params, opening.settings()?, &self.chosen)?;
         // The app can withdraw trust while this opening is queued.
         parameters::check_paths(params, &self.relay.trust)?;
         self.pending.insert(

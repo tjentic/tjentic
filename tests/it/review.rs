@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use url::Url;
 
-use crate::local_github::GitHub;
+use crate::local_github::{GitHub, settings};
 #[cfg(unix)]
 use crate::signal;
 
@@ -168,7 +168,14 @@ impl Repositories {
             &["push", "--quiet", bare_path, "feature:refs/pull/7/head"],
         );
         git(&author, &["checkout", "--quiet", "main"]);
-        let base = commit(&author, &[("later.md", "on main\n")], "Later on main");
+        let base = commit(
+            &author,
+            &[
+                ("later.md", "on main\n"),
+                (".claude/settings.json", &settings(&[])),
+            ],
+            "Later on main",
+        );
         git(&author, &["push", "--quiet", bare_path, "main"]);
         git(path, &["clone", "--quiet", bare_path, "clone"]);
         let other = path.join("other");
@@ -206,7 +213,7 @@ impl Repositories {
     }
 }
 
-/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
+/// A pull request on a local GitHub, the clone that reviews it, and the acme marketplace
 /// and its publishers on a local GitHub API.
 pub(super) struct Forge {
     root: TempDir,
@@ -330,8 +337,8 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin the clone loads, pinned at `commit` in the tommystandards marketplace, whose
-    /// publisher holds `files` there. `name` is the plugin's identity, in the `tommystandards`
+    /// A plugin the clone loads, pinned at `commit` in the acme marketplace, whose
+    /// publisher holds `files` there. `name` is the plugin's identity, in the `acme`
     /// marketplace unless it names another, which the base branch's Claude settings enable instead.
     fn plugin(&mut self, name: &str, commit: char, files: &[(&str, &str)]) {
         if name.contains('@') {
@@ -346,16 +353,12 @@ impl Forge {
     /// marketplace.
     fn enable_elsewhere(&mut self, identity: &str) {
         self.others.push(identity.to_owned());
-        let enabled: serde_json::Map<String, Value> = self
-            .others
-            .iter()
-            .map(|identity| (identity.clone(), Value::Bool(true)))
-            .collect();
-        let settings = json!({"enabledPlugins": enabled}).to_string();
+        let identities: Vec<&str> = self.others.iter().map(String::as_str).collect();
+        let settings = settings(&identities);
         self.settle(".claude/settings.json", &settings);
     }
 
-    /// Pin `name` at `commit` in a new commit of the tommystandards marketplace, and publish it
+    /// Pin `name` at `commit` in a new commit of the acme marketplace, and publish it
     /// there holding `files`.
     fn pin(&self, name: &str, commit: char, files: &[(&str, &str)]) {
         let pin = commit.to_string().repeat(40);
@@ -371,7 +374,7 @@ impl Forge {
             .marketplace(&format!("{:040}", self.marketplace.get()), &plugins);
     }
 
-    /// Have the clone's sessions load `name` of the tommystandards marketplace, through its
+    /// Have the clone's sessions load `name` of the acme marketplace, through its
     /// personal layer.
     fn select(&self, name: &str) {
         let personal = self
@@ -388,7 +391,7 @@ impl Forge {
             .step_by(2)
             .map(str::to_owned)
             .collect();
-        let identity = format!("{name}@tommystandards");
+        let identity = format!("{name}@acme");
         if !selected.contains(&identity) {
             selected.push(identity);
         }
@@ -1064,25 +1067,6 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert_eq!(forge.calls(), Vec::<Value>::new());
-    // A procedure of a plugin selected from a replaced marketplace.
-    let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"example:review\"\n");
-    forge.plugin(
-        "example@tjentic",
-        'b',
-        &[("skills/tasks/review/SKILL.md", "Go.")],
-    );
-    let output = forge.review(&[]);
-    assert_eq!(code(&output), 2);
-    assert!(
-        stderr(&output).contains(
-            "TJ can't apply example:review: this repository selects example@tjentic, whose \
-             marketplace tommystandards replaced"
-        ),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
     // A procedure of a plugin of another marketplace.
     let mut forge = Forge::new();
     forge.configure("[review]\ncode = \"example:review\"\n");
@@ -1094,9 +1078,8 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains(
-            "TJ can't apply example:review: the example plugin comes from another marketplace"
-        ),
+        stderr(&output)
+            .contains("TJ can't apply example:review: TJ doesn't pin the example plugin"),
         "{}",
         stderr(&output)
     );
@@ -1140,8 +1123,7 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 
     assert_eq!(code(&refused), 2, "{}", stderr(&refused));
     assert!(
-        stderr(&refused)
-            .contains("cannot read the tommystandards marketplace, and TJ has never read it"),
+        stderr(&refused).contains("cannot read the acme marketplace, and TJ has never read it"),
         "{}",
         stderr(&refused)
     );
@@ -1155,7 +1137,7 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 
     assert_eq!(code(&offline), 0, "{}", stderr(&offline));
     assert!(
-        stderr(&offline).contains("tj review used the tommystandards marketplace at"),
+        stderr(&offline).contains("tj review used the acme marketplace at"),
         "{}",
         stderr(&offline)
     );
@@ -1192,22 +1174,18 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
         &[("skills/conventions/y/SKILL.md", "Added rule.")],
     );
     let enable = |identities: &[&str]| {
-        let claude: serde_json::Map<String, Value> = identities
-            .iter()
-            .map(|identity| ((*identity).to_owned(), Value::Bool(true)))
-            .collect();
         let codex = identities
             .iter()
             .map(|identity| format!("[plugins.\"{identity}\"]\nenabled = true\n"))
             .collect::<Vec<_>>()
             .concat();
-        (json!({"enabledPlugins": claude}).to_string(), codex)
+        (settings(identities), codex)
     };
-    let (claude, codex) = enable(&["example@tommystandards"]);
+    let (claude, codex) = enable(&["example@acme"]);
     forge.settle(".claude/settings.json", &claude);
     forge.settle(".codex/config.toml", &codex);
     // The pull request drops example and adds sample.
-    let (claude, codex) = enable(&["sample@tommystandards"]);
+    let (claude, codex) = enable(&["sample@acme"]);
     forge.publish(&[
         (".claude/settings.json", &claude),
         (".codex/config.toml", &codex),
@@ -1327,11 +1305,11 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
         "{comment}"
     );
     assert!(
-        comment.contains("Not reviewed against, being from another marketplace: ` my_tool@team `."),
+        comment.contains("Not reviewed against, since TJ doesn't pin them: ` my_tool@team `."),
         "{comment}"
     );
 
-    // In a repository that selects no plugin of the tommystandards marketplace, none applies.
+    // In a repository that selects no plugin of the acme marketplace, none applies.
     let mut forge = Forge::new();
     forge.plugin(
         "my_tool@team",
@@ -1345,25 +1323,42 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
 }
 
 #[test]
-fn a_plugin_of_a_replaced_marketplace_is_named_unless_its_successor_applies() {
+fn a_review_takes_its_marketplace_from_the_base_branch() {
     let mut forge = Forge::new();
-    forge.plugin("example", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
-    for stale in ["example@tjentic", "other@tjentic"] {
-        forge.plugin(stale, 'b', &[("skills/conventions/y/SKILL.md", "Two.")]);
+    for (name, commit, text) in [
+        ("example", 'a', "Base rule."),
+        ("sample", 'b', "Added rule."),
+        ("extra", 'c', "The clone's rule."),
+    ] {
+        forge.pin(name, commit, &[("skills/conventions/x/SKILL.md", text)]);
     }
+    forge.settle(".claude/settings.json", &settings(&["example@acme"]));
+    // The pull request and the clone each point the name elsewhere, and add a plugin of theirs.
+    let moved =
+        settings(&["example@acme", "sample@acme"]).replace("acme/marketplace", "moved/marketplace");
+    forge.publish(&[(".claude/settings.json", &moved)]);
+    forge.select("extra");
+    let layer = forge.path().join("clone/.git/tjentic/config.toml");
+    let plugins = fs::read_to_string(&layer).unwrap();
+    fs::write(
+        &layer,
+        format!("{plugins}\n[marketplaces]\nacme = \"clone/marketplace\"\n"),
+    )
+    .unwrap();
 
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
-    let comment = &forge.comments()[0];
+    let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
     assert!(
-        comment.contains(
-            "Not reviewed against, being from a replaced marketplace: ` other@tjentic `. Select \
-             each from the `tommystandards` marketplace instead."
-        ),
-        "{comment}"
+        brief.contains("Base rule.")
+            && !brief.contains("Added rule.")
+            && !brief.contains("The clone's rule."),
+        "{brief}"
     );
-    assert!(!comment.contains("example@tjentic"), "{comment}");
+    for elsewhere in ["/repos/moved/", "/repos/clone/"] {
+        assert_eq!(forge.github.requests(elsewhere), Vec::<u16>::new());
+    }
 }
 
 #[test]

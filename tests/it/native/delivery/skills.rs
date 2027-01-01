@@ -54,7 +54,8 @@ pub(in crate::native) fn github() -> GitHub {
 /// call.
 pub(in crate::native) fn project(profile: &Profile) -> PathBuf {
     let settings = json!({
-        "enabledPlugins": {"notes@tommystandards": true},
+        "extraKnownMarketplaces": {"acme": {"source": {"source": "github", "repo": "acme/marketplace"}}},
+        "enabledPlugins": {"notes@acme": true},
         "permissions": {"allow": ["Write", "Edit"]},
         "hooks": {"PreToolUse": [{"matcher": "Write", "hooks": [
             {"type": "command", "command": "echo call >> \"$CLAUDE_PROJECT_DIR/seen\""},
@@ -66,7 +67,7 @@ pub(in crate::native) fn project(profile: &Profile) -> PathBuf {
             (".claude/settings.json", &settings.to_string()),
             (
                 ".codex/config.toml",
-                "[plugins.\"notes@tommystandards\"]\nenabled = true\n",
+                "[plugins.\"notes@acme\"]\nenabled = true\n",
             ),
             (
                 ".tjentic/config.toml",

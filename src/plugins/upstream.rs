@@ -19,7 +19,7 @@ use super::{
 use crate::{
     development,
     domain::plugin::{
-        Selection,
+        Origin, Selection,
         ports::{Pins as _, PinsError, Reading},
         replica::Place,
         service::{self, Ports, Prepared},
@@ -109,14 +109,12 @@ impl Upstream {
         };
         Ok(Self {
             api,
-            token: (!selection.is_empty())
-                .then(|| github::token(stop))
-                .flatten(),
+            token: selection.marketplace().and_then(|_| github::token(stop)),
             stop: Arc::clone(stop),
         })
     }
 
-    /// The marketplace's pins, as GitHub holds them.
+    /// The marketplaces' pins, as GitHub holds them.
     pub fn remote(&self) -> Remote {
         Remote::new(self.api.clone(), self.token.clone()).stopping_on(Arc::clone(&self.stop))
     }
@@ -127,12 +125,12 @@ impl Upstream {
     }
 }
 
-/// The marketplace's pins now, or as the store under `state` kept them last when GitHub can't
-/// be asked, saying why.
-pub fn pins(state: &Path, upstream: &Upstream) -> Result<Reading, ReadError> {
+/// The pins of the marketplace at `origin` now, or as the store under `state` kept them last when
+/// GitHub can't be asked, saying why.
+pub fn pins(state: &Path, upstream: &Upstream, origin: &Origin) -> Result<Reading, ReadError> {
     let worker = Worker::spawn(Runtime::of(state).store()?)?;
     let pins = Followed::new(upstream.remote(), &worker);
-    Ok(tokio()?.block_on(pins.read())?)
+    Ok(tokio()?.block_on(pins.read(origin))?)
 }
 
 /// `selection` and everything each plugin needs, each held at its pin in TJ's own copies under

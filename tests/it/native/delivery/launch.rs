@@ -12,7 +12,7 @@ use super::super::{
     plugins::{self, MARKETPLACE, NOTES, UNUSED},
     profile::{self, Profile},
 };
-use crate::local_github::GitHub;
+use crate::local_github::{GitHub, settings};
 
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const LAMBDA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
@@ -97,14 +97,14 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skil
     let model = Model::start();
     let profile = Profile::new(&model);
     let github = github();
-    let settings = r#"{"enabledPlugins": {"example@tommystandards": true}}"#;
+    let settings = &settings(&["example@acme"]);
     let project = profile.project(
         "project",
         &[
             (".claude/settings.json", settings),
             (
                 ".codex/config.toml",
-                "[plugins.\"example@tommystandards\"]\nenabled = true\n",
+                "[plugins.\"example@acme\"]\nenabled = true\n",
             ),
         ],
     );
@@ -114,7 +114,7 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skil
     fs::write(
         installs.join("installed_plugins.json"),
         format!(
-            r#"{{"version": 2, "plugins": {{"example@tommystandards": [{{"scope": "local", "projectPath": "{gone}", "installPath": "{gone}/example", "version": "0", "gitCommitSha": "{stale}"}}]}}}}"#,
+            r#"{{"version": 2, "plugins": {{"example@acme": [{{"scope": "local", "projectPath": "{gone}", "installPath": "{gone}/example", "version": "0", "gitCommitSha": "{stale}"}}]}}}}"#,
             gone = profile.folder("deleted-worktree").display(),
             stale = "9".repeat(40),
         ),

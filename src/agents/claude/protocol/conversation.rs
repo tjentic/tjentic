@@ -13,6 +13,7 @@ use crate::{
     },
     agents::trust::Trust,
     app,
+    domain::plugin::Managed,
 };
 use display_full_error::DisplayFullErrorExt as _;
 use serde::{Deserialize, de::IgnoredAny};
@@ -34,6 +35,7 @@ pub(super) struct Conversation<'a> {
     trust: &'a Trust,
     open: Box<Open<'a>>,
     threads: Threads<'a>,
+    managed: Managed,
     init: Option<(Vec<String>, String)>,
     /// TJ's own requests that Claude has yet to answer, by request ID, and why the chat ends if it
     /// refuses one.
@@ -79,6 +81,7 @@ impl<'a> Conversation<'a> {
         trust: &'a Trust,
         open: Box<Open<'a>>,
         threads: Threads<'a>,
+        managed: Managed,
         instructions: (Vec<String>, String),
     ) -> Self {
         Self {
@@ -86,6 +89,7 @@ impl<'a> Conversation<'a> {
             trust,
             open,
             threads,
+            managed,
             init: Some(instructions),
             own: HashMap::new(),
             state: State::default(),
@@ -477,6 +481,7 @@ impl Handler for Conversation<'_> {
         self.threads
             .opened(opening, Ok((self.id, folder)), None, client.access)?;
         self.init = Some(client.instructions);
+        self.managed = client.managed;
         let left = self.state.take();
         self.again = left.set.into();
         for id in left.unanswered {
@@ -632,7 +637,7 @@ impl Handler for Conversation<'_> {
             if matches!(request, Control::ApplyFlagSettings {}) {
                 // The project selects these, whatever the app's own settings say.
                 if let Some(plugins) = msg["request"]["settings"].get_mut("enabledPlugins") {
-                    relay::app_plugins(plugins);
+                    relay::app_plugins(plugins, &self.managed);
                 }
                 return Ok(Delivery::Replace(msg));
             }
@@ -693,6 +698,18 @@ pub(super) fn refusal(id: Uuid, why: &str) -> Result<ExitCode> {
 mod tests {
     use super::*;
 
+    fn conversation(id: Uuid, trust: &Trust) -> Conversation<'_> {
+        let open: Box<Open<'_>> = Box::new(|_| Err("only a restart opens another".into()));
+        Conversation::new(
+            id,
+            trust,
+            open,
+            Threads::default(),
+            Managed::default(),
+            Default::default(),
+        )
+    }
+
     fn control(id: &Value, response: &Value) -> Value {
         let mut answer = json!({"type":"control_response","response":response});
         answer["response"]["request_id"] = id.clone();
@@ -706,10 +723,7 @@ mod tests {
             json!({"subtype":"apply_flag_settings","settings":{"permissions":{"deny":["Bash"]}}}),
         ] {
             let trust = Trust::new(Path::new("/state"), None, [""; 0]);
-            let open: Box<Open<'_>> = Box::new(|_| Err("only a restart opens another".into()));
-            let id = Uuid::new_v4();
-            let mut chat =
-                Conversation::new(id, &trust, open, Threads::default(), Default::default());
+            let mut chat = conversation(Uuid::new_v4(), &trust);
             chat.again = [json!({"type":"control_request","request":request})].into();
             let mut given = || {
                 let Some(Delivery::Replace(given)) = chat.ready().unwrap() else {
@@ -741,9 +755,8 @@ mod tests {
     #[test]
     fn a_message_claude_never_started_on_leaves_nothing_to_go_on_after() {
         let trust = Trust::new(Path::new("/state"), None, [""; 0]);
-        let open: Box<Open<'_>> = Box::new(|_| Err("only a restart opens another".into()));
         let id = Uuid::new_v4();
-        let mut chat = Conversation::new(id, &trust, open, Threads::default(), Default::default());
+        let mut chat = conversation(id, &trust);
         for (uuid, stage, goes_on) in [("one", "cancelled", false), ("two", "started", true)] {
             chat.state.send(uuid.to_owned());
             chat.agent(&json!({"type":"command_lifecycle","session_id":id,
@@ -758,8 +771,7 @@ mod tests {
     fn interrupt(cancel_queued: bool, response: &Value) -> (Vec<bool>, Value) {
         let trust = Trust::new(Path::new("/state"), None, [""; 0]);
         let id = Uuid::new_v4();
-        let open: Box<Open<'_>> = Box::new(|_| Err("only a restart opens another".into()));
-        let mut chat = Conversation::new(id, &trust, open, Threads::default(), Default::default());
+        let mut chat = conversation(id, &trust);
         chat.init = None;
         chat.failing = true;
         for uuid in ["first", "second"] {

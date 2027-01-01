@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use super::profile::Profile;
-use crate::local_github::GitHub;
+use crate::local_github::{GitHub, settings};
 
 /// The commit the marketplace is at.
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
@@ -58,13 +58,10 @@ pub(super) fn project(profile: &Profile) -> PathBuf {
     profile.project(
         "project",
         &[
-            (
-                ".claude/settings.json",
-                r#"{"enabledPlugins": {"notes@tommystandards": true}}"#,
-            ),
+            (".claude/settings.json", &settings(&["notes@acme"])),
             (
                 ".codex/config.toml",
-                "[plugins.\"notes@tommystandards\"]\nenabled = true\n",
+                "[plugins.\"notes@acme\"]\nenabled = true\n",
             ),
         ],
     )

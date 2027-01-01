@@ -21,7 +21,7 @@ use tj::{
     domain::{
         forge::Repository,
         plugin::{
-            Name, Pin, Plugin, Revision, Source,
+            Name, Origin, Pin, Plugin, Revision, Source,
             ports::{HoldError, PinsError},
             replica::{Contents, Place, Replica},
             service,
@@ -43,6 +43,15 @@ const FIRST: &str = "1111111111111111111111111111111111111111";
 const SECOND: &str = "2222222222222222222222222222222222222222";
 const EXAMPLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MOVED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// The marketplace the local GitHub serves, read at `reference`.
+fn acme(reference: Option<&str>) -> Origin {
+    Origin::new(
+        "acme".to_owned(),
+        Repository::parse("acme/marketplace").unwrap(),
+        reference.map(str::to_owned),
+    )
+}
 
 /// A state folder with its store, a Codex profile, and the local GitHub.
 struct Rig {
@@ -156,7 +165,7 @@ impl Rig {
 
     /// The marketplace's `example`, as read now.
     fn marketplace_plugins(&self, store: &mut Store) -> Vec<Plugin> {
-        let reading = self.remote().read(store, Utc::now()).unwrap();
+        let reading = self.remote().read(store, &acme(None), Utc::now()).unwrap();
         let example = Name::parse("example").unwrap();
         reading
             .marketplace
@@ -461,21 +470,29 @@ fn an_unchanged_marketplace_costs_one_304_and_a_moved_pin_is_used_next() {
     let rig = Rig::new();
     let mut store = rig.store();
 
-    let first = rig.remote().read(&mut store, Utc::now()).unwrap();
-    let again = rig.remote().read(&mut store, Utc::now()).unwrap();
+    let first = rig
+        .remote()
+        .read(&mut store, &acme(None), Utc::now())
+        .unwrap();
+    let again = rig
+        .remote()
+        .read(&mut store, &acme(None), Utc::now())
+        .unwrap();
     rig.github.marketplace(SECOND, &[("example", MOVED)]);
-    let moved = rig.remote().read(&mut store, Utc::now()).unwrap();
+    let moved = rig
+        .remote()
+        .read(&mut store, &acme(None), Utc::now())
+        .unwrap();
 
     assert_eq!(first.commit.as_str(), FIRST);
     assert_eq!(again, first);
     assert_eq!(
-        rig.github
-            .requests("/repos/tommystandards/marketplace/commits/HEAD"),
+        rig.github.requests("/repos/acme/marketplace/commits/HEAD"),
         [200, 304, 200]
     );
     assert_eq!(
         rig.github
-            .requests("/repos/tommystandards/marketplace/contents/")
+            .requests("/repos/acme/marketplace/contents/")
             .len(),
         2,
         "only a new commit's manifest is fetched"
@@ -496,13 +513,59 @@ fn an_unchanged_marketplace_costs_one_304_and_a_moved_pin_is_used_next() {
 }
 
 #[test]
+fn each_marketplace_and_branch_is_read_and_kept_on_its_own() {
+    let rig = Rig::new();
+    let mut store = rig.store();
+    rig.github.state().heads.insert(
+        "/repos/acme/marketplace/commits/release%2F1".to_owned(),
+        SECOND.to_owned(),
+    );
+    let manifest = rig.github.state().manifests[FIRST].clone();
+    rig.github
+        .state()
+        .manifests
+        .insert(SECOND.to_owned(), manifest);
+    let beta = Origin::new(
+        "beta".to_owned(),
+        Repository::parse("beta/marketplace").unwrap(),
+        None,
+    );
+    let third = "3".repeat(40);
+    rig.github.state().heads.insert(
+        "/repos/beta/marketplace/commits/HEAD".to_owned(),
+        third.clone(),
+    );
+    rig.github.state().manifests.insert(
+        third.clone(),
+        r#"{"name": "beta", "plugins": []}"#.to_owned(),
+    );
+    let origins = [acme(None), acme(Some("release/1")), beta];
+    let mut read = || {
+        origins.each_ref().map(|origin| {
+            let reading = rig.remote().read(&mut store, origin, Utc::now()).unwrap();
+            reading.commit.as_str().to_owned()
+        })
+    };
+    let expected = [FIRST.to_owned(), SECOND.to_owned(), third];
+
+    assert_eq!(read(), expected);
+    rig.github.state().down = true;
+    assert_eq!(read(), expected, "each is kept for when GitHub is down");
+}
+
+#[test]
 fn offline_a_session_uses_the_marketplace_last_read_and_says_why() {
     let rig = Rig::new();
     let mut store = rig.store();
-    rig.remote().read(&mut store, Utc::now()).unwrap();
+    rig.remote()
+        .read(&mut store, &acme(None), Utc::now())
+        .unwrap();
     rig.github.state().down = true;
 
-    let offline = rig.remote().read(&mut store, Utc::now()).unwrap();
+    let offline = rig
+        .remote()
+        .read(&mut store, &acme(None), Utc::now())
+        .unwrap();
 
     assert_eq!(offline.commit.as_str(), FIRST);
     assert!(offline.stale.unwrap().contains("503"));
@@ -523,14 +586,16 @@ fn set_after(delay: Duration) -> Arc<AtomicBool> {
 fn a_read_stopped_by_an_ending_is_no_offline_start() {
     let rig = Rig::new();
     let mut store = rig.store();
-    rig.remote().read(&mut store, Utc::now()).unwrap();
+    rig.remote()
+        .read(&mut store, &acme(None), Utc::now())
+        .unwrap();
     rig.github.state().stall = true;
     let remote = rig
         .remote()
         .stopping_on(set_after(Duration::from_millis(300)));
 
     let started = Instant::now();
-    let read = remote.read(&mut store, Utc::now());
+    let read = remote.read(&mut store, &acme(None), Utc::now());
 
     // Well under the request's 20 seconds.
     assert!(started.elapsed() < Duration::from_secs(5));
@@ -545,7 +610,7 @@ fn a_read_asked_to_end_before_it_starts_asks_nothing() {
     rig.github.state().stall = true;
     let remote = rig.remote().stopping_on(Arc::new(AtomicBool::new(true)));
 
-    let read = remote.read(&mut rig.store(), Utc::now());
+    let read = remote.read(&mut rig.store(), &acme(None), Utc::now());
 
     assert!(matches!(read, Err(PinsError::Stopped)), "{read:?}");
     assert_eq!(rig.github.state().stalled, 0, "GitHub was asked");
@@ -556,42 +621,50 @@ fn a_read_asked_to_end_before_it_starts_asks_nothing() {
 fn a_new_manifest_tj_refuses_is_refused_by_name_not_passed_over() {
     let rig = Rig::new();
     let mut store = rig.store();
-    rig.remote().read(&mut store, Utc::now()).unwrap();
+    rig.remote()
+        .read(&mut store, &acme(None), Utc::now())
+        .unwrap();
     {
         let mut state = rig.github.state();
         state.head = SECOND.to_owned();
         state.manifests.insert(
             SECOND.to_owned(),
-            format!(
-                r#"{{"name": "tommystandards", "plugins": [{{"name": "example", "source": {{"source": "url", "url": "https://gitlab.com/tjentic/example-standards.git", "sha": "{MOVED}"}}}}]}}"#
-            ),
+            r#"{"name": "other", "plugins": []}"#.to_owned(),
         );
     }
 
-    let refused = rig.remote().read(&mut store, Utc::now()).unwrap_err();
+    let refused = rig
+        .remote()
+        .read(&mut store, &acme(None), Utc::now())
+        .unwrap_err();
 
-    assert!(matches!(refused, PinsError::Refused(_)), "{refused:?}");
+    assert!(matches!(refused, PinsError::Refused { .. }), "{refused:?}");
     let why = refused.display_full().to_string();
-    assert!(why.contains("example") && why.contains(SECOND), "{why}");
+    assert!(why.contains("\"other\"") && why.contains(SECOND), "{why}");
 }
 
 #[test]
 fn a_store_that_cannot_keep_a_new_marketplace_refuses_rather_than_use_the_last_read() {
     let rig = Rig::new();
-    rig.remote().read(&mut rig.store(), Utc::now()).unwrap();
+    rig.remote()
+        .read(&mut rig.store(), &acme(None), Utc::now())
+        .unwrap();
     rig.github.marketplace(SECOND, &[("example", MOVED)]);
     let mut connection =
         SqliteConnection::establish(crate::store_file(&rig.state()).to_str().unwrap()).unwrap();
     for trigger in [
-        "CREATE TRIGGER refuse_insert BEFORE INSERT ON marketplace \
+        "CREATE TRIGGER refuse_insert BEFORE INSERT ON marketplaces \
          BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
-        "CREATE TRIGGER refuse_update BEFORE UPDATE ON marketplace \
+        "CREATE TRIGGER refuse_update BEFORE UPDATE ON marketplaces \
          BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
     ] {
         sql_query(trigger).execute(&mut connection).unwrap();
     }
 
-    let refused = rig.remote().read(&mut rig.store(), Utc::now()).unwrap_err();
+    let refused = rig
+        .remote()
+        .read(&mut rig.store(), &acme(None), Utc::now())
+        .unwrap_err();
 
     assert!(matches!(refused, PinsError::Store(_)), "{refused:?}");
 }
@@ -634,13 +707,13 @@ fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
         state.manifests.insert(
             FIRST.to_owned(),
             format!(
-                r#"{{"name": "tommystandards", "plugins": [{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/example-standards.git", "path": "plugins/old", "sha": "{EXAMPLE}"}}}}]}}"#
+                r#"{{"name": "acme", "plugins": [{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/example-standards.git", "path": "plugins/old", "sha": "{EXAMPLE}"}}}}]}}"#
             ),
         );
     }
     let listed = rig
         .remote()
-        .read(&mut store, Utc::now())
+        .read(&mut store, &acme(None), Utc::now())
         .unwrap()
         .marketplace
         .plugin(revision.plugin())

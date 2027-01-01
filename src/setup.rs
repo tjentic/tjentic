@@ -185,11 +185,17 @@ impl Report {
         let prepared = upstream::prepare(selection, state, &upstream, &stop)?;
         if let Some(stale) = prepared.stale {
             self.note(format!(
-                "Using cached marketplace {} because {}",
+                "Using the {} marketplace at {}, as last read, because {}",
+                stale.marketplace,
                 stale.commit.as_str(),
                 stale.reason
             ));
         }
+        pinned::note_unpinned(
+            prepared.managed.marketplace(),
+            &prepared.unpinned,
+            &mut notes::aloud,
+        )?;
         for copy in prepared.replicas {
             let skills = Tree::new(copy.revision().clone(), copy.folder()).skills()?;
             self.note(format!(

@@ -18,7 +18,7 @@ use crate::{
     },
     domain::{
         client::Client,
-        plugin::{Marketplace, replica::Replica},
+        plugin::{Managed, replica::Replica},
     },
     folders::{Folders, NotUnicodeError, PathExt as _},
 };
@@ -115,18 +115,19 @@ impl [String] {
 }
 
 impl Loading {
-    /// What a start in `folder` loads: TJ's `copies` on, as Codex knows them, and every other copy of a `@tommystandards`
-    /// plugin, and every plugin of a marketplace it replaced, that `configured` turns on, off. Plugins of
-    /// other marketplaces stay as Codex's settings have them.
+    /// What a start in `folder` loads: TJ's `copies` on, as Codex knows
+    /// them, and every plugin `managed` covers that `configured` turns on, off. Every other plugin
+    /// stays as Codex's settings have it.
     pub fn new(
         folder: PathBuf,
         copies: &[Replica],
+        managed: &Managed,
         configured: &BTreeMap<String, PluginSetting>,
     ) -> Self {
         let mut plugins: BTreeMap<String, bool> = configured
             .iter()
             .filter(|(identity, setting)| {
-                setting.enabled != Some(false) && Marketplace::covers(identity)
+                setting.enabled != Some(false) && managed.covers(identity)
             })
             .map(|(identity, _)| (identity.clone(), false))
             .collect();
@@ -143,16 +144,18 @@ impl Loading {
         }
     }
 
-    /// Trust each of `hooks` that one of TJ's copies brings, and TJ's own, by the hash Codex
-    /// reports for it: the part of its `currentHash` before any `/`. Codex then runs them without
-    /// asking, and hooks from anywhere else stay Codex's choice.
-    pub fn trust_hooks(&mut self, hooks: &HooksAnswer) {
+    /// Trust TJ's own hook among `hooks`, and where `vouched` each that one of TJ's copies brings,
+    /// by the hash Codex reports for it: the part of its `currentHash` before any `/`. Codex then
+    /// runs them without asking, and every other hook stays Codex's choice. A yes to the folder
+    /// accepts what its default branch accepted, so it doesn't vouch for a marketplace that only
+    /// the checked-out branch names.
+    pub fn trust_hooks(&mut self, hooks: &HooksAnswer, vouched: bool) {
         for hook in hooks.data.iter().flat_map(|entry| &entry.hooks) {
-            let ours = hook
+            let copys = hook
                 .plugin_id
                 .as_ref()
-                .is_some_and(|plugin| self.plugins.get(plugin) == Some(&true))
-                || self.hook.as_ref().is_some_and(|own| own.is(hook));
+                .is_some_and(|plugin| self.plugins.get(plugin) == Some(&true));
+            let ours = (vouched && copys) || self.hook.as_ref().is_some_and(|own| own.is(hook));
             if let (true, Some(hash)) = (ours, hook.current_hash.split('/').next()) {
                 self.hooks.insert(hook.key.clone(), hash.to_owned());
             }
@@ -358,6 +361,10 @@ mod tests {
         )
     }
 
+    fn managed() -> Managed {
+        Managed::new(Some("acme".to_owned()), std::collections::BTreeSet::new())
+    }
+
     fn folder() -> PathBuf {
         PathBuf::from("/home/me/.cache/work")
     }
@@ -380,31 +387,39 @@ mod tests {
     }
 
     #[test]
-    fn tj_s_copies_are_on_and_every_other_copy_of_a_marketplace_or_replaced_plugin_is_off() {
+    fn tj_s_copies_are_on_and_every_other_plugin_of_the_marketplace_is_off() {
         let configured = BTreeMap::from([
-            ("example@tommystandards".to_owned(), setting(Some(true))),
-            ("omega@tommystandards".to_owned(), setting(None)),
-            ("alpha@tommystandards".to_owned(), setting(Some(false))),
-            ("example@tjentic-rust".to_owned(), setting(Some(true))),
+            ("example@acme".to_owned(), setting(Some(true))),
+            ("omega@acme".to_owned(), setting(None)),
+            ("alpha@acme".to_owned(), setting(Some(false))),
             ("tool@elsewhere".to_owned(), setting(Some(true))),
         ]);
 
-        let loading = Loading::new(folder(), &[copy("example", "tj-k-7")], &configured);
+        let loading = Loading::new(
+            folder(),
+            &[copy("example", "tj-k-7")],
+            &managed(),
+            &configured,
+        );
 
         assert_eq!(
             loading.plugins,
             BTreeMap::from([
-                ("omega@tommystandards".to_owned(), false),
+                ("omega@acme".to_owned(), false),
                 ("example@tj-k-7".to_owned(), true),
-                ("example@tommystandards".to_owned(), false),
-                ("example@tjentic-rust".to_owned(), false),
+                ("example@acme".to_owned(), false),
             ])
         );
     }
 
     #[test]
     fn only_the_hooks_of_tj_s_copies_are_trusted_by_the_hash_before_the_slash() {
-        let mut loading = Loading::new(folder(), &[copy("example", "tj-k-7")], &BTreeMap::new());
+        let mut loading = Loading::new(
+            folder(),
+            &[copy("example", "tj-k-7")],
+            &managed(),
+            &BTreeMap::new(),
+        );
         let hooks: HooksAnswer = serde_json::from_value(serde_json::json!({"data": [{"hooks": [
             {"key": "example@tj-k-7:hooks/hooks.json:session_start:0:0",
              "currentHash": "sha256:ab/cd", "pluginId": "example@tj-k-7"},
@@ -414,8 +429,10 @@ mod tests {
         ]}]}))
         .unwrap();
 
-        loading.trust_hooks(&hooks);
+        loading.trust_hooks(&hooks, false);
+        assert_eq!(loading.hooks, BTreeMap::new(), "nobody vouches for them");
 
+        loading.trust_hooks(&hooks, true);
         assert_eq!(
             loading.hooks,
             BTreeMap::from([(
@@ -427,7 +444,7 @@ mod tests {
 
     #[test]
     fn only_tj_s_own_hook_is_trusted_beside_its_copies_and_settings_give_it_with_its_hashes() {
-        let mut loading = Loading::new(folder(), &[], &BTreeMap::new());
+        let mut loading = Loading::new(folder(), &[], &Managed::default(), &BTreeMap::new());
         loading.hook = Some(Hook::new(Path::new("/bin/tj"), Path::new("/a b")).unwrap());
         let command =
             parsed(&loading.settings().unwrap())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
@@ -453,7 +470,8 @@ mod tests {
         assert!(!loading.runs_hook(&answer(&theirs)));
         let all = answer(&[&ours[..], &theirs[..]].concat());
         assert!(loading.runs_hook(&all));
-        loading.trust_hooks(&all);
+        // TJ's own needs nobody to vouch for a marketplace.
+        loading.trust_hooks(&all, false);
 
         let settings = parsed(&loading.settings().unwrap());
         let hooks = settings["hooks"].as_table().unwrap();

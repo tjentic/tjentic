@@ -56,9 +56,9 @@ pub enum ReadError {
     /// The setting names no skill.
     #[error("[lanes] skill in {FILE} on the main branch")]
     Name(#[source] review::SkillError),
-    /// None of the plugins the session loads is the skill's.
+    /// None of the plugins TJ holds for the session is the skill's.
     #[error(
-        "[lanes] skill in {FILE} on the main branch is {0}, and this project selects no plugin {plugin}",
+        "[lanes] skill in {FILE} on the main branch is {0}, and TJ holds no plugin {plugin} at a pin for this project",
         plugin = .0.plugin()
     )]
     Plugin(Skill),

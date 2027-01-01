@@ -602,6 +602,11 @@ fn delay_requests(profile: &Profile) {
 
 /// Hold the last request between the relay and Codex that has `part` until the test releases it.
 fn delay(profile: &Profile, part: &str) {
+    rewrite(profile, part, "");
+}
+
+/// Hold a request as [`delay`] does, and release it changed by the `sed` script `change`.
+fn rewrite(profile: &Profile, part: &str, change: &str) {
     use std::os::unix::fs::PermissionsExt as _;
     let real = which::which("codex").unwrap();
     let wrapper = profile.bin().join("codex");
@@ -613,7 +618,7 @@ if [ "$2" != "--listen" ]; then exec '{0}' "$@"; fi
 while IFS= read -r line; do
     case "$line" in
         *'{part}'*) held=$line; continue ;;
-        *'"method":"test/release"'*) line=$held ;;
+        *'"method":"test/release"'*) line=$(printf '%s\n' "$held" | sed '{change}') ;;
     esac
     printf '%s\n' "$line"
 done | '{0}' "$@"
@@ -840,10 +845,174 @@ fn a_running_chat_gets_its_changed_standards_once_whatever_the_app_sends_meanwhi
     let github = plugins::github();
     install(&profile);
     delay(&profile, r#""method":"thread/inject_items""#);
+    let (mut app, resume, running) = change_standards_of_a_running_chat(&model, &profile, &github);
+    let id = &resume["threadId"];
+
+    let queued = "Run once the turn ends";
+    app.send(
+        &json!({"id":"queue","method":"thread/queue/add","params":{"threadId":id,
+        "clientUserMessageId":"queued","input":[{"type":"text","text":queued}]}}),
+    );
+    app.send(
+        &json!({"id":"turn","method":"turn/start","params":{"threadId":id,
+        "input":[{"type":"text","text":"Another thing"}]}}),
+    );
+
+    app.send(&json!({"method":"test/release"}));
+    for sent in ["queue", "turn"] {
+        let reply = app.until(|m| m["id"] == sent);
+        assert!(reply["result"].is_object(), "{reply}");
+    }
+    drop(running);
+    crate::claude::eventually("the queued message never ran", || {
+        model.request_with(queued).is_some()
+    });
+    let request = model.request_with(queued).unwrap();
+    let current = format!("unpicked: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&request, &current), 1);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_keeps_its_changed_standards_however_often_it_compacts() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
     let folder = project(&profile, "notes");
     let other = project(&profile, "unpicked");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&id, "Finish the first turn");
+    let after_compaction = |app: &mut App, prompt| {
+        app.call("thread/compact/start", &json!({"threadId":id}));
+        app.until(|m| m["method"] == "turn/completed");
+        app.turn(&id, prompt);
+        model.request_with(prompt).unwrap()
+    };
+    let unchanged = after_compaction(&mut app, "Before the change");
+    let only = format!("notes: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&unchanged, &only), 1);
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        std::fs::copy(other.join(file), folder.join(file)).unwrap();
+    }
+    app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
+
+    for prompt in ["Go on", "Keep going"] {
+        let request = after_compaction(&mut app, prompt);
+        assert!(follows(&request, "unpicked", "notes"), "{prompt}");
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_closed_during_a_turn_keeps_its_changed_standards_as_it_compacts() {
+    for ends_first in [false, true] {
+        let model = Model::start();
+        let profile = Profile::new(&model);
+        let github = plugins::github();
+        install(&profile);
+        let (mut app, resume, running) =
+            change_standards_of_a_running_chat(&model, &profile, &github);
+        let id = &resume["threadId"];
+        app.call("thread/unsubscribe", &json!({"threadId":id}));
+        if ends_first {
+            drop(running);
+            app.until(|m| m["params"]["status"]["type"] == "idle");
+            app.call("thread/resume", &resume);
+        } else {
+            app.call("thread/resume", &resume);
+            drop(running);
+            app.until(|m| m["method"] == "turn/completed");
+        }
+
+        app.call("thread/compact/start", &json!({"threadId":id}));
+        app.until(|m| m["method"] == "turn/completed");
+        app.turn(id, "Keep going");
+
+        let request = model.request_with("Keep going").unwrap();
+        assert!(follows(&request, "unpicked", "notes"), "{ends_first}");
+    }
+}
+
+/// Whether the standards of the plugin `current` are the last that `request` holds, after any of
+/// `old`.
+fn follows(request: &Value, current: &str, old: &str) -> bool {
+    let request = request.to_string();
+    let [current, old] =
+        [current, old].map(|plugin| request.rfind(&format!("{plugin}: {}", super::ALWAYS)));
+    current.is_some() && current > old
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_turn_brings_the_changed_standards_itself_when_codex_refuses_them() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    // Codex refuses an item without a type.
+    rewrite(
+        &profile,
+        r#""method":"thread/inject_items""#,
+        r#"s/"items":\[/&{},/"#,
+    );
+    let (mut app, resume, running) = change_standards_of_a_running_chat(&model, &profile, &github);
+
+    app.send(
+        &json!({"id":"turn","method":"turn/start","params":{"threadId":resume["threadId"],
+        "input":[{"type":"text","text":"Another thing"}]}}),
+    );
+    app.send(&json!({"method":"test/release"}));
+
+    let turn = app.until(|m| m["id"] == "turn");
+    assert!(turn["result"].is_object(), "{turn}");
+    drop(running);
+    crate::claude::eventually("the message never ran", || {
+        model.request_with("Another thing").is_some()
+    });
+    let request = model.request_with("Another thing").unwrap();
+    let current = format!("unpicked: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&request, &current), 1);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_late_answer_counts_no_standards_as_given_to_a_reopened_chat() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    delay(&profile, r#""method":"thread/inject_items""#);
+    let (mut app, resume, running) = change_standards_of_a_running_chat(&model, &profile, &github);
+    let id = &resume["threadId"];
+    drop(running);
+    app.until(|m| m["method"] == "turn/completed");
+    app.call("thread/unsubscribe", &json!({"threadId":id}));
+    app.call("thread/resume", &resume);
+
+    app.send(&json!({"method":"test/release"}));
+    // Codex answers in order, so once this is answered it has answered TJ.
+    app.call("thread/loaded/list", &json!({}));
+
+    app.turn(id, "First turn after reopening");
+    let request = model.request_with("First turn after reopening").unwrap();
+    let current = format!("unpicked: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&request, &current), 2);
+}
+
+/// A chat whose turn runs until the sender is dropped, resumed once its project selects other
+/// standards, with the parameters of that resume.
+fn change_standards_of_a_running_chat(
+    model: &Model,
+    profile: &Profile,
+    github: &super::GitHub,
+) -> (App, Value, Sender<()>) {
+    let folder = project(profile, "notes");
+    let other = project(profile, "unpicked");
     let listen = ["app-server", "--listen", "stdio://"];
-    let mut app = App::start(&profile, &github, "codex", &folder, &listen);
+    let mut app = App::start(profile, github, "codex", &folder, &listen);
     app.initialize();
     let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
     let call = model.call_codex(None, "exec_command", json!({"cmd":"true"}));
@@ -855,29 +1024,9 @@ fn a_running_chat_gets_its_changed_standards_once_whatever_the_app_sends_meanwhi
     for file in [".claude/settings.json", ".codex/config.toml"] {
         std::fs::copy(other.join(file), folder.join(file)).unwrap();
     }
-    app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
-
-    let queued = "Run once the turn ends";
-    app.call(
-        "thread/queue/add",
-        &json!({"threadId":id,"clientUserMessageId":"queued",
-        "input":[{"type":"text","text":queued}]}),
-    );
-    app.call(
-        "turn/start",
-        &json!({"threadId":id,"input":[{"type":"text","text":"Another thing"}]}),
-    );
-
-    app.send(&json!({"method":"test/release"}));
-    // Codex answers in order, so once this is answered it has the standards.
-    app.call("thread/loaded/list", &json!({}));
-    drop(running);
-    crate::claude::eventually("the queued message never ran", || {
-        model.request_with(queued).is_some()
-    });
-    let request = model.request_with(queued).unwrap();
-    let current = format!("unpicked: {}", super::ALWAYS);
-    assert_eq!(super::occurrences(&request, &current), 1);
+    let resume = json!({"threadId":id,"cwd":folder});
+    app.call("thread/resume", &resume);
+    (app, resume, running)
 }
 
 #[test]

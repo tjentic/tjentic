@@ -426,9 +426,9 @@ fn servers(config: &mut Value) -> Result<(Option<app::Access>, Option<String>)> 
 }
 
 /// Send changed standards once, alongside the app's own context.
-// WORKAROUND(Codex 0.172.0, https://github.com/tjentic/tjentic/issues/853): a loaded thread keeps
-// its old developer instructions until it compacts, whatever a resume gives it. Remove when a
-// resumed thread's next turn follows the developer instructions the resume named.
+// WORKAROUND(Codex 0.172.0, https://github.com/openai/codex/issues/19045): a resumed thread
+// keeps its old developer instructions, one that was still loaded even after it compacts. Remove
+// when its next turn follows the developer instructions the resume named.
 pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
     let context = &mut params["additionalContext"];
     if context.is_null() {

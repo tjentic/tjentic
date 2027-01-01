@@ -9,22 +9,34 @@ use serde_json::{Value, json};
 use std::mem;
 use uuid::Uuid;
 
-/// A thread Codex has loaded for the app.
+/// A thread Codex has loaded for the app. It can go on after the app closes its chat.
 pub(super) struct Loaded {
     /// What the app opened it with.
     params: Value,
+    /// TJ's standards it was loaded with, which each compaction puts back.
+    standards: Option<String>,
     /// Whether anything was said in it, without which Codex has saved nothing to load again.
     is_begun: bool,
     is_running: bool,
 }
 
 impl Loaded {
-    pub(super) fn new(params: Value, is_begun: bool, is_running: bool) -> Self {
+    pub(super) fn new(
+        params: Value,
+        standards: Option<String>,
+        is_begun: bool,
+        is_running: bool,
+    ) -> Self {
         Self {
             params,
+            standards,
             is_begun,
             is_running,
         }
+    }
+
+    pub(super) fn standards(&self) -> Option<&str> {
+        self.standards.as_deref()
     }
 
     /// What loads it again.

@@ -4,7 +4,8 @@ use super::{App, Model, Profile, endpoint, fail_commits, install, judged, plugin
 use crate::local_github::GitHub;
 use serde_json::{Value, json};
 use std::{
-    env, fs, os::unix::fs::PermissionsExt as _, path::Path, sync::mpsc::Receiver, time::Duration,
+    env, fs, iter, os::unix::fs::PermissionsExt as _, path::Path, sync::mpsc::Receiver,
+    time::Duration,
 };
 use tj::{domain::session::Handle, sqlite::Store};
 use uuid::Uuid;
@@ -365,10 +366,7 @@ fn a_withdrawal_tj_could_not_record_is_recorded_before_the_next_turn() {
     model.refuse(None);
     drop(chat);
     let withdrawn = host.handoff_to(sender, id);
-    let sent = opened
-        .iter()
-        .find_map(|call| call["message"].as_str().map(str::to_owned))
-        .unwrap();
+    let sent = next_message(&opened);
     read_the_withdrawal_too(&host.profile);
     let (mut chat, _) = host.chat("--resume", id, "new-thread");
     let failing = fail_commits(&host.profile);
@@ -403,10 +401,7 @@ fn a_chat_killed_before_claude_reads_its_handoff_reopens_without_it() {
     assert_eq!(turn(&mut chat, id, "hello")["is_error"], false);
     drop(chat);
     let transfer = host.handoff_to(sender, id);
-    let sent = opened
-        .iter()
-        .find_map(|call| call["message"].as_str().map(str::to_owned))
-        .unwrap();
+    let sent = next_message(&opened);
     let stalled = host.profile.folder("got");
     let claude = replace_claude(
         &host.profile,
@@ -480,6 +475,13 @@ fn a_chat_that_ends_says_claude_never_got_the_messages_tj_held() {
             assert!(model.request_with(prompt).is_none(), "{prompt}");
         }
     }
+}
+
+/// The next message T3 Code was given for a chat.
+fn next_message(opened: &Receiver<Value>) -> String {
+    iter::from_fn(|| opened.recv_timeout(Duration::from_secs(2)).ok())
+        .find_map(|call| call["message"].as_str().map(str::to_owned))
+        .expect("a message within its time")
 }
 
 /// Who has the work of a handoff once the chat it was opened for couldn't answer.

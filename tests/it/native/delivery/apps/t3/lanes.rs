@@ -2,7 +2,10 @@
 //! Code makes for it, and the subagent that does it.
 
 use super::{App, Model, Profile, endpoint, install, plugins, project};
-use crate::{local_github::GitHub, native::client::Client};
+use crate::{
+    local_github::GitHub,
+    native::{client::Client, model::occurrences},
+};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -556,6 +559,28 @@ fn a_chat_restarts_behind_its_app_with_its_project_s_skills_as_they_are_now() {
         assert_eq!(chat.leaked(), [Value::Null; 0], "{client:?}");
         chat.ran_on_clerical(&model.request_with("And the printer?").unwrap());
     }
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_codex_chat_compacted_after_its_restart_has_its_standards_once() {
+    let model = Model::start();
+    let mut chat = Chat::open(&model, Client::Codex);
+    chat.selects("unpicked");
+    let told = chat.is_restarted();
+    assert!(told.ends_with("Restarted.\n"), "{told}");
+    // A compaction keeps what came with the turn just before it.
+    chat.turn("And the printer?", &Value::Null);
+    chat.turn("And the tests?", &Value::Null);
+
+    let app = chat.app.as_mut().unwrap();
+    app.call("thread/compact/start", &json!({"threadId":chat.id}));
+    app.until(|m| m["method"] == "turn/completed");
+    chat.turn("And the lexer?", &Value::Null);
+
+    let went_on = model.request_with("And the lexer?").unwrap();
+    let current = format!("unpicked: {}", plugins::ALWAYS);
+    assert_eq!(occurrences(&went_on, &current), 1);
 }
 
 #[test]

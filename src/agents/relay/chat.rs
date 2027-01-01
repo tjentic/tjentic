@@ -260,6 +260,18 @@ impl<'a> Chat<'a> {
         self.record(Some(digest(text)))
     }
 
+    /// A compaction left `standards` as the only ones in the client's history, which holds even
+    /// when the store can't record it.
+    pub(super) fn compacted(&mut self, standards: Option<&str>) -> Result<()> {
+        let left = Some(digest(standards.unwrap_or_default()));
+        if self.seen == left {
+            return Ok(());
+        }
+        let recorded = self.record(left.clone());
+        self.seen = left;
+        recorded
+    }
+
     fn record(&mut self, digest: Option<Vec<u8>>) -> Result<()> {
         self.relay.request(
             self.id,

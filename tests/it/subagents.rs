@@ -321,6 +321,39 @@ fn a_subagent_ends_when_it_is_stopped_or_its_tab_closes_or_is_killed() {
 }
 
 #[test]
+fn a_crashed_subagent_with_nobody_left_to_record_it_is_read_by_its_last_words() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let mut session = Open::with_subagent(&rig, ASKS, &working());
+    let agent = started(&rig);
+    worker(&rig);
+    let own = Command::new("pgrep")
+        .args(["-f", &format!("subagent {agent}")])
+        .output()
+        .unwrap();
+    let own = String::from_utf8(own.stdout).unwrap();
+    let signal = |name: &str| {
+        for process in own.split_whitespace() {
+            Command::new("kill").args([name, process]).status().unwrap();
+        }
+    };
+
+    signal("-STOP");
+    session.tab.kill().unwrap();
+    session.tab.wait().unwrap();
+    signal("-KILL");
+    let printed = state(rig.root.path()).join(format!("subagents/{agent}.log"));
+    fs::write(&printed, "thread 'main' panicked\n").unwrap();
+
+    let (failed, said) = call(&rig, &session.id, "wait", &agent);
+
+    assert!(failed && said.contains("'main' panicked"), "{said}");
+    assert!(!printed.exists());
+    // Ends its client, which nothing looks after now.
+    fs::write(rig.path("go"), "").unwrap();
+}
+
+#[test]
 fn work_judged_onto_a_lane_whose_model_is_at_its_limit_gets_the_next_model() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());

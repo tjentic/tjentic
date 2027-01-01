@@ -758,6 +758,34 @@ fn a_message_cannot_be_queued_while_its_chat_reopens() {
     assert!(queued["result"].is_object(), "{queued}");
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_opens_while_another_s_command_runs_in_codex_s_sandbox() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    // Codex's sandbox makes `/tmp`, which the project is in on Linux, a folder it protects.
+    let chat = json!({"cwd":folder,"approvalPolicy":"never","sandbox":"workspace-write"});
+    let id = app.call("thread/start", &chat)["thread"]["id"].clone();
+    let wait = "touch running; while [ -e running ]; do sleep 0.1; done";
+    model.call_codex(None, "exec_command", json!({"cmd": wait}));
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":"Take a while"}]}),
+    );
+    let running = folder.join("running");
+    crate::claude::eventually("the command never ran", || running.exists());
+
+    app.call("thread/start", &chat);
+
+    std::fs::remove_file(running).unwrap();
+}
+
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
 fn a_message_queued_before_a_resume_runs_with_the_changed_standards() {

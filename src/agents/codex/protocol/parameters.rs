@@ -201,11 +201,27 @@ pub(super) fn keep_changed(params: &mut Value) {
         "sandbox",
         "serviceTier",
     ];
+    /// The same as settings, which can be tables.
+    const CHANGED_SETTINGS: [&str; 10] = [
+        "approval_policy",
+        "approvals_reviewer",
+        "default_permissions",
+        "model",
+        "model_provider",
+        "model_reasoning_effort",
+        "personality",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "service_tier",
+    ];
     if let Some(params) = params.as_object_mut() {
         params.retain(|key, _| !CHANGED.contains(&key.as_str()));
     }
     if let Some(config) = params["config"].as_object_mut() {
-        config.retain(|key, _| key != "model" && key != "model_reasoning_effort");
+        config.retain(|key, _| {
+            let setting = key.split_once('.').map_or(key.as_str(), |(table, _)| table);
+            !CHANGED_SETTINGS.contains(&setting)
+        });
     }
 }
 
@@ -597,6 +613,26 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .ends_with("new rules")
+        );
+    }
+
+    #[test]
+    fn a_thread_loaded_again_keeps_what_was_changed_since_the_app_opened_it() {
+        let mut params = json!({
+            "cwd":"/work", "model":"old", "approvalPolicy":"never",
+            "config":{
+                "model_reasoning_effort":"low", "approval_policy":"never",
+                "sandbox_mode":"danger-full-access",
+                "sandbox_workspace_write":{"network_access":true},
+                "sandbox_workspace_write.network_access":true,
+                "model_verbosity":"low", "mcp_servers.t3-code":{"url":"http://localhost"}
+            }
+        });
+        keep_changed(&mut params);
+        assert_eq!(
+            params,
+            json!({"cwd":"/work","config":{
+                "model_verbosity":"low", "mcp_servers.t3-code":{"url":"http://localhost"}}})
         );
     }
 

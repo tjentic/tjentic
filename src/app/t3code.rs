@@ -1,5 +1,5 @@
-//! Connects TJ sessions to T3 Code threads for presence checks and handoffs through the
-//! sender's tool server.
+//! Connects TJ sessions to T3 Code threads: whether one is open, and, through the tool server T3
+//! Code gives a chat, opening another for a handoff and moving this one to another model.
 
 mod model;
 mod presence;
@@ -8,7 +8,7 @@ pub(super) mod setup;
 mod tools;
 
 use self::tools::{Call, Mode, Tool, Transfer, Workspace};
-use super::{GoOn, Open, Recipient, Result};
+use super::{Copies, GoOn, Open, Recipient, Result};
 use crate::{domain::session::Host, session::presence::Presence};
 use serde_json::Value;
 
@@ -67,7 +67,7 @@ pub(super) struct Access {
 }
 
 impl Access {
-    pub(super) fn open(&mut self, request: &Open) -> Result<String> {
+    pub(super) fn open(&mut self, request: &Open, copies: &Copies) -> Result<String> {
         self.initialize()?;
         let catalog = self.call(&Call::Catalog {
             search: &request.on.family,
@@ -88,14 +88,7 @@ impl Access {
                 return Self::thread(&launched);
             }
             Recipient::Closed(thread) => thread.clone(),
-            Recipient::Copy => {
-                let copied = self.call(&Call::Transfer {
-                    action: Transfer::Fork,
-                    title: &request.title,
-                })?;
-                let copy = copied["targetThreadId"].as_str();
-                copy.ok_or("T3 Code returned no copy")?.to_owned()
-            }
+            Recipient::Copy => self.copy(request, copies)?,
         };
         self.call(&Call::Configure {
             thread_id: &thread_id,
@@ -108,6 +101,22 @@ impl Access {
             mode: Mode::Auto,
         })?;
         Self::thread(&sent)
+    }
+
+    /// The copy of the chat for `request`, the one of `copies` where T3 Code made it before: its tool
+    /// takes no request ID to know a repeat by.
+    fn copy(&mut self, request: &Open, copies: &Copies) -> Result<String> {
+        if let Some(copy) = copies.of(request.id) {
+            return Ok(copy);
+        }
+        let copied = self.call(&Call::Transfer {
+            action: Transfer::Fork,
+            title: &request.title,
+        })?;
+        let copy = copied["targetThreadId"].as_str();
+        let copy = copy.ok_or("T3 Code returned no copy")?.to_owned();
+        copies.keep(request.id, copy.clone());
+        Ok(copy)
     }
 
     /// Have the chat's next turn go on. On another model, which it runs on once its turn ends, T3

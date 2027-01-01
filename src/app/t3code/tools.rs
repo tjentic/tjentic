@@ -1,5 +1,5 @@
-//! Defines the T3 Code tools reserved for TJ and builds the typed requests that carry out a
-//! handoff.
+//! Defines the T3 Code tools reserved for TJ and builds the typed requests that open a chat for a
+//! handoff or have one go on, on another model where its work needs that.
 
 use std::path::Path;
 

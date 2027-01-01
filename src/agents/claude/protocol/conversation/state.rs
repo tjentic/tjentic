@@ -11,8 +11,9 @@ pub(super) struct State {
     running: bool,
     /// The user messages Claude has yet to finish, by UUID, and whether it started on each.
     messages: HashMap<String, bool>,
-    /// The app's requests that change it and have no answer yet, by request ID.
-    asked: HashMap<String, Value>,
+    /// The app's requests with no answer yet, by request ID, each itself where it changes the
+    /// process.
+    asked: HashMap<String, Option<Value>>,
     /// Those Claude granted. A later one takes the place of an earlier one it overrides.
     set: Vec<Value>,
     /// The permission mode it started in.
@@ -25,7 +26,17 @@ impl State {
     /// Whether nothing is lost if another process takes its place now, but what runs in its
     /// background.
     pub(super) fn is_resting(&self) -> bool {
-        !self.running && self.messages.is_empty() && self.asked.is_empty()
+        self.is_idle() && self.asked.is_empty()
+    }
+
+    /// Whether the next message starts a turn.
+    pub(super) fn is_idle(&self) -> bool {
+        !self.running && self.messages.is_empty()
+    }
+
+    /// Whether Claude works on something said in the conversation.
+    pub(super) fn is_running(&self) -> bool {
+        self.running || self.messages.values().any(|started| *started)
     }
 
     /// Follow the user message `uuid`, which goes to Claude now.
@@ -33,9 +44,14 @@ impl State {
         self.messages.insert(uuid, false);
     }
 
-    /// Follow the app's request `msg`, which changes the process until it ends.
-    pub(super) fn ask(&mut self, id: String, msg: Value) {
-        self.asked.insert(id, msg);
+    /// Follow the app's request `id`, which is `kept` where it changes the process until that ends.
+    pub(super) fn ask(&mut self, id: String, kept: Option<Value>) {
+        self.asked.insert(id, kept);
+    }
+
+    /// Forget the app's request `id`, which it no longer waits for.
+    pub(super) fn withdraw(&mut self, id: &str) {
+        self.asked.remove(id);
     }
 
     /// Follow what Claude said.
@@ -74,7 +90,7 @@ impl State {
                 Stage::Other => {}
             },
             Output::ControlResponse { response } => {
-                if let Some(msg) = self.asked.remove(&response.request_id)
+                if let Some(Some(msg)) = self.asked.remove(&response.request_id)
                     && matches!(response.subtype, Outcome::Success)
                 {
                     self.keep(msg);
@@ -152,6 +168,18 @@ mod tests {
         assert!(!state.is_resting(), "a turn runs without a message");
         hears(&mut state, &ends);
         assert!(state.is_resting());
+
+        state.ask("status".into(), None);
+        assert!(!state.is_resting(), "the app waits for an answer");
+        hears(
+            &mut state,
+            &json!({"type":"control_response","response":{"request_id":"status","subtype":"success"}}),
+        );
+        assert!(state.is_resting());
+
+        state.ask("withdrawn".into(), None);
+        state.withdraw("withdrawn");
+        assert!(state.is_resting());
     }
 
     #[test]
@@ -174,7 +202,7 @@ mod tests {
             ),
         ];
         for (id, request, is_granted) in &requests {
-            state.ask((*id).into(), json!({"request":request}));
+            state.ask((*id).into(), Some(json!({"request":request})));
             let subtype = if *is_granted { "success" } else { "error" };
             hears(
                 &mut state,

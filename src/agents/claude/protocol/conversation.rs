@@ -4,7 +4,7 @@
 mod state;
 
 use self::state::State;
-use super::{Client, Control, Input};
+use super::{Client, Control, Input, Point};
 use crate::{
     agents::relay::{
         self, Result,
@@ -19,16 +19,15 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     path::Path,
     process::{Command, ExitCode},
 };
 use strum::EnumString;
 use uuid::Uuid;
 
-/// Prepares a Claude for the chat with its project's skills and settings as they are now, which
-/// goes on with the conversation when that is so, and otherwise starts it.
-pub(super) type Open<'a> = dyn Fn(bool) -> Result<(Opening<'a>, Client)> + 'a;
+/// Prepares a Claude for the chat with its project's skills and settings as they are now.
+pub(super) type Open<'a> = dyn Fn(Point) -> Result<(Opening<'a>, Client)> + 'a;
 
 pub(super) struct Conversation<'a> {
     id: Uuid,
@@ -37,10 +36,10 @@ pub(super) struct Conversation<'a> {
     threads: Threads<'a>,
     init: Option<(Vec<String>, String)>,
     /// TJ's own requests that Claude has yet to answer, by request ID.
-    own: HashSet<String>,
+    own: HashMap<String, Own>,
     state: State,
-    /// Whether Claude has anything of it to go on with.
-    begun: bool,
+    /// Where another Claude would take it up.
+    point: Point,
     /// What the app set in the Claude before this one, for this one.
     again: VecDeque<Value>,
     pending: Option<Carrier>,
@@ -52,6 +51,37 @@ pub(super) struct Conversation<'a> {
     waiting: VecDeque<Value>,
     /// The interrupts Claude has yet to answer that came while messages were held, by request ID.
     interrupts: HashMap<String, Interrupt>,
+}
+
+/// A request of TJ's own.
+#[derive(Clone, Copy)]
+enum Own {
+    Initialization,
+    /// The permission mode of the Claude before this one.
+    Mode,
+    /// Another thing the app had set in that one.
+    Setting,
+}
+
+impl Own {
+    /// The one that `msg`, which the app sent before, now is.
+    fn of(msg: &Value) -> Self {
+        match msg["request"]["subtype"].as_str() {
+            Some("initialize") => Self::Initialization,
+            Some("set_permission_mode") => Self::Mode,
+            _ => Self::Setting,
+        }
+    }
+
+    /// Why the chat can't go on once Claude refused it, if it can't: it would run without its
+    /// project's instructions, or be allowed more than the app shows.
+    fn ends_chat(self) -> Option<&'static str> {
+        match self {
+            Self::Initialization => Some("Claude refused TJ's initialization"),
+            Self::Mode => Some("Claude restarted and refused this chat's permission mode"),
+            Self::Setting => None,
+        }
+    }
 }
 
 /// What an interrupt does to the messages TJ holds once Claude grants it.
@@ -75,7 +105,6 @@ impl<'a> Conversation<'a> {
         id: Uuid,
         trust: &'a Trust,
         open: Box<Open<'a>>,
-        begun: bool,
         threads: Threads<'a>,
         instructions: (Vec<String>, String),
     ) -> Self {
@@ -85,9 +114,9 @@ impl<'a> Conversation<'a> {
             open,
             threads,
             init: Some(instructions),
-            own: HashSet::new(),
+            own: HashMap::new(),
             state: State::default(),
-            begun,
+            point: Point::Asked,
             again: VecDeque::new(),
             pending: None,
             failing: false,
@@ -120,7 +149,8 @@ impl<'a> Conversation<'a> {
     /// Prepare for the user message `msg`. A refusal ends the chat with the code returned.
     fn user(&mut self, msg: &mut Value) -> Result<Option<ExitCode>> {
         let text = Block::first_text(&msg["message"]["content"]);
-        match self.threads.turn(self.id, None, text.into_iter()) {
+        let is_next = self.state.is_idle();
+        match self.threads.turn(self.id, None, text.into_iter(), is_next) {
             Ok(Some(turn)) if turn.has_handoff() => {
                 self.pending = Some(Carrier {
                     turn,
@@ -134,8 +164,53 @@ impl<'a> Conversation<'a> {
             Err(error) => return self.ended(&error.display_full().to_string()).map(Some),
         }
         self.state.send(identify(msg));
-        self.begun = true;
         Ok(None)
+    }
+
+    /// TJ's own initialization, unless something initialized this Claude.
+    fn initialization(&mut self) -> Option<Value> {
+        let (mut init, instructions) = self.init.take()?;
+        init.push(instructions);
+        let id = Uuid::new_v4().to_string();
+        self.own.insert(id.clone(), Own::Initialization);
+        Some(json!({
+            "type":"control_request", "request_id":id,
+            "request":{"subtype":"initialize","appendSystemPrompt":init.join("\n\n")}
+        }))
+    }
+
+    /// Give this Claude the next of what the app set in the one before it, once it is initialized.
+    fn give_again(&mut self) -> Result<Option<Delivery>> {
+        let Some(mut msg) = self.again.pop_front() else {
+            return Ok(None);
+        };
+        let own = Own::of(&msg);
+        if !matches!(own, Own::Initialization)
+            && let Some(first) = self.initialization()
+        {
+            self.again.push_front(msg);
+            return Ok(Some(Delivery::Replace(first)));
+        }
+        let id = Uuid::new_v4().to_string();
+        msg["request_id"] = json!(id);
+        self.own.insert(id, own);
+        Ok(Some(match self.app(Ok(msg.clone()))? {
+            Delivery::Pass => Delivery::Replace(msg),
+            delivery => delivery,
+        }))
+    }
+
+    /// Refuse the control request `id` for `why`, to the app where that made it.
+    fn refuse(&mut self, id: &str, why: &str) -> Result<Delivery> {
+        let Some(own) = self.own.remove(id) else {
+            relay::reply(&super::refused_control(&json!(id), why))?;
+            return Ok(Delivery::Consumed);
+        };
+        if let Some(ends) = own.ends_chat() {
+            return self.ended(ends).map(Delivery::Stop);
+        }
+        eprintln!("tj: Claude restarted without a setting of this chat: {why}");
+        Ok(Delivery::Consumed)
     }
 
     /// Whether another Claude can take the place of this one now.
@@ -417,7 +492,7 @@ impl Handler for Conversation<'_> {
         }
         let folder = self.threads.folder(self.id).map(Path::to_path_buf);
         let folder = folder.ok_or("the chat has no folder")?;
-        let (opening, client) = match (self.open)(self.begun) {
+        let (opening, client) = match (self.open)(self.point) {
             Ok(opened) => opened,
             Err(why) => {
                 self.threads.restarted(self.id, Err(why));
@@ -434,15 +509,8 @@ impl Handler for Conversation<'_> {
     }
 
     fn ready(&mut self) -> Result<Option<Delivery>> {
-        if let Some(mut msg) = self.again.pop_front() {
-            let id = Uuid::new_v4().to_string();
-            msg["request_id"] = json!(id);
-            self.own.insert(id);
-            return Ok(Some(match self.app(Ok(msg.clone()))? {
-                Delivery::Pass => Delivery::Replace(msg),
-                Delivery::Prepend(first, None) => Delivery::Prepend(first, Some(msg)),
-                delivery => delivery,
-            }));
+        if let Some(delivery) = self.give_again()? {
+            return Ok(Some(delivery));
         }
         if self.holds() {
             return Ok(None);
@@ -463,19 +531,24 @@ impl Handler for Conversation<'_> {
             return Ok(Delivery::Pass);
         };
         self.state.hear(&output);
+        if self.state.is_running() {
+            self.point = Point::LastTurn;
+        }
         if let Output::ControlResponse { response } = &output
-            && self.own.remove(&response.request_id)
+            && self.own.contains_key(&response.request_id)
         {
             // Check the optional payload after correlation so an invalid reply stays private.
             if matches!(response.subtype, Outcome::Success)
                 && response.error.is_none()
                 && msg["response"].get("response").is_none_or(Value::is_object)
             {
+                self.own.remove(&response.request_id);
                 return Ok(Delivery::Consumed);
             }
-            return self
-                .ended("Claude refused TJ's initialization")
-                .map(Delivery::Stop);
+            let why = msg["response"]["error"]
+                .as_str()
+                .unwrap_or("it was refused");
+            return self.refuse(&response.request_id, why);
         }
         if let Output::ControlResponse { response } = &output
             && let Some(interrupt) = self.interrupts.remove(&response.request_id)
@@ -528,6 +601,9 @@ impl Handler for Conversation<'_> {
             ))?;
             return Ok(Delivery::Consumed);
         };
+        if let Input::ControlCancelRequest { request_id } = &input {
+            self.state.withdraw(request_id);
+        }
         if let Input::ControlRequest {
             request_id,
             request,
@@ -550,8 +626,7 @@ impl Handler for Conversation<'_> {
                 _ => None,
             };
             if let Some(why) = refused {
-                relay::reply(&super::refused_control(&json!(request_id), &why))?;
-                return Ok(Delivery::Consumed);
+                return self.refuse(request_id, &why);
             }
             if let Control::CancelAsyncMessage { message_uuid } = request
                 && let Some(at) = self.waiting.iter().position(|held| {
@@ -575,9 +650,8 @@ impl Handler for Conversation<'_> {
                 };
                 self.interrupts.insert(request_id.clone(), interrupt);
             }
-            if request.changes_process() {
-                self.state.ask(request_id.clone(), msg.clone());
-            }
+            let kept = request.changes_process().then(|| msg.clone());
+            self.state.ask(request_id.clone(), kept);
             if matches!(request, Control::ApplyFlagSettings {}) {
                 // The project selects these, whatever the app's own settings say.
                 if let Some(plugins) = msg["request"]["settings"].get_mut("enabledPlugins") {
@@ -586,26 +660,18 @@ impl Handler for Conversation<'_> {
                 return Ok(Delivery::Replace(msg));
             }
         }
-        let mut initialization = None;
-        if let Some((mut init, instructions)) = self.init.take() {
-            if let Input::ControlRequest {
-                request: Control::Initialize { prompt },
-                ..
-            } = input
-            {
-                init.extend(prompt);
-                init.push(instructions);
-                msg["request"]["appendSystemPrompt"] = json!(init.join("\n\n"));
-                return Ok(Delivery::Replace(msg));
-            }
-            let own = Uuid::new_v4().to_string();
+        if let Input::ControlRequest {
+            request: Control::Initialize { prompt },
+            ..
+        } = &input
+            && let Some((mut init, instructions)) = self.init.take()
+        {
+            init.extend(prompt.clone());
             init.push(instructions);
-            initialization = Some(json!({
-                "type":"control_request", "request_id":own,
-                "request":{"subtype":"initialize","appendSystemPrompt":init.join("\n\n")}
-            }));
-            self.own.insert(own);
+            msg["request"]["appendSystemPrompt"] = json!(init.join("\n\n"));
+            return Ok(Delivery::Replace(msg));
         }
+        let initialization = self.initialization();
         if let Input::ControlRequest {
             request: Control::McpSetServers { servers },
             ..
@@ -650,20 +716,73 @@ pub(super) fn refusal(id: Uuid, why: &str) -> Result<ExitCode> {
 mod tests {
     use super::*;
 
+    fn control(id: &Value, response: &Value) -> Value {
+        let mut answer = json!({"type":"control_response","response":response});
+        answer["response"]["request_id"] = id.clone();
+        answer
+    }
+
+    #[test]
+    fn a_restarted_claude_that_refuses_a_setting_ends_the_chat_only_where_that_loosens_it() {
+        for (request, ends) in [
+            (json!({"subtype":"set_permission_mode","mode":"plan"}), true),
+            (json!({"subtype":"set_model","model":"retired"}), false),
+        ] {
+            let trust = Trust::new(Path::new("/state"), None, [""; 0]);
+            let open: Box<Open<'_>> = Box::new(|_| Err("only a restart opens another".into()));
+            let id = Uuid::new_v4();
+            let mut chat =
+                Conversation::new(id, &trust, open, Threads::default(), Default::default());
+            chat.again = [json!({"type":"control_request","request":request})].into();
+            let mut given = || {
+                let Some(Delivery::Replace(given)) = chat.ready().unwrap() else {
+                    panic!("Claude was given nothing for {request}");
+                };
+                let is_last = given["request"] == request;
+                let answer = if is_last {
+                    json!({"subtype":"error","error":"no such thing"})
+                } else {
+                    json!({"subtype":"success"})
+                };
+                let told = chat.agent(&control(&given["request_id"], &answer)).unwrap();
+                (given["request"]["subtype"].clone(), told)
+            };
+
+            let (first, told) = given();
+            assert_eq!(
+                first, "initialize",
+                "the app gave this Claude no instructions"
+            );
+            assert!(matches!(told, Delivery::Consumed));
+            let (second, told) = given();
+            assert_eq!(second, request["subtype"]);
+            assert_eq!(matches!(told, Delivery::Stop(_)), ends, "{request}");
+            assert!(chat.own.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_message_claude_never_started_on_leaves_nothing_to_go_on_after() {
+        let trust = Trust::new(Path::new("/state"), None, [""; 0]);
+        let open: Box<Open<'_>> = Box::new(|_| Err("only a restart opens another".into()));
+        let id = Uuid::new_v4();
+        let mut chat = Conversation::new(id, &trust, open, Threads::default(), Default::default());
+        for (uuid, stage, goes_on) in [("one", "cancelled", false), ("two", "started", true)] {
+            chat.state.send(uuid.to_owned());
+            chat.agent(&json!({"type":"command_lifecycle","session_id":id,
+                "command_uuid":uuid,"state":stage}))
+                .unwrap();
+            assert_eq!(chat.point == Point::LastTurn, goes_on, "{stage}");
+        }
+    }
+
     /// Whether each message TJ holds is still held once Claude answers an interrupt with
     /// `response`, and what the app then reads.
     fn interrupt(cancel_queued: bool, response: &Value) -> (Vec<bool>, Value) {
         let trust = Trust::new(Path::new("/state"), None, [""; 0]);
         let id = Uuid::new_v4();
         let open: Box<Open<'_>> = Box::new(|_| Err("only a restart opens another".into()));
-        let mut chat = Conversation::new(
-            id,
-            &trust,
-            open,
-            false,
-            Threads::default(),
-            Default::default(),
-        );
+        let mut chat = Conversation::new(id, &trust, open, Threads::default(), Default::default());
         chat.init = None;
         chat.failing = true;
         for uuid in ["first", "second"] {
@@ -673,8 +792,7 @@ mod tests {
         chat.app(Ok(json!({"type":"control_request","request_id":"stop",
             "request":{"subtype":"interrupt","cancel_queued":cancel_queued}})))
             .unwrap();
-        let mut answer = json!({"type":"control_response","response":response});
-        answer["response"]["request_id"] = json!("stop");
+        let answer = control(&json!("stop"), response);
         let Delivery::Replace(told) = chat.agent(&answer).unwrap() else {
             panic!("the app never got Claude's answer");
         };

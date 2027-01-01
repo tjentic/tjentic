@@ -122,7 +122,7 @@ A repeat of a request that was already sent isn't compared again. When the track
 
 ## Say who owns an item
 
-TJ files an item only once you say which session does its work. In a terminal, an agent that would own the item [judges its lane first](../lanes/README.md#1-the-agent-asks-then-answers), and the item is filed once it answers. Without `--owner` (tool field `owner`) it creates nothing and lists the sessions that are open, or may be, in the repository, so you can pick one. The session that asks comes first, as `self`. TJ can't name a new Codex session until it closes, so its row says to use `none` and tell the user.
+TJ files an item only once you say which session does its work. An agent that would own the item [judges its lane first](../lanes/README.md#1-the-agent-asks-then-answers), and the item is filed once it answers. Without `--owner` (tool field `owner`) it creates nothing and lists the sessions that are open, or may be, in the repository, so you can pick one. The session that asks comes first, as `self`. TJ can't name a new Codex session until it closes, so its row says to use `none` and tell the user.
 
 | Owner | What TJ does |
 | --- | --- |

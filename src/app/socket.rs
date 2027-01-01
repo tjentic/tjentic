@@ -1,7 +1,7 @@
-//! Carries local handoff requests from TJ to the relay that holds the sending thread's app
-//! access.
+//! Carries what a chat's sessions ask, such as a handoff, a restart or a subagent, from the
+//! installed `tj` to the relay that holds the chat's access to its app.
 
-use super::{Access, Ask, Failure, OpenError, Result, Step};
+use super::{Access, Ask, Copies, Failure, OpenError, Result, Step};
 use crate::ipc::{
     endpoint::SocketPath,
     link::Connector,
@@ -41,7 +41,7 @@ fn address(state: &Path, launch: Uuid) -> Result<SocketPath> {
 /// A private socket for one open chat. Only the relay holds its access.
 pub(crate) struct Listener {
     access: Arc<Mutex<Option<Access>>>,
-    /// Dropping it ends the wait for the next handoff.
+    /// Dropping it ends the wait for the next request.
     _stop: oneshot::Sender<()>,
     worker: JoinHandle<()>,
 }
@@ -80,13 +80,13 @@ impl Listener {
         })
     }
 
-    /// Open later handoffs with `access`, or refuse them without any. One already on its way
-    /// keeps what it started with.
+    /// Do what is asked later with `access`, or refuse what needs it without any. A request already
+    /// on its way keeps what it started with.
     pub(crate) fn replace(&self, access: Option<Access>) {
         *self.access.lock().unwrap_or_else(PoisonError::into_inner) = access;
     }
 
-    /// Take no more handoffs. The thread ends once each one already taken has its answer, which
+    /// Take no more requests. The thread ends once each one already taken has its answer, which
     /// can take the app minutes, so only a relay with no chats left waits for it.
     pub(crate) fn stop(self) -> JoinHandle<()> {
         self.worker
@@ -99,29 +99,31 @@ async fn serve(
     access: &Mutex<Option<Access>>,
     read: &Arc<Read>,
 ) {
-    let mut handoffs = JoinSet::new();
+    let mut requests = JoinSet::new();
+    let copies = Arc::new(Copies::default());
     loop {
         tokio::select! {
             biased;
             _ = &mut stopped => break,
-            Some(_) = handoffs.join_next() => {}
+            Some(_) = requests.join_next() => {}
             accepted = socket.accept() => match accepted {
                 Ok(stream) => {
                     let access = access.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                    handoffs.spawn(answer(stream, access, Arc::clone(read)));
+                    let answer = answer(stream, access, Arc::clone(&copies), Arc::clone(read));
+                    requests.spawn(answer);
                 }
-                // As when the process is out of file handles, which another handoff can free.
+                // As when the process is out of file handles, which another request can free.
                 Err(_) => sleep(Duration::from_millis(100)).await,
             },
         }
     }
     drop(socket);
-    while handoffs.join_next().await.is_some() {}
+    while requests.join_next().await.is_some() {}
 }
 
 /// Answer one connection. Each has a task of its own, so a program that says nothing holds up no
-/// handoff.
-async fn answer(stream: Stream, access: Option<Access>, read: Arc<Read>) {
+/// other.
+async fn answer(stream: Stream, access: Option<Access>, copies: Arc<Copies>, read: Arc<Read>) {
     let mut stream = BufReader::new(stream);
     let done = async {
         let mut line = String::new();
@@ -136,7 +138,7 @@ async fn answer(stream: Stream, access: Option<Access>, read: Arc<Read>) {
         }
         spawn_blocking(move || match (read(ask)?, access) {
             (Step::Done, _) => Ok(String::new()),
-            (Step::Open(open), Some(mut access)) => access.0.open(&open),
+            (Step::Open(open), Some(mut access)) => access.0.open(&open, &copies),
             (Step::GoOn(go_on), Some(mut access)) => access.0.go_on(&go_on),
             (Step::Open(_) | Step::GoOn(_), None) => Err(closed.into()),
         })

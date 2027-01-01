@@ -54,7 +54,7 @@ A publisher's `SessionStart` hooks still run in both clients.
 
 ## How standards reach agents
 
-Every agent a session starts works with the plugins TJ loaded, at their pins: the session itself and each [subagent](../lanes/README.md#a-subagent), which TJ runs as a client of its own. The clients' own subagent tools are off, except in an app's chat.
+Every agent a session starts works with the plugins TJ loaded, at their pins: the session itself and each [subagent](../lanes/README.md#a-subagent), which TJ runs as a client of its own. The clients' own subagent tools are off.
 
 | What | How it reaches agents | Cost |
 | --- | --- | --- |
@@ -96,7 +96,7 @@ metadata:
   - Two skills of one plugin in folders of one name, when each is always on or [covers something](#skills-before-a-step).
 - **What doesn't stop it.** A skill with none of the keys TJ reads is read only for its size: its file needn't be UTF-8, and its frontmatter needn't be YAML unless a line opens with one of those keys. The clients read it as usual, and a description that merely says "always-on" marks nothing. Nor does a folder, link or `SKILL.md` that can't be read, which no client lists either.
 
-In a terminal, Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. In an app, TJ adds them to the `appendSystemPrompt` of the message that initializes the chat, and to a Codex thread's `developerInstructions` as it opens. When the standards changed since a Codex chat last had them, its next turn carries the new text once. A subagent that Claude starts by itself, as an app's chat or a skill with `context: fork` does, gets the always-on texts alone, without TJ's own hints, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list. Claude Code 2.1.358 ignores it in a terminal session, where TJ starts [subagents](../lanes/README.md#a-subagent) itself, each with the full text.
+In a terminal, Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. In an app, TJ adds them to the `appendSystemPrompt` of the message that initializes the chat, and to a Codex thread's `developerInstructions` as it opens. When the standards changed since a Codex chat last had them, its next turn carries the new text once. A subagent that Claude starts by itself, as a skill with `context: fork` has it do, gets the always-on texts alone, without TJ's own hints, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list. Claude Code 2.1.358 ignores it in a terminal session, where TJ starts [subagents](../lanes/README.md#a-subagent) itself, each with the full text.
 
 Codex takes them in `developer_instructions`, after your own developer instructions and the launch's label.
 

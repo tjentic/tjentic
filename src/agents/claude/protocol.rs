@@ -216,33 +216,42 @@ impl Protocol for StreamJson {
             );
         };
         let trust = &relay.trust;
-        let open = move |resumes: bool| -> Result<_> {
-            let origin = if resumes {
+        let open = move |point: Point| -> Result<_> {
+            let origin = if resume || point == Point::LastTurn {
                 Origin::Resume(id)
             } else {
                 Origin::New
             };
             let opening = Opening::prepare(relay, &relay.folder, origin)?;
-            let client = Client::new(trust, &args, resumes, &opening)?;
+            let client = Client::new(trust, &args, point, &opening)?;
             Ok((opening, client))
         };
-        let (opening, client) = match open(resume) {
+        let (opening, client) = match open(Point::Asked) {
             Ok(opened) => opened,
             Err(error) => return refused_start(id, &error.display_full().to_string()),
         };
         let mut threads = Threads::default();
         threads.opened(opening, Ok((id, relay.folder.clone())), None, client.access)?;
-        let conversation = Conversation::new(
-            id,
-            trust,
-            Box::new(open),
-            resume,
-            threads,
-            client.instructions,
-        );
+        let conversation =
+            Conversation::new(id, trust, Box::new(open), threads, client.instructions);
         stream::run(relay, client.command, conversation)
     }
 }
+
+/// Where a Claude takes up a chat's conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Point {
+    /// Where the app's arguments say, which may be its start.
+    Asked,
+    /// After the last turn that ran, whatever they say.
+    LastTurn,
+}
+
+/// The options that name a turn of the conversation to go on from, each with a value.
+const PLACES: [&str; 2] = ["--resume-session-at", "--resume-drops-turn"];
+
+/// Has a Claude that resumes run the last turn again where that failed or was cut off.
+const RUNS_AGAIN: &str = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN";
 
 /// A Claude for an app's chat, ready to start.
 struct Client {
@@ -253,10 +262,14 @@ struct Client {
 }
 
 impl Client {
-    /// The one that the app's `args` ask for, with the settings of `opening`. It `resumes` the
-    /// conversation they name, whether or not they start that.
-    fn new(trust: &Trust, args: &[String], resumes: bool, opening: &Opening<'_>) -> Result<Self> {
+    /// The one that the app's `args` ask for, with the settings of `opening`, which takes up the
+    /// conversation they name at `point`.
+    fn new(trust: &Trust, args: &[String], point: Point, opening: &Opening<'_>) -> Result<Self> {
         let mut command = Command::new(which::which("claude")?);
+        let goes_on = point == Point::LastTurn;
+        if goes_on {
+            command.env_remove(RUNS_AGAIN);
+        }
         let mut init = vec![];
         let mut settings = json!({});
         let mut access = None;
@@ -273,8 +286,11 @@ impl Client {
                     .ok_or_else(|| format!("{flag} needs a value"))
             };
             match flag {
-                "--session-id" if resumes => {
+                "--session-id" if goes_on => {
                     command.args(["--resume", &take()?]);
+                }
+                _ if goes_on && PLACES.contains(&flag) => {
+                    take()?;
                 }
                 _ if LOADS.contains(&flag) => {
                     let path = take()?;
@@ -407,6 +423,9 @@ enum Input {
         request_id: String,
         request: Control,
     },
+    ControlCancelRequest {
+        request_id: String,
+    },
     User,
     #[serde(other)]
     Other,
@@ -504,7 +523,7 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
         };
         let (request_id, request) = match message {
             Input::User => break,
-            Input::Other => continue,
+            Input::ControlCancelRequest { .. } | Input::Other => continue,
             Input::ControlRequest {
                 request_id,
                 request,

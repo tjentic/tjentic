@@ -547,9 +547,9 @@ impl<'a> Requests<'a> {
         let cwd = target.cwd.as_deref();
         let (update, change) = if let Some(input) = input {
             self.available(id, Operation::Transition)?;
-            let turn = self
-                .threads
-                .turn(id, cwd, input.iter().filter_map(Input::text))?;
+            let is_next = !self.is_running(id);
+            let texts = input.iter().filter_map(Input::text);
+            let turn = self.threads.turn(id, cwd, texts, is_next)?;
             let turn = if self.is_delivering(id) {
                 turn.and_then(Update::without_standards)
             } else {
@@ -633,13 +633,15 @@ impl<'a> Requests<'a> {
                     .map(|thread| (thread.id, thread.cwd));
                 let id = reply.as_ref().ok().map(|(id, _)| *id);
                 let is_begun = !params["threadId"].is_null();
+                let is_running = result["thread"]["status"]["type"] == "active";
                 self.threads.opened(*opening, reply, host, access)?;
                 if let Some(id) = id {
-                    self.loaded.insert(id, Loaded::new(params, is_begun));
+                    self.loaded
+                        .insert(id, Loaded::new(params, is_begun, is_running));
                 }
                 // A queued message starts as soon as the turn that runs now ends.
                 if let Some(id) = id
-                    && result["thread"]["status"]["type"] == "active"
+                    && is_running
                 {
                     self.deliver(id);
                 }

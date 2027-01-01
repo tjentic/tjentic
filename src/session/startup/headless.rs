@@ -1,5 +1,6 @@
 use std::{
     fs::{self, File},
+    path::Path,
     process::Stdio,
     sync::Arc,
 };
@@ -12,7 +13,7 @@ use url::Url;
 use super::{
     Awake, Cause, Child, Endings, Folders, LOOK, Launch, OpenError, Opened, Opening, Ready,
     RunError, Screen, Seat, Store, Tab, Table, Title, Waited, Worker, Wrapper, ending, lock,
-    report, settled, signals,
+    report, settled, signals, subagents::Log,
 };
 #[cfg(unix)]
 use crate::terminal::tmux::ServerFolder;
@@ -66,21 +67,32 @@ pub fn subagent<D: Runner, E: Into<Cause>>(
         Ok(Some(begun)) => tab.run_subagent(make, &begun),
         Err(error) => Err(error),
     };
-    let state = match ran {
+    let ended = match ran {
         Ok(Some(finished)) => State::Finished(finished),
         Ok(None) => State::Stopped,
         Err(error) => State::Failed(error.display_full().to_string()),
     };
     // What it said is nowhere else yet, so a store that another process holds is waited for.
-    let saved = lock::outlast(None, || tab.record_end(id, &state));
+    let saved = lock::outlast(None, || tab.record_end(id, &ended));
     if let Err(error) = saved {
         report(&format!(
             "recording how a subagent ended: {}",
             error.display_full()
         ));
     }
+    if app.is_some() {
+        // No tab is there to remove it.
+        drop(Log::of(state, id));
+    }
     drop(link);
     Ok(())
+}
+
+/// Why the process of the subagent `id` ended with nobody left to record that, or `None` when it
+/// printed nothing. What it printed is kept no longer.
+pub fn last_words(state: &Path, id: TypedUuid<Subagent>) -> Option<String> {
+    let log = Log::of(state, id);
+    log.said().map(|_| log.last_words())
 }
 
 /// A subagent that this process has begun.

@@ -12,6 +12,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tj::{
+    domain::session::{Handle, restart::ports::Restarts as _},
+    sqlite::Store,
+};
 use uuid::Uuid;
 
 /// What is said before any work is judged.
@@ -84,8 +88,9 @@ impl<'a> Chat<'a> {
             .profile
             .folder(&format!("program/tj-{}", self.client.name()));
         let mut command = if self.in_app {
-            let mut app = self.profile.command("sh");
-            app.args(["-c", r#""$@"; exit"#, "app"]).arg(program);
+            // Not a shell, which TJ takes for what the app starts its clients in.
+            let mut app = self.profile.command("perl");
+            app.args(["-e", "system @ARGV"]).arg(program);
             app
         } else {
             self.profile.command(program)
@@ -275,6 +280,29 @@ impl<'a> Chat<'a> {
             let own = fs::read_to_string(&file).unwrap();
             let selected = own.replace("notes@", &format!("{plugin}@"));
             fs::write(file, selected).unwrap();
+        }
+    }
+
+    /// Have its project's main branch hold `config` as TJ's settings.
+    fn commits(&self, config: &str) {
+        let file = self.folder.join(".tjentic/config.toml");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, config).unwrap();
+        for arguments in [
+            &["add", ".tjentic"][..],
+            &[
+                "-c",
+                "user.name=A",
+                "-c",
+                "user.email=a@example.com",
+                "commit",
+                "-qm",
+                "Set it",
+            ],
+        ] {
+            let mut git = self.profile.command("git");
+            let committed = git.args(arguments).current_dir(&self.folder).status();
+            assert!(committed.unwrap().success());
         }
     }
 
@@ -516,6 +544,87 @@ fn a_chat_restarts_behind_its_app_with_its_project_s_skills_as_they_are_now() {
 
 #[test]
 #[ignore = "runs the pinned clients with a T3 Code stand-in"]
+fn a_chat_judges_by_the_skill_its_project_names_when_its_client_opens() {
+    for client in CLIENTS {
+        let model = Model::start();
+        let mut chat = Chat::open(&model, client);
+        chat.commits("[lanes]\nskill = \"notes:judge\"\n");
+        chat.reopens();
+        let by = chat.calls("lane", "Judge it.", json!({"work": TASK}));
+        assert!(by.contains(plugins::JUDGES), "{client:?}: {by}");
+
+        chat.commits("");
+        let told = chat.is_restarted();
+
+        assert!(told.ends_with("Restarted.\n"), "{client:?}: {told}");
+        let by = chat.calls(
+            "lane",
+            "Judge the other.",
+            json!({"work": "Read the lexer"}),
+        );
+        assert!(!by.contains(plugins::JUDGES), "{client:?}: {by}");
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_restart_keeps_the_turns_since_t3_code_reopened_a_claude_chat_at_an_earlier_one() {
+    let model = Model::start();
+    let mut chat = Chat::open(&model, Client::Claude);
+    let seen = chat.app.take().unwrap().seen.take();
+    let last = seen.iter().rfind(|said| said["type"] == "assistant");
+    let last = last.unwrap()["uuid"].as_str().unwrap();
+    chat.app = Some(chat.claude("--resume", &["--resume-session-at", last]));
+    chat.turn("And the lexer?", &Value::Null);
+
+    let told = chat.is_restarted();
+
+    assert!(told.ends_with("Restarted.\n"), "{told}");
+    chat.turn("And the printer?", &Value::Null);
+    let went_on = model.request_with("And the printer?").unwrap().to_string();
+    for said in [SAID, "And the lexer?"] {
+        assert!(went_on.contains(said), "the restart dropped {said:?}");
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_message_sent_into_the_turn_that_moves_a_chat_does_not_count_as_moved() {
+    let model = Model::start();
+    let mut chat = Chat::open(&model, Client::Claude);
+    let said = chat.calls("lane", "Judge the work.", json!({"work": TASK}));
+    let answer = json!({"judgement": judgement(&said), "reason": "an inventory",
+        "place": "here", "lane": "L6"});
+    let call = model.call_tj("lane", answer);
+    model.only_when_asked("Now answer.");
+    let turn = model.hold_after(&call);
+    let user = |said| {
+        json!({"type": "user", "session_id": chat.id, "parent_tool_use_id": null,
+            "message": {"role": "user", "content": said}})
+    };
+    let app = chat.app.as_mut().unwrap();
+    app.send(&user("Now answer."));
+    until("the lane was never answered", || {
+        model.output(&call).is_some()
+    });
+
+    app.send(&user("Hurry."));
+    // Its answer comes once TJ has read the message before it.
+    let status = json!({"subtype": "mcp_status"});
+    app.send(&json!({"type": "control_request", "request_id": "app-read", "request": status}));
+    app.until(|m| m["response"]["request_id"] == "app-read");
+
+    let mut store = Store::open(&crate::state(&chat.profile.folder(""))).unwrap();
+    let id = chat.id.as_str().unwrap().parse().unwrap();
+    let chat = Handle::new(tj::domain::client::Client::Claude, id);
+    let session = store.session(chat).unwrap();
+    let launch = session.unwrap().launch().unwrap();
+    assert!(store.due(launch).unwrap().is_some());
+    drop(turn);
+}
+
+#[test]
+#[ignore = "runs the pinned clients with a T3 Code stand-in"]
 fn a_chat_that_cannot_restart_stays_open_as_it_was() {
     for client in CLIENTS {
         let model = Model::start();
@@ -539,10 +648,17 @@ fn t3_code_copies_a_chat_for_work_that_needs_what_was_said_in_it() {
     for client in CLIENTS {
         let model = Model::start();
         let mut chat = Chat::open(&model, client);
-        let answer = json!({"place": "tab", "lane": "L6", "tab_title": "Parser inventory",
-            "fork": true});
+        let said = chat.calls("lane", "Judge the work.", json!({"work": TASK}));
+        let answer = json!({"judgement": judgement(&said), "reason": "an inventory",
+            "place": "tab", "lane": "L6", "tab_title": "Parser inventory", "fork": true});
 
-        let told = chat.judges(TASK, answer);
+        let told = chat.calls("lane", "Now answer.", answer.clone());
+        assert!(
+            told.contains("refused t3_thread_configure"),
+            "{client:?}: {told}"
+        );
+        // The same answer again goes on with the copy T3 Code made.
+        let told = chat.calls("lane", "Answer that again.", answer);
 
         assert!(
             told.contains("as a copy of this conversation"),

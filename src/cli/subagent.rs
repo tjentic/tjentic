@@ -121,9 +121,11 @@ impl Wait {
                 }
                 return subagent.said();
             }
-            // Whoever runs it records how it ends, unless that was killed itself.
+            // Whoever runs it records how it ends, unless that was killed itself or crashed.
             if !subagent.tab().is_running(&Table).unwrap_or(true) {
-                store.end(id, &State::Stopped, Utc::now())?;
+                let left = headless::last_words(invocation.folders.state()?, id);
+                let state = left.map_or(State::Stopped, State::Failed);
+                store.end(id, &state, Utc::now())?;
                 continue;
             }
             if gone() || Instant::now() >= until {

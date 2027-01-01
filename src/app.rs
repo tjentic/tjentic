@@ -1,4 +1,5 @@
-//! Identifies the app hosting a session and routes presence checks and handoffs to that app.
+//! Identifies the app hosting a session, and routes to it what only the app can do: say whether a
+//! chat is open, open one for a handoff, and move one to another model.
 
 pub(crate) mod socket;
 mod t3code;
@@ -19,7 +20,11 @@ use crate::{
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 use uuid::Uuid;
 
 pub(crate) fn setup(
@@ -60,6 +65,25 @@ pub(crate) const THREAD_ID: &str = t3code::THREAD_ID;
 
 pub(crate) fn restricted_tools() -> impl Iterator<Item = &'static str> {
     t3code::restricted()
+}
+
+/// The copies the app made of a chat for its handoffs, by the handoff's ID, so that trying one
+/// again makes no second copy.
+#[derive(Default)]
+struct Copies(Mutex<HashMap<Uuid, String>>);
+
+impl Copies {
+    fn of(&self, handoff: Uuid) -> Option<String> {
+        self.held().get(&handoff).cloned()
+    }
+
+    fn keep(&self, handoff: Uuid, thread: String) {
+        self.held().insert(handoff, thread);
+    }
+
+    fn held(&self) -> MutexGuard<'_, HashMap<Uuid, String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Access {

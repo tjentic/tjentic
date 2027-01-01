@@ -9,6 +9,7 @@ use newtype_uuid::GenericUuid as _;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
+    mem,
     net::{TcpListener, TcpStream},
     os::unix::net::UnixStream,
     process::Command,
@@ -38,7 +39,13 @@ fn tools() -> Value {
     json!({"tools":names.map(|name| json!({"name":name,"inputSchema":{"type":"object","properties":{}},"description":name}))})
 }
 
-fn reply(mut stream: TcpStream, calls: &Sender<Value>, release: Option<&Receiver<()>>) {
+/// `is_copying` is whether T3 Code still writes the copy it was last asked for, which it says once.
+fn reply(
+    mut stream: TcpStream,
+    calls: &Sender<Value>,
+    release: Option<&Receiver<()>>,
+    is_copying: &mut bool,
+) {
     let mut input = BufReader::new(&stream);
     let mut length = 0;
     let mut authenticated = false;
@@ -82,6 +89,13 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>, release: Option<&Receiver
             json!({"protocolVersion":msg["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}})
         }
         "tools/list" => tools(),
+        "tools/call"
+            if msg["params"]["name"] == "t3_thread_configure"
+                && msg["params"]["arguments"]["threadId"] == "copy"
+                && mem::take(is_copying) =>
+        {
+            json!({"content":[{"type":"text","text":"still copying"}],"isError":true})
+        }
         "tools/call" => {
             let value = match msg["params"]["name"].as_str().unwrap() {
                 "orchestrator_capabilities" => {
@@ -103,6 +117,7 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>, release: Option<&Receiver
                 }
                 "t3_thread_transfer" => {
                     calls.send(msg["params"]["arguments"].clone()).unwrap();
+                    *is_copying = true;
                     json!({"targetThreadId":"copy"})
                 }
                 "t3_thread_send" => {
@@ -140,8 +155,9 @@ fn server(release: Option<Receiver<()>>) -> (Value, Receiver<Value>) {
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        let mut is_copying = false;
         for stream in listener.incoming().map_while(Result::ok) {
-            reply(stream, &tx, release.as_ref());
+            reply(stream, &tx, release.as_ref(), &mut is_copying);
         }
     });
     let server = json!({"url":url,"http_headers":{"Authorization":"Bearer fixture"}});

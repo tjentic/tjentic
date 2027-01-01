@@ -14,7 +14,6 @@ use newtype_uuid::TypedUuid;
 use serde::Serialize;
 use thiserror::Error;
 use tj::{
-    agents::relay,
     azure::{
         self, Boards,
         servers::{Approvals, Server},
@@ -895,8 +894,6 @@ struct Recipient {
     handle: Handle,
     /// How it hears of the item; `None` when it files the item itself.
     told: Option<&'static str>,
-    /// Whether an app's chat shows it, which can't yet change its model for the item.
-    is_chat: bool,
 }
 
 impl Recipient {
@@ -932,11 +929,7 @@ impl Recipient {
             Assignee::Session(handle) => handle,
         };
         if filer == Some(handle) {
-            return Ok(Some(Self {
-                handle,
-                told: None,
-                is_chat: false,
-            }));
+            return Ok(Some(Self { handle, told: None }));
         }
         let Some(session) = store.session(handle)? else {
             bail!(
@@ -980,7 +973,6 @@ impl Recipient {
         Ok(Some(Self {
             handle,
             told: Some(told),
-            is_chat: relay::shows(&session),
         }))
     }
 
@@ -1003,14 +995,8 @@ impl Recipient {
             store.register_in_host(self.handle, worktree.root(), host, now)?;
         }
         let title = request.item().title();
-        let assignment = assignment::Assignment::filed(
-            request.id(),
-            created,
-            title,
-            self.handle,
-            filer,
-            (!self.is_chat).then_some(now),
-        );
+        let assignment =
+            assignment::Assignment::filed(request.id(), created, title, self.handle, filer, now);
         let sent = store.assign(&assignment, now).with_context(|| {
             format!(
                 "{} exists, but TJ couldn't give it to {}: once that is fixed, repeat this \

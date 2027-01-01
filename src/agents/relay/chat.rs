@@ -37,12 +37,13 @@ pub(super) struct Chat<'a> {
 }
 
 /// A restart a chat is due, by its ID, and who opens its client again.
-#[derive(Clone, Copy)]
 enum Due {
     /// The app, on another model, with the message it then sends.
     ByApp(Uuid),
     /// Its relay, behind the same chat, once no turn runs.
     ByRelay(Uuid),
+    /// Nobody: it was done, or not for the reason given, and the store has yet to record that.
+    Over(Uuid, Option<String>),
 }
 
 enum Progress {
@@ -188,26 +189,47 @@ impl<'a> Chat<'a> {
         matches!(*self.due(), Some(Due::ByRelay(_)))
     }
 
-    /// Record that the chat took its next turn after the app restarted it, whoever's message that
-    /// is.
-    pub(super) fn went_on(&self) {
-        if matches!(*self.due(), Some(Due::ByApp(_))) {
-            self.restarted(None);
-        }
+    /// Record what the user's message says of its restart: one that `is_next` runs after the app
+    /// restarted the chat, and one that joins the turn before that doesn't.
+    pub(super) fn went_on(&self, is_next: bool) {
+        self.record_restart(|due| match due {
+            Due::ByApp(restart) if is_next => Some((*restart, None)),
+            Due::Over(restart, failed) => Some((*restart, failed.clone())),
+            Due::ByApp(_) | Due::ByRelay(_) => None,
+        });
     }
 
     /// Record that the restart it is due was done, or that its client stayed open as it was for
-    /// the reason `failed` gives. The chat works on without the record.
+    /// the reason `failed` gives.
     pub(super) fn restarted(&self, failed: Option<String>) {
-        let Some(Due::ByApp(restart) | Due::ByRelay(restart)) = self.due().take() else {
+        self.record_restart(|due| match due {
+            Due::ByApp(restart) | Due::ByRelay(restart) => Some((*restart, failed)),
+            Due::Over(..) => None,
+        });
+    }
+
+    /// Record the restart it is due where that is `over`, which gives its ID and why it failed, if
+    /// it did. The chat works on without the record, which its next message tries again.
+    fn record_restart(&self, over: impl FnOnce(&Due) -> Option<(Uuid, Option<String>)>) {
+        let mut due = self.due();
+        let Some((restart, failed)) = due.as_ref().and_then(over) else {
             return;
         };
-        let action = Action::Restarted { restart, failed };
-        if let Err(error) = self.relay.request(self.id, action) {
-            eprintln!(
+        *due = Some(Due::Over(restart, failed.clone()));
+        drop(due);
+        if let Err(error) = self
+            .relay
+            .request(self.id, Action::Restarted { restart, failed })
+        {
+            return eprintln!(
                 "tj: recording this chat's restart: {}",
                 error.display_full()
             );
+        }
+        // Once it is recorded, another may be due.
+        let mut due = self.due();
+        if matches!(&*due, Some(Due::Over(over, _)) if *over == restart) {
+            *due = None;
         }
     }
 

@@ -1340,7 +1340,7 @@ mod tests {
             &tj::domain::item::Title::parse("Review never settles").unwrap(),
             session,
             None,
-            Some(chrono::Utc::now()),
+            chrono::Utc::now(),
         );
         assert!(store.assign(&assignment, now).unwrap());
 

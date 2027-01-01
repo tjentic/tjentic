@@ -231,11 +231,14 @@ impl<'a> Threads<'a> {
         }))
     }
 
+    /// Take a message of `texts` for the chat `id`, which is its next turn, or joins or follows the
+    /// one that runs.
     pub(in crate::agents) fn turn<'t>(
         &mut self,
         id: Uuid,
         cwd: Option<&Path>,
         mut texts: impl Iterator<Item = &'t str>,
+        is_next: bool,
     ) -> Result<Option<Update>> {
         let running = self.live.get_mut(&id).ok_or(Refusal::Unbound)?;
         let folder = running.changed_folder(cwd)?;
@@ -247,7 +250,7 @@ impl<'a> Threads<'a> {
         {
             return Err("open the handoff in its intended folder".into());
         }
-        chat.went_on();
+        chat.went_on(is_next);
         let first = chat.first_turn(text)?;
         let standards = chat.begin_delivery()?;
         if first.is_none() && standards.is_none() && folder.is_none() {

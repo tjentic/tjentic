@@ -41,7 +41,7 @@ pub(crate) fn start(
         .find(id)?
         .filter(|subagent| subagent.asker() == asker)
         .ok_or("this chat asked for no such subagent")?;
-    let log = Log::of(state, id)?;
+    let log = Log::of(state, id);
     let mut process = detached::start(|| {
         let mut command = subagent.command(api, &log).map_err(io::Error::other)?;
         command.arg("--app").arg(app.to_string());
@@ -56,6 +56,7 @@ pub(crate) fn start(
         let exited = process.try_wait()?.is_some();
         let now = store.find(id)?;
         if now.is_none_or(|now| *now.state() != State::Waiting) {
+            log.leave();
             return Ok(());
         }
         if exited {

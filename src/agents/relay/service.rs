@@ -37,7 +37,7 @@ use crate::{
         self, Ancestor, Table,
         signals::{Endings, Work},
     },
-    project::items,
+    project::{items, lanes::Guide},
     session::{
         context::Context,
         startup::{Preparation, RecipientClaim, report_conflicts, subagents},
@@ -193,13 +193,20 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             )?;
             let launches = state.join("launches");
             let folder = |id: Uuid| launches.join(id.to_string());
-            if let Some(prepared) = resume
-                && let Err(error) = hook::Launch::renew(&folder(request.launch), &folder(prepared))
-            {
-                let launch = store.launch(id).ok().flatten();
-                let session = launch.and_then(|launch| launch.session());
-                // As for a chat that opens without the hook.
-                let _ = store.record_report(&failure(session, error.display_full().to_string()));
+            if let Some(prepared) = resume {
+                let (open, prepared) = (folder(request.launch), folder(prepared));
+                let hook = hook::Launch::renew(&open, &prepared);
+                let guide = Guide::renew(&open, &prepared);
+                let renewed = [
+                    hook.map_err(|error| error.display_full().to_string()),
+                    guide.map_err(|error| format!("renewing the lanes skill: {error}")),
+                ];
+                for output in renewed.into_iter().filter_map(std::result::Result::err) {
+                    let launch = store.launch(id).ok().flatten();
+                    let session = launch.and_then(|launch| launch.session());
+                    // As for a chat that opens without the hook.
+                    let _ = store.record_report(&failure(session, output));
+                }
             }
         }
         Action::Handoff {
@@ -334,9 +341,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 .filter(|l| l.wrapper() == owner && l.state().is_open())
                 .and_then(|l| l.session())
                 .ok_or("this chat is no longer open")?;
-            let above = Ancestor::of(owner.pid());
-            let app = above
-                .get(1)
+            let app = Ancestor::starter(owner.pid())
                 .ok_or("the app that shows this chat isn't running")?;
             let subagent = TypedUuid::from_untyped_uuid(subagent);
             subagents::chat::start(subagent, asker, app.pid, state, api, &mut store)?;

@@ -17,9 +17,11 @@ pub(super) const ALWAYS: &str = "Marker one: answer in plain words.";
 pub(super) const LISTED: &str = "Marker two: use when pacing work.";
 /// The text of `notes`' ordinary skill, which no request carries until the skill is used.
 pub(super) const UNUSED: &str = "Marker three: the pace skill's own text.";
+/// The text of `notes`' skill `judge`, which a project can name to judge lanes by.
+pub(super) const JUDGES: &str = "Marker four: give every inventory to L6.";
 
 /// A local GitHub whose marketplace pins `notes`, with the always-on skill `voice` and the
-/// ordinary skill `pace`, and `unpicked`, with an always-on skill of its own.
+/// ordinary skills `pace` and `judge`, and `unpicked`, with an always-on skill of its own.
 pub(super) fn github() -> GitHub {
     let github = GitHub::start();
     github.marketplace(MARKETPLACE, &[("notes", NOTES), ("unpicked", UNPICKED)]);
@@ -28,6 +30,7 @@ pub(super) fn github() -> GitHub {
             "---\nname: voice\ndescription: {plugin}'s voice\nmetadata:\n  always-on: true\n---\n{plugin}: {ALWAYS}\n"
         );
         let pace = format!("---\nname: pace\ndescription: \"{plugin}: {LISTED}\"\n---\n{UNUSED}\n");
+        let judge = format!("---\nname: judge\ndescription: {plugin}'s lanes\n---\n{JUDGES}\n");
         github.publish(
             plugin,
             pin,
@@ -42,6 +45,7 @@ pub(super) fn github() -> GitHub {
                 ),
                 ("skills/voice/SKILL.md", &voice),
                 ("skills/pace/SKILL.md", &pace),
+                ("skills/tasks/judge/SKILL.md", &judge),
             ],
             &[],
         );

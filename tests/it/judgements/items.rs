@@ -3,12 +3,13 @@
 
 use std::{fs, process::Command, thread, time::Duration};
 
+use chrono::Utc;
 use diesel::{RunQueryDsl as _, connection::SimpleConnection as _, dsl, sql_types::Text};
 use serde_json::{Value, json};
 use tj::{
     domain::{
         client::Client,
-        session::{Handle, Wrapper},
+        session::{Handle, Host, Wrapper},
     },
     processes::Table,
     sqlite::Store,
@@ -224,6 +225,29 @@ fn a_session_that_links_an_item_to_itself_judges_it_first() {
         )
     );
     assert_eq!(owner(&rig), Some(named));
+}
+
+#[test]
+fn an_app_s_chat_judges_the_lane_of_an_item_it_is_given() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let named = format!("claude:{}", saved(&rig, &rig.project));
+    let chat = Handle::parse(&named).unwrap();
+    let host = Host::new("t3", Some("chat")).unwrap();
+    let store = || Store::open(&state(rig.root.path())).unwrap();
+    store()
+        .register_in_host(chat, &rig.project, Some(&host), Utc::now())
+        .unwrap();
+
+    let given = said(&rig.tj_in_kitty(&[], &create(&named)));
+
+    assert_eq!(given["owner"], named);
+    let told = store().pending_messages(chat).unwrap();
+    let [told] = &told[..] else {
+        panic!("{told:?}");
+    };
+    let told = told.body().as_str();
+    assert!(told.contains("call `lane` with the judgement"), "{told}");
 }
 
 /// A script that records, as Claude does, that the client `process` has the conversation `id` open.

@@ -4,7 +4,7 @@ pub(crate) mod chat;
 use std::{
     cell::RefCell,
     fs::{self, File},
-    io,
+    io, mem,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -48,8 +48,12 @@ struct One {
     log: Log,
 }
 
-/// What a subagent's process printed, kept until the store holds how it ended.
-struct Log(PathBuf);
+/// What a subagent's process printed, kept until the store holds how it ended: the file `id.log` in
+/// the folder given.
+pub(super) struct Log {
+    folder: PathBuf,
+    id: TypedUuid<Subagent>,
+}
 
 impl Tab<'_> {
     /// Start each subagent that waits for this tab, and see to those that ended: one that left no
@@ -120,7 +124,7 @@ impl Tab<'_> {
 
     /// Start `subagent`'s own process, which runs its client and saves what it says.
     fn start_subagent(&self, subagent: &Subagent) -> Result<One, Cause> {
-        let log = Log::of(self.state, subagent.id())?;
+        let log = Log::of(self.state, subagent.id());
         let command = subagent.command(self.api, &log)?;
         let child = Child::start(command, Seat::Apart)?;
         self.record_group(&child);
@@ -218,7 +222,7 @@ impl Opened {
 impl Subagent {
     /// The process of its own that runs its client and saves what it says, printing to `log`.
     fn command(&self, api: Option<&Url>, log: &Log) -> Result<Command, Cause> {
-        let log = File::create(&log.0)?;
+        let log = log.create()?;
         let mut command = Command::new(program::installed()?);
         command
             .arg("subagent")
@@ -240,34 +244,51 @@ impl Subagent {
 
 impl Log {
     /// The subagent `id`'s, in the state folder `state`.
-    fn of(state: &Path, id: TypedUuid<Subagent>) -> io::Result<Self> {
-        let logs = state.join("subagents");
-        logs.create_private()?;
-        Ok(Self(logs.join(format!("{id}.log"))))
+    pub(super) fn of(state: &Path, id: TypedUuid<Subagent>) -> Self {
+        let folder = state.join("subagents");
+        Self { folder, id }
     }
 
-    /// Why its process ended without an answer, as far as its last lines say.
-    fn last_words(&self) -> String {
-        let said = fs::read(&self.0).unwrap_or_default();
+    fn path(&self) -> PathBuf {
+        self.folder.join(format!("{}.log", self.id))
+    }
+
+    /// The file, empty.
+    fn create(&self) -> io::Result<File> {
+        self.folder.create_private()?;
+        File::create(self.path())
+    }
+
+    /// Leave it to the subagent's own process, which outlives this one.
+    fn leave(self) {
+        mem::forget(self);
+    }
+
+    /// Its last lines, if it has any.
+    pub(super) fn said(&self) -> Option<String> {
+        let said = fs::read(self.path()).unwrap_or_default();
         let said = String::from_utf8_lossy(&said);
         let lines: Vec<&str> = said.trim_end().lines().collect();
         let last = lines[lines.len().saturating_sub(LAST_LINES)..].join("\n");
-        if last.is_empty() {
-            "its process ended without an answer".to_owned()
-        } else {
-            format!("its process ended without an answer: {last}")
-        }
+        (!last.is_empty()).then_some(last)
+    }
+
+    /// Why its process ended without an answer, as far as its last lines say.
+    pub(super) fn last_words(&self) -> String {
+        let why = "its process ended without an answer";
+        self.said()
+            .map_or_else(|| why.to_owned(), |last| format!("{why}: {last}"))
     }
 }
 
 impl Drop for Log {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_file(&self.0)
+        if let Err(error) = fs::remove_file(self.path())
             && error.kind() != io::ErrorKind::NotFound
         {
             report(&format!(
                 "cannot remove {}: {}",
-                self.0.display(),
+                self.path().display(),
                 error.display_full()
             ));
         }

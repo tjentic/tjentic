@@ -18,11 +18,11 @@ pub(super) struct Loaded {
 }
 
 impl Loaded {
-    pub(super) fn new(params: Value, is_begun: bool) -> Self {
+    pub(super) fn new(params: Value, is_begun: bool, is_running: bool) -> Self {
         Self {
             params,
             is_begun,
-            is_running: false,
+            is_running,
         }
     }
 
@@ -59,13 +59,19 @@ impl<'a> Requests<'a> {
         }
     }
 
+    /// Whether a turn of `thread` runs.
+    pub(super) fn is_running(&self, thread: Uuid) -> bool {
+        self.loaded
+            .get(&thread)
+            .is_some_and(|loaded| loaded.is_running)
+    }
+
     /// Whether `thread` can be unloaded now without ending or losing anything.
     fn is_resting(&self, thread: Uuid) -> bool {
         let is_starting =
             |pending: &Pending<'_>| matches!(pending, Pending::Turn(id) if *id == thread);
-        self.loaded
-            .get(&thread)
-            .is_some_and(|loaded| !loaded.is_running)
+        self.loaded.contains_key(&thread)
+            && !self.is_running(thread)
             && !self.is_delivering(thread)
             && !self.pending.values().any(is_starting)
             && self.available(thread, Operation::Transition).is_ok()

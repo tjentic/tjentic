@@ -35,8 +35,9 @@ pub(super) struct Conversation<'a> {
     open: Box<Open<'a>>,
     threads: Threads<'a>,
     init: Option<(Vec<String>, String)>,
-    /// TJ's own requests that Claude has yet to answer, by request ID.
-    own: HashMap<String, Own>,
+    /// TJ's own requests that Claude has yet to answer, by request ID, and why the chat ends if it
+    /// refuses one.
+    own: HashMap<String, String>,
     state: State,
     /// Where another Claude would take it up.
     point: Point,
@@ -53,36 +54,8 @@ pub(super) struct Conversation<'a> {
     interrupts: HashMap<String, Interrupt>,
 }
 
-/// A request of TJ's own.
-#[derive(Clone, Copy)]
-enum Own {
-    Initialization,
-    /// The permission mode of the Claude before this one.
-    Mode,
-    /// Another thing the app had set in that one.
-    Setting,
-}
-
-impl Own {
-    /// The one that `msg`, which the app sent before, now is.
-    fn of(msg: &Value) -> Self {
-        match msg["request"]["subtype"].as_str() {
-            Some("initialize") => Self::Initialization,
-            Some("set_permission_mode") => Self::Mode,
-            _ => Self::Setting,
-        }
-    }
-
-    /// Why the chat can't go on once Claude refused it, if it can't: it would run without its
-    /// project's instructions, or be allowed more than the app shows.
-    fn ends_chat(self) -> Option<&'static str> {
-        match self {
-            Self::Initialization => Some("Claude refused TJ's initialization"),
-            Self::Mode => Some("Claude restarted and refused this chat's permission mode"),
-            Self::Setting => None,
-        }
-    }
-}
+/// Why the app's request has no other answer.
+const UNANSWERED: &str = "Claude restarted before it answered this. Ask again";
 
 /// What an interrupt does to the messages TJ holds once Claude grants it.
 enum Interrupt {
@@ -172,7 +145,8 @@ impl<'a> Conversation<'a> {
         let (mut init, instructions) = self.init.take()?;
         init.push(instructions);
         let id = Uuid::new_v4().to_string();
-        self.own.insert(id.clone(), Own::Initialization);
+        self.own
+            .insert(id.clone(), "Claude refused TJ's initialization".to_owned());
         Some(json!({
             "type":"control_request", "request_id":id,
             "request":{"subtype":"initialize","appendSystemPrompt":init.join("\n\n")}
@@ -184,8 +158,9 @@ impl<'a> Conversation<'a> {
         let Some(mut msg) = self.again.pop_front() else {
             return Ok(None);
         };
-        let own = Own::of(&msg);
-        if !matches!(own, Own::Initialization)
+        let asks = msg["request"]["subtype"].as_str().unwrap_or_default();
+        let refused = format!("Claude restarted and refused what this chat had set with {asks}");
+        if asks != "initialize"
             && let Some(first) = self.initialization()
         {
             self.again.push_front(msg);
@@ -193,23 +168,21 @@ impl<'a> Conversation<'a> {
         }
         let id = Uuid::new_v4().to_string();
         msg["request_id"] = json!(id);
-        self.own.insert(id, own);
+        self.own.insert(id, refused);
         Ok(Some(match self.app(Ok(msg.clone()))? {
             Delivery::Pass => Delivery::Replace(msg),
             delivery => delivery,
         }))
     }
 
-    /// Refuse the control request `id` for `why`, to the app where that made it.
+    /// Refuse the control request `id` for `why`, to the app where that made it. One of TJ's own
+    /// ends the chat: without it Claude may be allowed more than the app shows, and the app opens
+    /// the chat again with all it set.
     fn refuse(&mut self, id: &str, why: &str) -> Result<Delivery> {
-        let Some(own) = self.own.remove(id) else {
-            relay::reply(&super::refused_control(&json!(id), why))?;
-            return Ok(Delivery::Consumed);
-        };
-        if let Some(ends) = own.ends_chat() {
-            return self.ended(ends).map(Delivery::Stop);
+        if let Some(ends) = self.own.remove(id) {
+            return self.ended(&format!("{ends}: {why}")).map(Delivery::Stop);
         }
-        eprintln!("tj: Claude restarted without a setting of this chat: {why}");
+        relay::reply(&super::refused_control(&json!(id), why))?;
         Ok(Delivery::Consumed)
     }
 
@@ -504,7 +477,11 @@ impl Handler for Conversation<'_> {
         self.threads
             .opened(opening, Ok((self.id, folder)), None, client.access)?;
         self.init = Some(client.instructions);
-        self.again = self.state.take().into();
+        let left = self.state.take();
+        self.again = left.set.into();
+        for id in left.unanswered {
+            relay::reply(&super::refused_control(&json!(id), UNANSWERED))?;
+        }
         Ok(Some(client.command))
     }
 
@@ -547,7 +524,7 @@ impl Handler for Conversation<'_> {
             }
             let why = msg["response"]["error"]
                 .as_str()
-                .unwrap_or("it was refused");
+                .unwrap_or("it gave no reason");
             return self.refuse(&response.request_id, why);
         }
         if let Output::ControlResponse { response } = &output
@@ -723,10 +700,10 @@ mod tests {
     }
 
     #[test]
-    fn a_restarted_claude_that_refuses_a_setting_ends_the_chat_only_where_that_loosens_it() {
-        for (request, ends) in [
-            (json!({"subtype":"set_permission_mode","mode":"plan"}), true),
-            (json!({"subtype":"set_model","model":"retired"}), false),
+    fn a_restarted_claude_that_refuses_what_the_app_had_set_ends_the_chat() {
+        for request in [
+            json!({"subtype":"set_permission_mode","mode":"plan"}),
+            json!({"subtype":"apply_flag_settings","settings":{"permissions":{"deny":["Bash"]}}}),
         ] {
             let trust = Trust::new(Path::new("/state"), None, [""; 0]);
             let open: Box<Open<'_>> = Box::new(|_| Err("only a restart opens another".into()));
@@ -756,7 +733,7 @@ mod tests {
             assert!(matches!(told, Delivery::Consumed));
             let (second, told) = given();
             assert_eq!(second, request["subtype"]);
-            assert_eq!(matches!(told, Delivery::Stop(_)), ends, "{request}");
+            assert!(matches!(told, Delivery::Stop(_)), "{request}");
             assert!(chat.own.is_empty());
         }
     }

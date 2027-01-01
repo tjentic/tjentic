@@ -177,7 +177,9 @@ pub(super) impl Session {
         if let Some(found) = &found {
             found.work().check(&answer.place)?;
         }
-        let new = found.is_some_and(|found| matches!(found.state(), State::Asked { .. }));
+        let new = found
+            .as_ref()
+            .is_some_and(|found| matches!(found.state(), State::Asked { .. }));
         if new {
             self.refuse_while_due(store)?;
             // Whatever would refuse it does so before the answer is saved, so it can still be
@@ -217,9 +219,15 @@ pub(super) impl Session {
                 && self.is_relayed()
                 && !app::is_open_to(folders.state()?, launch)
             {
+                let is_owned = found.is_some_and(|found| matches!(found.work(), Work::Given(_)));
                 bail!(
                     "this chat's app lets TJ set no model, so the work can't go on here on \
-                     {setting}: give it to a subagent or a tab, or ask the user to pick that model"
+                     {setting}: {}",
+                    if is_owned {
+                        "ask the user to pick that model here, then answer again"
+                    } else {
+                        "give it to a subagent or a tab, or ask the user to pick that model"
+                    }
                 );
             }
         }

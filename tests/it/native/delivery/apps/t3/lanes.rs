@@ -652,22 +652,23 @@ fn t3_code_copies_a_chat_for_work_that_needs_what_was_said_in_it() {
         let answer = json!({"judgement": judgement(&said), "reason": "an inventory",
             "place": "tab", "lane": "L6", "tab_title": "Parser inventory", "fork": true});
 
+        // The same answer again goes on with the copy T3 Code made, and once that fails too, as when
+        // the user deleted it, with another.
+        let copied = json!({"action": "fork", "title": "Parser inventory"});
+        let refused = "refused t3_thread_configure";
         let told = chat.calls("lane", "Now answer.", answer.clone());
-        assert!(
-            told.contains("refused t3_thread_configure"),
-            "{client:?}: {told}"
-        );
-        // The same answer again goes on with the copy T3 Code made.
-        let told = chat.calls("lane", "Answer that again.", answer);
+        assert!(told.contains(refused), "{client:?}: {told}");
+        assert_eq!(chat.asked(), copied);
+        let told = chat.calls("lane", "Answer that again.", answer.clone());
+        assert!(told.contains(refused), "{client:?}: {told}");
+        assert!(chat.asked.try_recv().is_err(), "it made a second copy");
+        let told = chat.calls("lane", "Answer it once more.", answer);
 
         assert!(
             told.contains("as a copy of this conversation"),
             "{client:?}: {told}"
         );
-        assert_eq!(
-            chat.asked(),
-            json!({"action": "fork", "title": "Parser inventory"})
-        );
+        assert_eq!(chat.asked(), copied);
         let selection = chat.clerical();
         assert_eq!(
             chat.asked(),

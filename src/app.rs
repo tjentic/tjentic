@@ -81,6 +81,10 @@ impl Copies {
         self.held().insert(handoff, thread);
     }
 
+    fn forget(&self, handoff: Uuid) {
+        self.held().remove(&handoff);
+    }
+
     fn held(&self) -> MutexGuard<'_, HashMap<Uuid, String>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

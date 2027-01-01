@@ -2,7 +2,10 @@
 
 use super::{Outcome, Output, Stage};
 use serde_json::{Value, json};
-use std::{collections::HashMap, mem};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+};
 
 /// The state of one Claude process.
 #[derive(Default)]
@@ -11,9 +14,11 @@ pub(super) struct State {
     running: bool,
     /// The user messages Claude has yet to finish, by UUID, and whether it started on each.
     messages: HashMap<String, bool>,
-    /// The app's requests with no answer yet, by request ID, each itself where it changes the
-    /// process.
-    asked: HashMap<String, Option<Value>>,
+    /// The IDs of the app's requests that it waits for the answers to.
+    asked: HashSet<String>,
+    /// Those of its requests that change the process and have no answer yet, by ID. It may have
+    /// withdrawn one that Claude goes on to grant.
+    changing: HashMap<String, Value>,
     /// Those Claude granted. A later one takes the place of an earlier one it overrides.
     set: Vec<Value>,
     /// The permission mode it started in.
@@ -22,11 +27,19 @@ pub(super) struct State {
     mode: Option<String>,
 }
 
+/// What one Claude process leaves to the one that takes its place.
+pub(super) struct Left {
+    /// The app's requests that put another in its state, each to be given an ID.
+    pub(super) set: Vec<Value>,
+    /// The IDs of those that it never answered.
+    pub(super) unanswered: HashSet<String>,
+}
+
 impl State {
     /// Whether nothing is lost if another process takes its place now, but what runs in its
-    /// background.
+    /// background and the answers the app can ask for again.
     pub(super) fn is_resting(&self) -> bool {
-        self.is_idle() && self.asked.is_empty()
+        self.is_idle() && !self.changing.keys().any(|id| self.asked.contains(id))
     }
 
     /// Whether the next message starts a turn.
@@ -44,9 +57,12 @@ impl State {
         self.messages.insert(uuid, false);
     }
 
-    /// Follow the app's request `id`, which is `kept` where it changes the process until that ends.
-    pub(super) fn ask(&mut self, id: String, kept: Option<Value>) {
-        self.asked.insert(id, kept);
+    /// Follow the app's request `id`, which `changes` the process where that gives it.
+    pub(super) fn ask(&mut self, id: String, changes: Option<Value>) {
+        if let Some(msg) = changes {
+            self.changing.insert(id.clone(), msg);
+        }
+        self.asked.insert(id);
     }
 
     /// Forget the app's request `id`, which it no longer waits for.
@@ -90,7 +106,8 @@ impl State {
                 Stage::Other => {}
             },
             Output::ControlResponse { response } => {
-                if let Some(Some(msg)) = self.asked.remove(&response.request_id)
+                self.asked.remove(&response.request_id);
+                if let Some(msg) = self.changing.remove(&response.request_id)
                     && matches!(response.subtype, Outcome::Success)
                 {
                     self.keep(msg);
@@ -126,14 +143,17 @@ impl State {
         self.set.push(msg);
     }
 
-    /// The app's requests that put another process in this state, each to be given an ID.
-    pub(super) fn take(&mut self) -> Vec<Value> {
+    /// What it leaves to another process, which starts anew.
+    pub(super) fn take(&mut self) -> Left {
         let mut state = mem::take(self);
         if let Some(mode) = state.mode {
             state.set.push(json!({"type":"control_request",
                 "request":{"subtype":"set_permission_mode","mode":mode}}));
         }
-        state.set
+        Left {
+            set: state.set,
+            unanswered: state.asked,
+        }
     }
 }
 
@@ -169,17 +189,26 @@ mod tests {
         hears(&mut state, &ends);
         assert!(state.is_resting());
 
-        state.ask("status".into(), None);
-        assert!(!state.is_resting(), "the app waits for an answer");
-        hears(
-            &mut state,
-            &json!({"type":"control_response","response":{"request_id":"status","subtype":"success"}}),
+        state.ask(
+            "model".into(),
+            Some(json!({"request":{"subtype":"set_model"}})),
         );
+        assert!(!state.is_resting(), "it has yet to change the model");
+        state.withdraw("model");
         assert!(state.is_resting());
-
-        state.ask("withdrawn".into(), None);
-        state.withdraw("withdrawn");
+        for id in ["status", "usage"] {
+            state.ask(id.into(), None);
+        }
+        for id in ["model", "usage"] {
+            hears(
+                &mut state,
+                &json!({"type":"control_response","response":{"request_id":id,"subtype":"success"}}),
+            );
+        }
         assert!(state.is_resting());
+        let left = state.take();
+        assert_eq!(left.set.len(), 1, "Claude changed the model all the same");
+        assert_eq!(left.unanswered, HashSet::from(["status".to_owned()]));
     }
 
     #[test]
@@ -215,6 +244,7 @@ mod tests {
 
         let given: Vec<_> = state
             .take()
+            .set
             .iter()
             .map(|msg| msg["request"].clone())
             .collect();
@@ -224,6 +254,6 @@ mod tests {
         assert_eq!(given, [&set[..], &[plan]].concat());
         // It starts in the mode the app's own arguments give, so nothing puts it there again.
         hears(&mut state, &in_mode("default"));
-        assert_eq!(state.take(), [Value::Null; 0]);
+        assert_eq!(state.take().set, [Value::Null; 0]);
     }
 }

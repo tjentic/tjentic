@@ -9,7 +9,6 @@ use newtype_uuid::GenericUuid as _;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    mem,
     net::{TcpListener, TcpStream},
     os::unix::net::UnixStream,
     process::Command,
@@ -39,12 +38,13 @@ fn tools() -> Value {
     json!({"tools":names.map(|name| json!({"name":name,"inputSchema":{"type":"object","properties":{}},"description":name}))})
 }
 
-/// `is_copying` is whether T3 Code still writes the copy it was last asked for, which it says once.
+/// The first copy it makes can't be used: `refusals` counts how often it still says so, twice from
+/// when it makes that one.
 fn reply(
     mut stream: TcpStream,
     calls: &Sender<Value>,
     release: Option<&Receiver<()>>,
-    is_copying: &mut bool,
+    refusals: &mut Option<usize>,
 ) {
     let mut input = BufReader::new(&stream);
     let mut length = 0;
@@ -92,9 +92,10 @@ fn reply(
         "tools/call"
             if msg["params"]["name"] == "t3_thread_configure"
                 && msg["params"]["arguments"]["threadId"] == "copy"
-                && mem::take(is_copying) =>
+                && refusals.is_some_and(|left| left > 0) =>
         {
-            json!({"content":[{"type":"text","text":"still copying"}],"isError":true})
+            *refusals = refusals.map(|left| left - 1);
+            json!({"content":[{"type":"text","text":"no such thread"}],"isError":true})
         }
         "tools/call" => {
             let value = match msg["params"]["name"].as_str().unwrap() {
@@ -117,7 +118,7 @@ fn reply(
                 }
                 "t3_thread_transfer" => {
                     calls.send(msg["params"]["arguments"].clone()).unwrap();
-                    *is_copying = true;
+                    refusals.get_or_insert(2);
                     json!({"targetThreadId":"copy"})
                 }
                 "t3_thread_send" => {
@@ -155,9 +156,9 @@ fn server(release: Option<Receiver<()>>) -> (Value, Receiver<Value>) {
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut is_copying = false;
+        let mut refusals = None;
         for stream in listener.incoming().map_while(Result::ok) {
-            reply(stream, &tx, release.as_ref(), &mut is_copying);
+            reply(stream, &tx, release.as_ref(), &mut refusals);
         }
     });
     let server = json!({"url":url,"http_headers":{"Authorization":"Bearer fixture"}});

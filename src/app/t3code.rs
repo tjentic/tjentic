@@ -73,6 +73,7 @@ impl Access {
             search: &request.on.family,
         })?;
         let model_selection = model::selection(&catalog, &request.on)?;
+        let copied = copies.of(request.id);
         let thread_id = match &request.recipient {
             Recipient::New => {
                 // The caller's authenticated session supplies its project and local environment.
@@ -88,14 +89,32 @@ impl Access {
                 return Self::thread(&launched);
             }
             Recipient::Closed(thread) => thread.clone(),
-            Recipient::Copy => self.copy(request, copies)?,
+            Recipient::Copy => match &copied {
+                Some(copy) => copy.clone(),
+                None => self.copy(request, copies)?,
+            },
         };
+        let given = self.give(&thread_id, request, model_selection);
+        if given.is_err() && copied.is_some() {
+            // The user may have deleted it.
+            copies.forget(request.id);
+        }
+        given
+    }
+
+    /// Have the chat in `thread_id` start on `request`, on the model of `model_selection`.
+    fn give(
+        &mut self,
+        thread_id: &str,
+        request: &Open,
+        model_selection: model::Selection<'_>,
+    ) -> Result<String> {
         self.call(&Call::Configure {
-            thread_id: &thread_id,
+            thread_id,
             model_selection,
         })?;
         let sent = self.call(&Call::Send {
-            thread_id: &thread_id,
+            thread_id,
             message: &request.prompt,
             client_request_id: request.id,
             mode: Mode::Auto,
@@ -103,12 +122,9 @@ impl Access {
         Self::thread(&sent)
     }
 
-    /// The copy of the chat for `request`, the one of `copies` where T3 Code made it before: its tool
-    /// takes no request ID to know a repeat by.
+    /// A copy of the chat for `request`. T3 Code's tool takes no request ID to know a repeat by, so
+    /// `copies` holds it for the next try.
     fn copy(&mut self, request: &Open, copies: &Copies) -> Result<String> {
-        if let Some(copy) = copies.of(request.id) {
-            return Ok(copy);
-        }
         let copied = self.call(&Call::Transfer {
             action: Transfer::Fork,
             title: &request.title,

@@ -70,8 +70,9 @@ impl records::Records for Records {
     ) -> Result<Option<Session>, ReadError> {
         let process = self.profile.running(conversation, &Table)?;
         Ok(process.map(|process| {
-            let launch = launches.under(&Ancestor::of(process));
-            Session::new(Handle::new(Client::Claude, conversation), launch)
+            let conversation = Handle::new(Client::Claude, conversation);
+            let launch = launches.under(&Ancestor::of(process), conversation);
+            Session::new(conversation, launch)
         }))
     }
 

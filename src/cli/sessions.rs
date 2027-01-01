@@ -160,11 +160,9 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                 store.register_in_host(handle, directory, host, now)?;
             }
             // A person may give any session an item. A session's agent that takes one judges it
-            // first, unless an app shows it.
+            // first.
             if role == Role::owner()
-                && let Some(calling) = calling
-                    .as_ref()
-                    .filter(|calling| is_own && !calling.is_in_app(&invocation.context))
+                && let Some(calling) = calling.as_ref().filter(|_| is_own)
             {
                 let taken = take(calling, &item, &reply, invocation, &mut store, now)?;
                 println!("{}", taken.for_terminal());

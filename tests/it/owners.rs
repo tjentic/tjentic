@@ -1254,7 +1254,7 @@ fn a_codex_session_is_told_of_an_item_in_its_first_prompt_when_next_opened() {
         &title,
         codex,
         None,
-        Some(Utc::now()),
+        Utc::now(),
     );
     let mut store = bench.store();
     store.register_discovered(codex, &work, Utc::now()).unwrap();

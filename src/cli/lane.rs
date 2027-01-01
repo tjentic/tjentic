@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tj::{
     agents::{records::Last, usage::Accounts},
-    config,
+    app, config,
     domain::{
         client::Client,
         item::handoff::{Decision, TabTitle},
@@ -26,9 +26,9 @@ use tj::{
         },
         session::{
             Handle, Role,
-            restart::{self, Restart, ports::Restarts as _},
+            restart::{self, Restart, ports::Restarts},
         },
-        subagent::{Subagent, ports::Subagents},
+        subagent::{self, Subagent, ports::Subagents},
         usage,
     },
     folders::Folders,
@@ -134,18 +134,12 @@ pub(super) impl Session {
     }
 
     /// Refuse what starts no work this way: a subagent, since only the session that a person sees
-    /// does, an app's chat, and a conversation TJ didn't open in its tab.
+    /// does, and a conversation TJ didn't open in its tab.
     fn may_start(&self, folders: &Folders) -> Result<()> {
         if self.is_subagent() {
             bail!(
                 "a subagent starts no other work: do your task yourself, and say in your last \
                  message what else should be started"
-            );
-        }
-        if self.is_relayed() {
-            bail!(
-                "an app shows this conversation, where TJ can't yet judge work first: hand \
-                 separate work on with the `handoff` tool or tj handoff"
             );
         }
         Ok(self.refuse_inside(folders)?)
@@ -183,7 +177,9 @@ pub(super) impl Session {
         if let Some(found) = &found {
             found.work().check(&answer.place)?;
         }
-        let new = found.is_some_and(|found| matches!(found.state(), State::Asked { .. }));
+        let new = found
+            .as_ref()
+            .is_some_and(|found| matches!(found.state(), State::Asked { .. }));
         if new {
             self.refuse_while_due(store)?;
             // Whatever would refuse it does so before the answer is saved, so it can still be
@@ -218,7 +214,22 @@ pub(super) impl Session {
             setting = place.setting;
         }
         if moves && running.as_ref() != Some(&setting) {
-            self.tab(store)?;
+            let launch = self.tab(store)?.id();
+            if answer.place == Place::Here
+                && self.is_relayed()
+                && !app::is_open_to(folders.state()?, launch)
+            {
+                let is_owned = found.is_some_and(|found| matches!(found.work(), Work::Given(_)));
+                bail!(
+                    "this chat's app lets TJ set no model, so the work can't go on here on \
+                     {setting}: {}",
+                    if is_owned {
+                        "ask the user to pick that model here, then answer again"
+                    } else {
+                        "give it to a subagent or a tab, or ask the user to pick that model"
+                    }
+                );
+            }
         }
         let given = Given {
             by: self.conversation(),
@@ -268,16 +279,18 @@ pub(super) impl Session {
             return Ok(None);
         };
         let own = self.conversation();
+        let is_copy = *context == Context::Conversation;
+        let folder = self.copied_in().filter(|_| is_copy).map(Path::to_path_buf);
         Ok(Some(Assignment {
             item: task,
             next,
             to: None,
-            copy_of: (*context == Context::Conversation).then_some(own),
-            folder: None,
+            copy_of: is_copy.then_some(own),
             title: Some(title.clone()),
             client: own.client(),
             sender: Some(own),
             tree: Worktree::discover(invocation.directory()?)?,
+            folder,
         }))
     }
 
@@ -320,6 +333,7 @@ pub(super) impl Session {
     /// what its agent is told.
     fn move_onto(
         &self,
+        folders: &Folders,
         store: &mut Store,
         judgement: TypedUuid<Judgement>,
         decision: &Decision,
@@ -328,6 +342,17 @@ pub(super) impl Session {
         let setting = decision.setting.clone();
         let restart = Restart::judged(judgement, launch, self.conversation(), setting);
         let restart = store.ask(&restart, Utc::now())?;
+        // A tab's `tj` sees for itself that it is due, while an app opens its chat again, and takes
+        // that only from the turn that runs now.
+        if self.is_relayed()
+            && store.state(restart.id())? == Some(restart::State::Due)
+            && let Err(error) = app::go_on(folders.state()?, launch, restart.id())
+        {
+            let failed = restart::State::Failed(error.display_full().to_string());
+            Restarts::end(store, restart.id(), &failed, Utc::now())?;
+            // Its agent reads why below, so not again with its next judgement.
+            store.take_failure(launch)?;
+        }
         Ok(match store.state(restart.id())? {
             Some(restart::State::Failed(why)) => {
                 format!("This conversation didn't restart on {decision}: {why}")
@@ -413,13 +438,26 @@ impl Taken {
                 "Go on: this conversation is already on {}",
                 decided(setting)
             ),
-            Outcome::Move(setting) => session.move_onto(store, judgement, &decided(setting))?,
+            Outcome::Move(setting) => {
+                session.move_onto(folders, store, judgement, &decided(setting))?
+            }
             Outcome::Subagent { setting, context } => {
                 let tab = session.tab(store)?.wrapper();
                 let folder = invocation.directory()?.to_path_buf();
                 let subagent = Subagent::new(&self.judged, tab, folder);
-                let subagent = Subagents::add(store, &subagent, Utc::now())?;
+                let mut subagent = Subagents::add(store, &subagent, Utc::now())?;
                 let (lane, id) = (lane.subagent(), subagent.id());
+                // A tab's `tj` sees for itself that one waits.
+                if session.is_relayed() && *subagent.state() == subagent::State::Waiting {
+                    let launch = session.tab(store)?.id();
+                    if let Err(error) = app::start(folders.state()?, launch, id) {
+                        let why = error.display_full().to_string();
+                        let failed = subagent::State::Failed(why.clone());
+                        Subagents::end(store, id, &failed, Utc::now())?;
+                        bail!("{lane} didn't start: {why}");
+                    }
+                    subagent = Subagents::find(store, id)?.unwrap_or(subagent);
+                }
                 let copy = match context {
                     Context::Conversation => ", as a copy of this conversation",
                     Context::Task => "",

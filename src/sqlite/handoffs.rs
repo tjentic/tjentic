@@ -14,8 +14,8 @@ use uuid::Uuid;
 use super::{
     ReadError, SqliteConnectionExt as _, StorageError, Store,
     schema::{
-        items, lane_decisions, messages, offers, pr_decisions, pr_waits, receipts,
-        recipient_launches, transfer_assignments, transfers,
+        items, lane_decisions, launches, messages, offers, pr_decisions, pr_waits, receipts,
+        recipient_launches, sessions, transfer_assignments, transfers,
     },
     sessions::{LinkError, Tables},
 };
@@ -694,6 +694,23 @@ impl Store {
                     .execute(tx)
                     .map_err(StorageError::from)?;
                 delete_assignment(tx, receiver).map_err(StorageError::from)?;
+                // An app opens a copy itself, so only what it takes tells that it is one.
+                let original: Option<Option<String>> = recipient_launches::table
+                    .find(&key)
+                    .select(recipient_launches::copy_of)
+                    .first(tx)
+                    .optional()
+                    .map_err(StorageError::from)?;
+                if let Some(Some(original)) = original {
+                    let session = sessions::table
+                        .filter(sessions::host.eq(receiver.client().as_str()))
+                        .filter(sessions::native_id.eq(receiver.native_id().to_string()))
+                        .select(sessions::id);
+                    diesel::update(launches::table.filter(launches::session.eq_any(session)))
+                        .set(launches::copy_of.eq(original))
+                        .execute(tx)
+                        .map_err(StorageError::from)?;
+                }
                 diesel::update(lane_decisions::table.find(&key))
                     .set(lane_decisions::thread.eq(receiver.native_id().to_string()))
                     .execute(tx)

@@ -12,7 +12,7 @@ use crate::{
     domain::{
         client::Client,
         plugin::{Identity, Managed, replica::Place},
-        session::{Caller, Session, Start, State, Wrapper},
+        session::{Caller, Start, Wrapper},
         standards::{Skills, coverage::Covered},
     },
     escape::StrExt as _,
@@ -52,8 +52,10 @@ pub(super) type Result<T> = std::result::Result<T, Failure>;
 // A relay must clear the previous standards record before sending a replacement.
 // The installed command reads a handoff's offer for the relay, and answers only its own parent.
 // It says whether a conversation keeps an assignment its client couldn't answer.
+// It says how a chat goes on after a restart, and hears what came of one. It starts a chat's
+// subagents.
 // A relay turns off only the plugins of the marketplace the installed command says it pins.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const PROTOCOL_QUERY: &str = "--tj-relay-protocol";
 
 /// The agent side of a launch. The host can run either protocol.
@@ -171,6 +173,23 @@ enum Action {
     /// What to send the host for a handoff this chat offered.
     Offer {
         transfer: Uuid,
+    },
+    /// What to send the host for this chat to go on after a restart.
+    GoOn {
+        restart: Uuid,
+    },
+    /// Start a subagent this chat asked for.
+    Start {
+        subagent: Uuid,
+    },
+    /// Whether this chat is due this restart, which its relay does itself.
+    Restart {
+        restart: Uuid,
+    },
+    /// This restart was done, or the client stayed open as it was for the reason `failed` gives.
+    Restarted {
+        restart: Uuid,
+        failed: Option<String>,
     },
     Close,
 }
@@ -337,18 +356,6 @@ pub fn runs(process: Wrapper) -> bool {
     })
 }
 
-/// Whether an app shows `session`, or showed it last: its relay may have ended with the app. One
-/// whose `tj` was killed before it recorded an end is taken for that too.
-pub fn shows(session: &Session) -> bool {
-    if matches!(session.state(), State::Ended { .. }) {
-        return session.detached_from_relay();
-    }
-    session.host().is_some()
-        && session
-            .wrapper()
-            .is_none_or(|wrapper| runs(wrapper) || !wrapper.is_running(&Table).unwrap_or(true))
-}
-
 /// Start the unmodified client indicated by the name under which the app ran us.
 pub fn run() -> Result<ExitCode> {
     #[cfg(windows)]
@@ -441,13 +448,15 @@ impl Installed {
         command
             .arg("relay")
             .args(["--protocol", &VERSION.to_string()]);
-        if matches!(action, Action::Prepare { .. }) {
+        let prepares = matches!(action, Action::Prepare { .. });
+        if prepares {
             command.arg("--prepare");
-            if development::is_running()?
-                && let Some(api) = env::var_os("TJ_TEST_GITHUB_API")
-            {
-                command.arg("--github-api").arg(api);
-            }
+        }
+        if (prepares || matches!(action, Action::Start { .. }))
+            && development::is_running()?
+            && let Some(api) = env::var_os("TJ_TEST_GITHUB_API")
+        {
+            command.arg("--github-api").arg(api);
         }
         let mut helper = command
             .without_repository()

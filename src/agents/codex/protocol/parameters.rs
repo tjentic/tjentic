@@ -198,6 +198,45 @@ pub(super) fn configure(
     Ok((access, host))
 }
 
+/// Take from `params`, which opened a thread, what a turn or an update can have changed since, so
+/// that Codex loads the thread with what it saved of those.
+pub(super) fn keep_changed(params: &mut Value) {
+    const CHANGED: [&str; 10] = [
+        "approvalPolicy",
+        "approvalsReviewer",
+        "history",
+        "model",
+        "modelProvider",
+        "path",
+        "permissions",
+        "personality",
+        "sandbox",
+        "serviceTier",
+    ];
+    /// The same as settings, which can be tables.
+    const CHANGED_SETTINGS: [&str; 10] = [
+        "approval_policy",
+        "approvals_reviewer",
+        "default_permissions",
+        "model",
+        "model_provider",
+        "model_reasoning_effort",
+        "personality",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "service_tier",
+    ];
+    if let Some(params) = params.as_object_mut() {
+        params.retain(|key, _| !CHANGED.contains(&key.as_str()));
+    }
+    if let Some(config) = params["config"].as_object_mut() {
+        config.retain(|key, _| {
+            let setting = key.split_once('.').map_or(key.as_str(), |(table, _)| table);
+            !CHANGED_SETTINGS.contains(&setting)
+        });
+    }
+}
+
 /// Add TJ's `own` hooks to the app's `hooks`, after its own for the same event, so that both run
 /// and those the app or the user trusts keep their keys.
 fn add_hooks(hooks: &mut Value, own: &Value) {
@@ -256,6 +295,20 @@ fn remove_server(table: &mut Map<String, Value>, name: &str) {
 /// takes the settings in no fixed order, so a table can replace the fields named beside it.
 fn one_form(config: &mut Value) -> Result<()> {
     let table = config.as_object_mut().ok_or("invalid Codex settings")?;
+    // A feature is on or off, or a table that says so in `enabled`.
+    let is_feature_with_fields = |key: &String| {
+        let fields = format!("{key}.");
+        key.starts_with("features.") && table.keys().any(|other| other.starts_with(&fields))
+    };
+    let features: Vec<_> = table
+        .iter()
+        .filter(|(key, on)| on.is_boolean() && is_feature_with_fields(key))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in features {
+        let on = table.remove(&key).ok_or("missing Codex setting")?;
+        table.insert(format!("{key}.enabled"), on);
+    }
     let dotted: Vec<_> = table
         .keys()
         .filter(|key| {
@@ -274,6 +327,8 @@ fn one_form(config: &mut Value) -> Result<()> {
         for part in parts {
             if slot.is_null() {
                 *slot = json!({});
+            } else if slot.is_boolean() && key.starts_with("features.") {
+                *slot = json!({"enabled": slot.take()});
             }
             slot = slot
                 .as_object_mut()
@@ -600,6 +655,26 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_loaded_again_keeps_what_was_changed_since_the_app_opened_it() {
+        let mut params = json!({
+            "cwd":"/work", "model":"old", "approvalPolicy":"never",
+            "config":{
+                "model_reasoning_effort":"low", "approval_policy":"never",
+                "sandbox_mode":"danger-full-access",
+                "sandbox_workspace_write":{"network_access":true},
+                "sandbox_workspace_write.network_access":true,
+                "model_verbosity":"low", "mcp_servers.t3-code":{"url":"http://localhost"}
+            }
+        });
+        keep_changed(&mut params);
+        assert_eq!(
+            params,
+            json!({"cwd":"/work","config":{
+                "model_verbosity":"low", "mcp_servers.t3-code":{"url":"http://localhost"}}})
+        );
+    }
+
+    #[test]
     fn only_unrelated_app_plugin_overrides_survive() {
         let mut config = json!({
             "plugins": {
@@ -681,7 +756,9 @@ mod tests {
         let [state, root] = [(); 2].map(|()| tempfile::tempdir().unwrap());
         let trust = Trust::new(state.path(), None, [".codex"]);
         // A folder with nothing an agent reads needs no yes.
-        std::fs::create_dir(root.path().join(".codex")).unwrap();
+        let read = root.path().join(".codex");
+        std::fs::create_dir(&read).unwrap();
+        std::fs::write(read.join("config.toml"), "").unwrap();
         for named in [
             json!({"dynamicTools":[{"inputSchema":{"properties":{"cwd":{"type":"string"}}}}]}),
             json!({"outputSchema":{"properties":{"cwd":{"type":"string"}}}}),
@@ -745,6 +822,30 @@ mod tests {
                 "model_reasoning_effort":"high"
             })
         );
+    }
+
+    #[test]
+    fn a_feature_an_app_turns_on_stays_on_beside_tj_s_settings_of_it() {
+        let settings = Settings {
+            config: json!({"features.code_mode.direct_only_tool_namespaces":["mcp__tj"]}),
+            ..Settings::default()
+        };
+        for (given, expected) in [
+            (
+                json!({"features":{"code_mode":true}}),
+                json!({"features":{"code_mode":{
+                    "enabled":true, "direct_only_tool_namespaces":["mcp__tj"]}}}),
+            ),
+            (
+                json!({"features.code_mode":true}),
+                json!({"features.code_mode.enabled":true,
+                    "features.code_mode.direct_only_tool_namespaces":["mcp__tj"]}),
+            ),
+        ] {
+            let mut params = json!({"config":given});
+            configure(&mut params, &settings, &BTreeSet::new()).unwrap();
+            assert_eq!(params["config"], expected);
+        }
     }
 
     #[test]
@@ -848,6 +949,7 @@ mod tests {
                 "delegate_task",
                 "t3_thread_launch",
                 "t3_thread_configure",
+                "t3_thread_transfer",
             ];
             assert_eq!(disabled.len(), expected.len());
             for name in expected {

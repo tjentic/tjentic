@@ -1,6 +1,9 @@
 //! Which open session a command is about: the one that runs it, or one a person names.
 
+use std::path::Path;
+
 use chrono::{DateTime, Utc};
+use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::TypedUuid;
 use strum::VariantArray as _;
 use thiserror::Error;
@@ -11,6 +14,7 @@ use crate::{
         records::{self, Last},
         relay,
     },
+    app,
     domain::{
         client::Client,
         item::handoff::Transfer,
@@ -18,15 +22,14 @@ use crate::{
         session::{
             Handle, Launch, Wrapper,
             restart::{
-                Reason, Restart,
+                Reason, Restart, State,
                 ports::{Restarts as _, SaveError},
             },
         },
         tracker::Reference,
     },
-    folders::Folders,
+    folders::{Folders, UnknownError},
     processes::{Ancestor, Table},
-    session::context::Context,
     sqlite::{ReadError, StorageError, Store},
 };
 
@@ -66,12 +69,12 @@ pub enum TabError {
          start a subagent for it: close it, then run tj recover {0}"
     )]
     Outdated(Uuid),
-    /// An app shows it.
+    /// Its app's relay is from before the last update.
     #[error(
-        "an app shows session {0}, which TJ can't restart or start a subagent for there yet: hand \
-         separate work on with tj handoff instead"
+        "chat {0} opened before the last update of tj, which can't open it again or start a \
+         subagent for it: quit its app and open it again, then go on here"
     )]
-    App(Uuid),
+    OutdatedChat(Uuid),
     /// The launches couldn't be read.
     #[error(transparent)]
     Launches(#[from] ReadError),
@@ -131,6 +134,12 @@ pub enum RestartError {
     /// The restart couldn't be saved.
     #[error(transparent)]
     Save(#[from] SaveError),
+    /// The folder its chat's relay listens in isn't known.
+    #[error(transparent)]
+    Folder(#[from] UnknownError),
+    /// Its chat's relay didn't take it.
+    #[error("this chat can't restart")]
+    Chat(#[from] app::OpenError),
 }
 
 impl Session {
@@ -153,7 +162,7 @@ impl Session {
             .open_in(&pids);
         let mut session = Self {
             conversation: named,
-            launch: Self::launches(store)?.under(&above),
+            launch: Self::launches(store)?.under(&above, named),
         };
         // A Claude that the tab's agent runs without a screen records nothing, so the nearest that
         // does is the tab's own, which never had its conversation.
@@ -365,8 +374,20 @@ impl Session {
             return Err(RestartError::Subagent);
         }
         self.refuse_inside(folders)?;
-        let restart = Restart::new(self.tab(store)?.id(), self.conversation, reason);
-        Ok(store.ask(&restart, now)?)
+        let launch = self.tab(store)?.id();
+        let restart = Restart::new(launch, self.conversation, reason);
+        let restart = store.ask(&restart, now)?;
+        // A tab's `tj` sees for itself that it is due, and an app opens its chat again on a lane.
+        if self.is_relayed()
+            && !matches!(restart.reason(), Reason::Lane(_))
+            && let Err(error) = app::restart(folders.state()?, launch, restart.id())
+        {
+            let failed = State::Failed(error.display_full().to_string());
+            store.end(restart.id(), &failed, now)?;
+            store.take_failure(launch)?;
+            return Err(error.into());
+        }
+        Ok(restart)
     }
 
     /// Refuse a conversation the user opened inside the client TJ started on another, as Codex's
@@ -376,6 +397,14 @@ impl Session {
             return Ok(());
         };
         let (client, id) = (self.conversation.client(), self.conversation.native_id());
+        // A relay's launch is of one chat, which it recorded as it opened that.
+        if self.is_relayed() {
+            return if launch.session() == Some(self.conversation) {
+                Ok(())
+            } else {
+                Err(InsideError::Inside { client, id })
+            };
+        }
         let mut records = records::of(client, folders).map_err(records::ReadError::from)?;
         if records.is_of(id, launch)? {
             Ok(())
@@ -384,16 +413,17 @@ impl Session {
         }
     }
 
-    /// Its launch, whose `tj` can restart it in its tab and start subagents for it.
+    /// Its launch, whose `tj` can open it again in its tab or chat and start subagents for it.
     pub fn tab(&self, store: &mut Store) -> Result<&Launch, TabError> {
         let id = self.conversation.native_id();
         let launch = self.own_launch().ok_or(TabError::Unlaunched(id))?;
-        if self.is_relayed() {
-            return Err(TabError::App(id));
-        }
         let mut outdated = store.launches_before_update()?.into_iter();
         if outdated.any(|before| before.id() == launch.id()) {
-            return Err(TabError::Outdated(id));
+            return Err(if self.is_relayed() {
+                TabError::OutdatedChat(id)
+            } else {
+                TabError::Outdated(id)
+            });
         }
         Ok(launch)
     }
@@ -404,18 +434,16 @@ impl Session {
         launch.filter(|launch| launch.placement().client == self.conversation.client())
     }
 
-    /// Whether an app such as T3 Code shows it, as `context` tells for one TJ didn't open. A
-    /// session in a terminal inside an app has the app's markers too, but no relay opened it.
-    pub fn is_in_app(&self, context: &Context) -> bool {
-        self.own_launch()
-            .map_or(context.host().is_some(), |_| self.is_relayed())
-    }
-
-    /// Whether a relay opened it for an app, which can't yet restart it, copy it or start a
-    /// subagent for it.
+    /// Whether a relay opened it for an app such as T3 Code, which shows it as a chat.
     pub fn is_relayed(&self) -> bool {
         self.own_launch()
             .is_some_and(|launch| relay::runs(launch.wrapper()))
+    }
+
+    /// The folder a copy of it stays in, where the app that shows it makes the copy.
+    pub fn copied_in(&self) -> Option<&Path> {
+        let launch = self.own_launch().filter(|_| self.is_relayed());
+        launch.map(|launch| &*launch.placement().cwd)
     }
 
     /// Whether another session's agent started it.
@@ -434,14 +462,23 @@ impl Session {
 pub(crate) struct Launches(Vec<Launch>);
 
 impl Launches {
-    /// The one that the nearest of the processes `above` belongs to.
-    pub(crate) fn under(&self, above: &[Ancestor]) -> Option<Launch> {
-        above.iter().find_map(|process| {
-            let mut launches = self.0.iter();
-            launches
-                .find(|launch| launch.wrapper().pid() == process.pid)
-                .cloned()
-        })
+    /// The one that the nearest of the processes `above` belongs to. An app's relay may have
+    /// several, and then it is the one of `conversation`.
+    pub(crate) fn under(&self, above: &[Ancestor], conversation: Handle) -> Option<Launch> {
+        let launches = above.iter().find_map(|process| {
+            let launches = self.0.iter();
+            let launches: Vec<_> = launches
+                .filter(|launch| launch.wrapper().pid() == process.pid)
+                .collect();
+            (!launches.is_empty()).then_some(launches)
+        })?;
+        match launches[..] {
+            [only] => Some(only.clone()),
+            _ => launches
+                .into_iter()
+                .find(|launch| launch.session() == Some(conversation))
+                .cloned(),
+        }
     }
 
     /// Those that opened `client`.

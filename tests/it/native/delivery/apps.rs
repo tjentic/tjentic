@@ -16,6 +16,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -69,6 +70,8 @@ fn project(profile: &Profile, plugin: &str) -> PathBuf {
 struct App {
     child: Child,
     output: Receiver<Value>,
+    /// What it was told and has looked at.
+    seen: RefCell<Vec<Value>>,
 }
 impl App {
     fn start(
@@ -118,7 +121,11 @@ impl App {
                 }
             }
         });
-        Self { child, output }
+        Self {
+            child,
+            output,
+            seen: RefCell::default(),
+        }
     }
     fn initialize(&mut self) {
         self.call("initialize",&json!({"clientInfo":{"name":"fixture","version":"1"},"capabilities":{"experimentalApi":true}}));
@@ -133,6 +140,7 @@ impl App {
                 .output
                 .recv_timeout(Duration::from_secs(50))
                 .expect("agent reply");
+            self.seen.borrow_mut().push(msg.clone());
             if ready(&msg) {
                 return msg;
             }

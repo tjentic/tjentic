@@ -16,7 +16,7 @@ use tj::{
     agents::codex::Program,
     domain::{
         client::Client,
-        session::{Handle, Launch},
+        session::{Handle, Launch, Wrapper},
         subagent::{Finished, State, Subagent, ports::Subagents as _},
     },
     ipc::runtime::Runtime,
@@ -37,6 +37,9 @@ const POLL: Duration = Duration::from_millis(500);
 pub(crate) struct Arguments {
     /// The subagent, which the store holds.
     id: Uuid,
+    /// The process of the app whose chat asked for it, which it ends with.
+    #[arg(long, value_name = "PID")]
+    app: Option<u32>,
     #[command(flatten)]
     api: GitHubApi,
 }
@@ -48,9 +51,15 @@ impl Arguments {
         let id = TypedUuid::from_untyped_uuid(self.id);
         let found = Runtime::of(folders.state()?).store()?.find(id)?;
         let subagent = found.with_context(|| format!("no subagent {id}"))?;
+        let app = self.app.map(|pid| -> Result<_> {
+            Wrapper::running(pid, &Table)?.context("the app whose chat asked for it has closed")
+        });
+        let app = app.transpose()?;
         let api = self.api.url();
         match subagent.asker().client() {
-            Client::Claude => headless::subagent(|_| claude_driver(invocation), id, folders, api)?,
+            Client::Claude => {
+                headless::subagent(|_| claude_driver(invocation), id, app, folders, api)?;
+            }
             Client::Codex => {
                 let make = |worker| -> Result<_> {
                     Ok(tj::agents::codex::driver::Driver::new(
@@ -60,7 +69,7 @@ impl Arguments {
                         worker,
                     ))
                 };
-                headless::subagent(make, id, folders, api)?;
+                headless::subagent(make, id, app, folders, api)?;
             }
         }
         Ok(ExitCode::SUCCESS)
@@ -112,9 +121,11 @@ impl Wait {
                 }
                 return subagent.said();
             }
-            // Its tab's `tj` starts it, and ends it with the tab unless it was killed itself.
+            // Whoever runs it records how it ends, unless that was killed itself or crashed.
             if !subagent.tab().is_running(&Table).unwrap_or(true) {
-                store.end(id, &State::Stopped, Utc::now())?;
+                let left = headless::last_words(invocation.folders.state()?, id);
+                let state = left.map_or(State::Stopped, State::Failed);
+                store.end(id, &state, Utc::now())?;
                 continue;
             }
             if gone() || Instant::now() >= until {

@@ -1,6 +1,6 @@
 //! Handoffs from and to chats of the pinned Claude Code, through the same T3 Code stand-in.
 
-use super::{App, Model, Profile, endpoint, fail_commits, install, plugins, project};
+use super::{App, Model, Profile, endpoint, fail_commits, install, judged, plugins, project};
 use crate::local_github::GitHub;
 use serde_json::{Value, json};
 use std::{
@@ -61,28 +61,29 @@ impl Host {
     }
 
     fn offer(&self, sender: Uuid, programs: Option<&Path>, task: &[&str]) -> Uuid {
-        let mut command = self.profile.command(self.profile.folder("program/tj"));
-        if let Some(programs) = programs {
-            let path = command
-                .get_envs()
-                .find_map(|(name, value)| (name == "PATH").then_some(value).flatten())
-                .map(ToOwned::to_owned)
-                .unwrap();
-            let path = [programs.to_path_buf()]
-                .into_iter()
-                .chain(env::split_paths(&path));
-            command.env("PATH", env::join_paths(path).unwrap());
-        }
-        let result = command
-            .current_dir(&self.folder)
-            .env("CLAUDE_CODE_SESSION_ID", sender.to_string())
-            .env("CLAUDECODE", "1")
-            .env("T3CODE_THREAD_ID", "sender")
-            .arg("handoff")
-            .args(task)
-            .args(["--lane", "L1", "--reason", "Shared session behaviour"])
-            .output()
-            .unwrap();
+        let offer = || {
+            let mut command = self.profile.command(self.profile.folder("program/tj"));
+            if let Some(programs) = programs {
+                let path = command
+                    .get_envs()
+                    .find_map(|(name, value)| (name == "PATH").then_some(value).flatten())
+                    .map(ToOwned::to_owned)
+                    .unwrap();
+                let path = [programs.to_path_buf()]
+                    .into_iter()
+                    .chain(env::split_paths(&path));
+                command.env("PATH", env::join_paths(path).unwrap());
+            }
+            command
+                .current_dir(&self.folder)
+                .env("CLAUDE_CODE_SESSION_ID", sender.to_string())
+                .env("CLAUDECODE", "1")
+                .env("T3CODE_THREAD_ID", "sender")
+                .arg("handoff")
+                .args(task);
+            command
+        };
+        let result = judged(offer).output().unwrap();
         assert!(result.status.success(), "{result:?}");
         let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
         receipt["transfer"].as_str().unwrap().parse().unwrap()
@@ -111,7 +112,7 @@ impl Host {
 }
 
 /// Send `prompt` and return how the turn ended.
-fn turn(app: &mut App, id: Uuid, prompt: &str) -> Value {
+pub(super) fn turn(app: &mut App, id: impl serde::Serialize, prompt: &str) -> Value {
     app.send(
         &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
         "message":{"role":"user","content":prompt}}),

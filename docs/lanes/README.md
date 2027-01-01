@@ -110,6 +110,9 @@ End your turn: this conversation restarts on L4 · Opus, high · the design deci
 TJ then restarts it in the same tab, with its history, its permissions and the
 [skills as they are now](../sessions/README.md#restart-a-session). Until then no other work starts.
 
+In T3 Code, TJ sets the chat's model there and queues the message that has its agent go on, so the chat always shows
+the model it runs on. If you delete that message or send your own first, your next one runs on the new model.
+
 ### A subagent
 
 TJ runs the client again without a screen, on the lane's model. The clients' own subagent tools are off, because they
@@ -120,7 +123,8 @@ let an agent pick a model.
   only.
 - **The agent reads its answer with the `wait` tool**, and ends it with `stop`. A Claude session is also told when it
   finishes.
-- **It goes on through a restart** of its session, and ends when the tab closes.
+- **It goes on through a restart** of its session, and ends when the tab closes. A chat's ends when you quit the app,
+  not when the app closes the chat's client and opens it again.
 - **It starts no other agent or tab.**
 
 ### A copy of the conversation
@@ -136,6 +140,7 @@ tj fork "Read the parser" --title "Parser" --from 5a9002d4-…   # you, from any
 - The original goes on, never sees the copy's work and keeps its items. TJ refuses to give a copy one of them.
 - The copy may do what the original may, and is told to change files only in a worktree of its own.
 - It is as full as the original, so it is no way out of a full context.
+- T3 Code copies a chat without the turn that is running, so the agent puts what it needs from that into the task.
 
 ## 3. See what was judged, and what it cost
 
@@ -191,8 +196,11 @@ runs the newest model of the family that Codex lists. When a lane's model is at 
 
 ## 5. What TJ can't do yet
 
-- **A chat in an app, such as T3 Code, isn't asked.** Its agent hands work off with the `handoff` tool, which takes the
-  lane at once, and Claude keeps its own subagents there. `tj lane`, `tj fork` and `tj restart` work in a terminal's tab.
+- **An app other than T3 Code keeps its chats' models to itself.** `here` on another model is refused there. The agent is
+  told to choose a subagent or a tab, or to ask you to pick the model.
+- **An agent can't merge a copied chat back.** TJ hides T3 Code's own tools that start, copy or merge chats, because they
+  would start work without a lane. You still can, in T3 Code.
+- **A chat isn't told when its subagent finishes.** Its agent learns it from `wait`, as in a Codex session.
 - **An agent told to end its turn can still edit files** on the old model until it does ([#794](https://github.com/tjentic/tjentic/issues/794)).
 - **An agent can start a client from its shell** by the program's full path or through a script. TJ has Claude refuse
   the plain commands, such as `claude -p` and `codex exec` ([#795](https://github.com/tjentic/tjentic/issues/795)).
@@ -204,4 +212,4 @@ runs the newest model of the family that Codex lists. When a lane's model is at 
   ([#798](https://github.com/tjentic/tjentic/issues/798)).
 - **TJ clears a gateway's own mapping of a model family,** except on Bedrock, Vertex and Foundry
   ([#799](https://github.com/tjentic/tjentic/issues/799)).
-- **A Codex session isn't told when its subagent finishes.** Its agent learns it from `wait`.
+- **A Codex session isn't told when its subagent finishes** either.

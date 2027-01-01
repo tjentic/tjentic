@@ -16,7 +16,7 @@ use interprocess::local_socket::tokio::{Stream, prelude::*};
 #[cfg(unix)]
 use interprocess::local_socket::{GenericFilePath, ToFsName};
 use newtype_uuid::TypedUuid;
-use process_wrap::std::{ChildWrapper, CommandWrap};
+use process_wrap::std::ChildWrapper;
 use thiserror::Error;
 use tokio::{
     io::{ReadHalf, WriteHalf},
@@ -40,7 +40,7 @@ use crate::{
     },
     folders::PathExt as _,
     plugins::revisions::copies::Archives,
-    processes::{EndRuntimeError, Table},
+    processes::{EndRuntimeError, Table, detached},
     sqlite::Store,
 };
 
@@ -406,54 +406,25 @@ impl Connector {
         .map(|stream| Stream::from(Pipe::from(stream)))
     }
 
-    /// Start a runtime in a session of its own, with no terminal, so closing the tab that started
-    /// it doesn't end it.
-    #[cfg(unix)]
+    /// Start a runtime that closing the tab that started it doesn't end.
     fn start(&self) -> io::Result<Started> {
-        let (command, log) = self.command()?;
-        let mut wrapped = CommandWrap::from(command);
-        wrapped.wrap(process_wrap::std::ProcessSession);
-        let child = wrapped.spawn()?;
-        Ok(Started { child, log })
-    }
-
-    /// Start a runtime with a console of its own that has no window, so closing the tab that
-    /// started it doesn't end it and the programs it runs open no window either, in a process
-    /// group of its own, and out of the tab's job where the job allows that. A job that forbids
-    /// breaking away refuses the start, so it starts inside the job instead.
-    #[cfg(windows)]
-    fn start(&self) -> io::Result<Started> {
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-        let (command, log) = self.command()?;
-        let mut wrapped = CommandWrap::from(command);
-        wrapped.wrap(process_wrap::std::CreationFlags(
-            flags | CREATE_BREAKAWAY_FROM_JOB,
-        ));
-        let child = match wrapped.spawn() {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                // A command keeps one set of flags, so the retry is a new command.
-                let (command, _) = self.command()?;
-                let mut wrapped = CommandWrap::from(command);
-                wrapped.wrap(process_wrap::std::CreationFlags(flags));
-                wrapped.spawn()
-            }
-            spawned => spawned,
-        }?;
-        Ok(Started { child, log })
-    }
-
-    /// The runtime's command, writing to `store-runtime.log` in its folder, with this process's
-    /// environment but for the variables that belong to one session, and the log's length now.
-    fn command(&self) -> io::Result<(Command, u64)> {
         self.folder.create_private()?;
-        let log = OpenOptions::new()
+        let log = self.log()?.metadata()?.len();
+        let child = detached::start(|| self.command())?;
+        Ok(Started { child, log })
+    }
+
+    /// `store-runtime.log` in its folder.
+    fn log(&self) -> io::Result<File> {
+        OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.folder.join(LOG))?;
-        let length = log.metadata()?.len();
+            .open(self.folder.join(LOG))
+    }
+
+    /// The runtime's command, writing to its log, with this process's environment but for the
+    /// variables that belong to one session.
+    fn command(&self) -> io::Result<Command> {
         let mut command = Command::new(&self.program);
         for (name, _) in std::env::vars_os() {
             if Variable(&name).belongs_to_one_session() {
@@ -465,8 +436,8 @@ impl Connector {
             .current_dir(&self.folder)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(log);
-        Ok((command, length))
+            .stderr(self.log()?);
+        Ok(command)
     }
 }
 

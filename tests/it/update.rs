@@ -321,12 +321,10 @@ fn a_tool_that_opens_a_session_is_answered_by_the_build_tj_updated_to() {
     let mut create = super::mcp::item();
     let answer = lane.as_object().unwrap().clone();
     create.as_object_mut().unwrap().extend(answer);
-    let handoff =
-        json!({"task": "Verify the update", "title": "Verify", "lane": "L1", "reason": "Startup"});
     for (tool, arguments, app) in [
-        ("lane", lane, false),
+        ("lane", lane.clone(), false),
         ("create_item", create, false),
-        ("handoff", handoff, true),
+        ("lane", lane, true),
     ] {
         let install = Install::new(1);
         install.builds(0);

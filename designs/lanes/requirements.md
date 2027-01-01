@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 25 Dec 2026, with his two additions the same day: one way to restart ([goal 9](#3-goals)) and `tj fork` ([goal 10](#3-goals)) |
+| Status | Accepted by Tommy, 25 Dec 2026, with his two additions the same day: one way to restart ([goal 9](#3-goals)) and `tj fork` ([goal 10](#3-goals)). Built 31 Dec 2026, in [#755](https://github.com/tjentic/tjentic/pull/755) and [#1035](https://github.com/tjentic/tjentic/pull/1035) |
 | Level | Full, accepted with this page ([blast radius](#7-blast-radius-and-level)) |
 | Work item | [#703](https://github.com/tjentic/tjentic/issues/703). It also answers [#604](https://github.com/tjentic/tjentic/issues/604) and [#705](https://github.com/tjentic/tjentic/issues/705). [#346](https://github.com/tjentic/tjentic/issues/346) stays open: TJ can't tell from a description that work changes the structure of critical code, so only the named skill holds that floor. |
 | Design | [Lanes that TJ's code runs: design](./design.md) |

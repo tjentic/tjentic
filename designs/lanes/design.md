@@ -2,11 +2,11 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 25 Dec 2026, with his two additions the same day: one restart module with `tj restart`, and `tj fork`. Everything but [apps](#37-in-an-app-such-as-t3-code) is built in [#755](https://github.com/tjentic/tjentic/pull/755) |
+| Status | Accepted by Tommy, 25 Dec 2026, with his two additions the same day: one restart module with `tj restart`, and `tj fork`. Built 31 Dec 2026, in [#755](https://github.com/tjentic/tjentic/pull/755) and, for [apps](#37-in-an-app-such-as-t3-code), [#1035](https://github.com/tjentic/tjentic/pull/1035). How apps do it was changed that day to T3 Code's own tools, once tried on it; what an agent can answer and what happens then is as accepted |
 | Requirements | [Lanes that TJ's code runs](./requirements.md) |
 | Work item | [#703](https://github.com/tjentic/tjentic/issues/703) |
 | Builds on | The core design's [lanes and delegation](../core.md#35-lanes-and-delegation), decisions [D2 and D6](../core.md#decisions-before-building), and [TJ with any agent, anywhere](../anywhere/design.md), whose folders it uses |
-| Tested | Claude Code 2.1.332 and Codex 0.172.0, on macOS, against a fake model, 24 and 25 Dec 2026. CI runs the same tests on Linux and Windows. [What was not](#9-open-questions) |
+| Tested | Claude Code 2.1.332 and Codex 0.172.0, on macOS, against a fake model, 24 and 25 Dec 2026, and T3 Code 0.1.18, 31 Dec 2026. CI runs the same tests on Linux and Windows. [What was not](#9-open-questions) |
 
 ### In 30 seconds
 
@@ -597,15 +597,36 @@ claude:81b2c0…  agents:l6       Sonnet, low     61         410      9
 
 ### 3.7 In an app, such as T3 Code
 
-TJ's part sits between the app and the agent there, so there is no terminal screen to restart. The doors, the rule and `Restart` are the same. Only the last step differs:
+T3 Code keeps each chat's model itself and shows it above the message box. So TJ doesn't switch the agent behind its back. It asks T3 Code to, with T3 Code's own tools, and the chat always shows the model it runs on. The doors, the rule and the answers are the same as in a terminal. Only the last step differs:
 
-| | In a terminal | In an app |
+| The agent answers | In a terminal | In T3 Code |
 | --- | --- | --- |
-| Claude, `here` on another model | Resume in the same tab | `set_model`, then `apply_flag_settings {"effortLevel": …}`, in the same chat |
-| Codex, `here` on another model | Resume in the same tab | `thread/settings/update` with the model and effort, in the same chat |
-| `tj restart` | Resume in the same tab | Resume in a new process behind the same chat |
-| `tab` | A new terminal tab | A new chat, opened as a handoff is |
-| `tab`, as a copy | A new terminal tab | A new chat: Claude as above, Codex through `thread/fork` |
+| `here`, on another model | TJ restarts the tab once the turn ends | TJ sets the chat's model and queues "go on". Once the turn ends, T3 Code opens the chat on that model and sends the message |
+| `agents:l1` to `agents:l6` | The tab's `tj` starts and ends it | A `tj` of its own does, beside the chat |
+| `tab` | A new terminal tab | A new chat on the lane's model |
+| `tab`, as a copy | A new terminal tab | T3 Code forks the chat. TJ sets the copy's model and sends it the task |
+| Nothing: `tj restart` | TJ restarts the tab once the turn ends | TJ opens the client again once the turn ends, behind the same chat, and T3 Code sends "go on" |
+
+**What TJ sends for `here`**
+
+```json
+{"tool": "t3_thread_configure", "arguments": {"threadId": "…", "modelSelection":
+ {"instanceId": "claudeAgent", "model": "claude-opus-5-6", "options": {"effort": "high"}}}}
+{"tool": "t3_thread_send", "arguments": {"threadId": "…", "mode": "queue", "clientRequestId": "b310…",
+ "message": "TJ restarted this session: …"}}
+```
+
+What T3 Code does with these, tried on 0.1.18 with both clients and a fake model, 31 Dec 2026:
+
+- **It takes them only while the chat's turn runs.** So TJ sends them as soon as the agent answers, not when the turn ends.
+- **The running turn ends on the old model.** `queue` makes the message the next turn. T3 Code's usual way would put it into the running one.
+- **The same `clientRequestId` is delivered once.** TJ uses the restart's own ID, so a repeated answer sends nothing twice.
+- **A copy leaves out the turn that is running.** The `fork` argument says so there, so that the agent puts what it needs from that turn into the task.
+- **A client that ends while a message is queued fails that turn.** So for `tj restart` TJ keeps the chat's connection open, and changes only what is behind it: Claude's process, or the one thread in Codex's, which can serve other chats.
+
+T3 Code closes a chat's client and opens it again by itself, as `here` makes it. So a subagent there runs until it finishes, `stop` ends it or T3 Code closes, not until the chat's client does. Its agent calls `wait` for the answer, as in Codex: a chat gets no notice.
+
+An app that gives TJ no such tools keeps its chats' models to itself. There `here` on another model is refused, saying why. After an agent's own `tj restart`, the chat goes on with your next message.
 
 ---
 
@@ -631,6 +652,9 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 | The agent's tool opens a tab with your own terminal command, and its session then closes | A short-lived `tj` starts the terminal and leaves it under no session, so it stays |
 | Codex keeps the always-on standards it started with after a restart, and a copy keeps the original's | Codex applies new ones at its next compaction, a gap the [plan](../../plans/migration/PLAN.md#current-checkpoint) records. On-demand skills are new at once |
 | A structural change to critical code is judged below L3 ([#346](https://github.com/tjentic/tjentic/issues/346)) | TJ can't tell that from a description. The named skill's rule on it is in front of the agent each time. #346 stays open |
+| T3 Code sets the model and then refuses the message | The agent is told that the chat goes on on the new model with your next message |
+| You delete the queued message in T3 Code, or send your own first | The next message, whoever sends it, runs on the new model, and the restart counts as done |
+| T3 Code changes its tools | The call is refused, the chat stays as it is, and the agent is told why. A test holds the calls TJ makes, not what a later T3 Code does with them |
 | A usage limit on the lane's model | The next best model takes the work, as [usage limits](../usage-limits.md) says. `here` and a subagent stay on their own client |
 
 ---
@@ -653,6 +677,10 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 | Fork | Forked in the middle of the original's turn, the copy's first request carries the history, the lane's model and effort, and TJ's whole first message. The original finishes its turn without the copy's messages and keeps its item. In a tab, as a subagent, and from another worktree | Native, both clients | 12, 13 |
 | A forked tab | It owns the item it was given. In both tabs, `here` and `tj restart` then act on that tab's own conversation | Native, both clients | 11, 12 |
 | Refused forks | A tab for an item the original owns, that item taken later by the copy or by a copy of the copy, an agent's `--from`, and `--subagent` from a plain shell | Integration | 12, 13 |
+| `here` in an app | During the turn that answers, the app is asked once to set the chat's model and once to queue the message, whatever is answered again. A refusal is told to the agent, and the chat can answer again. The next message ends the wait, whoever sends it | Native, both clients, against a stand-in for T3 Code's tools |
+| A copy in an app | The app is asked to fork the chat, set the copy's model and send it the task, and the copy takes the handoff. The original keeps its item | As above |
+| A subagent in an app | It gets the lane's model and its parent's permissions, finishes after the chat's client was closed and opened again, and ends with the app. `wait` returns what it said | Native, both clients |
+| `tj restart` in an app | The next message reaches a client opened since with the same history, a skill selected since and what the app had set, and the app sees no break. When preparing fails, the client stays open | Native, both clients |
 | Ways round | Each one section 4 leaves open has a work item naming the client, its version and the case that would close it | By hand: [#794](https://github.com/tjentic/tjentic/issues/794) to [#799](https://github.com/tjentic/tjentic/issues/799) | 10 |
 | Shown | `tj lane` lists each judgement, and what each session's own turns spent. A copy's start at nothing | Integration | 9 |
 
@@ -685,7 +713,13 @@ One pull request, [#755](https://github.com/tjentic/tjentic/pull/755), in this o
 6. The listing, with what each session's own turns spent.
 7. `docs/lanes/README.md`, the plan's lines, a work item for each way round left open, and [one](https://github.com/tommystandards/agent/issues/87) in the lanes skill's publisher for its text on the three places.
 
-Apps come in a second pull request, once TJ's part between an app and the agent is built, as [that design](../anywhere/design.md) says. Until then an app's chats are as they are today.
+Apps come in a second pull request, [#1035](https://github.com/tjentic/tjentic/pull/1035), after TJ's part between an app and the agent, as [that design](../anywhere/design.md) says. Its order:
+
+1. `here`, `lane` and `create_item`'s answer, for both clients.
+2. `tab`, and a copy through T3 Code's fork.
+3. Subagents, `wait` and `stop`.
+4. `tj restart`.
+5. `docs/lanes/README.md` and the plan's lines, and this page marked Built.
 
 ---
 
@@ -719,4 +753,4 @@ The code above answers modules, names, state, behaviour, ports and error enums.
 
 - [ ] When you pick a model yourself, does the next judgement on another lane change it? (owner: Tommy) *Recommendation, and what is built until he says otherwise:* yes, and TJ says so. One manual pick would otherwise switch lanes off for the rest of the conversation.
 
-Not verified: subscription accounts, whether Codex lets go of a conversation when you open another inside it, Bedrock and the other providers, a `wait` longer than 620 s on Codex, Claude's `status` while it waits on a permission prompt, how a model switch shows in T3 Code, and what a copy's first turn costs on the same model and on another. Code read at `030c9f3`, 25 Dec 2026.
+Not verified: subscription accounts, whether Codex lets go of a conversation when you open another inside it, Bedrock and the other providers, a `wait` longer than 620 s on Codex, Claude's `status` while it waits on a permission prompt, any app but T3 Code, and what a copy's first turn costs on the same model and on another. Code read at `030c9f3`, 25 Dec 2026.

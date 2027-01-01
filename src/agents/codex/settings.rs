@@ -269,11 +269,6 @@ impl Screen {
     pub fn settings(&self) -> Result<Vec<(String, Value)>, NotUnicodeError> {
         let mut settings = tools(&self.tj, Host::Terminal)?;
         settings.extend([
-            // A subagent starts only through TJ's `lane`, which has the work judged first and
-            // sets its model. Both settings are needed: either alone leaves some models Codex's
-            // own subagent tools (0.172.0).
-            ("agents.enabled".to_owned(), false.into()),
-            ("features.multi_agent_v2".to_owned(), false.into()),
             // WORKAROUND(codex 0.172.0,
             // https://learn.chatgpt.com/docs/config-file/config-reference): Codex's screen serves
             // a tool that starts threads on a model of the agent's choice, which no setting turns
@@ -283,11 +278,6 @@ impl Screen {
                 "/usr/bin/true".into(),
             ),
             ("mcp_servers.codex_tui.enabled".to_owned(), false.into()),
-            // Called by themselves, TJ's tools can wait and show who calls them.
-            (
-                "features.code_mode.direct_only_tool_namespaces".to_owned(),
-                Value::Array(vec!["mcp__tj".into()]),
-            ),
             // The tab keeps the title TJ gave it.
             ("tui.terminal_title".to_owned(), Value::Array(Vec::new())),
             (
@@ -315,13 +305,6 @@ pub(super) fn tools(
         .chain(TOOL_VARIABLES)
         .map(Value::from)
         .collect();
-    let longest_call = match host {
-        // `wait`'s, for a subagent.
-        Host::Terminal => 3600,
-        // A tool may first build a new `tj`, for up to ten minutes. Creating an item can then wait
-        // for another caller's create and for each tracker.
-        Host::App => 900,
-    };
     Ok(vec![
         ("mcp_servers.tj.command".to_owned(), tj.text()?.into()),
         ("mcp_servers.tj.args".to_owned(), Value::Array(args)),
@@ -331,7 +314,18 @@ pub(super) fn tools(
         ),
         (
             "mcp_servers.tj.tool_timeout_sec".to_owned(),
-            longest_call.into(),
+            // `wait`'s, for a subagent. A tool may also first build a new `tj`.
+            3600.into(),
+        ),
+        // A subagent starts only through TJ's `lane`, which has the work judged first and sets its
+        // model. Both settings are needed: either alone leaves some models Codex's own subagent
+        // tools (0.172.0).
+        ("agents.enabled".to_owned(), false.into()),
+        ("features.multi_agent_v2".to_owned(), false.into()),
+        // Called by themselves, TJ's tools can wait and show who calls them.
+        (
+            "features.code_mode.direct_only_tool_namespaces".to_owned(),
+            Value::Array(vec!["mcp__tj".into()]),
         ),
         // Codex alone knows when its turns run, and holds off idle sleep for each.
         ("features.prevent_idle_sleep".to_owned(), true.into()),

@@ -6,7 +6,7 @@ pub mod headless;
 /// A session's restart, as its tab carries it out.
 mod restart;
 /// A tab's subagents, from its side: starting each, and seeing to those that ended.
-mod subagents;
+pub(crate) mod subagents;
 
 #[cfg(unix)]
 use std::io::IsTerminal as _;
@@ -1071,6 +1071,16 @@ impl Preparation<'_> {
                 folder: scratch.clone(),
                 source,
             })?;
+        let guide = match &worktree {
+            Some(tree) => lanes::text(tree, &prepared.replicas)?,
+            None => lane::judgement::text(),
+        };
+        Guide::new(Some(scratch.clone()))
+            .write(&guide)
+            .map_err(|source| OpenError::Scratch {
+                folder: scratch.clone(),
+                source,
+            })?;
         if self.endings.asked() {
             return Ok(None);
         }
@@ -1239,16 +1249,6 @@ impl<'a> Tab<'a> {
         let Some((mut start, worktree)) = project else {
             return Ok(None);
         };
-        let guide = match &worktree {
-            Some(tree) => lanes::text(tree, &start.plugins)?,
-            None => lane::judgement::text(),
-        };
-        Guide::new(Some(start.scratch.clone()))
-            .write(&guide)
-            .map_err(|source| OpenError::Scratch {
-                folder: start.scratch.clone(),
-                source,
-            })?;
         // Preparing can take minutes, and the client loads whatever the folder leads to now.
         self.trust.still_admits(admitted)?;
         let held = opening.hold_notices(&self.runtime, &self.worker, self.folders, D::CLIENT)?;
@@ -2248,7 +2248,7 @@ mod tests {
             &ItemTitle::parse("Review never settles").unwrap(),
             session,
             None,
-            Some(Utc::now()),
+            Utc::now(),
         );
         store.assign(&assignment, Utc::now()).unwrap();
         let message = assignment.message().unwrap().clone();

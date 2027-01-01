@@ -1,6 +1,6 @@
 //! `tj fork`: a copy of a conversation, made for one task, in a tab of its own or as a subagent.
 
-use std::{ops::ControlFlow, process::ExitCode};
+use std::{ops::ControlFlow, path::Path, process::ExitCode};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
@@ -118,7 +118,10 @@ impl Arguments {
             (Place::Subagent { context }, call, None)
         } else {
             let tree = Worktree::discover(invocation.directory()?)?;
-            let assignment = self.assignment(own, tree)?;
+            let assignment = Assignment {
+                folder: session.copied_in().map(Path::to_path_buf),
+                ..self.assignment(own, tree)?
+            };
             let title = assignment.title.clone().context("a tab needs --title")?;
             (
                 Place::Tab { title, context },

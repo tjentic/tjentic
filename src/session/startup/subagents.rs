@@ -1,14 +1,19 @@
+/// A subagent an app's chat asked for, which has no tab.
+pub(crate) mod chat;
+
 use std::{
     cell::RefCell,
     fs::{self, File},
-    io,
-    path::PathBuf,
+    io, mem,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use chrono::Utc;
 use display_full_error::DisplayFullErrorExt as _;
+use easy_ext::ext;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
+use url::Url;
 
 use super::{Cause, Child, Opened, Seat, Tab, ending, lock, report, settled};
 use crate::{
@@ -40,8 +45,14 @@ struct One {
     process: Option<Child>,
     /// How it ended if that left no answer, until the store holds it.
     left: Option<State>,
-    /// What that process printed.
-    log: PathBuf,
+    log: Log,
+}
+
+/// What a subagent's process printed, kept until the store holds how it ended: the file `id.log` in
+/// the folder given.
+pub(super) struct Log {
+    folder: PathBuf,
+    id: TypedUuid<Subagent>,
 }
 
 impl Tab<'_> {
@@ -58,7 +69,7 @@ impl Tab<'_> {
                 if let Some(child) = one.process.take() {
                     self.finish(vec![child]);
                 }
-                one.left = Some(State::Failed(one.last_words()));
+                one.left = Some(State::Failed(one.log.last_words()));
             } else if one.left.is_none() {
                 // A look after it ended, so a `wait` that was there for it has read it.
                 let told = self.tell(one.id, &listener);
@@ -113,34 +124,16 @@ impl Tab<'_> {
 
     /// Start `subagent`'s own process, which runs its client and saves what it says.
     fn start_subagent(&self, subagent: &Subagent) -> Result<One, Cause> {
-        let logs = self.state.join("subagents");
-        logs.create_private()?;
-        let mut one = One {
-            id: subagent.id(),
-            process: None,
-            left: None,
-            log: logs.join(format!("{}.log", subagent.id())),
-        };
-        let log = File::create(&one.log)?;
-        let mut command = Command::new(program::installed()?);
-        command
-            .arg("subagent")
-            .arg(subagent.id().to_string())
-            .current_dir(subagent.folder())
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log);
-        if let Some(api) = self.api {
-            command.arg("--github-api").arg(api.as_str());
-        }
-        // It is no session's command, and reads the repository of its own folder.
-        for name in Caller::MARKERS.into_iter().chain(LOCATION_VARIABLES) {
-            command.env_remove(name);
-        }
+        let log = Log::of(self.state, subagent.id());
+        let command = subagent.command(self.api, &log)?;
         let child = Child::start(command, Seat::Apart)?;
         self.record_group(&child);
-        one.process = Some(child);
-        Ok(one)
+        Ok(One {
+            id: subagent.id(),
+            process: Some(child),
+            left: None,
+            log,
+        })
     }
 
     /// End `children` with what each left running, and forget them.
@@ -225,30 +218,77 @@ impl Opened {
     }
 }
 
-impl One {
-    /// Why its process ended without an answer, as far as its last lines say.
-    fn last_words(&self) -> String {
-        let said = fs::read(&self.log).unwrap_or_default();
-        let said = String::from_utf8_lossy(&said);
-        let lines: Vec<&str> = said.trim_end().lines().collect();
-        let last = lines[lines.len().saturating_sub(LAST_LINES)..].join("\n");
-        if last.is_empty() {
-            "its process ended without an answer".to_owned()
-        } else {
-            format!("its process ended without an answer: {last}")
+#[ext(SubagentExt)]
+impl Subagent {
+    /// The process of its own that runs its client and saves what it says, printing to `log`.
+    fn command(&self, api: Option<&Url>, log: &Log) -> Result<Command, Cause> {
+        let log = log.create()?;
+        let mut command = Command::new(program::installed()?);
+        command
+            .arg("subagent")
+            .arg(self.id().to_string())
+            .current_dir(self.folder())
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log);
+        if let Some(api) = api {
+            command.arg("--github-api").arg(api.as_str());
         }
+        // It is no session's command, and reads the repository of its own folder.
+        for name in Caller::MARKERS.into_iter().chain(LOCATION_VARIABLES) {
+            command.env_remove(name);
+        }
+        Ok(command)
     }
 }
 
-impl Drop for One {
-    /// What its process printed goes once the store holds how it ended.
+impl Log {
+    /// The subagent `id`'s, in the state folder `state`.
+    pub(super) fn of(state: &Path, id: TypedUuid<Subagent>) -> Self {
+        let folder = state.join("subagents");
+        Self { folder, id }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.folder.join(format!("{}.log", self.id))
+    }
+
+    /// The file, empty.
+    fn create(&self) -> io::Result<File> {
+        self.folder.create_private()?;
+        File::create(self.path())
+    }
+
+    /// Leave it to the subagent's own process, which outlives this one.
+    fn leave(self) {
+        mem::forget(self);
+    }
+
+    /// Its last lines, if it has any.
+    pub(super) fn said(&self) -> Option<String> {
+        let said = fs::read(self.path()).unwrap_or_default();
+        let said = String::from_utf8_lossy(&said);
+        let lines: Vec<&str> = said.trim_end().lines().collect();
+        let last = lines[lines.len().saturating_sub(LAST_LINES)..].join("\n");
+        (!last.is_empty()).then_some(last)
+    }
+
+    /// Why its process ended without an answer, as far as its last lines say.
+    pub(super) fn last_words(&self) -> String {
+        let why = "its process ended without an answer";
+        self.said()
+            .map_or_else(|| why.to_owned(), |last| format!("{why}: {last}"))
+    }
+}
+
+impl Drop for Log {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_file(&self.log)
+        if let Err(error) = fs::remove_file(self.path())
             && error.kind() != io::ErrorKind::NotFound
         {
             report(&format!(
                 "cannot remove {}: {}",
-                self.log.display(),
+                self.path().display(),
                 error.display_full()
             ));
         }

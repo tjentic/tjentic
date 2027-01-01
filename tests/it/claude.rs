@@ -973,14 +973,10 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
     )
     .unwrap();
     let offered = rig
-        .plain_handoff()
+        .session_handoff()
         .env("PATH", path)
         .env("T3CODE_THREAD_ID", "sender")
         .env("T3CODE_CLI_PATH", "/sender/t3")
-        .env(
-            "CLAUDE_CODE_SESSION_ID",
-            "019a0000-0000-7000-8000-0000000000a1",
-        )
         .output()
         .unwrap();
 

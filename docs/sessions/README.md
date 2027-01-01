@@ -60,8 +60,9 @@ tj restart SESSION_UUID  # you, from any shell
 - **Yours prints the model it goes on with.** Claude records one you pick with `/model` only with your next message, so a restart before that goes on with the one before.
 - **It keeps the model family, effort and permissions the session has,** and takes the family's newest model, as any start does. Only [a lane that an agent judged](../lanes/README.md#here) moves it to another model. A Claude that had to be killed comes back in plan mode, and its tab says so.
 - **You lose** a message half typed in it, and what it runs in the background. Its [subagents](../lanes/README.md#a-subagent) go on.
-- **It is refused** for a session that is closed, that TJ didn't open or that an app shows, and to another session's agent. `tj recover` opens a closed one.
-- **It is dropped, and says why,** when TJ can't prepare it, such as when a plugin can't be fetched, or can't tell for a minute what the client is doing. The client stays open as it was.
+- **It is refused** for a session that is closed or that TJ didn't open, and to another session's agent. `tj recover` opens a closed one.
+- **A chat in an app restarts too,** and the app shows nothing of it. After its agent's own restart, T3 Code sends the message that has it go on. In another app it goes on with your next one.
+- **It is dropped, and says why,** when TJ can't prepare it, such as when a plugin can't be fetched, or can't tell for a minute what the client is doing. The client stays open as it was, and an app's chat that was to go on by itself is told so.
 - **It waits up to a minute** when another process holds TJ's store as the client closes. After that the tab says why and how to open the conversation again.
 - **It is refused in a conversation you opened inside Codex** with `/resume` or `/fork`, because the tab would open its own one again. It is dropped when you open one while it waits, or while Codex is in its own Plan mode.
 - **Codex keeps the always-on skills' text it started with** until its next compaction.
@@ -79,7 +80,7 @@ Setup checks for T3 Code's launcher or local server data and edits its [server s
 - If setup reports legacy settings, save the provider in T3 Code and rerun setup. Repair a malformed settings file first. For linked or read-only files, change the provider command at its source.
 - To stop using TJ in T3 Code, set the command back to `claude` or `codex` and open a new chat.
 
-T3 Code keeps its instructions, model, effort and permission mode. A [handoff](../workflows/README.md#hand-off-a-task) opens in the sender's environment. Resuming a chat keeps its items. A fork starts a separate conversation. An open Codex chat can move to another folder you trust. TJ's tools then work there, and the chat keeps the plugins and standards it started with until you resume it. To move a Claude chat, resume it in the other folder.
+T3 Code keeps its instructions, model, effort and permission mode. A [handoff](../workflows/README.md#hand-off-a-task) opens in the sender's environment. Resuming a chat keeps its items. A fork starts a separate conversation. An open Codex chat can move to another folder you trust. TJ's tools then work there, and the chat keeps the plugins and standards it started with until you resume or [restart](#restart-a-session) it. To move a Claude chat, resume it in the other folder.
 
 Another app can use the same paths if it opens Claude with stream-json input and a session or resume ID, or Codex with `app-server` over standard input and output. A one-off question, a title or a Claude call with `--no-session-persistence` gets no standards. In a repository you haven't trusted, those calls start in an empty temporary folder, so the client loads none of the project's files or settings by itself. That is no sandbox: a path in the request can still reach the project.
 
@@ -261,7 +262,7 @@ This doesn't stop an agent that uses `kill -9`, ends a client itself, looks up t
 
 | Checks | What |
 | --- | --- |
-| Every time | `tj claude`, `tj codex`, `tj review`, `tj recover` with a session, `tj handoff` with a task or `--retry`, `tj fork`, the `handoff` tool, an [answer to a judgement](../lanes/README.md) that opens a tab, given to a command or a tool, and each chat an app starts or resumes through TJ |
+| Every time | `tj claude`, `tj codex`, `tj review`, `tj recover` with a session, `tj handoff` with a task or `--retry`, `tj fork`, an [answer to a judgement](../lanes/README.md) that opens a tab, given to a command or a tool, and each chat an app starts or resumes through TJ |
 | Only when this `tj` can't use the repository's `[gates]`, as when `main` gains a gate only a newer build knows | `tj lane`, `tj item create`, `tj register`, `tj sessions link`, and the `lane`, `create_item` and `watch_pull_request` tools |
 | Never | Every other command and tool |
 

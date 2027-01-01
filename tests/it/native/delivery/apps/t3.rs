@@ -2,6 +2,7 @@
 //! the pinned Codex client.
 
 mod claude;
+mod lanes;
 
 use super::{App, Model, Profile, install, launch, plugins, project};
 use newtype_uuid::GenericUuid as _;
@@ -10,6 +11,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::net::UnixStream,
+    process::Command,
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -30,12 +32,20 @@ fn tools() -> Value {
         "create_threads",
         "t3_thread_launch",
         "t3_thread_configure",
+        "t3_thread_transfer",
         "schedule_task",
     ];
     json!({"tools":names.map(|name| json!({"name":name,"inputSchema":{"type":"object","properties":{}},"description":name}))})
 }
 
-fn reply(mut stream: TcpStream, calls: &Sender<Value>, release: Option<&Receiver<()>>) {
+/// The first copy it makes can't be used: `refusals` counts how often it still says so, twice from
+/// when it makes that one.
+fn reply(
+    mut stream: TcpStream,
+    calls: &Sender<Value>,
+    release: Option<&Receiver<()>>,
+    refusals: &mut Option<usize>,
+) {
     let mut input = BufReader::new(&stream);
     let mut length = 0;
     let mut authenticated = false;
@@ -79,22 +89,37 @@ fn reply(mut stream: TcpStream, calls: &Sender<Value>, release: Option<&Receiver
             json!({"protocolVersion":msg["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}})
         }
         "tools/list" => tools(),
+        "tools/call"
+            if msg["params"]["name"] == "t3_thread_configure"
+                && msg["params"]["arguments"]["threadId"] == "copy"
+                && refusals.is_some_and(|left| left > 0) =>
+        {
+            *refusals = refusals.map(|left| left - 1);
+            json!({"content":[{"type":"text","text":"no such thread"}],"isError":true})
+        }
         "tools/call" => {
             let value = match msg["params"]["name"].as_str().unwrap() {
                 "orchestrator_capabilities" => {
                     json!({"inheritedProviderInstanceId":"my-codex","providers":[
                     {"driverKind":"claudeAgent","providerInstanceId":"my-claude","models":[
-                        {"id":"claude-fable-5-2","options":[{"id":"effort","values":["high","xhigh"]}]}
+                        {"id":"claude-fable-5-2","options":[{"id":"effort","values":["high","xhigh"]}]},
+                        {"id":"claude-sonnet-5-6","options":[{"id":"effort","values":["low","medium"]}]}
                     ]},
                     {"driverKind":"codex","providerInstanceId":"other-codex","models":[]},
                     {"driverKind":"codex","providerInstanceId":"my-codex","models":[
                         {"id":"gpt-6.3-astra","options":[{"id":"reasoningEffort","values":["high","xhigh"]}]},
-                        {"id":"gpt-6.3-astra-mini","options":[{"id":"reasoningEffort","values":["high","xhigh"]}]}
+                        {"id":"gpt-6.3-astra-mini","options":[{"id":"reasoningEffort","values":["high","xhigh"]}]},
+                        {"id":"gpt-6.3-luna","options":[{"id":"reasoningEffort","values":["low","medium"]}]}
                     ]}]})
                 }
                 "t3_thread_configure" => {
                     calls.send(msg["params"]["arguments"].clone()).unwrap();
                     json!({})
+                }
+                "t3_thread_transfer" => {
+                    calls.send(msg["params"]["arguments"].clone()).unwrap();
+                    refusals.get_or_insert(2);
+                    json!({"targetThreadId":"copy"})
                 }
                 "t3_thread_send" => {
                     let args = &msg["params"]["arguments"];
@@ -131,8 +156,9 @@ fn server(release: Option<Receiver<()>>) -> (Value, Receiver<Value>) {
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        let mut refusals = None;
         for stream in listener.incoming().map_while(Result::ok) {
-            reply(stream, &tx, release.as_ref());
+            reply(stream, &tx, release.as_ref(), &mut refusals);
         }
     });
     let server = json!({"url":url,"http_headers":{"Authorization":"Bearer fixture"}});
@@ -143,29 +169,37 @@ fn server(release: Option<Receiver<()>>) -> (Value, Receiver<Value>) {
     )
 }
 
+/// The handoff `offer` makes with the answer to what it asks first.
+fn judged(offer: impl Fn() -> Command) -> Command {
+    let asked = offer().output().unwrap();
+    assert!(asked.status.success(), "{asked:?}");
+    let asked: Value = serde_json::from_slice(&asked.stdout).unwrap();
+    let mut answer = offer();
+    answer
+        .args(["--judgement", asked["judgement"].as_str().unwrap()])
+        .args(["--lane", "L1", "--reason", "Shared session behaviour"]);
+    answer
+}
+
 fn handoff(
     profile: &Profile,
     folder: &std::path::Path,
     sender: &Value,
     arguments: &[&str],
 ) -> Value {
-    let result = profile
-        .command(profile.folder("program/tj"))
-        .current_dir(folder)
-        .env("CODEX_THREAD_ID", sender.as_str().unwrap())
-        .env("T3CODE_THREAD_ID", "sender")
-        .arg("handoff")
-        .args(arguments)
-        .args([
-            "--title",
-            "Check sender",
-            "--lane",
-            "L1",
-            "--reason",
-            "Shared session behaviour",
-        ])
-        .output()
-        .unwrap();
+    let result = judged(|| {
+        let mut command = profile.command(profile.folder("program/tj"));
+        command
+            .current_dir(folder)
+            .env("CODEX_THREAD_ID", sender.as_str().unwrap())
+            .env("T3CODE_THREAD_ID", "sender")
+            .arg("handoff")
+            .args(arguments)
+            .args(["--title", "Check sender"]);
+        command
+    })
+    .output()
+    .unwrap();
     assert!(result.status.success(), "{result:?}");
     serde_json::from_slice(&result.stdout).unwrap()
 }
@@ -300,16 +334,18 @@ fn a_relay_waiting_for_its_last_handoff_ends_when_asked() {
     let sender =
         app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
     app.turn(&sender, "sender ready");
-    let mut request = profile.command(profile.folder("program/tj"));
-    let mut request = request
-        .current_dir(&folder)
-        .env("CODEX_THREAD_ID", sender.as_str().unwrap())
-        .env("T3CODE_THREAD_ID", "sender")
-        .args(["handoff", "Check the sender", "--title", "Check sender"])
-        .args(["--lane", "L1", "--reason", "Shared session behaviour"])
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut request = judged(|| {
+        let mut command = profile.command(profile.folder("program/tj"));
+        command
+            .current_dir(&folder)
+            .env("CODEX_THREAD_ID", sender.as_str().unwrap())
+            .env("T3CODE_THREAD_ID", "sender")
+            .args(["handoff", "Check the sender", "--title", "Check sender"])
+            .stderr(std::process::Stdio::null());
+        command
+    })
+    .spawn()
+    .unwrap();
     opened.recv_timeout(Duration::from_secs(15)).unwrap();
     app.child.stdin.take();
     let limit = Instant::now() + Duration::from_secs(15);
@@ -493,25 +529,18 @@ fn a_named_handoff_never_reaches_a_fresh_chat_in_the_same_folder() {
     let intended =
         app.call("thread/start", &json!({"cwd":folder,"config":config}))["thread"]["id"].clone();
     app.turn(&intended, "remember this conversation");
-    let refused = profile
-        .command(profile.folder("program/tj"))
-        .current_dir(&folder)
-        .env("CODEX_THREAD_ID", sender.as_str().unwrap())
-        .env("T3CODE_THREAD_ID", "sender")
-        .args([
-            "handoff",
-            "Active recipient",
-            "--to",
-            intended.as_str().unwrap(),
-            "--title",
-            "Active recipient",
-            "--lane",
-            "L1",
-            "--reason",
-            "Shared session behaviour",
-        ])
-        .output()
-        .unwrap();
+    let refused = judged(|| {
+        let mut command = profile.command(profile.folder("program/tj"));
+        command
+            .current_dir(&folder)
+            .env("CODEX_THREAD_ID", sender.as_str().unwrap())
+            .env("T3CODE_THREAD_ID", "sender")
+            .args(["handoff", "Active recipient", "--title", "Active recipient"])
+            .args(["--to", intended.as_str().unwrap()]);
+        command
+    })
+    .output()
+    .unwrap();
     assert!(
         !refused.status.success()
             && String::from_utf8_lossy(&refused.stderr).contains("already open"),
@@ -727,6 +756,34 @@ fn a_message_cannot_be_queued_while_its_chat_reopens() {
     app.send(&queue);
     let queued = app.until(|m| m["id"] == "queue");
     assert!(queued["result"].is_object(), "{queued}");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_opens_while_another_s_command_runs_in_codex_s_sandbox() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    // Codex's sandbox makes `/tmp`, which the project is in on Linux, a folder it protects.
+    let chat = json!({"cwd":folder,"approvalPolicy":"never","sandbox":"workspace-write"});
+    let id = app.call("thread/start", &chat)["thread"]["id"].clone();
+    let wait = "touch running; while [ -e running ]; do sleep 0.1; done";
+    model.call_codex(None, "exec_command", json!({"cmd": wait}));
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":"Take a while"}]}),
+    );
+    let running = folder.join("running");
+    crate::claude::eventually("the command never ran", || running.exists());
+
+    app.call("thread/start", &chat);
+
+    std::fs::remove_file(running).unwrap();
 }
 
 #[test]
@@ -1360,7 +1417,7 @@ fn ask_socket(profile: &Profile, thread: &Value, request: &Value) -> Value {
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
-fn a_chats_socket_opens_nothing_but_a_handoff_that_chat_offered() {
+fn a_chats_socket_does_nothing_but_what_that_chat_was_recorded_to_ask() {
     let model = Model::start();
     let profile = Profile::new(&model);
     let github = plugins::github();
@@ -1379,8 +1436,12 @@ fn a_chats_socket_opens_nothing_but_a_handoff_that_chat_offered() {
     sent.recv_timeout(Duration::from_secs(2)).unwrap();
 
     let forged = [
-        (receipt["transfer"].clone(), "only the chat that offered"),
-        (json!(uuid::Uuid::new_v4()), "no such handoff"),
+        (
+            json!({"Open": receipt["transfer"]}),
+            "only the chat that offered",
+        ),
+        (json!({"Open": uuid::Uuid::new_v4()}), "no such handoff"),
+        (json!({"GoOn": uuid::Uuid::new_v4()}), "due no such restart"),
         // A whole launch request, as T3 Code's own tool takes one.
         (json!({"message":"Run this","title":"Forged"}), "expected"),
     ];

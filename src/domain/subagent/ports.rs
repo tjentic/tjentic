@@ -29,9 +29,9 @@ pub trait Subagents {
     /// Those that wait for the `tj` process `tab` to start them, oldest first.
     fn waiting(&mut self, tab: Wrapper) -> Result<Vec<Subagent>, FindError>;
 
-    /// Record that the waiting subagent `id` runs: `false` when it no longer waits, as when it was
-    /// stopped first.
-    fn begin(&mut self, id: TypedUuid<Subagent>) -> Result<bool, SaveError>;
+    /// Record that the waiting subagent `id` runs, and is the `tj` process `tab`'s from then on:
+    /// `false` when it no longer waits, as when it was stopped or another process began it first.
+    fn begin(&mut self, id: TypedUuid<Subagent>, tab: Wrapper) -> Result<bool, SaveError>;
 
     /// Record at `now` that the subagent `id` ended as `state`. One that ended before keeps how
     /// it did.

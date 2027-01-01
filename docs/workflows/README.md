@@ -30,7 +30,7 @@ notice. The title names the recipient's tab and
 TJ sets the model and effort from the lane. It refuses what can't be handed off at the first call,
 before the agent judges anything.
 
-In [T3 Code with TJ](../sessions/README.md#start-a-chat-in-t3-code), the same command or TJ's `handoff` tool opens a chat in the sender's project, worktree and environment. It uses the sender's provider for the same client. If the lane calls for another client with several providers, TJ lists them and refuses the handoff. A transfer ID on the first line gives the recipient the item once. A fork cannot claim it from the copied history.
+In [T3 Code with TJ](../sessions/README.md#start-a-chat-in-t3-code), the same command or TJ's `lane` tool opens a chat in the sender's project, worktree and environment. It uses the sender's provider for the same client. If the lane calls for another client with several providers, TJ lists them and refuses the handoff. A transfer ID on the first line gives the recipient the item once. A fork cannot claim it from the copied history.
 
 In a terminal, TJ opens a new tab. Each item has one owning session, and the client compacts its context there when it fills. TJ refuses a session's handoff in these cases:
 

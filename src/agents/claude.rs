@@ -60,16 +60,13 @@ use questions::consent::Consent;
 /// The tools a TJ session never offers. The `=` form keeps each variadic flag from taking the next
 /// argument, and the shell's patterns are guardrails, not locks: the shell holds your `gh` login
 /// and can start any program.
-const DISALLOWED: [&str; 2] = [
+const DISALLOWED: [&str; 14] = [
     // Claude's feedback to its vendor, since TJ's `report` takes errors.
     "--disallowedTools=SendFeedback",
     // Setting a commit's status, which only `tj review` does.
     "--disallowedTools=Bash(gh api *statuses*)",
-];
-
-/// Every way to start another agent but TJ's own, which has the work judged first and sets its
-/// model from the lane. A session in a terminal offers none of them.
-const AGENTS: [&str; 12] = [
+    // Every way to start another agent but TJ's own, which has the work judged first and sets its
+    // model from the lane.
     "--disallowedTools=Agent",
     "--disallowedTools=Workflow",
     "--disallowedTools=Bash(claude -p *)",
@@ -463,6 +460,11 @@ impl ports::Driver for Driver {
 }
 
 impl Driver {
+    /// What TJ tells an agent whose session a person sees.
+    fn hints() -> String {
+        format!("{}\n\n{}", handoff::hint(), restart::HINT)
+    }
+
     fn instructions(hints: &str, start: &Start, always_on: &str) -> String {
         let mut hint = format!("{hints}\n");
         if let Some(notes) = &start.notes {
@@ -529,7 +531,7 @@ impl Driver {
                     Some(original) => Some(self.mode(original)),
                     None => self.permission_mode.clone(),
                 },
-                format!("{}\n\n{}", handoff::hint(), restart::HINT),
+                Self::hints(),
             ),
             Seen::Headless { mode } => (
                 HEADLESS.iter().map(OsString::from).collect(),
@@ -552,7 +554,7 @@ impl Driver {
             "--system-prompt-snapshot".into(),
             "off".into(),
         ]);
-        arguments.extend(DISALLOWED.iter().chain(&AGENTS).map(OsString::from));
+        arguments.extend(DISALLOWED.map(OsString::from));
         if let Some(mode) = mode {
             arguments.push(format!("{PERMISSION_MODE}{mode}").into());
         }

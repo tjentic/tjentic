@@ -6,7 +6,10 @@
 //! skill = "agent:lanes"   # one of the project's plugins' skills
 //! ```
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -117,14 +120,22 @@ pub fn text(worktree: &Worktree, plugins: &[Replica]) -> Result<String, ReadErro
 pub struct Guide(Option<PathBuf>);
 
 impl Guide {
+    const FILE: &str = "lanes.md";
+
     /// The guide in the folder `launch`, or TJ's own for a session TJ didn't open.
     pub fn new(launch: Option<PathBuf>) -> Self {
-        Self(launch.map(|folder| folder.join("lanes.md")))
+        Self(launch.map(|folder| folder.join(Self::FILE)))
     }
 
     /// Keep `text` for the launch's agents.
     pub fn write(&self, text: &str) -> io::Result<()> {
         self.0.as_ref().map_or(Ok(()), |file| fs::write(file, text))
+    }
+
+    /// Give the launch in the folder `open` the text of the one in `prepared`.
+    pub(crate) fn renew(open: &Path, prepared: &Path) -> io::Result<()> {
+        // In one step, since an agent may be reading it.
+        fs::rename(prepared.join(Self::FILE), open.join(Self::FILE))
     }
 }
 

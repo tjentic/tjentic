@@ -286,10 +286,15 @@ impl<'a> Chat<'a> {
 
     /// Have the project select `plugin` alone.
     fn selects(&self, plugin: &str) {
+        self.selects_instead("notes", plugin);
+    }
+
+    /// Have the project select `plugin` in place of `old`.
+    fn selects_instead(&self, old: &str, plugin: &str) {
         for file in [".claude/settings.json", ".codex/config.toml"] {
             let file = self.folder.join(file);
             let own = fs::read_to_string(&file).unwrap();
-            let selected = own.replace("notes@", &format!("{plugin}@"));
+            let selected = own.replace(&format!("{old}@"), &format!("{plugin}@"));
             fs::write(file, selected).unwrap();
         }
     }
@@ -665,6 +670,17 @@ fn a_chat_that_cannot_restart_stays_open_as_it_was() {
             !went_on.contains("TJ restarted this session"),
             "{client:?}: {went_on}"
         );
+
+        // A later one that works isn't taken for it.
+        chat.selects_instead("absent", "notes");
+        chat.judges(TASK, json!({"place": "here", "lane": "L6"}));
+        let _ = chat.asked();
+        let sent = chat.asked();
+        let message = sent["message"].as_str().unwrap();
+        let selection = chat.clerical();
+        chat.moves(&selection);
+        chat.turn(message, &selection);
+        chat.ran_on_clerical(&model.request_with(message).unwrap());
     }
 }
 

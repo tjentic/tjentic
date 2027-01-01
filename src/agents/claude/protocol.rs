@@ -455,7 +455,6 @@ enum Control {
     SetModel {},
     SetPermissionMode {},
     SetMaxThinkingTokens {},
-    McpToggle {},
     // These give a running process another folder, whose files TJ hasn't checked and whose
     // project can select other standards.
     SetCwd {},
@@ -479,10 +478,6 @@ enum Control {
 impl Control {
     /// Whether it changes the running process, which another one knows nothing of.
     fn changes_process(&self) -> bool {
-        // Another process reads what is on disk anew by itself.
-        if let Self::ReloadPlugins { add_plugins } = self {
-            return !add_plugins.is_null();
-        }
         matches!(
             self,
             Self::Initialize { .. }
@@ -491,7 +486,6 @@ impl Control {
                 | Self::SetModel {}
                 | Self::SetPermissionMode {}
                 | Self::SetMaxThinkingTokens {}
-                | Self::McpToggle {}
         )
     }
 }
@@ -555,7 +549,6 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
             | Control::SetModel {}
             | Control::SetPermissionMode {}
             | Control::SetMaxThinkingTokens {}
-            | Control::McpToggle {}
             | Control::SetCwd {}
             | Control::ClaimSession {}
             | Control::RegisterRepoRoot {}

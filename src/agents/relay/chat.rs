@@ -189,6 +189,11 @@ impl<'a> Chat<'a> {
         matches!(*self.due(), Some(Due::ByRelay(_)))
     }
 
+    /// Whether the app is to open its client again.
+    pub(super) fn is_due_by_app(&self) -> bool {
+        matches!(*self.due(), Some(Due::ByApp(_)))
+    }
+
     /// Record what the user's message says of its restart: one that `is_next` runs after the app
     /// restarted the chat, and one that joins the turn before that doesn't.
     pub(super) fn went_on(&self, is_next: bool) {

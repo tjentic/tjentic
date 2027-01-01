@@ -125,8 +125,9 @@ impl<'a> Conversation<'a> {
 
     /// Prepare for the user message `msg`. A refusal ends the chat with the code returned.
     fn user(&mut self, msg: &mut Value) -> Result<Option<ExitCode>> {
-        self.threads
-            .correct(self.id, &mut msg["message"]["content"]);
+        if let Some(content) = msg.pointer_mut("/message/content") {
+            self.threads.correct(self.id, content);
+        }
         let text = Block::first_text(&msg["message"]["content"]);
         let is_next = self.state.is_idle();
         match self.threads.turn(self.id, None, text.into_iter(), is_next) {

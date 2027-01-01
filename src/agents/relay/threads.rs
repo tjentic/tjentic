@@ -109,7 +109,7 @@ pub(in crate::agents) struct Threads<'a> {
 struct Running<'a> {
     chat: Chat<'a>,
     admitted: ResolvedFolder,
-    /// Why its last restart failed, until its agent hears.
+    /// Why its last restart failed, where that did.
     failed: Option<String>,
 }
 
@@ -375,14 +375,12 @@ impl<'a> Threads<'a> {
         let Some(running) = self.live.get_mut(&id) else {
             return false;
         };
-        let is_changed = running
-            .failed
-            .as_ref()
-            .is_some_and(|why| content.reword(restart::CONTINUE, &restart::undone(why)));
-        if is_changed {
+        // One the app does itself is done once its message comes.
+        if running.chat.is_due_by_app() {
             running.failed = None;
         }
-        is_changed
+        let failed = running.failed.as_ref();
+        failed.is_some_and(|why| content.reword(restart::CONTINUE, &restart::undone(why)))
     }
 
     pub(in crate::agents) fn close(&mut self, id: Uuid) {

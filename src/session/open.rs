@@ -311,12 +311,6 @@ impl Session {
         self.launch.as_ref()
     }
 
-    /// The folder its conversation is in, which a copy of it opens in too, unless it was opened
-    /// without TJ.
-    pub fn folder(&self) -> Option<&Path> {
-        self.launch().map(|launch| &*launch.placement().cwd)
-    }
-
     /// The model and effort its conversation last ran with, where its client's history says.
     pub fn running(&self, folders: &Folders) -> Result<Option<Setting>, records::ReadError> {
         Ok(Last::of(self.conversation, folders)?.setting)
@@ -444,6 +438,12 @@ impl Session {
     pub fn is_relayed(&self) -> bool {
         self.own_launch()
             .is_some_and(|launch| relay::runs(launch.wrapper()))
+    }
+
+    /// The folder a copy of it stays in, where the app that shows it makes the copy.
+    pub fn copied_in(&self) -> Option<&Path> {
+        let launch = self.own_launch().filter(|_| self.is_relayed());
+        launch.map(|launch| &*launch.placement().cwd)
     }
 
     /// Whether another session's agent started it.

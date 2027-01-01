@@ -280,7 +280,7 @@ pub(super) impl Session {
         };
         let own = self.conversation();
         let is_copy = *context == Context::Conversation;
-        let folder = self.folder().filter(|_| is_copy).map(Path::to_path_buf);
+        let folder = self.copied_in().filter(|_| is_copy).map(Path::to_path_buf);
         Ok(Some(Assignment {
             item: task,
             next,
@@ -289,10 +289,7 @@ pub(super) impl Session {
             title: Some(title.clone()),
             client: own.client(),
             sender: Some(own),
-            tree: match &folder {
-                Some(folder) => Worktree::discover(folder)?,
-                None => Worktree::discover(invocation.directory()?)?,
-            },
+            tree: Worktree::discover(invocation.directory()?)?,
             folder,
         }))
     }

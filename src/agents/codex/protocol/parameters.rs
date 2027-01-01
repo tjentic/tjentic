@@ -756,7 +756,9 @@ mod tests {
         let [state, root] = [(); 2].map(|()| tempfile::tempdir().unwrap());
         let trust = Trust::new(state.path(), None, [".codex"]);
         // A folder with nothing an agent reads needs no yes.
-        std::fs::create_dir(root.path().join(".codex")).unwrap();
+        let read = root.path().join(".codex");
+        std::fs::create_dir(&read).unwrap();
+        std::fs::write(read.join("config.toml"), "").unwrap();
         for named in [
             json!({"dynamicTools":[{"inputSchema":{"properties":{"cwd":{"type":"string"}}}}]}),
             json!({"outputSchema":{"properties":{"cwd":{"type":"string"}}}}),

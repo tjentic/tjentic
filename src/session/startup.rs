@@ -1027,6 +1027,7 @@ impl Preparation<'_> {
             None => Selection::default(),
         };
         pinned::note(&selection, say)?;
+        let vouched = selection.unvouched().is_none();
         let personal = selection
             .personal()
             .map(|(identity, _)| identity.clone())
@@ -1036,13 +1037,14 @@ impl Preparation<'_> {
         };
         if let Some(stale) = &prepared.stale {
             say(&format!(
-                "used the tommystandards marketplace at {}, as last read, because GitHub \
-                 couldn't be asked: {}",
+                "used the {} marketplace at {}, as last read, because GitHub couldn't be asked: {}",
+                stale.marketplace,
                 stale.commit.as_str(),
                 stale.reason
             ))
             .map_err(OpenError::Stale)?;
         }
+        pinned::note_unpinned(prepared.managed.marketplace(), &prepared.unpinned, say)?;
         let skills = prepared
             .replicas
             .iter()
@@ -1077,6 +1079,8 @@ impl Preparation<'_> {
             conversation: Conversation::New,
             folder: folder.to_path_buf(),
             plugins: prepared.replicas,
+            managed: prepared.managed,
+            vouched,
             always_on,
             covered,
             listing,

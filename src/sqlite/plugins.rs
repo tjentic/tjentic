@@ -8,19 +8,19 @@ use diesel::{
 
 use super::{
     DateTimeExt, Malformed, ReadError, SqliteConnectionExt, StorageError, Store,
-    schema::{copies, copy_files, loaded, marketplace},
+    schema::{copies, copy_files, loaded, marketplaces},
 };
 use crate::domain::{
     forge::{Oid, Repository},
     plugin::{
-        Name, Pin, Plugin, Revision, Source,
+        Name, Origin, Pin, Plugin, Revision, Source,
         replica::{Contents, Digest, File, Generation},
     },
     session::Wrapper,
 };
 use crate::folders::PathExt as _;
 
-/// The marketplace as TJ last read it.
+/// A marketplace as TJ last read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarketplaceRead {
     /// The commit read.
@@ -103,14 +103,23 @@ fn number(generation: Generation) -> Result<i64, StorageError> {
     Ok(i64::try_from(generation.get())?)
 }
 
+/// The key of `origin`'s row. GitHub ignores the case of a repository's name.
+fn key(origin: &Origin) -> (String, &str) {
+    (
+        origin.repository().to_string().to_ascii_lowercase(),
+        origin.reference().unwrap_or_default(),
+    )
+}
+
 impl Store {
-    /// The marketplace as TJ last read it, if it ever has.
-    pub fn marketplace(&mut self) -> Result<Option<MarketplaceRead>, ReadError> {
-        let row: Option<(String, Option<String>, String)> = marketplace::table
+    /// The marketplace at `origin` as TJ last read it, if it ever has.
+    pub fn marketplace(&mut self, origin: &Origin) -> Result<Option<MarketplaceRead>, ReadError> {
+        let row: Option<(String, Option<String>, String)> = marketplaces::table
+            .find(key(origin))
             .select((
-                marketplace::revision,
-                marketplace::etag,
-                marketplace::manifest,
+                marketplaces::revision,
+                marketplaces::etag,
+                marketplaces::manifest,
             ))
             .first(&mut self.connection)
             .optional()?;
@@ -124,27 +133,30 @@ impl Store {
         .transpose()
     }
 
-    /// Keep `read` as the marketplace TJ read last, at `at`.
+    /// Keep `read` as what TJ read last at `origin`, at `at`.
     pub fn record_marketplace(
         &mut self,
+        origin: &Origin,
         read: &MarketplaceRead,
         at: DateTime<Utc>,
     ) -> Result<(), StorageError> {
-        diesel::insert_into(marketplace::table)
+        let (repository, reference) = key(origin);
+        diesel::insert_into(marketplaces::table)
             .values((
-                marketplace::id.eq(1),
-                marketplace::revision.eq(read.commit.as_str()),
-                marketplace::etag.eq(read.etag.as_deref()),
-                marketplace::manifest.eq(&read.manifest),
-                marketplace::read_at.eq(at.stamp()),
+                marketplaces::repository.eq(repository),
+                marketplaces::reference.eq(reference),
+                marketplaces::revision.eq(read.commit.as_str()),
+                marketplaces::etag.eq(read.etag.as_deref()),
+                marketplaces::manifest.eq(&read.manifest),
+                marketplaces::read_at.eq(at.stamp()),
             ))
-            .on_conflict(marketplace::id)
+            .on_conflict((marketplaces::repository, marketplaces::reference))
             .do_update()
             .set((
-                marketplace::revision.eq(excluded(marketplace::revision)),
-                marketplace::etag.eq(excluded(marketplace::etag)),
-                marketplace::manifest.eq(excluded(marketplace::manifest)),
-                marketplace::read_at.eq(excluded(marketplace::read_at)),
+                marketplaces::revision.eq(excluded(marketplaces::revision)),
+                marketplaces::etag.eq(excluded(marketplaces::etag)),
+                marketplaces::manifest.eq(excluded(marketplaces::manifest)),
+                marketplaces::read_at.eq(excluded(marketplaces::read_at)),
             ))
             .execute(&mut self.connection)?;
         Ok(())

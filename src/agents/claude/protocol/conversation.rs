@@ -10,6 +10,7 @@ use crate::{
     },
     agents::trust::Trust,
     app,
+    domain::plugin::Managed,
 };
 use display_full_error::DisplayFullErrorExt as _;
 use serde::{Deserialize, de::IgnoredAny};
@@ -27,6 +28,7 @@ pub(super) struct Conversation<'a> {
     id: Uuid,
     trust: &'a Trust,
     threads: Threads<'a>,
+    managed: Managed,
     init: Option<(Vec<String>, String)>,
     own: Option<String>,
     pending: Option<Carrier>,
@@ -61,6 +63,7 @@ impl<'a> Conversation<'a> {
         id: Uuid,
         trust: &'a Trust,
         threads: Threads<'a>,
+        managed: Managed,
         init: Vec<String>,
         instructions: String,
     ) -> Self {
@@ -68,6 +71,7 @@ impl<'a> Conversation<'a> {
             id,
             trust,
             threads,
+            managed,
             init: Some((init, instructions)),
             own: None,
             pending: None,
@@ -508,7 +512,7 @@ impl Handler for Conversation<'_> {
             if matches!(request, Control::ApplyFlagSettings {}) {
                 // The project selects these, whatever the app's own settings say.
                 if let Some(plugins) = msg["request"]["settings"].get_mut("enabledPlugins") {
-                    relay::app_plugins(plugins);
+                    relay::app_plugins(plugins, &self.managed);
                 }
                 return Ok(Delivery::Replace(msg));
             }
@@ -581,7 +585,14 @@ mod tests {
     fn interrupt(cancel_queued: bool, response: &Value) -> (Vec<bool>, Value) {
         let trust = Trust::new(Path::new("/state"), None, [""; 0]);
         let id = Uuid::new_v4();
-        let mut chat = Conversation::new(id, &trust, Threads::default(), vec![], String::new());
+        let mut chat = Conversation::new(
+            id,
+            &trust,
+            Threads::default(),
+            Managed::default(),
+            vec![],
+            String::new(),
+        );
         chat.init = None;
         chat.failing = true;
         for uuid in ["first", "second"] {

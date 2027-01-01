@@ -11,7 +11,7 @@ use crate::{
     development::{self, CommandExt as _},
     domain::{
         client::Client,
-        plugin::{Identity, Marketplace, replica::Place},
+        plugin::{Identity, Managed, replica::Place},
         session::{Caller, Session, Start, State, Wrapper},
         standards::{Skills, coverage::Covered},
     },
@@ -27,6 +27,7 @@ use display_full_error::DisplayFullErrorExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     env,
     error::Error,
     ffi::OsStr,
@@ -51,7 +52,8 @@ pub(super) type Result<T> = std::result::Result<T, Failure>;
 // A relay must clear the previous standards record before sending a replacement.
 // The installed command reads a handoff's offer for the relay, and answers only its own parent.
 // It says whether a conversation keeps an assignment its client couldn't answer.
-const VERSION: u32 = 5;
+// A relay turns off only the plugins of the marketplace the installed command says it pins.
+const VERSION: u32 = 6;
 const PROTOCOL_QUERY: &str = "--tj-relay-protocol";
 
 /// The agent side of a launch. The host can run either protocol.
@@ -92,23 +94,46 @@ pub(super) struct Settings {
     pub(super) standards: Option<String>,
     pub(super) arguments: Vec<String>,
     pub(super) config: Value,
+    pub(super) managed: Pinned,
     /// Why the client won't run TJ's hook, which nobody else is told.
     #[serde(skip)]
     pub(super) unhooked: Option<String>,
 }
 
+/// The marketplace whose plugins TJ loads, as [`Managed`] holds it.
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Pinned {
+    marketplace: Option<String>,
+    left: BTreeSet<String>,
+}
+
+impl From<&Managed> for Pinned {
+    fn from(managed: &Managed) -> Self {
+        Self {
+            marketplace: managed.marketplace().map(str::to_owned),
+            left: managed.left().clone(),
+        }
+    }
+}
+
+impl From<&Pinned> for Managed {
+    fn from(pinned: &Pinned) -> Self {
+        Self::new(pinned.marketplace.clone(), pinned.left.clone())
+    }
+}
+
 /// The installed command chose the standards before seeing the app's settings.
-/// Remove the app's choices for those plugins before adding TJ's own.
-pub(super) fn managed(identity: &str) -> bool {
-    Marketplace::covers(identity)
+/// Remove the app's choices for those plugins, and for any TJ copy, before adding TJ's own.
+pub(super) fn managed(identity: &str, managed: &Managed) -> bool {
+    managed.covers(identity)
         || identity
             .rsplit_once('@')
             .is_some_and(|(_, market)| copies::is_copy(market))
 }
 
-pub(super) fn app_plugins(plugins: &mut Value) {
+pub(super) fn app_plugins(plugins: &mut Value, managed: &Managed) {
     if let Some(table) = plugins.as_object_mut() {
-        table.retain(|identity, _| !managed(identity));
+        table.retain(|identity, _| !self::managed(identity, managed));
     }
 }
 

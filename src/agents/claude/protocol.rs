@@ -16,7 +16,7 @@ use crate::{
     app,
     domain::{
         item::handoff,
-        plugin::{Identity, replica::Place},
+        plugin::{Identity, Managed, replica::Place},
         session::Start,
         standards::{Skills, coverage::Covered},
     },
@@ -188,6 +188,7 @@ impl Protocol for StreamJson {
             instructions: Driver::instructions(&handoff::chat_hint(), start, &body),
             arguments,
             config,
+            managed: (&start.managed).into(),
             ..Settings::default()
         })
     }
@@ -292,14 +293,15 @@ impl Protocol for StreamJson {
             Ok(settings) => settings,
             Err(error) => return refused_start(id, &error.display_full().to_string()),
         };
-        overlay(&mut settings, &selected.config);
+        let managed = Managed::from(&selected.managed);
+        overlay(&mut settings, &selected.config, &managed);
         for root in roots {
             for file in SettingsFile::of_project(&root) {
                 let theirs = match file.read() {
                     Ok(theirs) => theirs,
                     Err(error) => return refused_start(id, &error.display_full().to_string()),
                 };
-                for identity in ours(&theirs) {
+                for identity in ours(&theirs, &managed) {
                     settings["enabledPlugins"][identity] = json!(false);
                 }
             }
@@ -316,7 +318,7 @@ impl Protocol for StreamJson {
         stream::run(
             relay,
             command,
-            Conversation::new(id, &relay.trust, threads, init, instructions),
+            Conversation::new(id, &relay.trust, threads, managed, init, instructions),
         )
     }
 }
@@ -357,9 +359,9 @@ fn denied_tools() -> impl Iterator<Item = String> {
     })
 }
 
-fn overlay(settings: &mut Value, selected: &Value) {
+fn overlay(settings: &mut Value, selected: &Value, managed: &Managed) {
     if let Some(plugins) = settings.get_mut("enabledPlugins") {
-        relay::app_plugins(plugins);
+        relay::app_plugins(plugins, managed);
     }
     merge(settings, selected);
 }
@@ -496,6 +498,8 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -515,14 +519,16 @@ mod tests {
 
     #[test]
     fn app_settings_cannot_add_an_unselected_standard() {
-        let mut settings = json!({"enabledPlugins":{"extra@other":true, "old@tjentic":true, "other@tommystandards":true}, "theme":"dark"});
+        let mut settings =
+            json!({"enabledPlugins":{"extra@other":true, "other@acme":true}, "theme":"dark"});
         overlay(
             &mut settings,
-            &json!({"enabledPlugins":{"selected@tommystandards":false}}),
+            &json!({"enabledPlugins":{"selected@acme":false}}),
+            &Managed::new(Some("acme".to_owned()), BTreeSet::default()),
         );
         assert_eq!(
             settings,
-            json!({"enabledPlugins":{"extra@other":true,"selected@tommystandards":false}, "theme":"dark"})
+            json!({"enabledPlugins":{"extra@other":true,"selected@acme":false}, "theme":"dark"})
         );
     }
 }

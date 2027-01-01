@@ -255,7 +255,7 @@ fn an_agent_judges_by_the_skill_its_main_branch_names_as_its_session_loaded_it()
 fn a_session_whose_project_names_a_skill_it_lacks_does_not_start() {
     for (setting, why) in [
         ("skill = \"example:missing\"", "example:missing"),
-        ("skill = \"acme:guide\"", "selects no plugin acme"),
+        ("skill = \"acme:guide\"", "holds no plugin acme at a pin"),
         ("skill = \"guide\"", "names no skill"),
         ("skil = \"example:guide\"", "holds only `skill`"),
     ] {

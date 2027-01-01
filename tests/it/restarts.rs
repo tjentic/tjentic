@@ -17,6 +17,7 @@ use serde_json::json;
 use super::{
     Reaper,
     claude::{Rig, after, eventually, git, in_kitty},
+    local_github::settings,
     scratch, signal, sql, state,
 };
 
@@ -155,10 +156,9 @@ fn client(rig: &Rig) -> String {
 
 /// Select `acme` beside `example` in the project, and commit it.
 fn select_acme(rig: &Rig) {
-    let settings =
-        r#"{"enabledPlugins": {"acme@tommystandards": true, "example@tommystandards": true}}"#;
-    let codex = "[plugins.\"acme@tommystandards\"]\nenabled = true\n\n\
-                 [plugins.\"example@tommystandards\"]\nenabled = true\n";
+    let settings = settings(&["acme@acme", "example@acme"]);
+    let codex = "[plugins.\"acme@acme\"]\nenabled = true\n\n\
+                 [plugins.\"example@acme\"]\nenabled = true\n";
     fs::write(rig.project.join(".claude/settings.json"), settings).unwrap();
     fs::write(rig.project.join(".codex/config.toml"), codex).unwrap();
     git(&rig.project, &["add", "."]);

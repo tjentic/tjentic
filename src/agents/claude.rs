@@ -36,7 +36,7 @@ use crate::{
     domain::{
         client::Client,
         item::handoff,
-        plugin::{Identity, Marketplace, replica::Place},
+        plugin::{Identity, Managed, replica::Place},
         session::{
             Conversation, Handle, Screen, Start, ports,
             restart::{self, Activity, ELSEWHERE},
@@ -250,28 +250,28 @@ impl Driver {
     }
 
     /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and of
-    /// every other plugin of the tommystandards marketplace, or of one it replaced, that the
-    /// profile's settings or a project's settings enable, in the folder or above it up to its
-    /// repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
-    /// It also gives Claude's skill list room for `listing` characters with every description,
-    /// as [`listing_fraction`] says, on top of the share those files give it, or Claude's
-    /// default where none does, which the skills TJ doesn't read keep, as without TJ.
-    /// It gives Claude the memory notes, as [`memory::add`] says. And it keeps a lane's model and
-    /// effort from being changed, as [`Variables::fix`] says.
+    /// every other plugin of its marketplace that [`Start::managed`] covers, that the profile's
+    /// settings or a project's settings enable, in the folder or above it up to its repository's
+    /// root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4). It also gives
+    /// Claude's skill list room for `listing` characters with every description, as
+    /// [`listing_fraction`] says, on top of the share those files give it, or Claude's default
+    /// where none does, which the skills TJ doesn't read keep, as without TJ. And it gives Claude
+    /// the memory notes, as [`memory::add`] says. And it keeps a lane's model and effort from being
+    /// changed, as [`Variables::fix`] says.
     fn settings(&self, start: &Start, listing: usize) -> Result<Value, StartError> {
         let mut files = vec![SettingsFile(self.profile.join("settings.json"))];
         files.extend(SettingsFile::of_project(&start.folder));
         let mut off = BTreeMap::new();
-        for plugin in &start.plugins {
-            off.insert(
-                format!("{}@{}", plugin.revision().plugin(), Marketplace::NAME),
-                false,
-            );
+        if let Some(marketplace) = start.managed.marketplace() {
+            off.extend(start.plugins.iter().map(|plugin| {
+                let identity = format!("{}@{marketplace}", plugin.revision().plugin());
+                (identity, false)
+            }));
         }
         let mut own: Option<f64> = None;
         for file in files {
             let settings = file.read()?;
-            off.extend(ours(&settings).map(|identity| (identity.clone(), false)));
+            off.extend(ours(&settings, &start.managed).map(|identity| (identity.clone(), false)));
             // `--settings` outranks the files, so the largest share one of them sets is kept.
             if let Some(theirs) = settings.get(LISTING_SHARE).and_then(Value::as_f64) {
                 own = Some(own.map_or(theirs, |own| own.max(theirs)));
@@ -653,13 +653,13 @@ fn listing_fraction(listing: usize) -> f64 {
     f64::from(listing) / f64::from(SMALLEST_WINDOW * CHARACTERS_PER_TOKEN)
 }
 
-/// The plugins that `settings` turns on or off and TJ loads at a pin.
-fn ours(settings: &Value) -> impl Iterator<Item = &String> {
+/// The plugins that `settings` turns on or off and `managed` covers.
+fn ours<'a>(settings: &'a Value, managed: &'a Managed) -> impl Iterator<Item = &'a String> {
     let named = settings.get("enabledPlugins").and_then(Value::as_object);
     named
         .into_iter()
         .flat_map(serde_json::Map::keys)
-        .filter(|identity| Marketplace::covers(identity))
+        .filter(|identity| managed.covers(identity))
 }
 
 /// A Claude settings file, which may enable plugins.
@@ -701,6 +701,8 @@ impl SettingsFile {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use newtype_uuid::TypedUuid;
 
     use super::*;
@@ -753,6 +755,8 @@ mod tests {
                     self.path("revisions/example/0000000003-aaaaaaa"),
                     None,
                 )],
+                managed: Managed::new(Some("acme".to_owned()), BTreeSet::from(["left".to_owned()])),
+                vouched: true,
                 always_on: Skills::new([]),
                 covered: Vec::new(),
                 listing: 12_000,
@@ -839,7 +843,7 @@ mod tests {
     #[test]
     fn a_new_conversation_gets_its_id_and_tj_s_plugins_instructions_and_tools() {
         let rig = Rig::new(
-            r#""example@tommystandards": true, "old@tjentic-learning": true, "own@elsewhere": true"#,
+            r#""example@acme": true, "old@acme": true, "left@acme": true, "own@elsewhere": true"#,
         );
 
         let screen = rig.screen(&rig.start(Conversation::New));
@@ -862,7 +866,7 @@ mod tests {
         assert_eq!(
             settings,
             json!({
-                "enabledPlugins": {"example@tommystandards": false, "old@tjentic-learning": false},
+                "enabledPlugins": {"example@acme": false, "old@acme": false},
                 // Claude's default 1%, and room for the 12,000 characters the start's skills
                 // take in a 200,000-token window.
                 "skillListingBudgetFraction": 0.025,

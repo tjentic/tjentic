@@ -34,9 +34,9 @@ const SETTLED: &str = "These are settled decisions of TJ's review, not findings:
     paths and critical paths are read there, so a pull request can't choose its own review.\n\
     - TJ fetches from github.com over HTTPS, not from the clone's remotes, so a private \
     repository needs an HTTPS credential; the documentation says so.\n\
-    - The conventions are those of the tommystandards marketplace's plugins the base branch \
-    selects, plus those the pull request adds, read from TJ's own copies at the marketplace's pins; \
-    the comment names a selected plugin of another marketplace as not reviewed against.";
+    - The conventions are those of the plugins the base branch selects from the marketplace it \
+    declares, plus those the pull request adds from it, read from TJ's own copies at the \
+    marketplace's pins; the comment names a selected plugin TJ doesn't pin as not reviewed against.";
 
 /// How the reviewer rates a finding, since a `CRITICAL` or `HIGH` one blocks the merge.
 const RATING: &str = "Rate its severity by how likely it is in real use and what it does then, \

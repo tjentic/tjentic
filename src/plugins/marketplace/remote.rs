@@ -12,6 +12,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use thiserror::Error;
 use ureq::Agent;
 use url::Url;
@@ -22,7 +23,7 @@ use crate::{
     domain::{
         forge::Oid,
         plugin::{
-            Marketplace,
+            Marketplace, Origin,
             ports::{Pins, PinsError, Reading},
         },
     },
@@ -30,13 +31,10 @@ use crate::{
     sqlite::{StorageError, Store, plugins::MarketplaceRead, worker::Worker},
 };
 
-/// The marketplace's repository on GitHub.
-const REPOSITORY: &str = "repos/tommystandards/marketplace";
-
 /// How often a request waiting for GitHub checks whether it was stopped.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
-/// `tommystandards/marketplace` on GitHub, read through its REST API.
+/// The marketplaces on GitHub, read through its REST API.
 #[derive(Debug, Clone)]
 pub struct Remote {
     api: Url,
@@ -84,7 +82,7 @@ pub enum GitHubError {
         #[source]
         source: ureq::Error,
     },
-    /// The default branch's commit isn't one.
+    /// The marketplace's commit isn't one.
     #[error("GitHub named the marketplace's commit {0:?}")]
     Commit(String),
     /// GitHub said nothing changed, though TJ had read nothing to compare.
@@ -121,7 +119,7 @@ enum FetchError {
     Store(#[from] StorageError),
 }
 
-/// What GitHub said about the default branch.
+/// What GitHub said about the commit a marketplace is read at.
 enum Head {
     /// It is where it was.
     Unchanged,
@@ -130,7 +128,7 @@ enum Head {
 }
 
 impl Remote {
-    /// The marketplace through the API at `api`, such as [`github::API`], sending `token` when
+    /// Marketplaces read through the API at `api`, such as [`github::API`], sending `token` when
     /// given.
     pub fn new(api: Url, token: Option<String>) -> Self {
         Self {
@@ -249,10 +247,12 @@ impl Remote {
         Ok((status, etag, body))
     }
 
-    /// The default branch's commit, or that it is unchanged since `last`.
-    fn head(&self, last: Option<&MarketplaceRead>) -> Result<Head, GitHubError> {
+    /// The commit `origin` is read at now, or that it is unchanged since `last`.
+    fn head(&self, origin: &Origin, last: Option<&MarketplaceRead>) -> Result<Head, GitHubError> {
+        // A branch's name may hold `/`, `#` or `%`.
+        let reference = utf8_percent_encode(origin.reference().unwrap_or("HEAD"), NON_ALPHANUMERIC);
         let (status, etag, body) = self.get(
-            &format!("{REPOSITORY}/commits/HEAD"),
+            &format!("repos/{}/commits/{reference}", origin.repository()),
             "application/vnd.github.sha",
             last.and_then(|last| last.etag.as_deref()),
         )?;
@@ -264,11 +264,12 @@ impl Remote {
         Ok(Head::At(commit, etag))
     }
 
-    /// The marketplace's manifest at `commit`.
-    fn manifest(&self, commit: &Oid) -> Result<String, GitHubError> {
+    /// The manifest `origin`'s repository holds at `commit`.
+    fn manifest(&self, origin: &Origin, commit: &Oid) -> Result<String, GitHubError> {
         let (_, _, body) = self.get(
             &format!(
-                "{REPOSITORY}/contents/.claude-plugin/marketplace.json?ref={}",
+                "repos/{}/contents/.claude-plugin/marketplace.json?ref={}",
+                origin.repository(),
                 commit.as_str()
             ),
             "application/vnd.github.raw",
@@ -277,50 +278,60 @@ impl Remote {
         Ok(body)
     }
 
-    /// The marketplace at its default branch's commit, read as before when GitHub says it is
+    /// The marketplace at `origin`, read as before when GitHub says it is
     /// unchanged, so that costs one 304. Only a new commit's manifest is fetched, and it is
     /// kept in `store` at `now`.
     fn fetch(
         &self,
         store: &mut Store,
+        origin: &Origin,
         last: Option<MarketplaceRead>,
         now: DateTime<Utc>,
     ) -> Result<(MarketplaceRead, Marketplace), FetchError> {
-        let current = match self.head(last.as_ref())? {
+        let current = match self.head(origin, last.as_ref())? {
             Head::Unchanged => last.ok_or(GitHubError::Unchanged)?,
             Head::At(commit, etag) => match last {
                 Some(last) if last.commit == commit => {
                     let read = MarketplaceRead { etag, ..last };
-                    store.record_marketplace(&read, now)?;
+                    store.record_marketplace(origin, &read, now)?;
                     read
                 }
                 _ => {
-                    let manifest = self.manifest(&commit)?;
-                    parse(&commit, &manifest)?;
+                    let manifest = self.manifest(origin, &commit)?;
+                    parse(origin, &commit, &manifest)?;
                     let read = MarketplaceRead {
                         commit,
                         etag,
                         manifest,
                     };
-                    store.record_marketplace(&read, now)?;
+                    store.record_marketplace(origin, &read, now)?;
                     read
                 }
             },
         };
-        let marketplace = parse(&current.commit, &current.manifest)?;
+        let marketplace = parse(origin, &current.commit, &current.manifest)?;
         Ok((current, marketplace))
     }
 
-    /// The marketplace at its default branch's commit now, or, when GitHub can't be asked or
+    /// The marketplace at `origin` now, or, when GitHub can't be asked or
     /// its answer can't be read, as `store` kept it last, saying why. A manifest TJ refuses is
     /// refused, naming why, and so is a store that can't keep what GitHub gave: the last read
     /// stands in only for GitHub. A read stopped by the process's ending gives
     /// [`PinsError::Stopped`], not the last read.
-    pub fn read(&self, store: &mut Store, now: DateTime<Utc>) -> Result<Reading, PinsError> {
+    pub fn read(
+        &self,
+        store: &mut Store,
+        origin: &Origin,
+        now: DateTime<Utc>,
+    ) -> Result<Reading, PinsError> {
+        let unavailable = |error| PinsError::Unavailable {
+            marketplace: origin.name().to_owned(),
+            source: Box::new(error),
+        };
         let last = store
-            .marketplace()
+            .marketplace(origin)
             .map_err(|error| PinsError::Store(Box::new(error)))?;
-        let error = match self.fetch(store, last.clone(), now) {
+        let error = match self.fetch(store, origin, last.clone(), now) {
             Ok((read, marketplace)) => {
                 return Ok(Reading {
                     commit: read.commit,
@@ -333,14 +344,18 @@ impl Remote {
             Err(FetchError::GitHub(GitHubError::Stopped { .. })) => return Err(PinsError::Stopped),
             Err(FetchError::GitHub(
                 error @ (GitHubError::Parse { .. } | GitHubError::Manifest { .. }),
-            )) => return Err(PinsError::Refused(Box::new(error))),
+            )) => {
+                return Err(PinsError::Refused {
+                    marketplace: origin.name().to_owned(),
+                    source: Box::new(error),
+                });
+            }
             Err(FetchError::GitHub(error)) => error,
         };
         let Some(last) = last else {
-            return Err(PinsError::Unavailable(Box::new(error)));
+            return Err(unavailable(error));
         };
-        let marketplace = parse(&last.commit, &last.manifest)
-            .map_err(|error| PinsError::Unavailable(Box::new(error)))?;
+        let marketplace = parse(origin, &last.commit, &last.manifest).map_err(unavailable)?;
         Ok(Reading {
             commit: last.commit,
             marketplace,
@@ -349,8 +364,8 @@ impl Remote {
     }
 }
 
-/// The marketplace `text`, its manifest at `commit`, lists.
-fn parse(commit: &Oid, text: &str) -> Result<Marketplace, GitHubError> {
+/// The marketplace `text`, `origin`'s manifest at `commit`, lists.
+fn parse(origin: &Origin, commit: &Oid, text: &str) -> Result<Marketplace, GitHubError> {
     let manifest: Manifest =
         serde_json::from_str(text.without_byte_order_mark()).map_err(|source| {
             GitHubError::Parse {
@@ -358,13 +373,15 @@ fn parse(commit: &Oid, text: &str) -> Result<Marketplace, GitHubError> {
                 source,
             }
         })?;
-    Marketplace::try_from(manifest).map_err(|source| GitHubError::Manifest {
-        commit: commit.as_str().to_owned(),
-        source,
-    })
+    manifest
+        .into_marketplace(origin, commit)
+        .map_err(|source| GitHubError::Manifest {
+            commit: commit.as_str().to_owned(),
+            source,
+        })
 }
 
-/// The marketplace's pins as a session reads them: from GitHub, kept in the store the worker
+/// A marketplace's pins as a session reads them: from GitHub, kept in the store the worker
 /// owns.
 pub struct Followed<'a> {
     remote: Remote,
@@ -379,10 +396,10 @@ impl<'a> Followed<'a> {
 }
 
 impl Pins for Followed<'_> {
-    async fn read(&self) -> Result<Reading, PinsError> {
-        let remote = self.remote.clone();
+    async fn read(&self, origin: &Origin) -> Result<Reading, PinsError> {
+        let (remote, origin) = (self.remote.clone(), origin.clone());
         self.worker
-            .run(move |store| remote.read(store, Utc::now()))
+            .run(move |store| remote.read(store, &origin, Utc::now()))
             .await
             .map_err(|error| PinsError::Store(Box::new(error)))?
     }

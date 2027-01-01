@@ -2,36 +2,86 @@
 
 A project selects its contributor plugins in its own settings, and every `tj claude`, `tj codex` or [app chat started through TJ](../sessions/README.md#start-a-chat-in-t3-code) loads them. Nothing needs installing or updating by hand. Run `tj selection` to see what this project's sessions load and the commit each is pinned to.
 
-- **What loads.** TJ loads what the project and your clone's [personal layer](#personal-standards) select, and adds no standards plugin of its own: where neither selects one, a session gets none. No session starts in a repository you haven't [trusted](../sessions/README.md#trust-a-folder). A terminal Claude session also gets TJ's monitor plugin, which runs `tj watch` and holds no standards.
-- **At their pins.** As the session starts, TJ reads the `tommystandards` marketplace's pins from GitHub and loads each selected plugin from a copy it downloads at its pin. A session that selects no plugin reads no marketplace and doesn't ask `gh` for a token.
+- **What loads.** TJ loads what the project and your clone's [personal layer](#personal-standards) select, and adds no standards plugin of its own: where neither selects one, TJ loads none, and a plugin your own client profile enables loads as it would without TJ. No session starts in a repository you haven't [trusted](../sessions/README.md#trust-a-folder). A terminal Claude session also gets TJ's monitor plugin, which runs `tj watch` and holds no standards.
+- **At their pins.** As the session starts, TJ reads the pins of the marketplace the project declares from GitHub and loads each selected plugin from a copy it downloads at its pin. A session that selects no plugin reads no marketplace and doesn't ask `gh` for a token.
 - **Checked copies.** A copy that changed on disk is replaced from the pin, and a plugin that can't be had at its pin stops the start, naming it.
 - **Skills to every agent.** Each plugin's skills reach every agent through the client's own skill list, as [how standards reach agents](#how-standards-reach-agents) says.
 
 ## Project selection
 
-A project names the plugins it uses and never holds a commit. It declares a marketplace under `marketplaces` in Codex (`.codex/config.toml`) or `extraKnownMarketplaces` in Claude (`.claude/settings.json`), then enables each `plugin@marketplace` ID in the same file. The marketplace pins the commit of every plugin it lists, and TJ requires the installed plugin to match that pin.
+A project names the plugins it uses and never holds a commit. The marketplace it declares pins every plugin it lists, and TJ loads each at that pin.
 
-Every plugin the tommystandards organization publishes comes from one marketplace, [tommystandards/marketplace](https://github.com/tommystandards/marketplace). Its plugins are named `<plugin>@tommystandards`. Claude installs the plugins a plugin needs, but Codex doesn't, so a project lists, in both settings files, each plugin a selected plugin needs.
+- **The marketplace** is declared under `extraKnownMarketplaces` in Claude's `.claude/settings.json`, the only declaration TJ reads. Codex's own `marketplaces` table names it for a plain `codex`, without TJ.
+- **The plugins** are enabled by their `<plugin>@<marketplace>` IDs, there and in Codex's `.codex/config.toml`. The two lists must match, unless Codex's enables no plugin of the marketplace: then Claude's serves both clients.
+- **What a plugin needs** loads too, where its marketplace entry names it. A plain `codex` doesn't do that, so list those plugins in both files.
+
+For a marketplace `acme` at `acme/marketplace`:
 
 ```json
 {
   "extraKnownMarketplaces": {
-    "tommystandards": { "source": { "source": "github", "repo": "tommystandards/marketplace" } }
+    "acme": { "source": { "source": "github", "repo": "acme/marketplace" } }
   },
-  "enabledPlugins": { "<plugin>@tommystandards": true }
+  "enabledPlugins": { "<plugin>@acme": true }
 }
 ```
 
 ```toml
-[marketplaces.tommystandards]
+[marketplaces.acme]
 source_type = "git"
-source = "https://github.com/tommystandards/marketplace.git"
+source = "https://github.com/acme/marketplace.git"
 
-[plugins."<plugin>@tommystandards"]
+[plugins."<plugin>@acme"]
 enabled = true
 ```
 
-TJ reads only the `tommystandards` marketplace. A session leaves out another marketplace's plugins and names them as it starts; whether a repository can name a marketplace of its own is still open. Run `tj selection` in a checkout to see its selection.
+Run `tj selection` in a checkout to see its selection.
+
+### Which marketplace TJ pins
+
+TJ pins one marketplace per session, from any owner: the declared one whose plugins the settings enable. It has no default.
+
+| Case | What TJ does |
+| --- | --- |
+| A `github` source, or a `git` source at `https://github.com/` | Pins it, at the source's `ref`, or at the default branch where it names none |
+| A source on another host, in a folder, or with a `path` of its own | Pins nothing. The client loads its plugins as its own settings say |
+| Nothing declares the plugin's marketplace | The same, naming each plugin as the session starts |
+| The marketplace's manifest gives another `name` than the declaration | Refuses the start |
+| A declaration on GitHub that names no repository | Refuses the start |
+| Plugins of two marketplaces declared on GitHub | Refuses the start, naming both |
+| The same, where this branch moved from one to the other, so the checkout and your [personal layer](#personal-standards) enable plugins of only one | Pins that one |
+| GitHub can't be reached | Uses the pins it last read of that repository and `ref`, and says so |
+
+`tj review` takes the marketplace from the base branch alone, so neither a pull request nor your clone chooses the rules a change is reviewed against:
+
+- Both can add plugins of that marketplace, and neither can drop one.
+- A plugin either takes from another repository under the same marketplace name isn't applied.
+- Where the base branch declares none, no plugin is applied.
+- A base branch that uses two is refused, unless the pull request leaves only one of them.
+
+### What a marketplace can pin
+
+| An entry's source | Its pin |
+| --- | --- |
+| `url`, `git-subdir` or `github`, on GitHub, with a `sha` | That commit |
+| A path in the marketplace's own repository | The marketplace commit TJ read |
+| Any other: no `sha`, another host, or another kind such as `npm` | None |
+| An entry that defines part of the plugin itself, such as its `hooks` or `skills`, or needs another marketplace's plugin | None |
+
+- A plugin whose name isn't lowercase letters, digits and `-` has no pin either, and one your personal layer selects is treated as [another marketplace's](#personal-standards). Nor has a plugin that needs one of such a name.
+- TJ names each selected plugin without a pin as the session starts, adds none of its always-on skills, and leaves it to the client, which loads it as its own settings say.
+- A malformed entry, such as a `sha` that isn't a full commit, stops only a project that selects the plugin.
+- TJ doesn't read what a plugin's own `plugin.json` needs, so a need only that file names has to be selected too.
+
+### Whose hooks run
+
+A repository chooses whose plugins load, and a plugin can run hooks, so no plugin loads before you [trust](../sessions/README.md#trust-a-folder) the repository. Codex then runs the hooks of TJ's copies without asking about each, except where nothing accepted into the repository names their marketplace:
+
+- only the checked-out branch declares it where it is, and neither the default branch nor your personal layer does; or
+- the clone doesn't record its remote's default branch, or records only that of a remote other than `origin` among several; or
+- the clone has no remote, and its main worktree has no commit yet.
+
+TJ says so as the session starts, and how to change it. The plugins still load, and Claude runs their hooks as it runs those in the branch's own `.claude/settings.json`.
 
 ## What a session loads
 
@@ -39,16 +89,15 @@ A session loads the plugins selected on the project's default branch, plus any t
 
 - The default branch is the one a remote's `HEAD` names (`origin`'s where several do) as last fetched, or the local branch when it already contains that commit. A repository without such a remote uses its main worktree's commit. A remote `HEAD` that names a missing branch is refused with the commands that repair it. TJ ignores the Git variables a hook or alias sets to name a repository, such as `GIT_DIR`, so the directory decides.
 - A plugin that a branch removes stays selected until the removal is merged. This includes a removal that reached the checkout from a default branch newer than the last fetch.
-- A marketplace declaration that a branch changes applies on that branch. A relative local marketplace that the checkout doesn't declare is read from the main worktree.
-- When TJ can't read what the branch selected where it left the default branch, the session keeps every plugin the checkout names. The checkout's marketplace declaration then applies only to a marketplace it takes a plugin from that the default branch doesn't.
-- A [replaced marketplace](#replaced-marketplaces) is never selected.
+- A marketplace declaration that a branch adds or changes applies on that branch. One it only inherited follows the default branch.
+- When TJ can't read what the branch selected where it left the default branch, the session keeps every plugin the checkout names, and every marketplace it declares counts as the branch's own.
 
 Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session in a terminal. In an app, one Codex process can hold chats from several projects, so TJ puts the selection in the `config` of each request that starts, resumes or forks a thread, and takes the app's own choices for those plugins out of the request and the process's arguments. Two cases get no selection:
 
 - A pull-request notice for a Codex session waits, pending, until TJ can check a Codex thread before waking it.
 - Codex asks you to review a plugin's hooks only in a folder whose own settings enable the plugin.
 
-Claude gets each plugin from TJ's copy with `--plugin-dir`, and TJ turns off, for that session only, every install of a plugin from the `tommystandards` marketplace or one it replaced, so an install in your profile never takes the place of the pin. Codex gets the copies TJ holds under its plugin cache, with every other copy of TJ's plugins turned off.
+Claude gets each plugin from TJ's copy with `--plugin-dir`, and TJ turns off, for that session only, every install of a plugin from the marketplace it pins, so an install in your profile never takes the place of the pin. Codex gets the copies TJ holds under its plugin cache, with every other plugin of that marketplace turned off. A plugin the marketplace gives no pin stays on, and so do other marketplaces' plugins.
 
 A publisher's `SessionStart` hooks still run in both clients.
 
@@ -161,15 +210,23 @@ A Codex thread that an app resumes while it is still open also gets the current 
 - **From then on:** its steps are held to those skills. A new text of one the agent has had comes only after a compaction.
 - **Without a hook:** a thread that opened when no skill covered a step gets none of them until the app closes and reopens it, and `tj report` says so.
 
-## Replaced marketplaces
-
-A session turns off the plugins of the marketplaces the central marketplace replaced, `tjentic`, `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`, in both clients. It changes nothing in your profile.
-
 ## Personal standards
 
-A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project. TJ adds no standards plugin of its own and turns off, for the session, a `tommystandards` plugin your native profile enables, so a plugin you want in every project is selected in each clone's personal layer, below.
+A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project. TJ adds no standards plugin of its own and turns off, for the session, a plugin of the marketplace it pins that only your native profile enables, so a plugin you want in every project is selected in each clone's personal layer, below.
 
-One clone can also select plugins for you alone, in its personal layer: `plugins = ["<name>@<marketplace>"]` in `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features. A `tommystandards` plugin there loads at its pin in both clients, as a project's does, and `tj review` applies it too. A plugin from another marketplace is named as the session starts, and TJ neither pins it nor reviews against it: the client loads it as its own settings say. An entry that isn't one plugin of one marketplace, or that names a [replaced marketplace](#replaced-marketplaces), stops the start, naming the file.
+One clone can also select plugins for you alone, in its personal layer: `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features.
+
+```toml
+plugins = ["<plugin>@acme"]
+
+[marketplaces]
+acme = "acme/marketplace"
+```
+
+- **`plugins`** lists plugins as `<name>@<marketplace>`. One of the marketplace TJ pins loads at its pin in both clients, as a project's does, and `tj review` applies it too.
+- **`[marketplaces]`** declares a marketplace by its repository on GitHub, for this clone's sessions, such as in a repository that takes none of your files. It replaces the repository's declaration of the same name, and is read at the default branch.
+- **A plugin from another marketplace** is named as the session starts, and TJ neither pins it nor reviews against it: the client loads it as its own settings say.
+- **What stops the start, naming the file:** an entry that isn't one plugin of one marketplace, or a marketplace that isn't `owner/name`.
 
 Each client that loads such a plugin lists its skills, and the session also gets its always-on skills' text and those of its skills that [cover a step](#skills-before-a-step), which TJ reads from where that client installed it:
 

@@ -7,7 +7,7 @@ mod t3;
 
 use super::{launch, occurrences};
 use crate::{
-    local_github::GitHub,
+    local_github::{GitHub, settings},
     native::{
         model::Model,
         plugins::{self, ALWAYS, LISTED, UNUSED},
@@ -55,11 +55,11 @@ fn project(profile: &Profile, plugin: &str) -> PathBuf {
         &[
             (
                 ".claude/settings.json",
-                &format!(r#"{{"enabledPlugins":{{"{plugin}@tommystandards":true}}}}"#),
+                &settings(&[&format!("{plugin}@acme")]),
             ),
             (
                 ".codex/config.toml",
-                &format!("[plugins.\"{plugin}@tommystandards\"]\nenabled = true\n"),
+                &format!("[plugins.\"{plugin}@acme\"]\nenabled = true\n"),
             ),
         ],
     );
@@ -761,7 +761,7 @@ fn another_project_s_settings_never_turn_on_a_plugin_tj_loads_at_a_pin() {
         .unwrap();
     let settings: Value = serde_json::from_str(&fs::read_to_string(started).unwrap()).unwrap();
     assert_eq!(
-        settings["enabledPlugins"]["unpicked@tommystandards"], false,
+        settings["enabledPlugins"]["unpicked@acme"], false,
         "{settings}"
     );
 }

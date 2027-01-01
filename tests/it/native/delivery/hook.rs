@@ -11,6 +11,7 @@ use tj::{
     },
     domain::{
         client::Client as Agent,
+        plugin::Managed,
         standards::{
             TagName,
             coverage::{Coverage, Covered},
@@ -50,7 +51,7 @@ fn codex_runs_the_hook_from_a_folder_whose_name_a_shell_would_split() {
         skills: vec![covers_items(&skill)],
     };
     launch.write(&folder).unwrap();
-    let mut loading = Loading::new(project.clone(), &[], &BTreeMap::new());
+    let mut loading = Loading::new(project.clone(), &[], &Managed::default(), &BTreeMap::new());
     loading.hook = Some(Hook::new(&tj, &folder).unwrap());
     let mut options = vec![
         "--dangerously-bypass-hook-trust".to_owned(),

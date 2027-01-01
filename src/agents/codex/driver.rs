@@ -342,7 +342,12 @@ impl Driver {
     /// What Codex loads for `start` before it says what else it has, from `tj`. TJ's hook is in it
     /// wherever a skill may cover something, as any of a personal plugin's may.
     pub(super) fn first(tj: &Path, start: &Start) -> Result<Loading, StartError> {
-        let mut first = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
+        let mut first = Loading::new(
+            start.folder.clone(),
+            &start.plugins,
+            &start.managed,
+            &BTreeMap::new(),
+        );
         if !(start.covered.is_empty() && start.personal.is_empty()) {
             first.hook = Some(Hook::new(tj, &start.scratch)?);
         }
@@ -375,8 +380,12 @@ impl Driver {
                 .flat_map(|entry| entry.skills)
                 .collect()
         };
-        let mut loading =
-            Loading::new(start.folder.clone(), &start.plugins, &config.config.plugins);
+        let mut loading = Loading::new(
+            start.folder.clone(),
+            &start.plugins,
+            &start.managed,
+            &config.config.plugins,
+        );
         let (skills, covered) = Self::skills(start, &listed)?;
         if !covered.is_empty() {
             let launch = Launch {
@@ -387,7 +396,7 @@ impl Driver {
             launch.write(&start.scratch)?;
             loading.hook = first.hook;
         }
-        loading.trust_hooks(&hooks);
+        loading.trust_hooks(&hooks, start.vouched);
         let unhooked = (!loading.runs_hook(&hooks)).then_some(UnhookedError);
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),

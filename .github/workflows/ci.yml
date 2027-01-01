@@ -182,7 +182,7 @@ jobs:
           version: "0.14.0"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
-        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@19c6462463e98a5e38f7e94278c713af9f7c4284#subdirectory=packages/check-docs" check-docs --root .
+        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@9471a6058ee2d86f5afbffbfed68bd80076fc754#subdirectory=packages/check-docs" check-docs --root .
 
   tests:
     name: Tests (${{ matrix.os }})

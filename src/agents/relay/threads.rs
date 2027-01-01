@@ -153,15 +153,6 @@ impl Update {
     pub(in crate::agents) fn standards(&self) -> Option<&str> {
         self.standards.as_deref()
     }
-
-    /// The rest of the update, if any, for a turn whose standards are on their way already.
-    pub(in crate::agents) fn without_standards(self) -> Option<Self> {
-        let is_empty = self.first.is_none() && self.folder.is_none();
-        (!is_empty).then_some(Self {
-            standards: None,
-            ..self
-        })
-    }
 }
 
 impl<'a> Threads<'a> {
@@ -220,6 +211,18 @@ impl<'a> Threads<'a> {
 
     pub(in crate::agents) fn folder(&self, id: Uuid) -> Option<&Path> {
         self.live.get(&id).map(|running| running.chat.cwd.as_path())
+    }
+
+    /// The standards the project of `id` selects now.
+    pub(in crate::agents) fn standards(&self, id: Uuid) -> Option<&str> {
+        self.live.get(&id)?.chat.settings.standards.as_deref()
+    }
+
+    /// Record that a compaction left `standards` as the only ones in the history of `id`.
+    pub(in crate::agents) fn compacted(&mut self, id: Uuid, standards: Option<&str>) {
+        if let Some(running) = self.live.get_mut(&id) {
+            running.chat.compacted(standards);
+        }
     }
 
     /// Whether the next turn of `id` has to bring standards that changed since the last one.

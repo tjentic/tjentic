@@ -137,7 +137,8 @@ An open chat's folder and plugins change only in these ways:
 - A Codex chat can move to any folder you trust. An app can't add plugin or skill folders to it.
 - An app can't give an open Claude chat another project folder, whose files nobody checked.
 - A plugin or settings folder an app gives Claude, for a chat or a one-off question, needs the same yes as a folder a chat starts in.
-- After a resume, the next Codex turn brings the changed standards. Codex starts queued messages by itself, so TJ refuses to queue one before that turn, or while the resume waits for Codex's answer. For one queued before the resume, TJ gives the running thread the standards itself, through `thread/inject_items`. When Codex starts a queued message as it opens a saved thread, that turn reads them from its second model request on.
+- After a resume, the next Codex turn brings the changed standards. Codex starts queued messages by itself, so TJ refuses to queue one before that turn, or while the resume waits for Codex's answer. For one queued before the resume, TJ gives the running thread the standards itself, through `thread/inject_items`, and holds a message the app sends meanwhile until Codex answers. If Codex refuses them, that message's turn brings them. When Codex starts a queued message as it opens a saved thread, that turn reads them from its second model request on.
+- A compaction takes an open Codex chat back to the standards Codex loaded it with, so TJ then gives it the changed ones again. It can have them twice until the next compaction.
 
 The host and client determine the arguments for `tj mcp`. In T3 Code, `app/t3code/tools.rs` names the tools TJ knows and says which ones would let an agent choose a model outside its lane. Claude's adapter turns those restrictions into command-line flags. Codex's adapter applies them to the chat's tool settings. Scheduling and ordinary messages remain available.
 

@@ -250,7 +250,7 @@ fn a_restart_that_cannot_be_made_ready_leaves_the_client_open() {
     assert_eq!(told.status.code(), Some(1));
     let why = stderr(&told);
     assert!(
-        why.contains("open as it was") && why.contains("example:missing"),
+        why.contains("it didn't restart") && why.contains("example:missing"),
         "{why}"
     );
     assert!(!session.restarted());

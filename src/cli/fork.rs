@@ -1,6 +1,6 @@
 //! `tj fork`: a copy of a conversation, made for one task, in a tab of its own or as a subagent.
 
-use std::{ops::ControlFlow, process::ExitCode};
+use std::{ops::ControlFlow, path::PathBuf, process::ExitCode};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
@@ -117,8 +117,14 @@ impl Arguments {
             let call = Call::new(Door::Fork, [folder.as_str(), &task, "subagent"]);
             (Place::Subagent { context }, call, None)
         } else {
-            let tree = Worktree::discover(invocation.directory()?)?;
-            let assignment = self.assignment(own, tree)?;
+            let folder = match session.folder() {
+                Some(folder) => folder.to_path_buf(),
+                None => invocation.directory()?.to_path_buf(),
+            };
+            let assignment = Assignment {
+                sender: Some(own),
+                ..self.assignment(own, folder)?
+            };
             let title = assignment.title.clone().context("a tab needs --title")?;
             (
                 Place::Tab { title, context },
@@ -151,18 +157,18 @@ impl Arguments {
         taken.finish(session, invocation, store, task, next)
     }
 
-    /// The tab this asks for in `tree`, from the session `own`, as a copy of it.
-    fn assignment(self, own: Handle, tree: Worktree) -> Result<Assignment> {
+    /// The tab this asks for, as a copy of the session `own`, in the folder that one is in.
+    fn assignment(self, own: Handle, folder: PathBuf) -> Result<Assignment> {
         Ok(Assignment {
             item: self.task,
             next: self.next,
             to: None,
             copy_of: Some(own),
-            folder: None,
+            tree: Worktree::discover(&folder)?,
+            folder: Some(folder),
             title: self.title.as_deref().map(TabTitle::new).transpose()?,
             client: own.client(),
-            sender: Some(own),
-            tree,
+            sender: None,
         })
     }
 
@@ -195,12 +201,7 @@ impl Arguments {
         let original = recover::found(from, None, folders)?;
         let folder = original.directory().to_path_buf();
         let original = original.handle();
-        let tree = Worktree::discover(&folder)?;
-        let assignment = Assignment {
-            sender: None,
-            folder: Some(folder),
-            ..self.assignment(original, tree)?
-        };
+        let assignment = self.assignment(original, folder)?;
         let opener = Opener::find(invocation, store, None)?;
         let permissions = Last::of(original, folders)?.permissions;
         let id = TypedUuid::new_v4();

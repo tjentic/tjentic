@@ -62,7 +62,7 @@ tj restart SESSION_UUID  # you, from any shell
 - **You lose** a message half typed in it, and what it runs in the background. Its [subagents](../lanes/README.md#a-subagent) go on.
 - **It is refused** for a session that is closed or that TJ didn't open, and to another session's agent. `tj recover` opens a closed one.
 - **A chat in an app restarts too,** and the app shows nothing of it. After its agent's own restart, T3 Code sends the message that has it go on. In another app it goes on with your next one.
-- **It is dropped, and says why,** when TJ can't prepare it, such as when a plugin can't be fetched, or can't tell for a minute what the client is doing. The client stays open as it was.
+- **It is dropped, and says why,** when TJ can't prepare it, such as when a plugin can't be fetched, or can't tell for a minute what the client is doing. The client stays open as it was, and an app's chat that was to go on by itself is told so.
 - **It waits up to a minute** when another process holds TJ's store as the client closes. After that the tab says why and how to open the conversation again.
 - **It is refused in a conversation you opened inside Codex** with `/resume` or `/fork`, because the tab would open its own one again. It is dropped when you open one while it waits, or while Codex is in its own Plan mode.
 - **Codex keeps the always-on skills' text it started with** until its next compaction.

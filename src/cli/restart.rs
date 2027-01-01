@@ -103,7 +103,7 @@ impl Restart {
                     return Ok(ExitCode::SUCCESS);
                 }
                 Some(State::Failed(why)) => {
-                    bail!("it didn't restart, and is open as it was: {why}")
+                    bail!("it didn't restart: {why}")
                 }
                 Some(State::Replaced) => {
                     let Some(next) = store.due(restart.launch())? else {

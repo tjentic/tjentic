@@ -4,6 +4,7 @@
 use super::{
     Job, Opening, Operation, Origin, Pending, RequestId, Requests, Result, parameters, relay,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use serde_json::{Value, json};
 use std::mem;
 use uuid::Uuid;
@@ -142,6 +143,10 @@ impl<'a> Requests<'a> {
     /// End the restart of `thread` as Codex answered: `reply` says whether it has it loaded.
     pub(super) fn reloaded(&mut self, thread: Uuid, reply: Result<()>) -> Result<()> {
         let is_loaded = reply.is_ok();
+        let reply = reply.map_err(|why| {
+            let why = why.display_full();
+            format!("Codex closed the conversation and couldn't open it again: {why}").into()
+        });
         self.threads.restarted(thread, reply);
         if !is_loaded {
             self.closed(thread);

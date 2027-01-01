@@ -17,9 +17,17 @@ pub const HINT: &str = "tj restart opens this conversation again in the same pla
                         running in the background ends with it.";
 
 /// What the agent of a session that carries on by itself is told.
-const CONTINUE: &str = "TJ restarted this session: it is the same conversation, with its \
+pub const CONTINUE: &str = "TJ restarted this session: it is the same conversation, with its \
                         project's skills and settings as they are now. Go on with the work from \
                         where you stopped.";
+
+/// What the agent of a session that couldn't restart for `why` is told in place of [`CONTINUE`].
+pub fn undone(why: &str) -> String {
+    format!(
+        "TJ couldn't restart this session, so it is as it was: {why}. Go on with the work from \
+         where you stopped."
+    )
+}
 
 /// Why a client doesn't restart onto a conversation that isn't the one on its screen.
 pub const ELSEWHERE: &str = "another conversation was opened in it since";

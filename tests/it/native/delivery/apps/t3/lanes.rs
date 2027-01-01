@@ -64,22 +64,30 @@ impl<'a> Chat<'a> {
             github: plugins::github(),
             folder,
             app: None,
-            id: json!(Uuid::new_v4()),
+            id: Value::Null,
             servers,
             asked,
             in_app,
         };
-        match client {
-            Client::Claude => chat.app = Some(chat.claude("--session-id", &[])),
+        chat.starts();
+        chat
+    }
+
+    /// Start it, and say something in it.
+    fn starts(&mut self) {
+        match self.client {
+            Client::Claude => {
+                self.id = json!(Uuid::new_v4());
+                self.app = Some(self.claude("--session-id", &[]));
+            }
             Client::Codex => {
-                let mut app = chat.codex();
-                let started = app.call("thread/start", &chat.thread());
-                chat.id = started["thread"]["id"].clone();
-                chat.app = Some(app);
+                let mut app = self.codex();
+                let started = app.call("thread/start", &self.thread());
+                self.id = started["thread"]["id"].clone();
+                self.app = Some(app);
             }
         }
-        chat.turn(SAID, &Value::Null);
-        chat
+        self.turn(SAID, &Value::Null);
     }
 
     /// Its relay, given `arguments`.
@@ -100,6 +108,9 @@ impl<'a> Chat<'a> {
             .env("TJ_TEST_GITHUB_API", self.github.api().as_str())
             .env("T3CODE_THREAD_ID", "sender")
             .args(arguments);
+        if arguments.contains(&"--resume") {
+            command.env("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "1");
+        }
         App::run(command)
     }
 
@@ -633,12 +644,27 @@ fn a_chat_that_cannot_restart_stays_open_as_it_was() {
 
         let told = chat.is_restarted();
 
-        assert!(told.contains("is open as it was"), "{client:?}: {told}");
+        assert!(told.contains("it didn't restart"), "{client:?}: {told}");
         assert!(told.contains("absent"), "{client:?}: {told}");
         assert_eq!(chat.leaked(), [Value::Null; 0], "{client:?}");
         chat.turn("And the lexer?", &Value::Null);
         let went_on = model.request_with("And the lexer?").unwrap();
         assert!(went_on.to_string().contains(SAID), "{client:?}");
+
+        // T3 Code has the message that has its agent go on before TJ tries the restart.
+        chat.restarts_itself();
+        let sent = chat.asked();
+        chat.turn(sent["message"].as_str().unwrap(), &Value::Null);
+        let requests = model.requests();
+        let went_on = requests.last().unwrap().to_string();
+        assert!(
+            went_on.contains("TJ couldn't restart this session") && went_on.contains("absent"),
+            "{client:?}: {went_on}"
+        );
+        assert!(
+            !went_on.contains("TJ restarted this session"),
+            "{client:?}: {went_on}"
+        );
     }
 }
 
@@ -648,6 +674,10 @@ fn t3_code_copies_a_chat_for_work_that_needs_what_was_said_in_it() {
     for client in CLIENTS {
         let model = Model::start();
         let mut chat = Chat::open(&model, client);
+        // The copy stays in the folder of the chat, which needn't be the worktree's root.
+        chat.folder.push("parser");
+        fs::create_dir(&chat.folder).unwrap();
+        chat.starts();
         let said = chat.calls("lane", "Judge the work.", json!({"work": TASK}));
         let answer = json!({"judgement": judgement(&said), "reason": "an inventory",
             "place": "tab", "lane": "L6", "tab_title": "Parser inventory", "fork": true});
@@ -724,6 +754,25 @@ fn a_chat_s_subagent_works_on_while_the_app_opens_the_chat_again() {
             assert!(!chatting.contains(own), "the chat was offered {own}");
         }
     }
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_subagent_that_copies_a_resumed_chat_does_only_its_own_task() {
+    let model = Model::start();
+    let mut chat = Chat::open(&model, Client::Claude);
+    chat.reopens();
+
+    let agent = started(&chat.judges(TASK, json!({"place": "agents:l6", "fork": true})));
+
+    until("the subagent never ended", || !runs(&agent));
+    let requests = model.requests().into_iter();
+    let its: Vec<_> = requests
+        .map(|request| request.to_string())
+        .filter(|request| request.contains("You are a subagent"))
+        .collect();
+    assert_eq!(its.len(), 1, "{its:#?}");
+    assert!(its[0].contains(TASK), "{its:#?}");
 }
 
 #[test]

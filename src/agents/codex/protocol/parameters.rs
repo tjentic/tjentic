@@ -295,6 +295,20 @@ fn remove_server(table: &mut Map<String, Value>, name: &str) {
 /// takes the settings in no fixed order, so a table can replace the fields named beside it.
 fn one_form(config: &mut Value) -> Result<()> {
     let table = config.as_object_mut().ok_or("invalid Codex settings")?;
+    // A feature is on or off, or a table that says so in `enabled`.
+    let is_feature_with_fields = |key: &String| {
+        let fields = format!("{key}.");
+        key.starts_with("features.") && table.keys().any(|other| other.starts_with(&fields))
+    };
+    let features: Vec<_> = table
+        .iter()
+        .filter(|(key, on)| on.is_boolean() && is_feature_with_fields(key))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in features {
+        let on = table.remove(&key).ok_or("missing Codex setting")?;
+        table.insert(format!("{key}.enabled"), on);
+    }
     let dotted: Vec<_> = table
         .keys()
         .filter(|key| {
@@ -313,6 +327,8 @@ fn one_form(config: &mut Value) -> Result<()> {
         for part in parts {
             if slot.is_null() {
                 *slot = json!({});
+            } else if slot.is_boolean() && key.starts_with("features.") {
+                *slot = json!({"enabled": slot.take()});
             }
             slot = slot
                 .as_object_mut()
@@ -804,6 +820,30 @@ mod tests {
                 "model_reasoning_effort":"high"
             })
         );
+    }
+
+    #[test]
+    fn a_feature_an_app_turns_on_stays_on_beside_tj_s_settings_of_it() {
+        let settings = Settings {
+            config: json!({"features.code_mode.direct_only_tool_namespaces":["mcp__tj"]}),
+            ..Settings::default()
+        };
+        for (given, expected) in [
+            (
+                json!({"features":{"code_mode":true}}),
+                json!({"features":{"code_mode":{
+                    "enabled":true, "direct_only_tool_namespaces":["mcp__tj"]}}}),
+            ),
+            (
+                json!({"features.code_mode":true}),
+                json!({"features.code_mode.enabled":true,
+                    "features.code_mode.direct_only_tool_namespaces":["mcp__tj"]}),
+            ),
+        ] {
+            let mut params = json!({"config":given});
+            configure(&mut params, &settings, &BTreeSet::new()).unwrap();
+            assert_eq!(params["config"], expected);
+        }
     }
 
     #[test]

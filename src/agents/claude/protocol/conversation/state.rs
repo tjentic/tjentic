@@ -135,8 +135,11 @@ impl State {
             self.mode = request["mode"].as_str().map(str::to_owned);
             return;
         }
-        // Each of these changes only the settings it names.
-        if request["subtype"] != "apply_flag_settings" {
+        // Each of these changes only what it names.
+        if !["apply_flag_settings", "mcp_toggle", "reload_plugins"]
+            .iter()
+            .any(|subtype| request["subtype"] == *subtype)
+        {
             self.set
                 .retain(|set| set["request"]["subtype"] != request["subtype"]);
         }
@@ -229,6 +232,16 @@ mod tests {
                 json!({"subtype":"apply_flag_settings","settings":{"b":2}}),
                 true,
             ),
+            (
+                "7",
+                json!({"subtype":"mcp_toggle","serverName":"docs","enabled":false}),
+                true,
+            ),
+            (
+                "8",
+                json!({"subtype":"mcp_toggle","serverName":"web","enabled":false}),
+                true,
+            ),
         ];
         for (id, request, is_granted) in &requests {
             state.ask((*id).into(), Some(json!({"request":request})));
@@ -250,7 +263,7 @@ mod tests {
             .collect();
 
         let plan = json!({"subtype":"set_permission_mode","mode":"plan"});
-        let set = [0, 2, 4, 5].map(|at| requests[at].1.clone());
+        let set = [0, 2, 4, 5, 6, 7].map(|at| requests[at].1.clone());
         assert_eq!(given, [&set[..], &[plan]].concat());
         // It starts in the mode the app's own arguments give, so nothing puts it there again.
         hears(&mut state, &in_mode("default"));

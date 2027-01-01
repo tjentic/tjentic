@@ -1,5 +1,7 @@
 //! Which open session a command is about: the one that runs it, or one a person names.
 
+use std::path::Path;
+
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::TypedUuid;
@@ -307,6 +309,12 @@ impl Session {
     /// The launch it runs under, unless it was opened without TJ.
     pub fn launch(&self) -> Option<&Launch> {
         self.launch.as_ref()
+    }
+
+    /// The folder its conversation is in, which a copy of it opens in too, unless it was opened
+    /// without TJ.
+    pub fn folder(&self) -> Option<&Path> {
+        self.launch().map(|launch| &*launch.placement().cwd)
     }
 
     /// The model and effort its conversation last ran with, where its client's history says.

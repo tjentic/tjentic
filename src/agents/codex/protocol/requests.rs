@@ -549,8 +549,10 @@ impl<'a> Requests<'a> {
         let id = target.thread_id;
         self.check_folders(&message["params"])?;
         let cwd = target.cwd.as_deref();
+        let mut is_corrected = false;
         let (update, change) = if let Some(input) = input {
             self.available(id, Operation::Transition)?;
+            is_corrected = self.threads.correct(id, &mut message["params"]["input"]);
             let is_next = !self.is_running(id);
             let texts = input.iter().filter_map(Input::text);
             let turn = self.threads.turn(id, cwd, texts, is_next)?;
@@ -574,10 +576,16 @@ impl<'a> Requests<'a> {
             if matches!(change, Change::Turn) {
                 self.pending.insert(request, Pending::Turn(id));
             }
-            return Ok(Delivery::Pass);
+            return Ok(if is_corrected {
+                Delivery::Replace(message)
+            } else {
+                Delivery::Pass
+            });
         };
         let delivery = if let Some(text) = update.standards() {
             parameters::standards(&mut message["params"], text)?;
+            Delivery::Replace(message)
+        } else if is_corrected {
             Delivery::Replace(message)
         } else {
             Delivery::Pass

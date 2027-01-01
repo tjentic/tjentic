@@ -4,8 +4,10 @@ use super::{
     Failure, Relay, Result, Settings,
     chat::{self, Chat, FirstTurn, Reservation},
 };
-use crate::{agents::trust::ResolvedFolder, app};
+use crate::{agents::trust::ResolvedFolder, app, domain::session::restart};
 use display_full_error::DisplayFullErrorExt as _;
+use easy_ext::ext;
+use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -107,6 +109,24 @@ pub(in crate::agents) struct Threads<'a> {
 struct Running<'a> {
     chat: Chat<'a>,
     admitted: ResolvedFolder,
+    /// Why its last restart failed, until its agent hears.
+    failed: Option<String>,
+}
+
+#[ext(ValueExt)]
+impl Value {
+    /// Put `to` in place of `from` in the first text it holds that has it: whether one did.
+    fn reword(&mut self, from: &str, to: &str) -> bool {
+        match self {
+            Self::String(text) if text.contains(from) => {
+                *text = text.replace(from, to);
+                true
+            }
+            Self::Array(values) => values.iter_mut().any(|value| value.reword(from, to)),
+            Self::Object(fields) => fields.values_mut().any(|value| value.reword(from, to)),
+            _ => false,
+        }
+    }
 }
 
 /// Keep the exact standards sent and the handoff claim with the request until its reply.
@@ -178,7 +198,11 @@ impl<'a> Threads<'a> {
                 return Err("the client returned an existing conversation".into());
             }
             chat.bind(id, host, access)?;
-            Running { chat, admitted }
+            Running {
+                chat,
+                admitted,
+                failed: None,
+            }
         };
         if let Some(reservation) = self.unrecorded.get(&id) {
             running
@@ -337,11 +361,28 @@ impl<'a> Threads<'a> {
     }
 
     /// Record that the restart of `id` was done, or why its client stayed open as it was.
-    pub(in crate::agents) fn restarted(&self, id: Uuid, reply: Result<()>) {
-        if let Some(running) = self.live.get(&id) {
+    pub(in crate::agents) fn restarted(&mut self, id: Uuid, reply: Result<()>) {
+        if let Some(running) = self.live.get_mut(&id) {
             let failed = reply.err().map(|error| error.display_full().to_string());
+            running.failed.clone_from(&failed);
             running.chat.restarted(failed);
         }
+    }
+
+    /// Have `content`, the app's message for `id`, say that the chat's restart failed, where the app
+    /// took the message that it was done before TJ tried it: whether that changed it.
+    pub(in crate::agents) fn correct(&mut self, id: Uuid, content: &mut Value) -> bool {
+        let Some(running) = self.live.get_mut(&id) else {
+            return false;
+        };
+        let is_changed = running
+            .failed
+            .as_ref()
+            .is_some_and(|why| content.reword(restart::CONTINUE, &restart::undone(why)));
+        if is_changed {
+            running.failed = None;
+        }
+        is_changed
     }
 
     pub(in crate::agents) fn close(&mut self, id: Uuid) {

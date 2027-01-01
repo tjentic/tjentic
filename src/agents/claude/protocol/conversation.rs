@@ -125,6 +125,8 @@ impl<'a> Conversation<'a> {
 
     /// Prepare for the user message `msg`. A refusal ends the chat with the code returned.
     fn user(&mut self, msg: &mut Value) -> Result<Option<ExitCode>> {
+        self.threads
+            .correct(self.id, &mut msg["message"]["content"]);
         let text = Block::first_text(&msg["message"]["content"]);
         let is_next = self.state.is_idle();
         match self.threads.turn(self.id, None, text.into_iter(), is_next) {
@@ -661,7 +663,7 @@ impl Handler for Conversation<'_> {
         {
             self.threads.listen(self.id, app::access(servers))?;
         }
-        let mut identified = None;
+        let mut changed = None;
         if matches!(input, Input::User) {
             // Until Claude starts on a handoff, it isn't known whose work the next message is about.
             if self.preparing() || self.holds() {
@@ -669,13 +671,13 @@ impl Handler for Conversation<'_> {
                 self.waiting.push_back(msg);
                 return Ok(Delivery::Consumed);
             }
-            let unnamed = msg["uuid"].is_null();
+            let given = msg.clone();
             if let Some(code) = self.user(&mut msg)? {
                 return Ok(Delivery::Stop(code));
             }
-            identified = (unnamed || self.pending.is_some()).then_some(msg);
+            changed = (msg != given).then_some(msg);
         }
-        Ok(match (initialization, identified) {
+        Ok(match (initialization, changed) {
             (Some(initialization), msg) => Delivery::Prepend(initialization, msg),
             (None, Some(msg)) => Delivery::Replace(msg),
             (None, None) => Delivery::Pass,

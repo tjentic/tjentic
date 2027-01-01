@@ -219,10 +219,9 @@ impl<'a> Threads<'a> {
     }
 
     /// Record that a compaction left `standards` as the only ones in the history of `id`.
-    pub(in crate::agents) fn compacted(&mut self, id: Uuid, standards: Option<&str>) {
-        if let Some(running) = self.live.get_mut(&id) {
-            running.chat.compacted(standards);
-        }
+    pub(in crate::agents) fn compacted(&mut self, id: Uuid, standards: Option<&str>) -> Result<()> {
+        let running = self.live.get_mut(&id);
+        running.map_or(Ok(()), |running| running.chat.compacted(standards))
     }
 
     /// Whether the next turn of `id` has to bring standards that changed since the last one.

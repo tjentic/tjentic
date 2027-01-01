@@ -101,10 +101,10 @@ impl Handler for Requests<'_> {
                 || (method == "thread/status/changed"
                     && msg["params"]["status"]["type"] == "notLoaded");
             if let Ok(on) = &thread {
+                if unloaded {
+                    self.loaded.remove(&on.thread_id);
+                }
                 if self.hides(on.thread_id, method) {
-                    if unloaded {
-                        self.loaded.remove(&on.thread_id);
-                    }
                     return Ok(Delivery::Consumed);
                 }
                 if method == "turn/started" || method == "turn/completed" {
@@ -662,7 +662,9 @@ impl<'a> Requests<'a> {
     /// puts back those it loaded the thread with.
     fn compacted(&mut self, id: Uuid) {
         if let Some(loaded) = self.loaded.get(&id) {
-            self.threads.compacted(id, loaded.standards());
+            if let Err(error) = self.threads.compacted(id, loaded.standards()) {
+                eprintln!("tj: recording this chat's standards: {error}");
+            }
             self.deliver(id);
         }
     }
@@ -725,8 +727,6 @@ impl<'a> Requests<'a> {
                     // A thread Codex had loaded already keeps the standards it has.
                     let standards = match self.loaded.get(&id) {
                         Some(loaded) => loaded.standards(),
-                        // It can have gone on after the app closed it, with standards unknown here.
-                        None if is_running => None,
                         None => self.threads.standards(id),
                     };
                     let standards = standards.map(str::to_owned);
@@ -772,7 +772,6 @@ impl<'a> Requests<'a> {
                 *pending = Pending::RetiredTurn;
             }
         }
-        self.loaded.remove(&id);
         self.threads.close(id);
     }
 }

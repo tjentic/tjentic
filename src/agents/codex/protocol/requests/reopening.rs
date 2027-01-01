@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::mem;
 use uuid::Uuid;
 
-/// A thread Codex has loaded for the app.
+/// A thread Codex has loaded for the app. It can go on after the app closes its chat.
 pub(super) struct Loaded {
     /// What the app opened it with.
     params: Value,

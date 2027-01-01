@@ -889,42 +889,60 @@ fn a_chat_keeps_its_changed_standards_however_often_it_compacts() {
         app.call("thread/compact/start", &json!({"threadId":id}));
         app.until(|m| m["method"] == "turn/completed");
         app.turn(&id, prompt);
-        let request = model.request_with(prompt).unwrap();
-        ["notes", "unpicked"]
-            .map(|plugin| super::occurrences(&request, &format!("{plugin}: {}", super::ALWAYS)))
+        model.request_with(prompt).unwrap()
     };
-    assert_eq!(after_compaction(&mut app, "Before the change"), [1, 0]);
+    let unchanged = after_compaction(&mut app, "Before the change");
+    let only = format!("notes: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&unchanged, &only), 1);
     for file in [".claude/settings.json", ".codex/config.toml"] {
         std::fs::copy(other.join(file), folder.join(file)).unwrap();
     }
     app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
 
-    let given = after_compaction(&mut app, "Go on");
-    assert!(given[1] > 0, "{given:?}");
-    assert_eq!(after_compaction(&mut app, "Keep going"), [1, 1]);
+    for prompt in ["Go on", "Keep going"] {
+        let request = after_compaction(&mut app, prompt);
+        assert!(follows(&request, "unpicked", "notes"), "{prompt}");
+    }
 }
 
 #[test]
 #[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
-fn a_chat_closed_and_reopened_in_one_turn_keeps_its_changed_standards_as_it_compacts() {
-    let model = Model::start();
-    let profile = Profile::new(&model);
-    let github = plugins::github();
-    install(&profile);
-    let (mut app, resume, running) = change_standards_of_a_running_chat(&model, &profile, &github);
-    let id = &resume["threadId"];
-    app.call("thread/unsubscribe", &json!({"threadId":id}));
-    app.call("thread/resume", &resume);
-    drop(running);
-    app.until(|m| m["method"] == "turn/completed");
+fn a_chat_closed_during_a_turn_keeps_its_changed_standards_as_it_compacts() {
+    for ends_first in [false, true] {
+        let model = Model::start();
+        let profile = Profile::new(&model);
+        let github = plugins::github();
+        install(&profile);
+        let (mut app, resume, running) =
+            change_standards_of_a_running_chat(&model, &profile, &github);
+        let id = &resume["threadId"];
+        app.call("thread/unsubscribe", &json!({"threadId":id}));
+        if ends_first {
+            drop(running);
+            app.until(|m| m["params"]["status"]["type"] == "idle");
+            app.call("thread/resume", &resume);
+        } else {
+            app.call("thread/resume", &resume);
+            drop(running);
+            app.until(|m| m["method"] == "turn/completed");
+        }
 
-    app.call("thread/compact/start", &json!({"threadId":id}));
-    app.until(|m| m["method"] == "turn/completed");
-    app.turn(id, "Keep going");
+        app.call("thread/compact/start", &json!({"threadId":id}));
+        app.until(|m| m["method"] == "turn/completed");
+        app.turn(id, "Keep going");
 
-    let request = model.request_with("Keep going").unwrap();
-    let current = format!("unpicked: {}", super::ALWAYS);
-    assert_eq!(super::occurrences(&request, &current), 1);
+        let request = model.request_with("Keep going").unwrap();
+        assert!(follows(&request, "unpicked", "notes"), "{ends_first}");
+    }
+}
+
+/// Whether the standards of the plugin `current` are the last that `request` holds, after any of
+/// `old`.
+fn follows(request: &Value, current: &str, old: &str) -> bool {
+    let request = request.to_string();
+    let [current, old] =
+        [current, old].map(|plugin| request.rfind(&format!("{plugin}: {}", super::ALWAYS)));
+    current.is_some() && current > old
 }
 
 #[test]

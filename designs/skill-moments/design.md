@@ -6,14 +6,14 @@
 | Requirements | [The requirements](requirements.md) |
 | Item | [#1058](https://github.com/tjentic/tjentic/issues/1058) |
 | Builds on | The gate before a step ([#815](https://github.com/tjentic/tjentic/pull/815)), and skills given back after a compaction ([#1063](https://github.com/tjentic/tjentic/pull/1063)) |
-| Scope | TJ's hook and its reader of skills here, the publishing check in `plugin-template`, then the skills themselves |
+| Scope | TJ's format, its check and its hook here, then the template, then each publisher's skills |
 
 ### In 30 seconds
 
-- TJ's **hook** is the small part of TJ that Claude and Codex run before each step an agent takes. It already stops a step once to give the agent a skill's text.
-- A **moment** is a name for something an agent can do in several ways. A skill names the moment, and TJ alone knows the ways, in each client and app.
-- The hook also starts to run when a message reaches the agent, to look for the phrases a skill names.
-- Nothing else is new: no model chooses, and nothing runs at the end of a turn.
+- A skill says when it loads, in TJ's **format**. One module of TJ decides which skills some work needs and which an agent has. Everything else in TJ asks it.
+- TJ's **hook** is the small part that Claude and Codex run before each step an agent takes. It asks that module, and stops a step once to give the text of the skills the agent lacks.
+- A **moment** names something an agent can do in several ways. TJ knows the ways, in each client and app, so a skill doesn't list them.
+- The hook also runs when a message reaches the agent, to look for phrases.
 
 ---
 
@@ -28,37 +28,100 @@ sequenceDiagram
     C->>H: Shows the message before the agent reads it
     H-->>C: Adds the text of tjentic:mistakes, which names the phrase "why did"
     C->>H: Asks before the agent writes src/export.rs, its first file
-    H-->>C: Stops the write once, with the text of design:levels, which names the moment plan
+    H-->>C: Stops the write once, with design:levels, which names plan, and rust:naming, which names **/*.rs
     C->>H: Asks again, and the write goes through
-    C->>H: Asks before the agent merges with the app's own merge tool
-    H-->>C: Stops it once, with dev:delivery, which names report, and dev:pull-requests, which names gh pr merge
+    C->>H: Asks before the agent opens a pull request with the app's own tool
+    H-->>C: Stops it once, with dev:pull-requests, which names gh pr create
 ```
 
-### 1.1 What shows each moment
+### 1.1 The format and its check
+
+The [keys](requirements.md#1-what-an-agent-is-given-and-when) say what an agent is doing. None names a hook, a client or a kind of skill, so another way to enforce them changes no skill.
+
+```text
+$ tj skills check        # a publisher's CI runs it over every plugin in the repository
+plugins/acme/skills/conventions/tides/SKILL.md: say when this skill loads, with always-on,
+  covers-files, covers-new-files, covers-text, covers-commands, covers-moments or covers-phrases
+plugins/acme/skills/tasks/forecast/SKILL.md: not-on: writing prices.csv brings this skill
+
+$ tj skills for 'write tests/it/export.rs'        # which skills a step gets, and what brings each
+dev:testing              **/tests/**
+rust:integration-tests   **/tests/**/*.rs
+…
+```
+
+A skill's folder says what it is: TJ's reviews hold a change to each one in `skills/conventions/`, and `skills/tasks/` holds procedures.
+
+### 1.2 What shows each moment
 
 | Moment | In both clients | Besides |
 | --- | --- | --- |
-| `plan` | The first file it writes in a repository | Claude: it puts a plan to its user in plan mode |
-| `review` | `codex review` | Claude: it opens its built-in review |
-| `findings` | `tj review`; `gh pr view --comments` | The app's tool that reads a pull request |
+| `plan` | The first file it writes | Claude: it puts a plan to its user in plan mode |
+| `review` | `gh pr diff` | Claude: its built-in review. Codex: `codex review` |
+| `findings` | `gh pr view` with comments or reviews; `gh api` on a pull request's comments or reviews | The app's tool that reads a pull request |
 | `failed-check` | `gh run view`, `gh run rerun` | The app's tools for a check's log and rerun |
 | `report` | `git push`; `gh pr create`, `ready` or `merge`; `gh issue close` | The app's tools for the same |
 
-An agent that already has a skill isn't given it again until its conversation compacts.
-
-### 1.2 Key code
+### 1.3 Key code
 
 ```text
 src/
-├── domain/standards/moment.rs    # new: the moments, and the commands that show each
-├── domain/standards/coverage.rs  # changed: a skill's new files, moments and phrases
-├── domain/standards/step.rs      # changed: which files a step creates, and what else shows a moment
-├── plugins/revisions.rs          # changed: reads the three new keys
-├── agents/hook.rs                # changed: answers a message, and takes more tools
+├── skills.rs                     # new: the one owner of which skills some work needs
+├── skills/held.rs                # new: which of them an agent has, moved from agents/hook.rs
+├── domain/standards/moment.rs    # new: the moments, and the steps that show each
+├── domain/standards/proof.rs     # new: a skill's two steps, and whether its keys agree
+├── domain/standards/coverage.rs  # changed: a skill's new files, text, moments and phrases
+├── domain/standards/step.rs      # changed: what each file it writes holds, and whether it's new
+├── plugins/revisions.rs          # changed: reads the new keys, for a session and for the check
+├── plugins/format.rs             # new: what in a repository's plugins breaks the format
+├── cli/skills.rs                 # new: `tj skills check` and `tj skills for`
+├── agents/hook.rs                # changed: asks `skills`, answers a message, and takes more tools
 ├── agents/claude.rs, codex/      # changed: run the hook on messages and on those tools
 ├── app/t3code.rs                 # changed: which command each of the app's own tools stands for
-└── gates/skills/unread.rs        # changed: `refuse` is the default
+└── gates/skills.rs               # changed: this gate alone is `refuse` by default
+docs/skill-format/README.md       # new: the format, for anyone who publishes skills
 ```
+
+```rust
+// skills.rs: what every caller uses, and all it needs
+/// The skills a session selected.
+pub struct Selected { … }
+
+/// Work, however its caller saw it.
+pub enum Work<'a> {
+    /// What an agent is about to do.
+    Step(&'a Step),
+    /// What its user wrote.
+    Message(&'a str),
+    /// What is already written, such as a pull request's files.
+    Change(&'a [Written]),
+}
+
+/// A skill some work needs, and what its author wrote that brings it.
+pub struct Need<'a> { pub skill: &'a Listed, pub by: Vec<&'a str> }
+
+impl Selected {
+    pub fn needed<'a>(&'a self, work: &'a Work) -> Vec<Need<'a>> { … }
+}
+
+// skills/held.rs
+/// The skills one agent has had since its conversation last compacted.
+pub struct Held { … }
+
+impl Held {
+    pub fn lacks<'a>(&self, needs: Vec<Need<'a>>) -> Result<Vec<Need<'a>>, HeldError> { … }
+    pub fn add(&self, skills: &[&Listed]) -> Result<(), HeldError> { … }
+    pub fn compacted(&self) -> Result<(), HeldError> { … }
+}
+```
+
+| Caller | Asks |
+| --- | --- |
+| The hook, before a step | `held.lacks(selected.needed(&Work::Step(&step)))`, then gives what comes back |
+| The hook, on a message | The same, with `Work::Message` |
+| The merge lock of [#1056](https://github.com/tjentic/tjentic/issues/1056) | `needed`, with `Work::Change`, against its own record of what each agent held |
+| `tj skills for` | `needed` alone |
+| An interceptor ([#884](https://github.com/tjentic/tjentic/issues/884)), or anything later | The same two calls as the hook |
 
 ```rust
 // domain/standards/moment.rs
@@ -67,132 +130,147 @@ src/
 #[strum(serialize_all = "kebab-case")]
 pub enum Moment { Plan, Review, Findings, FailedCheck, Report }
 
-impl Moment {
-    /// Whether `step` is this moment.
-    pub fn is(self, step: &Step) -> bool { … }
+// domain/standards/proof.rs
+/// A step that must bring a skill, and one that must not.
+pub struct Proof { loads_on: Example, not_on: Example }
+
+pub enum Example { Write(Written), Run(Command), Say(String) }
+
+impl Proof {
+    pub fn test(&self, coverage: &Coverage) -> Result<(), ProofError> { … }
 }
 
-// domain/standards/coverage.rs
-pub struct Coverage {
-    files: PathPatterns,
-    new_files: PathPatterns,
-    commands: Vec<CommandPattern>,
-    moments: Vec<Moment>,
-    phrases: Vec<Phrase>,
-}
-
-/// Words a skill waits for in a user's message: whole words, in any case.
-pub struct Phrase(String);
-
-impl Coverage {
-    /// What of `step` it covers, as its author wrote it. Empty when it covers none of it.
-    pub fn covered<'a>(&'a self, step: &'a Step) -> Vec<&'a str> { … }
-    /// The phrases `message` holds.
-    pub fn heard<'a>(&'a self, message: &str) -> Vec<&'a str> { … }
-}
+// domain/standards/step.rs
+/// A file some work writes. New when the last commit doesn't hold it.
+pub struct Written { path: String, new: bool, text: String }
 
 // agents/hook.rs
-/// What a tool other than a shell or an editor counts as.
-pub enum Stands {
-    /// The command it does the work of, such as `gh pr merge` for an app's merge tool.
-    Command(&'static [&'static str]),
-    /// A moment nothing else shows, such as Claude putting a plan to its user.
-    Moment(Moment),
-}
+/// What a call to a tool that is neither a shell nor an editor counts as, by its name and input.
+fn stands_for(tool: &str, input: &Value) -> Option<Stands> { … }
+enum Stands { Command(&'static [&'static str]), Moment(Moment) }
 ```
 
-- A moment TJ doesn't know gives nothing and shows in `tj report`, since a publisher may be ahead of an installed `tj`. The publishing check is what refuses a misspelt one.
+### 1.4 Decisions
 
-### 1.3 Decisions
+Each is undecided, and written as I recommend it.
 
-| Decision | Status | Why | What it affects |
+| # | Decision | Why | What it costs |
 | --- | --- | --- | --- |
-| A skill names a moment, and TJ holds the list | Proposed | One word works in both clients and in an app, and TJ changes the ways without touching a skill | Publishers: a new moment needs a TJ release |
-| The report rules arrive before the agent first pushes, merges or closes something, not when it stops talking | Undecided: recommended | At the end of a turn you'd see the wrong report first, then a second one | An answer with nothing pushed or merged gets them only if it wrote a file, through `plan` |
-| Phrases in your messages load skills | Undecided: recommended | Nothing else shows a complaint or a wish to learn. A first list of phrases about mistakes matched 21 of 325 typed messages | A phrase can match by chance, which costs only the text |
-| A session's start isn't a moment | Undecided: recommended | Always-on already does exactly that | None: no skill needs it |
-| `refuse` becomes the default of `[gates.skills.unread]` | Undecided: recommended | At `warn` TJ only names the skill, and nine publishers are on it | Every repository: each skill stops one step, once. A repository can still set `warn` or `off` |
-| 10 of 15 always-on skills stop being so | Undecided: recommended, after the rest works | Their files, commands and moments bring them: 7,109 words at the start become 2,984 | [Which](#3-what-each-skill-names). Without TJ's hook they load by description alone |
+| 1 | `refuse` becomes the default of `[gates.skills.unread]` | At `warn` TJ only names the skill, and every repository that sets nothing is on it | Each skill stops one step, once, in every repository. One can still set `warn` or `off` |
+| 2 | When TJ can't tell which skills a step needs, it stops the step and says why | Otherwise work goes on without its rules, and only `tj report` knows | A fault in TJ stops all work it covers until it's fixed, or until you open the client without TJ. Letting it go on, as today, costs the missed rules instead |
+| 3 | TJ owns the format and checks it, and each skill carries its proof. A plugin without them still loads | One rule for any publisher, and no skill that only looks right | Every publisher's CI installs `tj`, and each of today's skills needs two lines |
+| 4 | A skill's folder says whether it is a convention or a task, not a key such as `kind` | TJ's reviews and today's publishers already use the folders, and a key could contradict them | A publisher with other folders moves its skills |
+| 5 | A skill can name text being written | 6 of the 85 can't be told apart by file, such as those for tests inside a Rust source file | TJ can't see text that a script writes until it is committed |
+| 6 | The report rules arrive before the agent first pushes, merges or closes something | When it stops talking, you'd see the wrong report first, then a second one | An answer with nothing written or pushed gets none |
+| 7 | Phrases in your messages load skills | Nothing else shows a complaint or a wish to learn | A phrase can match by chance, or be worded another way |
+| 8 | 10 of 15 always-on skills leave every conversation's start, and one of them, `agent:skills`, is deleted | 7,109 words become 2,984, and their own steps bring the rest | [What a Rust change then reads](#5-what-could-go-wrong). Without TJ they load by description alone |
 
 ---
 
 ## 2. Worked example
 
-1. **Sam writes "Why did exports lose rows?"**
-   - The message holds `why did`, so the agent reads `tjentic:mistakes` with it.
+1. **Sam writes "Why did exports lose rows?"** The agent reads `tjentic:mistakes` with it.
 2. **The agent finds the cause and writes `src/export.rs`.**
-   - It is the agent's first file, so the write is `plan`. It is also Rust, so the Rust skills that name `**/*.rs` come in the same stop.
-   - The agent states the change's level, as `design:levels` asks, and writes the file.
-3. **It runs the tests, commits and pushes.** `dev:delivery` came at the first file, so the push isn't stopped for it.
-4. **The conversation compacts, and the agent merges with the app's tool.**
-   - The tool counts as `gh pr merge`, which is `report`, so `dev:delivery` comes back before the merge.
-   - Its report to Sam opens with what was before and what is now.
+   - It is the first file, so the write is `plan`, and it is Rust. Both sets of skills come in one stop.
+   - No Python or workflow skill comes, since no such file is written.
+3. **It adds a test to `src/export.rs`.** The text holds `#[test]`, so `dev:testing` and `rust:unit-tests` come now.
+4. **It pushes, then opens a pull request with the app's tool.** The tool counts as `gh pr create`, so `dev:pull-requests` comes first.
+5. **The conversation compacts, and the agent merges.** That is `report`, so `dev:delivery`, which came at the first file, comes again before the merge.
 
 ---
 
-## 3. What each skill names
+## 3. Every skill, proved
 
-The 18 that name nothing today. Each publisher settles its own words when it builds this.
+We wrote a proof for each skill here from what it is about, and ran them through a trial of the matching rules:
+
+| | Right | Wrong |
+| --- | --- | --- |
+| What skills say today | 47 of 85 | 35 don't arrive, 9 of them always on today, and 3 arrive when they shouldn't |
+| This design without `covers-text` | 79 | `dev:logging`, `dev:testing`, `documentation:diagram`, `diesel:persistence`, `rust:persistence`, `rust:unit-tests` |
+| This design | 85 | None |
+
+- With today's keys, the trial and the installed `tj hook` gave the same skills for all 58 files and commands in the proofs, in both clients.
+- A made-up skill about tide tables, alone in an empty repository, loaded through that hook on its file and its command, and on nothing else tried.
+
+**What changes for each skill.** Each publisher settles its own words.
 
 | Skill | Names |
 | --- | --- |
-| `design:levels`, `personal:replacements` | `plan` |
-| `design:write`, `rust:design-checklist` | New files: `designs/**/*.md` |
+| `design:levels`, `design:preflight`, `personal:replacements`, `personal:delivery`, `agent:solution-assessment` | `plan` |
 | `dev:delivery` | `plan`, `report` |
 | `rust:code-excerpts` | `report` |
-| `design:review`, `documentation:review` | `review` |
+| `design:review`, `documentation:review`, `dev:review` | `review` |
 | `dev:respond-comments` | `findings` |
-| `learning:explain`, `learning:quiz` | Phrases, such as "teach me" and "quiz me" |
-| `tjentic:mistakes`, `tjentic:legacy` | Phrases, such as "why did" and "TJ Agents" |
-| `dev:adopting-conventions` | New files: a skill. Phrases, such as "from now on" |
-| `template:new-plugin`, `template:naming` | New files: a plugin's manifest, and a skill for the second |
-| `dev:logging` | Code files: 191 words |
-| `dev:refactors` | `tj item create`, where a refactor is put off |
-
-Others gain one: `agent:solution-assessment` and `personal:delivery` name `plan`, `dev:verification` names `failed-check`, and `tjentic:decisions` names `findings`. `agent:naming`, `documentation:document-kinds` and `template:new-skill` name new files.
-
-| Always on today | After |
-| --- | --- |
-| `personal:approval`, `personal:defects`, `agent:mistakes`, `tjentic:overview`, `tjentic:concepts` | Stay: they shape what is said before any step |
-| `design:preflight` | `plan` |
-| `dev:modelling`, `dev:workarounds`, and `code-style`, `naming`, `domain-design` and `error-handling` of `rust` | Code files |
+| `dev:verification` | `failed-check` |
+| `design:write`, `rust:design-checklist` | New files: `designs/**/*.md` |
+| `agent:naming`, `documentation:document-kinds` | New files: any, and any Markdown |
+| `template:new-plugin`, `template:naming`, `template:new-skill` | New files: a plugin's manifest, and a skill for the other two |
+| `dev:testing`, `rust:unit-tests`, `dev:logging`, `documentation:diagram`, `diesel:persistence`, `rust:persistence` | Text, such as `#[test]`, `tracing::`, a `mermaid` block and `diesel::` |
+| `tjentic:mistakes`, `tjentic:legacy`, `learning:explain`, `learning:quiz`, `dev:adopting-conventions` | Phrases, such as "why did", "TJ Agents", "teach me", "quiz me" and "from now on" |
+| `dev:refactors`, `agent:lanes` | `tj item create`; `tj lane`, `tj handoff` and `tj fork` |
 | `github:authority` | The commands that write to GitHub |
-| `agent:lanes` | `tj lane`, `tj handoff` and `tj fork`, where TJ already gives its text |
-| `agent:skills` | Dropped: once every skill arrives by itself, it has nothing to say |
+| `dev:modelling`, `dev:workarounds`, and `code-style`, `naming`, `domain-design` and `error-handling` of `rust` | Code files |
+
+**What can't be made to load this way:**
+
+| Skill or work | Why | So |
+| --- | --- | --- |
+| `personal:approval`, `personal:defects`, `tjentic:overview`, `tjentic:concepts` | They shape what an agent decides or says before any step | Always on |
+| `agent:mistakes` | A complaint can be worded in any way | Always on |
+| The five skills that name phrases | The same, but missing one costs less | They load on the usual words |
+| `rust:code-excerpts`, when an answer quotes Rust and nothing is pushed | Nothing shows an answer before you see it | Missed |
+| A subject's skills, when an agent reviews by reading | Reading shows no intent, and a large change would bring most skills | `tj review` gives its reviewer the conventions. An agent reviewing by itself gets only the review skills |
 
 ---
 
 ## 4. Options
 
 <details>
+<summary>How does a skill prove it loads?</summary>
+
+| Option | For | Against | Decision |
+| --- | --- | --- | --- |
+| Its own two steps, run by the check | Works for any subject, sits beside the keys, and needs no model | It proves two steps, not every one. `tj skills for` shows the rest | Chosen |
+| A list of cases in TJ | One place to read | TJ would have to know each publisher's skills | Rejected |
+| A real agent doing a task | Nearest to use | Slow, costs money, and differs from run to run | Rejected for CI. The template still asks for it once |
+
+</details>
+
+<details>
+<summary>Who checks the format?</summary>
+
+| Option | For | Against | Decision |
+| --- | --- | --- | --- |
+| A `tj` command | The same reader as a session's. Any publisher, any CI | CI installs `tj`, as this repository's installs its Rust checker | Chosen |
+| `plugin-template`'s Python check, as today | Exists | One family's tool, and a second reader to keep the same | Rejected |
+| A published JSON Schema | Editors can read it | It can't run a proof | Rejected |
+
+</details>
+
+<details>
+<summary>Who decides which skills some work needs?</summary>
+
+| Option | For | Against | Decision |
+| --- | --- | --- | --- |
+| One module, given the work as a value | Any caller, and a test, gets the same answer without a client | The hook's record moves, in code other work is changing | Chosen |
+| The hook, as today | Nothing moves | The merge lock and anything later repeat the rule | Rejected |
+| A process that callers ask | Works outside TJ's code | It can be down, and nothing outside TJ asks yet | Rejected |
+
+</details>
+
+<details>
 <summary>How can a skill say "when planning"?</summary>
 
 | Option | For | Against | Decision |
 | --- | --- | --- | --- |
-| It names a moment that TJ knows | One word, both clients, any app. The check can refuse a misspelling | TJ must release a new moment | Chosen |
-| It lists every command and tool | Nothing new in TJ | Each skill repeats the same list, and misses what an app adds, as `gh pr merge` does today | Rejected |
+| It names a moment that TJ knows | One word, both clients, any app. The check refuses a misspelling | A new moment needs a TJ release | Chosen |
+| It lists every command and tool | Nothing new in TJ | Each skill repeats the list, and misses what an app adds, as `gh pr merge` does today | Rejected |
 | It names the client's own events | No list in TJ | Written twice, and breaks when a client changes | Rejected |
-| The repository maps moments to skills | It already does for `[review]` and `[lanes]` | Every repository repeats what the publisher knows | Rejected |
+| The repository maps moments to skills | It does for `[review]` and `[lanes]` | Every repository repeats what the publisher knows | Rejected |
 | A small model picks skills for each message | Covers anything a description says | Costs each message time and money, and is wrong sometimes with no reason to show | Rejected |
 | Every skill is always on | Nothing is missed | About 43,000 words in every conversation | Rejected |
 
-</details>
-
-<details>
-<summary>When do the report rules arrive?</summary>
-
-| Option | What you see | Decision |
-| --- | --- | --- |
-| Before the first step that finishes something, and at the first file | One report, in the right shape | Chosen |
-| When the agent stops, if it doesn't have them | The wrong report, then a second | Rejected |
-| With your first message | One report | Rejected: every question would carry them |
-
-</details>
-
-<details>
-<summary>Why not a pattern on the text being written, such as a log line?</summary>
-
-It would load `dev:logging` only when a log line is written. Only that skill and a few that load slightly too often would gain, and a command's text is hard to read reliably. Left out until a count shows it is worth it.
+A session's start isn't a moment, since `always-on` already is one.
 
 </details>
 
@@ -200,15 +278,19 @@ It would load `dev:logging` only when a log line is written. Only that skill and
 
 ## 5. What could go wrong
 
-| Risk | What is done |
+| Question | Answer |
 | --- | --- |
-| Many skills arrive at the first file: about 3,700 words for `plan`, and the file's own | They come in one stop. It is less than the 4,125 words that leave every conversation's start |
-| A new default surprises a repository | The refusal says what to do, and the same call then goes through. The release note names the setting |
-| The hook fails or is slow on a message | The message goes on without the text, as a call does, and `tj report` has the reason |
-| Claude cuts what a hook adds at 10,000 characters | A message's skills go in parts, as [#1063](https://github.com/tjentic/tjentic/pull/1063) gives them after a compaction |
-| A phrase matches a pasted log | The text is added once for the conversation, and nothing is stopped |
-| An always-on mark goes before TJ is ready | It is the last step, after the new `tj` is out and the new keys are in use |
-| [#1056](https://github.com/tjentic/tjentic/issues/1056) asks a file's skills for a record | Only skills that name files or new files count. A moment or a phrase leaves nothing in a pull request |
+| How much does an agent read? | One that changes nothing: 2,984 words at the start, not 7,109. One that writes a Rust file: 12,310 in all, not 10,528, because planning rules it had to open itself now arrive. Each subagent that writes pays for its own |
+| What brings a skill back after a compaction? | Its next step. One that names only phrases, `review` or `findings` is given back at once, as an opened skill is today, since no later step may come |
+| A message's skills are too long for Claude, which cuts at 10,000 characters | They go in parts, each from its own run of the hook. The first run to get the lock saves the message's skills, each run gives its part, and the last one removes the save, so no part hides another |
+| Which messages are searched for phrases? | Only what a user typed: not a handoff's task, a subagent's prompt or another agent's message |
+| What is a new file? | One the last commit doesn't hold, whether the step is a write or a commit. A new page edited before its first commit still counts |
+| What does a phrase do at `warn` or `off`? | As a step does: names the skill, or nothing |
+| `tj` updates under an open session | The new keys are empty when a saved session lacks them |
+| The hook never runs, or runs out of time | TJ can't stop that step itself. Claude can be told to block when a hook fails; Codex lets the step go. [#884](https://github.com/tjentic/tjentic/issues/884) decides how to close that |
+| A publisher is ahead of an installed `tj` | An unknown moment or key gives nothing and shows in `tj report`. `tj skills check` is what refuses a misspelling |
+| A repository is surprised by the new default | The refusal says what to do, and the same call then goes through. The release note names the setting |
+| The merge lock of [#1056](https://github.com/tjentic/tjentic/issues/1056) asks which skills a file needs | Files, new files and text count. A moment or a phrase leaves nothing in a pull request |
 
 ---
 
@@ -216,41 +298,52 @@ It would load `dev:logging` only when a log line is written. Only that skill and
 
 | # | Case | [Done when](requirements.md#4-done-when) |
 | --- | --- | --- |
-| 1 | The publishing check fails on a skill with no key, and on `covers-moments: [planning]` | 1, 8 |
-| 2 | For each moment, a native case in each client takes the step without having opened the skill, and finds its last line in the next request. It fails with the moment removed | 2 |
-| 3 | `designs/new.md` is created, then edited in a new conversation: the first is stopped, the second isn't | 3 |
-| 4 | A message with the phrase, and the same one without it | 4 |
-| 5 | The app's merge, create and log tools, each against a skill naming only the command | 5 |
-| 6 | 2, 4 and 5 through an app's chat as well as a terminal | 6 |
-| 7 | A repository with no `[gates]` table gives the text | 7 |
-| 8 | A second push is not stopped, one after a compaction is, and a hook that fails lets both through | 9 |
+| 1 | The check fails on a skill with no key, no proof, a proof that comes out wrong either way, `covers-moments: [planning]`, and one in `skills/rules/` | 1 |
+| 2 | Each publisher's CI passes with every skill's proof, and after step 4 the check counts 5 always-on skills | 2 |
+| 3 | A made-up publisher, written only from the format's page, in a repository with no other standards: its skill loads on its step and not on another, under two different names | 3 |
+| 4 | With skills for two languages, a file in each brings only its own, and a file in a third brings neither and goes ahead | 4 |
+| 5 | For each moment, a native case in each client takes the step without having opened the skill, and finds its last line in the next request. It fails with the moment removed | 5 |
+| 6 | The same for a new file, a text and a phrase, written and committed, with the step that must not bring each | 6 |
+| 7 | The app's merge, create and log tools, each against a skill naming only the command. Then 5, 6 and 7 through an app's chat | 7, 8 |
+| 8 | A repository with no `[gates]` table gives the text, and the other gates keep their default | 9 |
+| 9 | The template's starter fails the check as it comes, and passes once filled in | 10 |
+| 10 | A session starts with a plugin whose skills have no keys, and `tj selection` names them | 11 |
+| 11 | A second push isn't stopped, and one after a compaction is. A skill with only a phrase is back after one. A message that brings 15,000 characters of skills gives them whole | 12 |
+| 12 | One file, asked about through `tj skills for`, `tj hook` and the merge lock, gives one list | 13 |
+| 13 | A skills file TJ can't read stops the step with the reason, or lets it go, as decided. One saved by the version before is read | 14 |
 
 ---
 
 ## 7. Delivery
 
-Each is one pull request to `main` in its own repository. Step 1 passes tests 2 to 8, and steps 2 and 4 pass test 1.
+Each step is one pull request to `main` in its own repository, and needs the one before it.
 
-| # | Step | State |
-| --- | --- | --- |
-| 1 | **TJ:** first, prove that text added to a message reaches the model in both clients. Then the keys, the moments, the app's tools, the default and the docs. Starts after [#703](https://github.com/tjentic/tjentic/issues/703), which changes the same files | Waits for acceptance |
-| 2 | **`plugin-template`:** the check accepts the new keys | Needs 1 |
-| 3 | **Each publisher:** its skills name their moments, new files and phrases | Needs 2 |
-| 4 | **`plugin-template`:** the check refuses a skill that names nothing | Needs 3 |
-| 5 | **Each publisher:** the 10 always-on marks go | Needs 3 |
+| # | Step | Passes | State |
+| --- | --- | --- | --- |
+| 1 | **TJ:** first, prove that text added to a message reaches the model in both clients. Then the `skills` module with the hook and the merge lock on it, the format, its page and its check, the moments, the app's tools and the default. Starts after [#703](https://github.com/tjentic/tjentic/issues/703) and [#1056](https://github.com/tjentic/tjentic/issues/1056), which change the same files | 1, 3 to 8, 10 to 13 | Waits for acceptance |
+| 2 | **`plugin-template`:** `template:new-skill` starts from a starter file holding the keys and the proof, empty. Its own check leaves these keys to `tj skills check`, which its CI workflow for publishers can run | 9 | Needs 1 |
+| 3 | **Each publisher:** every skill gets its keys and proof, and CI runs `tj skills check` from that pull request on | 2, but the count | Needs 2 |
+| 4 | **Each publisher:** the 10 always-on marks go, with `agent:skills` | 2 | Needs 3 |
 
-To go back, revert the step. A `tj` from before step 1 ignores the new keys.
+- The template comes before the publishers because its check refuses the new keys today: a scratch skill made from it failed with them, and passed with no key at all.
+- To go back, revert the newest step first. An older `tj` ignores the new keys, so `design:preflight` needs its always-on mark back before step 1 goes.
 
 <details>
 <summary>Checklist answers</summary>
 
-- **Hook as the last resort** (`tjentic:clients`): only a hook sees a step before it runs, and a message before the agent does, in a terminal. It is the hook that ships with `tj` today, on one more event, under its existing `WORKAROUND` label.
-- **Crates, toolchain, storage, entities, events:** unchanged.
-- **Modules and visibility:** `domain::standards::moment` is new, and `pub` like its siblings. Everything else extends a module that owns the subject.
-- **Domain types:** `Moment` is a closed enum. `Phrase` refuses an empty text when it is built, as `CommandPattern` does.
-- **Errors:** `coverage::ParseError` gains `Phrase`. An unknown moment is reported, not refused.
-- **Wire types:** `Metadata` in `plugins::revisions`, and the launch's saved skills, each gain the three keys.
-- **Tests:** unit for what a step or message matches, integration through `tj hook`, native for both clients.
+- **Hook as the last resort** (`tjentic:clients`): in a terminal, only a hook sees a step or a message first. In an app, TJ's relay could add a message's skills from outside. The hook does it in both, so there is one way to test, until #884 decides. The message part gets its own `WORKAROUND` label, to go when both clients hand a program each message first.
+- **Crates:** one package, as now. Phrases and text need no crate: text is `str::contains`, and a phrase compares lowercased words.
+- **Modules and visibility:** `skills` owns which skills work needs and which an agent has. Its callers use `Selected`, `Work`, `Need` and `Held`, and nothing else calls `Coverage::covered`. It knows of no hook, client or gate. `plugins::format` finds what breaks the format, and `cli::skills` only prints.
+- **Wiring:** `tj skills` reads a folder and no account, clock or setting.
+- **Names:** `skills::Selected`, `skills::Work`, `skills::Need`, `held::Held`, `standards::Moment`, `proof::Proof`.
+- **Values:** `Coverage` refuses an empty text or phrase, as it does an empty command. `Moment` is a closed enum.
+- **Entities, aggregates, state, events:** none.
+- **Ports and storage:** none new. `Held` keeps the hook's own files, in the folders they have today.
+- **Errors:** `coverage::ParseError` gains `Phrase` and `Text`. `ProofError` is `Missed` or `TooWide`. `HeldError` is `Read` or `Write`. `plugins::format` has one error for each thing the check refuses.
+- **Panics:** none new.
+- **Wire types:** `Metadata` in `plugins::revisions`, and the launch's saved skills, gain the keys.
+- **Tests:** unit for matching and proofs, integration through `tj hook` and `tj skills`, native for both clients.
+- **Toolchain:** unchanged.
 
 </details>
 
@@ -258,9 +351,13 @@ To go back, revert the step. A `tj` from before step 1 ignores the new keys.
 
 ## 8. Open questions
 
-- [ ] The five decisions marked undecided in [1.3](#13-decisions) (owner: Tommy)
+- [ ] The eight decisions in [1.4](#14-decisions) (owner: Tommy)
 - [ ] Whether Codex's plan mode shows a plan to a hook. Until it's known, a Codex plan shows at the first file (owner: whoever builds step 1)
 
-Not verified: that text added to a message reaches the model. It is read from each client's documentation, and step 1 starts by proving it. The app's tools were seen in saved conversations, and Claude's plan tool in its list of tools, but neither in front of a hook.
+Not verified:
 
-Sources: TJ at `916397d2`, [#1063](https://github.com/tjentic/tjentic/pull/1063), the clients' hook documentation ([Claude Code](https://code.claude.com/docs/en/hooks), [Codex](https://learn.chatgpt.com/docs/hooks)) and the publishers' newest skills, read 2 Jan 2027.
+- That text added to a message reaches the model. It is read from each client's documentation.
+- That a hook sees the app's tools, Claude's plan tool, and a built-in review its user typed.
+- The new keys in TJ itself. The 85 proofs ran in a trial outside it, and were written by the same agent that chose the keys.
+
+Sources: TJ at `b51fdded`, the clients' hook documentation ([Claude Code](https://code.claude.com/docs/en/hooks), [Codex](https://learn.chatgpt.com/docs/hooks)) and the publishers' newest skills, read 2 Jan 2027.

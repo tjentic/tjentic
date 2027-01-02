@@ -3,7 +3,7 @@
 //! the clone's `owner/name`; `pull`, the pull request's address, its base branch's tip and its
 //! head on three lines, and optionally a fourth, the stale `base.sha` the pull request reports;
 //! `base-branch`, the base branch's name, `main` if absent, and `base-branch-path`, how its
-//! reference's API path must spell it; `no-base-branch`, which makes that reference missing;
+//! reference's API path must spell it, where `main` is the default branch; `no-base-branch`, which makes that reference missing;
 //! `state`, `closed` or `merged` for a pull request that isn't open; `pushed`, a head the pull
 //! request moves on to after its first read; and `refuse-comments`, which makes GitHub refuse
 //! each comment, `refuse-comments-from`, which holds N and makes it refuse each comment once the
@@ -266,9 +266,10 @@ fn main() {
         reply(
             "200 OK",
             &format!(
-                "{{\"html_url\":{},\"state\":\"{state}\",\"merged\":{merged},\"base\":{{\"ref\":{},\"sha\":\"{reported}\"}},\"head\":{{\"ref\":\"feature\",\"sha\":\"{head}\"}}}}",
+                "{{\"html_url\":{},\"state\":\"{state}\",\"merged\":{merged},\"base\":{{\"ref\":{},\"sha\":\"{reported}\",\"repo\":{{\"default_branch\":{}}}}},\"head\":{{\"ref\":\"feature\",\"sha\":\"{head}\"}}}}",
                 quote(url),
-                quote(&branch)
+                quote(&branch),
+                quote("main")
             ),
         );
     }

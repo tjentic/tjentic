@@ -3,7 +3,7 @@
 
 use easy_ext::ext;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
@@ -340,7 +340,7 @@ impl Driver {
     }
 
     /// What Codex loads for `start` before it says what else it has, from `tj`. TJ's hook is in it
-    /// wherever a skill may cover something, as any of a personal plugin's may.
+    /// wherever the session may have a skill, as any personal plugin may give it one.
     pub(super) fn first(tj: &Path, start: &Start) -> Result<Loading, StartError> {
         let mut first = Loading::new(
             start.folder.clone(),
@@ -348,7 +348,8 @@ impl Driver {
             &start.managed,
             &BTreeMap::new(),
         );
-        if !(start.listed.is_empty() && start.personal.is_empty()) {
+        let none = start.always_on.names().next().is_none() && start.listed.is_empty();
+        if !(none && start.personal.is_empty()) {
             first.hook = Some(Hook::new(tj, &start.scratch)?);
         }
         Ok(first)
@@ -387,10 +388,12 @@ impl Driver {
             &config.config.plugins,
         );
         let (skills, all) = Self::skills(start, &listed)?;
-        if !all.is_empty() {
+        let always_on: BTreeSet<String> = skills.names().collect();
+        if !(all.is_empty() && always_on.is_empty()) {
             let launch = Launch {
                 client: Client::Codex,
                 folder: start.folder.clone(),
+                always_on,
                 skills: all,
                 copy_of: start.conversation.original(),
             };

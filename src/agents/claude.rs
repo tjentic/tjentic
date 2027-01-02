@@ -18,7 +18,7 @@ pub mod usage;
 pub mod watch;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     convert::Infallible,
     ffi::OsString,
     fs, io,
@@ -295,7 +295,7 @@ impl Driver {
     /// each personal plugin from another marketplace read from Claude's own install of it, and how
     /// many characters Claude's skill list spends on every skill, theirs included. Every skill but
     /// the always-on ones reaches the session, and its subagents, in that list.
-    fn skills(&self, start: &Start) -> Result<(String, Vec<Listed>, usize), StartError> {
+    fn skills(&self, start: &Start) -> Result<(Skills, Vec<Listed>, usize), StartError> {
         let mut always_on = start.always_on.clone();
         let mut listed = start.listed.clone();
         let listing = start.listing
@@ -306,25 +306,28 @@ impl Driver {
                 &mut always_on,
                 &mut listed,
             )?;
-        Ok((always_on.to_string(), listed, listing))
+        Ok((always_on, listed, listing))
     }
 
-    /// Give `settings`, those of `--settings`, TJ's hook when `listed`, the skills that aren't
-    /// always on, holds any. Claude runs it beside the user's own on each tool in [`HOOKED`] and
+    /// Give `settings`, those of `--settings`, TJ's hook when the session has any skill: one of
+    /// `always_on` or of `listed`, those that aren't. Claude runs it beside the user's own on each tool in [`HOOKED`] and
     /// of TJ's own that [`hook::TOOLS`] names, after a compaction, and as a copy of a conversation
     /// starts.
     fn add_hook(
         &self,
         start: &Start,
+        always_on: &Skills,
         listed: Vec<Listed>,
         settings: &mut Value,
     ) -> Result<(), StartError> {
-        if listed.is_empty() {
+        let always_on: BTreeSet<String> = always_on.names().collect();
+        if listed.is_empty() && always_on.is_empty() {
             return Ok(());
         }
         let launch = Launch {
             client: Client::Claude,
             folder: start.folder.clone(),
+            always_on,
             skills: listed,
             copy_of: start.conversation.original(),
         };
@@ -347,10 +350,11 @@ impl Driver {
             .map(|part| run(hook::part_arguments(Carrier::Reason, &start.scratch, part)))
             .collect::<Result<Vec<_>, _>>()?;
         let run = [run(hook::arguments(Carrier::Reason, &start.scratch).into())?];
-        let mut starts = vec![json!({ "matcher": "fork", "hooks": run })];
-        if !parts.is_empty() {
-            starts.push(json!({ "matcher": "compact", "hooks": parts }));
-        }
+        let compacted = if parts.is_empty() { &run[..] } else { &parts };
+        let starts = [
+            json!({ "matcher": "fork", "hooks": run }),
+            json!({ "matcher": "compact", "hooks": compacted }),
+        ];
         let own = hook::TOOLS.iter().map(|(tool, _)| *tool);
         let tools: Vec<&str> = HOOKED.into_iter().chain(own).collect();
         settings["hooks"] = json!({
@@ -590,7 +594,8 @@ impl Driver {
             })?;
             Ok::<_, StartError>(file.into_os_string())
         };
-        let (always_on, listed, listing) = self.skills(start)?;
+        let (skills, listed, listing) = self.skills(start)?;
+        let always_on = skills.to_string();
         let instructions = Self::instructions(&hints, start, &always_on);
         arguments.push("--append-system-prompt-file".into());
         arguments.push(write("instructions.md", &instructions)?);
@@ -610,7 +615,7 @@ impl Driver {
             arguments.push(monitor.into_os_string());
         }
         let mut settings = self.settings(start, listing)?;
-        self.add_hook(start, listed, &mut settings)?;
+        self.add_hook(start, &skills, listed, &mut settings)?;
         arguments.push("--settings".into());
         arguments.push(settings.to_string().into());
         arguments.push("--mcp-config".into());
@@ -715,7 +720,6 @@ impl SettingsFile {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
 
     use newtype_uuid::TypedUuid;
 

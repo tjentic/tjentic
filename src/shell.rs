@@ -41,8 +41,10 @@ pub struct Reading {
     /// tell. Not one in a repository the text starts in a folder it makes, which has no changes
     /// from before it.
     pub commits: Vec<PathBuf>,
-    /// Whether it commits to a repository whose folder its text doesn't tell, which
-    /// [`Self::commits`] leaves out.
+    /// Each folder it runs `git push` or `tj review` in, placed as those of [`Self::commits`].
+    pub ships: Vec<PathBuf>,
+    /// Whether it commits to or pushes a repository whose folder its text doesn't tell, which
+    /// [`Self::commits`] and [`Self::ships`] leave out.
     pub unplaced: bool,
     /// Whether any of its text is not Bash that TJ can read, so what that does is not here.
     pub unread: bool,
@@ -1003,6 +1005,10 @@ impl Reader<'_> {
             })),
             "cp" | "mv" => self.put(arguments),
             "git" => self.git(arguments, input),
+            "tj" if operands(arguments, |_| false).first() == Some(&Some("review")) => {
+                let folder = self.here();
+                self.reading.ships.extend(self.placed(&folder));
+            }
             "patch" => {
                 let files = operands(arguments, |option| {
                     matches!(option, "-i" | "-d" | "--directory" | "-p" | "-o" | "-r")
@@ -1211,16 +1217,22 @@ impl Reader<'_> {
                     tree = Some(option.strip_prefix("--work-tree=").map(str::to_owned));
                 }
                 Some(option) if option.starts_with('-') => {}
-                Some("commit") if directory.is_some() || tree.is_some() => {
-                    match self.repository(directory, tree) {
-                        Some(folder) => self.commit(&folder),
-                        None => self.reading.unplaced = true,
+                Some(step @ ("commit" | "push")) => {
+                    let folder = if directory.is_some() || tree.is_some() {
+                        self.repository(directory, tree)
+                    } else {
+                        Some(self.here())
+                    };
+                    let Some(folder) = folder else {
+                        self.reading.unplaced = true;
+                        break;
+                    };
+                    let placed = self.placed(&folder);
+                    if step == "commit" {
+                        self.reading.commits.extend(placed);
+                    } else {
+                        self.reading.ships.extend(placed);
                     }
-                    break;
-                }
-                Some("commit") => {
-                    let folder = self.scope.folder.clone();
-                    self.commit(folder.as_deref().unwrap_or(self.started));
                     break;
                 }
                 Some("init") if directory.is_none() => {
@@ -1264,13 +1276,19 @@ impl Reader<'_> {
         self.scope.folder = started;
     }
 
-    /// Commit in the repository that holds `folder`.
-    fn commit(&mut self, mut folder: &Path) {
+    /// The folder the shell is in, or the one it started in where only the shell could tell.
+    fn here(&self) -> PathBuf {
+        let folder = self.scope.folder.as_deref();
+        folder.unwrap_or(self.started).to_path_buf()
+    }
+
+    /// Where the repository that holds `folder` is now, or `None` for one the text starts.
+    fn placed(&self, mut folder: &Path) -> Option<PathBuf> {
         let root = folder
             .ancestors()
             .find(|above| self.begun.contains(*above) || above.join(".git").exists());
         if root.is_some_and(|root| self.begun.contains(root)) {
-            return;
+            return None;
         }
         if self.made.contains(folder) {
             // One the text makes is in the repository of the folder it is made in.
@@ -1279,7 +1297,7 @@ impl Reader<'_> {
                 .find(|above| above.exists())
                 .unwrap_or(folder);
         }
-        self.reading.commits.push(folder.to_path_buf());
+        Some(folder.to_path_buf())
     }
 
     /// The root of the checkout that Git's `--git-dir` and `--work-tree`, where given, name.
@@ -1773,6 +1791,34 @@ mod tests {
             assert_eq!(reading.commits, folders, "{command}");
             assert!(!reading.unplaced, "{command}");
         }
+    }
+
+    #[test]
+    fn a_push_or_a_review_is_found_with_the_folder_it_runs_in() {
+        let work = Path::new(WORK);
+        for (command, folders) in [
+            ("git push", vec![work.to_path_buf()]),
+            ("git -C sub push -u origin x", vec![work.join("sub")]),
+            (
+                "git --git-dir=sub/.git --work-tree=sub push",
+                vec![work.join("sub")],
+            ),
+            (
+                "cd sub && git push && tj review 7 --lane L4",
+                vec![work.join("sub"), work.join("sub")],
+            ),
+            ("/opt/tj review '#7'", vec![work.to_path_buf()]),
+            ("tj.exe review 7", vec![work.to_path_buf()]),
+            ("bash -c 'cd sub; tj review 7'", vec![work.join("sub")]),
+            ("git stash push", vec![]),
+            ("tj item create review", vec![]),
+            ("echo tj review 7; grep push log", vec![]),
+        ] {
+            let reading = read(command);
+            assert_eq!(reading.ships, folders, "{command}");
+            assert!(!reading.unplaced, "{command}");
+        }
+        assert!(read("git --git-dir=dotfiles --work-tree=. push").unplaced);
     }
 
     #[test]

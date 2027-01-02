@@ -75,10 +75,15 @@ impl Coverage {
         self.commands.iter().map(|pattern| pattern.0.as_str())
     }
 
+    /// Whether it covers the file at `path`, from the root of the file's repository.
+    pub fn holds(&self, path: &str) -> bool {
+        self.files.matches(path)
+    }
+
     /// What of `step` it covers: each file, and each command by its pattern, since a command's
     /// own words can be long. Empty when it covers nothing of the step.
     pub fn covered<'a>(&'a self, step: &'a Step) -> Vec<&'a str> {
-        let files = step.files().filter(|file| self.files.matches(file));
+        let files = step.files().filter(|file| self.holds(file));
         let commands = self
             .commands
             .iter()

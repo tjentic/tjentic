@@ -307,6 +307,12 @@ impl<'a> Comment<'a> {
                 skipped.join(", ")
             ));
         }
+        if standards.unheld() {
+            lines.push(
+                "Not held to `[gates.skills.unchecked]`, since this pull request only sets that gate."
+                    .to_owned(),
+            );
+        }
         lines
     }
 

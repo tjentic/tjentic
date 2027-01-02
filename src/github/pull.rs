@@ -192,6 +192,8 @@ pub enum ReadError {
 pub struct Pull {
     reference: PullRef,
     base: Base,
+    /// Whether its base branch is its repository's default one.
+    into_default: bool,
     head: Oid,
     hidden: Hidden,
     patience: Patience,
@@ -348,6 +350,11 @@ impl Pull {
     /// Its base branch.
     pub fn base(&self) -> &Base {
         &self.base
+    }
+
+    /// Whether it merges into its repository's default branch. Not so where GitHub didn't say.
+    pub fn targets_default(&self) -> bool {
+        self.into_default
     }
 
     /// The commit its base branch is at.
@@ -1026,6 +1033,15 @@ struct Side {
     #[serde(rename = "ref")]
     branch: String,
     sha: String,
+    /// `null` once its repository is deleted, as a fork can be.
+    #[serde(default)]
+    repo: Option<Home>,
+}
+
+/// The repository one side of a pull request is in.
+#[derive(Deserialize)]
+struct Home {
+    default_branch: String,
 }
 
 /// A branch's reference as GitHub returns it.
@@ -1151,8 +1167,12 @@ impl TryFrom<Returned> for Pull {
             });
         }
         let commit = |sha: &str| Oid::parse(sha).map_err(ReadError::Commit);
+        let base_repository = returned.base.repo.as_ref();
+        let into_default =
+            base_repository.is_some_and(|home| home.default_branch == returned.base.branch);
         Ok(Self {
             reference: address,
+            into_default,
             base: Base::new(returned.base.branch, commit(&returned.base.sha)?),
             head: commit(&returned.head.sha)?,
             hidden: Hidden::default(),
@@ -1241,10 +1261,12 @@ mod tests {
             base: Side {
                 branch: "main".to_owned(),
                 sha: "a".repeat(40),
+                repo: None,
             },
             head: Side {
                 branch: "feature".to_owned(),
                 sha: "b".repeat(40),
+                repo: None,
             },
         }
     }
@@ -1392,10 +1414,12 @@ mod tests {
             base: Side {
                 branch: "main".to_owned(),
                 sha: "a".repeat(40),
+                repo: None,
             },
             head: Side {
                 branch: "feature".to_owned(),
                 sha: sha.to_owned(),
+                repo: None,
             },
         };
         let pull =

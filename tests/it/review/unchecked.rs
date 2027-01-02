@@ -1,0 +1,449 @@
+//! `tj review` under the gate that refuses a file no agent checked against its skills, with the real
+//! `tj hook` recording what agents held.
+
+use std::{collections::BTreeSet, fs, io::Write as _, path::PathBuf, process::Stdio};
+
+use serde_json::{Value, json};
+use tj::{
+    agents::hook::{self, Carrier, Launch},
+    domain::{
+        client::Client,
+        standards::{
+            TagName,
+            coverage::{Coverage, Listed},
+        },
+    },
+};
+
+use super::{Forge, code, commit, git, stderr};
+
+const SETTINGS: &str = ".tjentic/config.toml";
+
+fn gate(mode: &str) -> String {
+    format!("[gates.skills.unchecked]\nmode = \"{mode}\"\n")
+}
+
+/// What a session's hook says of a command.
+#[derive(Debug, PartialEq)]
+enum Said {
+    Nothing,
+    Stopped(String),
+}
+
+impl Forge {
+    /// One whose base branch sets the gate to `mode` and selects a plugin with an always-on skill
+    /// and one for text files. The pull request changes `app.txt` and `feature.txt`.
+    fn gated(mode: &str) -> Self {
+        let mut forge = Self::new();
+        forge.configure(&gate(mode));
+        forge.plugin(
+            "sample",
+            'b',
+            &[
+                (
+                    "skills/house/SKILL.md",
+                    "---\nname: house\nmetadata:\n  always-on: true\n---\nBe kind.",
+                ),
+                (
+                    "skills/text/SKILL.md",
+                    "---\nname: text\nmetadata:\n  covers-files: \"**/*.txt\"\n---\nBe brief.",
+                ),
+            ],
+        );
+        forge
+    }
+
+    /// A session with that plugin's skills.
+    fn session(&self) -> Launch {
+        let file = self.path().join("text.md");
+        fs::write(&file, "---\nname: text\n---\nBe brief.").unwrap();
+        let coverage = Coverage::parse(["**/*.txt"], []).unwrap();
+        let plugin = TagName::parse("sample").unwrap();
+        Launch {
+            client: Client::Claude,
+            folder: self.checkout(),
+            always_on: BTreeSet::from(["sample:house".to_owned()]),
+            skills: vec![Listed::new(plugin, "text".to_owned(), file, coverage).unwrap()],
+            copy_of: None,
+        }
+    }
+
+    fn checkout(&self) -> PathBuf {
+        self.path().join("other")
+    }
+
+    /// Check out the pull request's head where sessions run, with `main` as GitHub has it.
+    fn check_out(&self) {
+        let checkout = self.checkout();
+        git(
+            &checkout,
+            &["fetch", "--quiet", "origin", "main", "refs/pull/7/head"],
+        );
+        git(&checkout, &["checkout", "--quiet", "--detach", &self.head]);
+    }
+
+    /// What the hook of `session` says of `command`.
+    fn hook(&self, session: &Launch, command: &str) -> Said {
+        let folder = self.path().join("session");
+        fs::create_dir_all(&folder).unwrap();
+        session.write(&folder).unwrap();
+        self.hook_in(command)
+    }
+
+    /// As [`Self::hook`], with whatever launch file is there.
+    fn hook_in(&self, command: &str) -> Said {
+        let mut child = crate::tj(self.path())
+            .args(hook::arguments(
+                Carrier::Reason,
+                &self.path().join("session"),
+            ))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let call = json!({
+            "session_id": "019a0000-0000-7000-8000-00000000000a",
+            "cwd": self.checkout(),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+        });
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(call.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        if output.stdout.is_empty() {
+            return Said::Nothing;
+        }
+        let said: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["permissionDecision"], "deny", "{said}");
+        Said::Stopped(
+            said["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )
+    }
+
+    /// Ship the pull request's head from a session with the plugin's skills, whose agent checks
+    /// what it is asked to.
+    fn ship(&self) {
+        self.check_out();
+        let session = self.session();
+        assert!(matches!(self.hook(&session, "git push"), Said::Stopped(_)));
+        assert_eq!(self.hook(&session, "git push"), Said::Nothing);
+    }
+
+    /// Have the pull request merge into `branch`.
+    fn onto(&self, branch: &str) {
+        for file in ["base-branch", "base-branch-path"] {
+            fs::write(self.path().join("gh").join(file), branch).unwrap();
+        }
+    }
+
+    /// What `tj review` says as it refuses the pull request, with nothing written on GitHub and no
+    /// reviewer run.
+    fn refusal(&self) -> String {
+        let (statuses, comments) = (self.statuses().len(), self.comments().len());
+        let calls = self.calls().len();
+        let output = self.review(&[]);
+        let said = stderr(&output);
+        assert_eq!(code(&output), 2, "{said}");
+        assert!(said.contains("pull request https://"), "{said}");
+        assert_eq!(self.statuses().len(), statuses, "{said}");
+        assert_eq!(self.comments().len(), comments, "{said}");
+        assert_eq!(self.calls().len(), calls, "{said}");
+        said
+    }
+
+    /// What `tj review` says as it reviews the pull request, which passes.
+    fn passes_review(&self) -> String {
+        let output = self.review(&[]);
+        let said = stderr(&output);
+        assert_eq!(code(&output), 0, "{said}");
+        assert_eq!(self.states().last().unwrap(), "success", "{said}");
+        said
+    }
+
+    /// Replace the pull request with one that sets TJ's settings to `text` and changes nothing else.
+    fn propose(&mut self, text: &str) {
+        let author = self.author();
+        git(&author, &["checkout", "--quiet", "-B", "feature", "main"]);
+        commit(&author, &[(SETTINGS, text)], "Settings");
+        self.push_head();
+    }
+}
+
+const UNRECORDED: &str = "\n- app.txt: nothing records this content\n- feature.txt: nothing \
+                          records this content\n";
+
+#[test]
+fn a_session_without_the_standards_gets_its_pull_request_refused() {
+    let forge = Forge::gated("refuse");
+
+    let refusal = forge.refusal();
+
+    assert!(refusal.contains(UNRECORDED), "{refusal}");
+    assert!(
+        refusal.contains(&format!("check out {}", &forge.head[..7])),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_session_on_pins_without_the_skill_gets_its_pull_request_refused() {
+    let forge = Forge::gated("refuse");
+    forge.check_out();
+    let mut session = forge.session();
+    session.skills.clear();
+    assert!(matches!(forge.hook(&session, "git push"), Said::Stopped(_)));
+    assert_eq!(forge.hook(&session, "git push"), Said::Nothing);
+
+    let refusal = forge.refusal();
+
+    assert!(
+        refusal.contains("\n- app.txt: shipped without sample:text\n"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_hook_that_failed_gets_the_pull_request_refused() {
+    let forge = Forge::gated("refuse");
+    forge.check_out();
+    fs::create_dir(forge.path().join("session")).unwrap();
+    fs::write(forge.path().join("session/skills.json"), "{").unwrap();
+    assert_eq!(forge.hook_in("git push"), Said::Nothing);
+
+    assert!(forge.refusal().contains(UNRECORDED));
+}
+
+#[test]
+fn a_write_tj_could_not_read_gets_the_pull_request_refused() {
+    let forge = Forge::gated("refuse");
+    forge.check_out();
+    let session = forge.session();
+    // A script TJ never saw the text of writes, commits and pushes.
+    assert_eq!(forge.hook(&session, "./release.sh"), Said::Nothing);
+
+    assert!(forge.refusal().contains(UNRECORDED));
+
+    // From that session, the hook stops the review first, and asks for what is lacking.
+    let Said::Stopped(said) = forge.hook(&session, "tj review 7") else {
+        panic!("the hook lets the review through");
+    };
+    assert!(said.contains("Be brief."), "{said}");
+    assert!(said.contains("\n- app.txt: sample:text\n"), "{said}");
+}
+
+#[test]
+fn a_skill_lost_to_a_compaction_and_not_read_again_gets_the_pull_request_refused() {
+    let forge = Forge::gated("refuse");
+    forge.ship();
+    let mut forge = forge;
+    forge.publish(&[("app.txt", "x = 3\n")]);
+    forge.check_out();
+    let session = forge.session();
+    assert!(matches!(forge.hook(&session, "git push"), Said::Stopped(_)));
+
+    // The push it stopped ran where no hook asked.
+    let refusal = forge.refusal();
+
+    assert!(
+        refusal.contains("\n- app.txt: nothing records this content\n"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("feature.txt"), "{refusal}");
+}
+
+#[test]
+fn a_session_never_restarted_onto_the_gate_gets_its_pull_request_refused() {
+    let forge = Forge::gated("refuse");
+    forge.check_out();
+    // What an earlier `tj` wrote as it started names no skill that is always on.
+    let mut session = forge.session();
+    session.always_on.clear();
+    assert!(matches!(forge.hook(&session, "git push"), Said::Stopped(_)));
+    assert_eq!(forge.hook(&session, "git push"), Said::Nothing);
+
+    let refusal = forge.refusal();
+
+    assert!(
+        refusal.contains("\n- app.txt: shipped without sample:house\n"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_pull_request_an_agent_checked_is_reviewed_until_a_file_changes() {
+    let mut forge = Forge::gated("refuse");
+    forge.ship();
+    let said = forge.passes_review();
+    assert!(!said.contains("recorded"), "{said}");
+    assert_eq!(forge.states(), ["pending", "success"]);
+
+    // The base branch merged in leaves each file as it was.
+    forge.advance_main(&[("later.txt", "on main\n")]);
+    forge.merge_main();
+    forge.passes_review();
+
+    forge.publish(&[("feature.txt", "y = 2\n")]);
+    let refusal = forge.refusal();
+    assert!(
+        refusal.contains("\n- feature.txt: nothing records this content\n"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("app.txt"), "{refusal}");
+}
+
+#[test]
+fn a_file_the_base_branch_already_holds_as_it_is_needs_no_record() {
+    let mut forge = Forge::gated("refuse");
+    forge.advance_main(&[("app.txt", "x = 2\n")]);
+
+    let refusal = forge.refusal();
+
+    assert!(refusal.contains("feature.txt"), "{refusal}");
+    assert!(!refusal.contains("app.txt"), "{refusal}");
+}
+
+#[test]
+fn no_agent_s_share_of_the_skills_makes_up_for_another_s() {
+    let forge = Forge::gated("refuse");
+    forge.check_out();
+    for (always_on, skills) in [(true, false), (false, true)] {
+        let mut session = forge.session();
+        if !always_on {
+            session.always_on.clear();
+        }
+        if !skills {
+            session.skills.clear();
+        }
+        let _ = forge.hook(&session, "git push");
+        assert_eq!(forge.hook(&session, "git push"), Said::Nothing);
+    }
+
+    let refusal = forge.refusal();
+
+    assert!(refusal.contains("app.txt: shipped without"), "{refusal}");
+}
+
+#[test]
+fn a_gate_at_warn_lists_the_files_and_reviews_and_one_at_off_says_nothing() {
+    let said = Forge::gated("warn").passes_review();
+    assert!(said.contains(UNRECORDED), "{said}");
+    assert!(said.contains("This review goes ahead"), "{said}");
+
+    let said = Forge::gated("off").passes_review();
+    assert!(!said.contains("app.txt"), "{said}");
+}
+
+#[test]
+fn what_tj_can_not_read_of_the_gate_or_a_skill_refuses_nothing_and_is_said() {
+    let said = Forge::gated("sometimes").passes_review();
+    assert!(said.contains("[gates.skills.unchecked]"), "{said}");
+
+    let mut forge = Forge::gated("refuse");
+    forge.plugin(
+        "broken",
+        'c',
+        &[(
+            "skills/odd/SKILL.md",
+            "---\nname: odd\nmetadata:\n  always-on: 3\n---\nOdd.",
+        )],
+    );
+    forge.ship();
+    let said = forge.passes_review();
+    assert!(said.contains("always-on takes true or false"), "{said}");
+}
+
+#[test]
+fn a_record_that_can_not_be_read_counts_as_missing() {
+    for (mode, expected) in [("refuse", 2), ("warn", 0)] {
+        let forge = Forge::gated("refuse");
+        forge.ship();
+        let mut forge = forge;
+        if mode == "warn" {
+            forge.configure(&gate(mode));
+        }
+        let records = crate::state(forge.path()).join("skills-checked");
+        for folder in fs::read_dir(records).unwrap() {
+            let folder = folder.unwrap().path();
+            if !folder.is_dir() {
+                continue;
+            }
+            for record in fs::read_dir(folder).unwrap() {
+                let record = record.unwrap().path();
+                fs::remove_file(&record).unwrap();
+                fs::create_dir(record).unwrap();
+            }
+        }
+
+        let output = forge.review(&[]);
+
+        let said = stderr(&output);
+        assert_eq!(code(&output), expected, "{said}");
+        assert!(said.contains("\n- app.txt: cannot read "), "{said}");
+    }
+}
+
+#[test]
+fn a_branch_that_loosens_the_gate_does_not_loosen_it_for_what_is_stacked_on_it() {
+    let mut forge = Forge::gated("refuse");
+    git(&forge.checkout(), &["fetch", "--quiet", "origin"]);
+    // The branch below, which the pull request merges into.
+    let author = forge.author();
+    git(&author, &["checkout", "--quiet", "-b", "below", "main"]);
+    forge.base = commit(&author, &[(SETTINGS, &gate("off"))], "Loosen it");
+    git(&author, &["push", "--quiet", &forge.bare(), "below"]);
+    forge.onto("below");
+    forge.write_pull();
+
+    let refusal = forge.refusal();
+
+    assert!(refusal.contains(UNRECORDED), "{refusal}");
+}
+
+#[test]
+fn a_pull_request_that_only_sets_the_gate_gets_through_whatever_is_wrong_with_it() {
+    // Nothing is ever recorded, as with a hook that stops every step that ships.
+    let mut forge = Forge::gated("refuse");
+
+    forge.propose(&format!("merge = \"agents\"\n{}", gate("warn")));
+    assert!(forge.refusal().contains(SETTINGS));
+
+    forge.propose(&gate("warn"));
+    let said = forge.passes_review();
+    assert!(
+        said.contains("only sets [gates.skills.unchecked]"),
+        "{said}"
+    );
+    let comment = forge.comments().pop().unwrap();
+    assert!(
+        comment.contains("Not held to `[gates.skills.unchecked]`"),
+        "{comment}"
+    );
+
+    // Once merged, the fix is reviewed like any other change, and the gate turned up again.
+    forge.configure(&gate("warn"));
+    forge.publish(&[("app.txt", "x = 4\n")]);
+    forge.passes_review();
+    forge.propose(&gate("refuse"));
+    assert!(forge.passes_review().contains("only sets"));
+}
+
+#[test]
+fn a_pull_request_that_sets_the_gate_on_another_branch_is_held() {
+    let mut forge = Forge::gated("refuse");
+    forge.propose(&gate("warn"));
+    git(&forge.checkout(), &["fetch", "--quiet", "origin"]);
+    let author = forge.author();
+    git(&author, &["push", "--quiet", &forge.bare(), "main:release"]);
+    forge.onto("release");
+
+    let refusal = forge.refusal();
+
+    assert!(refusal.contains(SETTINGS), "{refusal}");
+}

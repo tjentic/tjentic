@@ -1,6 +1,9 @@
 //! `tj hook` as a client runs it: a call on standard input, and its answer on standard output.
 
+mod shipping;
+
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     fs,
     io::{BufRead as _, BufReader, Write as _},
@@ -36,16 +39,18 @@ struct Session {
 
 impl Session {
     fn new(gate: &str) -> Self {
+        Self::with(&format!("[gates.skills.unread]\nmode = \"{gate}\"\n"))
+    }
+
+    /// One whose repository's main branch holds the settings `config`.
+    fn with(config: &str) -> Self {
         let session = Self {
             root: tempfile::tempdir().unwrap(),
         };
         fs::create_dir_all(session.repository().join(".tjentic")).unwrap();
         fs::create_dir_all(session.repository().join("docs")).unwrap();
         fs::create_dir_all(session.scratch()).unwrap();
-        session.write(
-            ".tjentic/config.toml",
-            &format!("[gates.skills.unread]\nmode = \"{gate}\"\n"),
-        );
+        session.write(".tjentic/config.toml", config);
         session.git(&["init", "--quiet", "--initial-branch=main"]);
         session.git(&["add", "."]);
         session.git(&["commit", "--quiet", "--message=Start"]);
@@ -58,6 +63,7 @@ impl Session {
         let launch = Launch {
             client: Client::Claude,
             folder: session.repository(),
+            always_on: BTreeSet::from(["notes:house".to_owned()]),
             skills,
             copy_of: None,
         };
@@ -285,6 +291,7 @@ fn a_tool_of_tj_s_counts_as_its_command() {
     let launch = Launch {
         client: Client::Claude,
         folder: session.repository(),
+        always_on: BTreeSet::new(),
         skills: vec![session.skill("pages", &[], &["tj item create"])],
         copy_of: None,
     };
@@ -460,6 +467,7 @@ fn claude_gets_long_skills_back_whole_in_parts_it_does_not_cut() {
     let launch = Launch {
         client: Client::Claude,
         folder: session.repository(),
+        always_on: BTreeSet::new(),
         skills: skills.to_vec(),
         copy_of: None,
     };
@@ -507,6 +515,7 @@ fn a_copy_of_a_conversation_is_given_back_what_the_original_opened_before_it() {
     let launch = Launch {
         client: Client::Claude,
         folder: session.repository(),
+        always_on: BTreeSet::new(),
         skills: skills.to_vec(),
         copy_of: Some(Handle::new(Client::Claude, CONVERSATION.parse().unwrap())),
     };
@@ -703,7 +712,7 @@ fn a_commit_to_another_repository_is_checked_there_or_reported() {
     );
     session.stopped_for(Some("a1"), "Bash", &elsewhere);
     let report = session.report();
-    assert!(report.contains("which repository a commit"), "{report}");
+    assert!(report.contains("of a commit or push names"), "{report}");
 }
 
 #[cfg(unix)]

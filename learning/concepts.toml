@@ -1,0 +1,254 @@
+# What there is to know about how TJentic works, in teaching order, in the format of
+# https://github.com/tommystandards/learning/blob/main/docs/add-a-language/README.md. Every
+# concept's prerequisites come earlier in the file.
+subject = "tjentic"
+teaching = "learning/teaching.md"
+references = [
+  "README.md",
+  "docs/architecture/README.md",
+  "docs/sessions/README.md",
+  "docs/project-standards/README.md",
+  "docs/items/README.md",
+  "docs/lanes/README.md",
+  "docs/workflows/README.md",
+]
+
+[areas]
+idea = "What TJ is for, and how it is put together"
+sessions = "Starting and running a session"
+standards = "How rules reach an agent"
+work = "Who does which work, and on which model"
+merging = "From a finished change to a merge"
+
+[[concept]]
+id = "code-or-judgement"
+title = "What TJ's code decides, and what it leaves to an agent"
+area = "idea"
+requires = []
+approach = "README.md, 'What needs judgement?'. Take one rule the learner cares about and ask whether code could check its one right answer."
+checks = [
+  { id = "code", text = "TJ's code does or enforces what has one right result, such as whether this is the commit that was reviewed" },
+  { id = "judgement", text = "An agent, guided by skills, does what needs judgement, such as whether a patch fixes the bug" },
+  { id = "no-guarantee", text = "TJ can put a skill in front of an agent but can't make the agent follow it" },
+]
+questions = ["An agent keeps forgetting a step that has exactly one right outcome. Should that be fixed in a skill or in TJ's code, and why?"]
+
+[[concept]]
+id = "around-the-client"
+title = "TJ runs Claude Code and Codex from the outside"
+area = "idea"
+requires = ["code-or-judgement"]
+approach = "README.md's diagram, steps 2 and 7. Then docs/architecture/README.md, 'What runs': the `tj mcp` and `tj hook` rows."
+checks = [
+  { id = "unmodified", text = "TJ starts the normal client program, unchanged, and gives it settings, plugins and tools" },
+  { id = "tools", text = "The agent reaches TJ through its tools, such as create_item, or by running tj commands" },
+  { id = "hook", text = "TJ's hook is run by the client before it writes a file or runs a command, so TJ can stop that step" },
+]
+questions = ["How can TJ stop an agent from taking a step, when TJ doesn't change Claude Code or Codex?"]
+
+[[concept]]
+id = "store"
+title = "The store: what TJ remembers"
+area = "idea"
+requires = ["around-the-client"]
+approach = "docs/architecture/README.md, 'Where state lives', its first row, and docs/sessions/README.md, 'When an update changes the store'."
+checks = [
+  { id = "what", text = "One SQLite file in TJ's state folder holds sessions, items, handoffs and pull request waits" },
+  { id = "schema-change", text = "A new schema gets a new file made from a copy of the old one, and the old file is sealed and kept" },
+  { id = "not-everything", text = "Not everything is there: a review's findings are kept in the pull request's comment, and the conversations in the client's own folder" },
+]
+questions = ["An update brings a new store schema while four sessions are open. What happens to the old store, and to those sessions?"]
+
+[[concept]]
+id = "runtime"
+title = "The background program that outlives your tabs"
+area = "idea"
+requires = ["store"]
+approach = "docs/architecture/README.md, 'The runtime'. `pgrep -fl 'tj runtime'` shows it running."
+checks = [
+  { id = "one", text = "One runs for each state folder, and every session reaches the same one over a local socket" },
+  { id = "job", text = "It follows pull requests that sessions wait for and prepares the plugin copies" },
+  { id = "life", text = "Any session starts it when it isn't running, and it exits once no session and no wait is left" },
+]
+questions = ["You close every tab while TJ waits for a pull request to merge. What is still running, and what does it do when the pull request merges?"]
+
+[[concept]]
+id = "crate-shape"
+title = "How the Rust code is laid out"
+area = "idea"
+requires = ["store"]
+approach = "docs/architecture/README.md, 'Module map'. Open src/domain/lane.rs beside src/sqlite/judgements.rs."
+checks = [
+  { id = "domain", text = "src/domain holds the rules and does no input or output: no files, network or clock" },
+  { id = "adapters", text = "The modules around it, such as sqlite, github and cli, talk to the outside and call those rules" },
+  { id = "why", text = "So a rule can be tested by itself, and what stores or shows it can change without changing the rule" },
+]
+questions = ["A new rule says when a lane may change. Which folder does it belong in, and what must that code not do?"]
+
+[[concept]]
+id = "start"
+title = "What happens when you run tj claude"
+area = "sessions"
+requires = ["around-the-client", "store"]
+approach = "README.md's diagram, steps 2 to 8, then src/session/startup.rs, `open`."
+checks = [
+  { id = "before", text = "Before the client starts, TJ checks that it is up to date and that you trust the folder" },
+  { id = "plugins", text = "It finds the plugins the project selects and has a copy of each at its pinned commit" },
+  { id = "record", text = "It records the session, so that TJ can later find it, own work by it and reopen it" },
+]
+questions = ["Name what TJ does between you pressing Enter on `tj claude` and Claude appearing."]
+
+[[concept]]
+id = "trust"
+title = "Why TJ asks whether you trust a folder"
+area = "sessions"
+requires = ["start"]
+approach = "docs/sessions/README.md, 'Trust a folder'."
+checks = [
+  { id = "danger", text = "A repository's files, hooks and plugins can run commands as you once an agent opens it" },
+  { id = "person", text = "Only a person can say yes, in their own terminal: an agent that runs tj trust is refused" },
+]
+questions = ["You clone a stranger's repository to read it. What could happen if TJ started an agent there without asking?"]
+
+[[concept]]
+id = "updates"
+title = "How tj keeps itself current"
+area = "sessions"
+requires = ["start"]
+approach = "docs/sessions/README.md, 'Keep TJentic current'."
+checks = [
+  { id = "compare", text = "Before it starts a session or a review, tj compares the commit it was built from with its branch on GitHub" },
+  { id = "rebuild", text = "When it is behind, it copies the store, builds the new version and runs your command again from that, except on Windows, where it tells you the command to run" },
+  { id = "refuse", text = "When it can't check or update, it starts nothing and says why" },
+]
+questions = ["A fix to tj merged a minute ago. When does your computer get it, and what could make the next `tj claude` refuse to start?"]
+
+[[concept]]
+id = "app-chats"
+title = "How a chat in T3 Code goes through TJ"
+area = "sessions"
+requires = ["start"]
+approach = "docs/architecture/README.md, 'Chats in apps', steps 9 to 11 of its diagram."
+checks = [
+  { id = "stand-in", text = "The app starts tj-claude or tj-codex where it would start the client" },
+  { id = "relay", text = "That program starts the real client and passes messages both ways, adding the project's standards, plugins and tools" },
+  { id = "same-rules", text = "So a chat gets the same standards, lanes and handoffs as a tab in a terminal" },
+]
+questions = ["T3 Code knows nothing about TJ's standards. How does a chat there get them?"]
+
+[[concept]]
+id = "plugins-and-pins"
+title = "Where an agent's rules come from"
+area = "standards"
+requires = ["start"]
+approach = "docs/project-standards/README.md, 'Project selection'. Run `tj selection` and read one line of it together."
+checks = [
+  { id = "selects", text = "The repository chooses its plugins, and a person can add their own for one clone" },
+  { id = "pin", text = "The marketplace the repository declares names the exact commit of each plugin, called its pin" },
+  { id = "reach", text = "A change to a rule reaches a session only after its pin has moved and the session starts or restarts" },
+]
+questions = ["A rule was corrected and merged an hour ago, and an agent still follows the old one. Give two possible reasons."]
+
+[[concept]]
+id = "skills-before-a-step"
+title = "How a skill reaches an agent before it acts"
+area = "standards"
+requires = ["plugins-and-pins"]
+approach = "docs/project-standards/README.md, 'Always-on skills' and 'Skills before a step'. Show src/gates/skills/unread.rs."
+checks = [
+  { id = "always-on", text = "A few skills are in the agent's instructions from the start of the session" },
+  { id = "step", text = "Before an agent writes a file or runs a command that a skill says it covers, the hook stops the step and gives the skill's text" },
+  { id = "gap", text = "A skill that names no file or command is opened only if the agent chooses to" },
+]
+questions = ["An agent is about to edit a Rust file and hasn't read the Rust rules. What happens? Then name a kind of skill this doesn't help with."]
+
+[[concept]]
+id = "gates"
+title = "Gates: rules that TJ refuses to let anyone break"
+area = "standards"
+requires = ["skills-before-a-step"]
+approach = "Read .tjentic/config.toml together, then src/gates.rs, `Mode::hold`."
+checks = [
+  { id = "modes", text = "Each gate is set to refuse, to warn or to off in .tjentic/config.toml" },
+  { id = "main", text = "TJ reads the setting from the main branch, so a branch can't loosen the rule it is held to" },
+  { id = "example", text = "Names one, such as a session not taking an item that another open session owns" },
+]
+questions = ["An agent changes a gate from refuse to off on its own branch. Does that let it through? Why?"]
+
+[[concept]]
+id = "items-and-owners"
+title = "Work items, and the one session that owns each"
+area = "work"
+requires = ["store"]
+approach = "docs/items/README.md, 'Say who owns an item'. `tj item list` shows real ones."
+checks = [
+  { id = "item", text = "A work item is an issue in the tracker, with a priority and the parts it affects and needs" },
+  { id = "one-owner", text = "One session owns it, and its work stays in that session's tab" },
+  { id = "why", text = "So two agents don't do the same work or undo each other's" },
+]
+questions = ["Two tabs both want to fix issue #50. What does TJ do about the second, and what problem does that prevent?"]
+
+[[concept]]
+id = "lanes"
+title = "Lanes: how TJ picks the model"
+area = "work"
+requires = ["around-the-client"]
+approach = "docs/lanes/README.md, its first diagram. `tj lanes` prints the table."
+checks = [
+  { id = "scale", text = "A lane says how capable an agent the work needs, from L1, the most, to L6, the least" },
+  { id = "who", text = "The agent judges the lane, and TJ turns it into a model and effort" },
+  { id = "place", text = "The answer also says where the work runs: this conversation, a subagent or a new tab" },
+]
+questions = ["An agent needs three long issues summarised. What does it tell TJ, and what does TJ decide?"]
+
+[[concept]]
+id = "handoff"
+title = "Handing work to a new tab"
+area = "work"
+requires = ["items-and-owners", "lanes"]
+approach = "docs/workflows/README.md, 'Hand off a task'."
+checks = [
+  { id = "what", text = "A handoff opens a new tab or chat whose first message is the work" },
+  { id = "ownership", text = "The new session owns the work once its client records that session, and the old one carries on with its own" },
+  { id = "failure", text = "If the new tab never starts, the offer waits to be tried again or cancelled, so the work isn't lost" },
+]
+questions = ["A handoff's new tab crashes before it reads its first message. Who owns the work, and what can be done?"]
+
+[[concept]]
+id = "review"
+title = "What tj review does"
+area = "merging"
+requires = ["lanes", "plugins-and-pins"]
+approach = "docs/workflows/README.md, 'Review a pull request'. Read the newest review comment of a merged pull request together."
+checks = [
+  { id = "two-passes", text = "It runs two passes: the client's own code review, then a check against the project's standards" },
+  { id = "exact-commit", text = "It sets a status on the exact commit it read, so a new push needs a new review" },
+  { id = "what-blocks", text = "Only a serious finding, or one that could expose a secret, fails it. Smaller ones are listed or filed" },
+]
+questions = ["A pull request passed review, and then the agent pushed one more line. Can it merge on that review? Why?"]
+
+[[concept]]
+id = "re-review"
+title = "How a second review avoids starting over"
+area = "merging"
+requires = ["review"]
+approach = "docs/workflows/README.md, 'Re-reviews'."
+checks = [
+  { id = "record", text = "Each finding has an ID, kept in the pull request's comment, and a later round says whether it is fixed" },
+  { id = "only-new", text = "A later round reads only what changed since the last one, unless the branch was rebased or moved to another base" },
+  { id = "limit", text = "After three failing rounds, another runs only once the file of every open blocker has changed, or someone allows it" },
+]
+questions = ["Review rounds used to go on for ever. Which two things stop that now?"]
+
+[[concept]]
+id = "merge"
+title = "What lets a change merge"
+area = "merging"
+requires = ["review", "gates"]
+approach = "AGENTS.md on who merges, and docs/architecture/README.md, 'Current limits'. Open the checks of a merged pull request on GitHub."
+checks = [
+  { id = "required", text = "GitHub refuses the merge until the required checks pass: CI, a linked work item and the review" },
+  { id = "who", text = "In this repository agents merge their own pull requests, with their own GitHub command" },
+  { id = "limit", text = "TJ doesn't merge anything itself yet, and nothing reads the merge setting" },
+]
+questions = ["Nobody is at the computer and a pull request is finished. What decides whether it merges, and who does it?"]

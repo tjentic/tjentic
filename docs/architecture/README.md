@@ -2,6 +2,8 @@
 
 TJentic is two Rust programs from one crate. `tj` holds its launchers, store, recovery, handoffs, trackers, pull-request waits and reviews. `tj-agent`, installed as `tj-claude` and `tj-codex`, is what [an app starts](#chats-in-apps) in place of a client. `install.sh` and `install.ps1` install both, and every command that starts a session or a review updates it first.
 
+To be taught this page a piece at a time, with questions, use the [list of what there is to know](../../learning/concepts.toml), which a learning tool such as [tommystandards/learning](https://github.com/tommystandards/learning) reads.
+
 ```mermaid
 ---
 config:

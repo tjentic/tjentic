@@ -111,7 +111,8 @@ fn a_skill_that_breaks_the_format_is_refused_naming_its_file_and_what_to_fix() {
         let [fault] = &found[..] else {
             panic!("{metadata}: {found:?}");
         };
-        let file = Path::new("plugins/sea/skills/conventions/tides/SKILL.md");
+        let file = "plugins/sea/skills/conventions/tides/SKILL.md".split('/');
+        let file: PathBuf = file.collect();
         assert!(fault.starts_with(&file.display().to_string()), "{fault}");
         assert!(fault.contains(why), "{metadata}: {fault}");
     }

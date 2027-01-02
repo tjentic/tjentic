@@ -614,7 +614,8 @@ impl Skills {
     /// The skills of `plugin`, whose files are in `root`, as [`Self::read`] reads them: one for
     /// each folder directly in `skills/`, or in a folder that `.claude-plugin/plugin.json` names
     /// under `skills`, such as `skills/conventions/`, as Claude lists them. Nothing deeper is
-    /// read, where Claude lists no skill, and a manifest TJ can't read names no folder.
+    /// read, where Claude lists no skill, and a manifest TJ can't read names no folder. They are in
+    /// the order of their folders' paths.
     fn installed(plugin: &TagName, root: &Path) -> Result<Self, SkillsError> {
         let manifest: Manifest = fs::read(root.join(".claude-plugin").join("plugin.json"))
             .ok()
@@ -623,12 +624,15 @@ impl Skills {
         let roots: BTreeSet<PathBuf> = iter::once(root.join("skills"))
             .chain(manifest.skills.iter().map(|folder| root.join(folder)))
             .collect();
-        let folders = roots
+        let mut folders: Vec<PathBuf> = roots
             .iter()
             .filter_map(|root| fs::read_dir(root).ok())
             .flatten()
             .filter_map(Result::ok)
-            .map(|entry| entry.path());
+            .map(|entry| entry.path())
+            .collect();
+        // Each system lists a folder in an order of its own.
+        folders.sort();
         Self::read(plugin, folders)
     }
 

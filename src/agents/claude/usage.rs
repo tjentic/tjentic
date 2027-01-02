@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, FixedOffset, Local, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use strum::VariantArray as _;
@@ -21,7 +21,7 @@ use crate::{
     domain::{
         client::{Client, Family},
         session::Caller,
-        usage::{Limit, Limits},
+        usage::{self, Limit, Limits, Period, Used},
     },
     worktree::CommandExt as _,
 };
@@ -71,7 +71,7 @@ pub enum Error {
     Unreadable(#[source] serde_json::Error),
 }
 
-/// The limits the account of Claude's profile `profile` is at now.
+/// What the account of Claude's profile `profile` has left of its plan, and the limits it is at now.
 ///
 /// Claude runs without the user's plugins and hooks, which take seconds to load, but in the
 /// environment their settings give it, which may choose the account or the way to it.
@@ -79,7 +79,7 @@ pub enum Error {
 /// # Errors
 ///
 /// [`Error`] when Claude is missing, not signed in with a plan or doesn't answer.
-pub fn limits(profile: &Path) -> Result<Limits, Error> {
+pub fn read(profile: &Path) -> Result<usage::Usage, Error> {
     let program = which::which("claude").map_err(MissingError)?;
     let settings = SettingsFile(profile.join("settings.json"))
         .value()
@@ -119,7 +119,7 @@ pub fn limits(profile: &Path) -> Result<Limits, Error> {
         .output_until(PATIENCE, &AtomicBool::new(false))
         .map_err(Error::Ask)?
         .ok_or(Error::Timeout)?;
-    Answer::read(&String::from_utf8_lossy(&output.stdout))?.limits()
+    Answer::read(&String::from_utf8_lossy(&output.stdout))?.usage()
 }
 
 /// The answer to `get_usage`, as far as TJ reads it.
@@ -137,6 +137,8 @@ struct Usage {
 /// One limit of the plan.
 #[derive(Debug, Deserialize)]
 struct Window {
+    /// Which of the plan's windows it is, such as `session` or `weekly_scoped`.
+    kind: Option<String>,
     percent: f64,
     resets_at: Option<DateTime<Utc>>,
     scope: Option<Scope>,
@@ -146,6 +148,9 @@ struct Window {
 #[derive(Debug, Deserialize)]
 struct Scope {
     model: Option<Model>,
+    /// The product it counts, by name, when not a model.
+    #[serde(default)]
+    surface: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -177,28 +182,67 @@ impl Answer {
         Self::deserialize(&answer["response"]).map_err(Error::Unreadable)
     }
 
-    fn limits(self) -> Result<Limits, Error> {
+    fn usage(self) -> Result<usage::Usage, Error> {
         let usage = self.rate_limits.ok_or(Error::NoPlan)?;
+        Ok(usage::Usage {
+            windows: usage.limits.iter().map(Window::window).collect(),
+            limits: usage.limits(),
+        })
+    }
+}
+
+impl Usage {
+    fn limits(self) -> Limits {
         // Past the plan's limits, work goes on while the account pays for more.
-        if usage
+        if self
             .extra_usage
             .is_some_and(|extra| extra.is_enabled && !extra.spend_limit_reached)
         {
-            return Ok(Limits::default());
+            return Limits::default();
         }
-        let reached = usage
+        let reached = self
             .limits
             .into_iter()
             .filter(|window| window.percent >= 100.0)
             .filter_map(Window::limit)
             .collect();
-        Ok(Limits::new(reached))
+        Limits::new(reached)
     }
 }
 
 impl Window {
+    /// How much of this window is used.
+    fn window(&self) -> usage::Window {
+        let kind = self.kind.as_deref().unwrap_or("unnamed");
+        let period = match kind {
+            "session" => Period::Lasting(TimeDelta::hours(5)),
+            _ if kind.starts_with("weekly") => Period::Lasting(TimeDelta::weeks(1)),
+            _ => Period::Named(kind.to_owned()),
+        };
+        usage::Window {
+            period,
+            counts: self.scope.as_ref().map(|scope| {
+                let model = scope
+                    .model
+                    .as_ref()
+                    .map(|model| model.display_name.as_str());
+                let name = model.or_else(|| scope.surface.as_str());
+                name.unwrap_or("part of the plan").to_owned()
+            }),
+            used: Used::from_percent(self.percent),
+            resets: self.resets(),
+        }
+    }
+
+    /// When it resets, in the user's time zone.
+    fn resets(&self) -> Option<DateTime<FixedOffset>> {
+        self.resets_at
+            .map(|at| at.with_timezone(&Local).fixed_offset())
+    }
+
     /// The limit this window is, or `None` for one that stops no model TJ uses.
     fn limit(self) -> Option<Limit> {
+        let until = self.resets();
         let family = match self.scope {
             None => None,
             Some(scope) => {
@@ -211,12 +255,7 @@ impl Window {
                 )
             }
         };
-        Some(Limit {
-            family,
-            until: self
-                .resets_at
-                .map(|at| at.with_timezone(&Local).fixed_offset()),
-        })
+        Some(Limit { family, until })
     }
 }
 
@@ -273,11 +312,47 @@ mod tests {
 
             let limits = Answer::read(&answer(&windows, extra))
                 .unwrap()
-                .limits()
-                .unwrap();
+                .usage()
+                .unwrap()
+                .limits;
 
             assert_eq!(limits, Limits::new(expected), "{windows} {extra}");
         }
+    }
+
+    #[test]
+    fn each_window_says_what_it_counts_and_how_much_is_used() {
+        let week = || Period::Lasting(TimeDelta::weeks(1));
+        let fable = json!({"model": {"display_name": "Fable"}, "surface": null});
+        let surface = json!({"model": null, "surface": "cowork"});
+        let limits = json!([
+            {"kind": "session", "percent": 12.7, "resets_at": null, "scope": null},
+            {"kind": "weekly_all", "percent": 41, "resets_at": "2026-12-30T02:00:00+00:00", "scope": null},
+            {"kind": "weekly_scoped", "percent": 100, "resets_at": "2026-12-30T02:00:00+00:00", "scope": fable},
+            {"kind": "weekly_scoped", "percent": 0, "resets_at": null, "scope": surface},
+            {"kind": "monthly", "percent": 3, "resets_at": null, "scope": null},
+        ]);
+        let until = DateTime::parse_from_rfc3339("2026-12-30T02:00:00+00:00").ok();
+        let expected = [
+            (Period::Lasting(TimeDelta::hours(5)), None, 12, None),
+            (week(), None, 41, until),
+            (week(), Some("Fable"), 100, until),
+            (week(), Some("cowork"), 0, None),
+            (Period::Named("monthly".to_owned()), None, 3, None),
+        ]
+        .map(|(period, counts, used, resets)| usage::Window {
+            period,
+            counts: counts.map(str::to_owned),
+            used: Used::from_percent(f64::from(used)),
+            resets,
+        });
+
+        let usage = Answer::read(&answer(&limits, &Value::Null))
+            .unwrap()
+            .usage()
+            .unwrap();
+
+        assert_eq!(usage.windows, expected);
     }
 
     #[test]
@@ -292,7 +367,7 @@ mod tests {
             (changed.to_string(), "a form TJ can't read"),
         ] {
             let error = Answer::read(&printed)
-                .and_then(Answer::limits)
+                .and_then(Answer::usage)
                 .unwrap_err()
                 .to_string();
 

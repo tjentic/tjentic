@@ -206,8 +206,8 @@ impl Rig {
         self.launcher("codex", folder, None)
     }
 
-    /// `tj <client>` in `folder`, from a plain shell, or from inside the Claude session `inside`.
-    fn launcher(&self, client: &str, folder: &Path, inside: Option<&str>) -> Command {
+    /// `tj` in `folder`, from a plain shell, with the rig's clients on `PATH`.
+    pub(super) fn tj(&self, folder: &Path) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         scratch(&mut command, self.root.path());
         let path = std::env::join_paths(
@@ -216,11 +216,17 @@ impl Rig {
         )
         .unwrap();
         command
-            .args([client, "--github-api", self.github.api().as_str()])
             .current_dir(folder)
             .env("PATH", path)
             .env("HOME", self.path("home"))
             .stdin(Stdio::null());
+        command
+    }
+
+    /// `tj <client>` in `folder`, from a plain shell, or from inside the Claude session `inside`.
+    fn launcher(&self, client: &str, folder: &Path, inside: Option<&str>) -> Command {
+        let mut command = self.tj(folder);
+        command.args([client, "--github-api", self.github.api().as_str()]);
         if let Some(session) = inside {
             command
                 .env("CLAUDECODE", "1")

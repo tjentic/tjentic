@@ -33,6 +33,10 @@ mode = "refuse"
 # A session doesn't take an item another open session owns.
 mode = "refuse"
 
+[gates.lanes.code]
+# A session whose work was judged for design or review writes no code until that is judged too.
+mode = "refuse"
+
 [gates.pull-requests.overlap]
 # A pull request that changes the files of an earlier open one is stacked on it, or says why not.
 mode = "refuse"

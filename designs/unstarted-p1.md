@@ -10,7 +10,7 @@
 
 ### In 30 seconds
 
-- An agent can't file a P1 item, or raise one to P1, unless an open session has it.
+- Where a repository asks for it, an agent can't file a P1 item, or raise one to P1, unless an open session on this computer has it.
 - To go on, it takes the item, has TJ open a session for it, or files it as P2, since an item that can wait isn't P1.
 - So urgent work starts when it is found, with nobody remembering to.
 - TJ doesn't start P1 items that come from elsewhere. That is [decision 3](#decisions).
@@ -68,15 +68,23 @@ outcomes.goes = { text = "TJ files or raises it" }
 
 **Done when**
 
+In a repository that refuses it:
+
 1. In a session, filing a P1 item with no owner, or for a closed session, files nothing and says the three ways on.
-2. In a session, raising an item no open session has to P1 changes nothing and says how to start it.
-3. Answering `tab` to a new P1 item files it and opens a session that owns it.
-4. A person at their own shell files or raises what they like.
-5. When `tj review` files a P1 item, its result tells the agent to start it.
+2. In a session, raising an item to P1 that no open session has changes nothing. Each command the refusal prints works, and the item can be raised straight after.
+3. Editing anything else of an item that is already P1 works as before.
+4. Answering `tab` to a new P1 item files it and opens a session that owns it.
+5. A subagent is told to report a P1 item to the session that started it.
+
+In every repository:
+
+6. Where the gate only warns, the item is filed or raised, and the result says it still has to be started.
+7. A person at their own shell files or raises what they like.
+8. When `tj review` files a new P1 item, its result tells the agent to start it.
 
 ## Design
 
-What an agent sees:
+What an agent sees where the repository refuses:
 
 ```text
 tj: nothing was filed: "Store upgrade loses requests" is P1, do it now, and no open session has it.
@@ -85,38 +93,66 @@ tj: nothing was filed: "Store upgrade loses requests" is P1, do it now, and no o
   It can wait: it is P2.
 
 tj: #788 wasn't changed: P1 is for work that starts now, and no open session has it.
-  Start it first: tj handoff '#788' --next "Fix it" --title "#788 Subagent rules"
-  Then raise it. If it can wait, leave it at P2.
+  Start it, then raise it. Each command first asks for the work's lane: answer it.
+  Here: tj sessions link --session claude:1f0c… --item '#788'
+  In a session of its own: tj handoff '#788' --next "Fix it" --title "Subagent rules"
+  It can wait: leave it at P2.
+```
+
+What it sees where the gate warns, in the `warning` field of the result:
+
+```text
+"Store upgrade loses requests" is P1, do it now, and no open session has it: start it, or make it P2.
 ```
 
 ```text
 src/gates/items/unstarted.rs   # new: the gate, and what it says
 src/gates/items.rs             # changed: its table, [gates.items.unstarted]
-src/cli/items.rs               # changed: create and edit ask it before they write
-src/cli/review.rs              # changed: names a P1 item it filed that no session has
-tests/it/items.rs              # changed: done when 1 to 4
-tests/it/review.rs             # changed: done when 5
+src/gates.rs                   # changed: reads its mode
+.tjentic/config.toml           # changed: this repository refuses
+src/cli/items.rs               # changed: create and edit ask it; edit's result gains `warning`
+src/cli.rs                     # changed: `item edit` asks gates, so an old tj updates first
+src/cli/mcp.rs                 # changed: `create_item` says `none` isn't for a P1 item
+src/cli/sessions.rs            # changed: what its list says of a new Codex session
+src/domain/review.rs           # changed: a filed item says whether it is new, and its priority
+src/github/pull/filing.rs      # changed: fills those in
+src/cli/review.rs              # changed: names each new P1 item as work to start
+docs/items/README.md           # changed: the rule, and its limits
+tests/it/items.rs              # changed: done when 1 to 7
+tests/it/review.rs             # changed: done when 8
 ```
 
 ```rust
+/// Who has an item, as this computer's record shows it.
+pub enum Held {
+    /// A session owns it.
+    By(Presence),
+    /// An offer of it waits in a tab or chat that is open, and its session isn't recorded yet.
+    Offered,
+    Nobody,
+}
+
 /// A P1 work item that no open session has.
-pub struct Unstarted { title: String }
+pub struct Unstarted { title: String, held: Held }
 
 impl Unstarted {
-    /// The item `title` as it would be at `priority`, with its owner's `presence`, `None` for no
-    /// owner. `None` when it isn't P1 or its owner may be open.
-    pub fn find(title: &str, priority: Priority, owner: Option<Presence>) -> Option<Self>;
+    /// `None` unless `to` is P1, `from` wasn't, and nobody who may be open has it. `from` is
+    /// `None` for a new item.
+    pub fn find(title: &str, from: Option<Priority>, to: Priority, held: Held) -> Option<Self>;
 
     /// Hold it to the gate as the repository `folder` is in sets it, for a call from a session.
     pub fn hold(self, folder: &Path) -> Result<Option<Self>, CheckError>;
 }
 ```
 
-- **Before anything is written.** Both commands ask once the item's fields are known. A refused call leaves the tracker as it was.
-- **Opening the session is built.** An agent that answers `tab` for a new item already gets a session that owns it. TJ asks for its lane first, as for any item.
+- **Before anything is written.** Both commands ask once the item's fields are known. A refused call leaves the tracker as it was. Repeating a request whose item is already filed isn't asked, so the repeat can finish it.
+- **An open offer counts.** A new session is recorded as the owner only some time after its tab opens, later on Codex than on Claude. Without this, an agent that had just handed the item off would be refused again.
 - **An owner TJ can't check counts as open,** as in the ownership gate.
+- **An item of a closed session** can't be handed off, so the refusal leaves that line out. The agent takes it with the first command.
+- **A subagent** can't start work, so it gets one line instead: say it in your last message, and the session that started you files it.
+- **A new Codex session TJ can't name yet** can't be given as the owner. The list of sessions tells the agent to leave a P1 item for that session to file, and to tell the user.
+- **Opening the session is built.** An agent that answers `tab` for a new item already gets a session that owns it. TJ asks for its lane first, as for any item.
 - **The gate warns by default,** as every gate does. This repository sets it to `refuse`.
-- **Where no tab or chat can be opened,** the agent does the item itself or gives it to an open session.
 
 ### Decisions
 
@@ -133,11 +169,13 @@ All three are open, with what I recommend.
 - **An agent files urgent work as P2 to avoid starting it.** The refusal says what P1 means, and a person can raise it. Nothing checks the agent's judgement.
 - **An agent uses `gh` instead of `tj`.** TJ doesn't see it. Decision 3 is what would catch it.
 - **A session opened for each P1 uses more at once.** Only a new P1 opens one, and the agent can take it in its own session instead.
+- **An open session may hear of its item late.** TJ can't tell a running Codex session, or a Claude one without `tj watch`, until it is opened again. The item counts as started, and the result says the session wasn't told, as it does today.
+- **Work on another computer looks unstarted.** Owners are recorded on one computer only. The agent leaves the priority and tells the user, who can raise it.
 - **Two gates meet on one item.** [The check when a session takes an item](https://github.com/tjentic/tjentic/pull/640) never holds back a P1 item, so a P1 that must start is never one that may not.
 
 ### Tests and checklist
 
-- Each "done when" line is one integration case that runs `tj` against the stand-in GitHub. `Unstarted::find` has a table of cases.
-- **Rust checklist.** One new module in the gates, one value, one error enum for its settings. No new crate, port, stored data, event, platform code or toolchain change.
+- Each "done when" line is one integration case that runs `tj` against the stand-in GitHub, done when 2 once for each client. `Unstarted::find` has a table of cases.
+- **Rust checklist.** One new module in the gates, one value, one enum for who has the item, one error enum for its settings. No new crate, port, stored data, event, platform code or toolchain change.
 
 Not verified: that an app's chat opens for a P1 item filed there, which the lanes' own tests cover for other items.

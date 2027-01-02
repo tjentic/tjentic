@@ -8,6 +8,10 @@ inputs:
     description: The folder whose plugins are checked.
     required: false
     default: .
+outputs:
+  tj:
+    description: The path of the tj it checked with.
+    value: ${{ steps.check.outputs.tj }}
 runs:
   using: composite
   steps:
@@ -45,9 +49,11 @@ runs:
         path: ${{ runner.temp }}/tj-skills-check
         key: ${{ steps.source.outputs.key }}
     - name: Check when each skill loads
+      id: check
       shell: bash
       env:
         FOLDER: ${{ inputs.folder }}
       run: |
         set -euo pipefail
+        echo "tj=$RUNNER_TEMP/tj-skills-check/bin/tj" >> "$GITHUB_OUTPUT"
         "$RUNNER_TEMP/tj-skills-check/bin/tj" skills check "$FOLDER"

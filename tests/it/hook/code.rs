@@ -20,14 +20,15 @@ use uuid::Uuid;
 
 use super::{super::state, *};
 
-/// A session whose repository sets the gate to `mode`, keeps designs in `designs/`, ignores
-/// `target/` and holds no step to a skill.
+/// A session whose repository sets the gate to `mode`, keeps designs in `designs/`, says `docs/`
+/// is critical, ignores `target/` and holds no step to a skill.
 fn session(mode: &str) -> Session {
     let session = Session::new("off");
     session.write(
         ".tjentic/config.toml",
         &format!(
-            "[review]\ndesign = \"notes:pages\"\ndesign-paths = [\"designs/**\"]\n\n\
+            "[review]\ndesign = \"notes:pages\"\ndesign-paths = [\"designs/**\"]\n\
+             critical = \"notes:pages\"\ncritical-paths = [\"docs/**\"]\n\n\
              [gates.skills.unread]\nmode = \"off\"\n\n\
              [gates.lanes.code]\nmode = \"{mode}\"\n"
         ),
@@ -111,6 +112,75 @@ fn a_design_writes_pages_designs_and_what_git_ignores_and_no_code_in_any_way() {
         ("Bash", commit),
     ] {
         assert!(is_stopped(&session, tool, &input), "{tool} {input}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_through_a_link_counts_as_one_of_the_file_it_leads_to() {
+    let session = session("refuse");
+    judged(&session, design(), Lane::L1, true, Utc::now());
+
+    for (link, target, expected) in [("a.md", "target/log.rs", false), ("b.md", "b.rs", true)] {
+        std::os::unix::fs::symlink(target, session.repository().join(link)).unwrap();
+        let write = writes(&session, link);
+        assert_eq!(is_stopped(&session, "Write", &write), expected, "{target}");
+    }
+}
+
+#[test]
+fn a_design_commits_its_pages_beside_code_it_leaves_out() {
+    let session = session("refuse");
+    judged(&session, design(), Lane::L1, true, Utc::now());
+    session.write("unfinished.rs", "somebody else's");
+    session.write("docs/a.md", "a page");
+
+    for (command, expected) in [
+        ("git commit -m x docs/a.md", false),
+        ("git add docs && git commit -m x", false),
+        ("git commit -m x", false),
+        ("git add . && git commit -m x", true),
+        ("git add unfinished.rs && git commit -m x", true),
+        ("git commit -am x", true),
+    ] {
+        let commit = json!({ "command": command });
+        assert_eq!(is_stopped(&session, "Bash", &commit), expected, "{command}");
+    }
+
+    session.git(&["add", "unfinished.rs"]);
+    for (command, expected) in [
+        ("git commit -m x", true),
+        ("git commit -m x docs/a.md", false),
+        ("git ls-files -m | xargs git add && git commit -m x", true),
+    ] {
+        let commit = json!({ "command": command });
+        assert_eq!(is_stopped(&session, "Bash", &commit), expected, "{command}");
+    }
+
+    // Another repository's files have names of their own.
+    session.git(&["rm", "--cached", "--quiet", "unfinished.rs"]);
+    session.git(&["init", "--quiet", "../other"]);
+    for (file, expected) in [("../other/unfinished.rs", false), ("unfinished.rs", true)] {
+        let commit = json!({ "command": format!("git add {file} && git commit -m x") });
+        assert_eq!(is_stopped(&session, "Bash", &commit), expected, "{file}");
+    }
+}
+
+#[test]
+fn a_subagent_of_the_client_s_own_is_asked_for_no_judgement() {
+    for (mode, decision) in [("refuse", Some("deny")), ("warn", None)] {
+        let session = session(mode);
+        judged(&session, design(), Lane::L1, true, Utc::now());
+        let call = session.call(Some("helper"), "Write", &writes(&session, "a.rs"));
+
+        let said = session.says(Carrier::Reason, &call).unwrap();
+
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["permissionDecision"].as_str(), decision, "{said}");
+        assert!(!said.to_string().contains("`lane`"), "{said}");
+        let asked = store(&session).judgements_since(Utc::now() - TimeDelta::hours(1));
+        let code = |judgement: &Judgement| matches!(judgement.work(), Work::Code(_));
+        assert!(!asked.unwrap().iter().any(code), "{mode}");
     }
 }
 

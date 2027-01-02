@@ -622,10 +622,12 @@ mod unix {
         // As a logout without lingering removes the whole runtime folder.
         fs::remove_dir_all(rig.root.path().join("run")).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !moved.exists() && Instant::now() < deadline {
+        // It listens there a moment before it records where.
+        let mut recorded = String::new();
+        while recorded != moved.to_str().unwrap() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(50));
+            recorded = fs::read_to_string(rig.endpoint.lock()).unwrap();
         }
-        let recorded = fs::read_to_string(rig.endpoint.lock()).unwrap();
         let next = tokio.block_on(connector.connect(None));
         kill(first);
         let _ = fs::remove_file(&moved);

@@ -17,6 +17,7 @@
 //! about each call, in their own screens and whatever the permission mode.
 
 mod code;
+mod commit;
 
 use std::{
     collections::{BTreeSet, HashSet},
@@ -628,7 +629,7 @@ fn decide(
         .collect();
     let mut failures = Vec::new();
     let ships: BTreeSet<PathBuf> = mem::take(&mut reading.ships).into_iter().collect();
-    let (step, written) = step(reading, &mut failures);
+    let (step, Reach { coming, written }) = step(reading, &mut failures);
     let knows = agent.knows()?;
     let mut warnings = Vec::new();
     let mut named = Vec::new();
@@ -639,7 +640,8 @@ fn decide(
         launched: &launch.folder,
         scratch,
         writes: &writes,
-        step: &step,
+        files: &coming,
+        is_subagent: call.agent_id.is_some(),
     };
     // Before the skills, whose text the restart this leads to would have the agent read again.
     match folders.map(|folders| writing.hold(folders)).transpose() {
@@ -1081,10 +1083,19 @@ impl Reading {
     }
 }
 
-/// The step `reading` makes, and where each file it writes is. A commit writes every file its
-/// repository has changed, so that nothing is committed before its skills were read, whatever wrote
-/// it. What can't be read adds to `failures`, and the rest still counts.
-fn step(reading: Reading, failures: &mut Vec<HookError>) -> (Step, Vec<PathBuf>) {
+/// The files a call reaches, beside its step.
+struct Reach {
+    /// Those it writes itself or its commit can hold, from their repository's root, without the rest
+    /// of what the repository has changed.
+    coming: BTreeSet<String>,
+    /// Where each of those is.
+    written: Vec<PathBuf>,
+}
+
+/// The step `reading` makes, and the files it reaches. A commit writes every file its repository has
+/// changed, so that nothing is committed before its skills were read, whatever wrote it. What can't
+/// be read adds to `failures`, and the rest still counts.
+fn step(reading: Reading, failures: &mut Vec<HookError>) -> (Step, Reach) {
     if reading.unread {
         failures.push(HookError::Unread);
     }
@@ -1094,9 +1105,9 @@ fn step(reading: Reading, failures: &mut Vec<HookError>) -> (Step, Vec<PathBuf>)
     let linked = reading.writes.iter().filter_map(|file| file.linked());
     let mut written: Vec<PathBuf> = linked
         .chain(reading.writes.iter().cloned())
-        .filter_map(|file| file.real())
+        .filter_map(|file| file.placed())
         .collect();
-    let mut files: Vec<String> = reading
+    let mut files: BTreeSet<String> = reading
         .writes
         .iter()
         .flat_map(|file| {
@@ -1105,17 +1116,26 @@ fn step(reading: Reading, failures: &mut Vec<HookError>) -> (Step, Vec<PathBuf>)
         })
         .flatten()
         .collect();
+    let mut coming = files.clone();
+    let named = commit::Named::of(&reading.runs);
     for folder in BTreeSet::from_iter(reading.commits) {
-        match folder.uncommitted() {
-            Ok((root, changed)) => {
-                written.extend(changed.iter().map(|file| root.join(file)));
+        match folder.uncommitted(named.as_ref()) {
+            Ok(Some(uncommitted)) => {
+                let Uncommitted {
+                    root,
+                    changed,
+                    committed,
+                } = uncommitted;
+                written.extend(committed.iter().map(|file| root.join(file)));
                 files.extend(changed);
+                coming.extend(committed);
             }
+            Ok(None) => {}
             Err(error) => failures.push(error),
         }
     }
     let commands = reading.runs.into_iter().map(|run| Command::new(run.words));
-    (Step::new(files, commands), written)
+    (Step::new(files, commands), Reach { coming, written })
 }
 
 /// A path that may not exist yet.
@@ -1140,11 +1160,11 @@ impl Path {
     /// It from the root of the repository whose checkout holds it, with `/` between its folders.
     /// `None` for one outside any, or in Git's own folder.
     fn in_repository(&self) -> Option<String> {
-        self.real()?.as_named()
+        self.placed()?.as_named()
     }
 
     /// It with the folders that exist followed through their links, as writing the file does.
-    fn real(&self) -> Option<PathBuf> {
+    fn placed(&self) -> Option<PathBuf> {
         let (real, rest) = self.parent()?.ancestors().find_map(|folder| {
             let real = dunce::canonicalize(folder).ok()?;
             Some((real, self.strip_prefix(folder).ok()?))
@@ -1208,17 +1228,63 @@ impl Path {
         Some(dunce::canonicalize(&target).unwrap_or(target))
     }
 
-    /// The root of its checkout and the files that has changed since the last commit, from there.
-    fn uncommitted(&self) -> Result<(PathBuf, Vec<String>), HookError> {
-        let Some(worktree) = self.worktree()? else {
-            return Ok((self.to_path_buf(), Vec::new()));
+    /// Whether staging it stages the whole repository `worktree` is a checkout of or, by its name
+    /// from the root, `file`. One in another repository stages nothing of this one's.
+    fn stages(&self, file: &str, worktree: &Worktree) -> bool {
+        let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let root = real(worktree.root());
+        let Some(placed) = self.placed() else {
+            return true;
         };
-        let changed = worktree.changed().map_err(|source| HookError::Changed {
+        if root.starts_with(&placed) || root.starts_with(real(self)) {
+            return true;
+        }
+        placed.parent().and_then(Path::repository) == Some(&root)
+            && placed.as_named().is_some_and(|named| {
+                file.strip_prefix(&named)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    }
+
+    /// What its repository has changed since the last commit, and what of that a command's commits
+    /// hold, which is all of it where `named` is `None`. `None` for a folder outside any repository.
+    fn uncommitted(&self, named: Option<&commit::Named>) -> Result<Option<Uncommitted>, HookError> {
+        let Some(worktree) = self.worktree()? else {
+            return Ok(None);
+        };
+        let failed = |source| HookError::Changed {
             folder: self.to_path_buf(),
             source,
-        })?;
-        Ok((worktree.root().to_path_buf(), changed))
+        };
+        let changed = worktree.changed().map_err(failed)?;
+        let committed = match named {
+            None => changed.clone(),
+            Some(named) => {
+                let mut committed = if named.takes_staged {
+                    worktree.staged().map_err(failed)?
+                } else {
+                    Vec::new()
+                };
+                let stages =
+                    |file: &String| named.paths.iter().any(|path| path.stages(file, &worktree));
+                committed.extend(changed.iter().filter(|file| stages(file)).cloned());
+                committed
+            }
+        };
+        Ok(Some(Uncommitted {
+            root: worktree.root().to_path_buf(),
+            changed,
+            committed,
+        }))
     }
+}
+
+/// A repository's files that aren't committed yet, from its root.
+struct Uncommitted {
+    root: PathBuf,
+    changed: Vec<String>,
+    /// Those a command's commits hold.
+    committed: Vec<String>,
 }
 
 /// What the hook keeps for one agent of a launch, beside the launch's file. A subagent starts

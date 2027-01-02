@@ -367,7 +367,6 @@ fn a_gate_only_a_newer_tj_knows_updates_tj_first() {
 
     let watch = json!({"issue": super::ISSUE});
     for (tool, arguments) in [
-        ("lane", &json!({"work": "Read the parser"})),
         ("create_item", &super::mcp::item()),
         ("watch_pull_request", &watch),
     ] {
@@ -390,12 +389,7 @@ fn a_gate_only_a_newer_tj_knows_updates_tj_first() {
         .into_iter()
         .chain(["--item", "gadget", "--issue", super::ISSUE])
         .collect::<Vec<_>>();
-    for command in [
-        &["lane", "Parse"][..],
-        &["item", "create"],
-        &link,
-        &register,
-    ] {
+    for command in [&["item", "create"][..], &link, &register] {
         let install = Install::new(1);
         install.builds(0);
         install.gates(NEW_GATE);
@@ -414,6 +408,41 @@ fn a_gate_only_a_newer_tj_knows_updates_tj_first() {
     let (failed, text) = server.call("create_item", &super::mcp::item(), None);
     assert!(failed && !text.contains("new build"), "{text}");
     assert_eq!(install.installs(), 0);
+}
+
+/// Judging work asks no gate, so one this build doesn't know neither updates TJ nor stops it,
+/// whether or not a newer build can be had.
+#[cfg(unix)]
+#[test]
+fn a_lane_is_judged_whatever_gates_the_repository_sets() {
+    use serde_json::json;
+
+    for can_update in [true, false] {
+        let install = Install::new(1);
+        install.builds(0);
+        if !can_update {
+            let missing = Url::from_directory_path(install.path("missing")).unwrap();
+            install.record(&format!("git+{missing}?branch=main#{BUILT}"));
+        }
+        install.gates(NEW_GATE);
+
+        let listed = install.run(&["lane"], &[]);
+        assert!(listed.status.success(), "{}", stderr(&listed));
+        let session = [
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_SESSION_ID", super::THREAD),
+        ];
+        let asked = install.run(&["lane", "Parse"], &session);
+        assert!(asked.status.success(), "{}", stderr(&asked));
+        let mut server =
+            super::mcp::Server::start(&mut install.command(&["mcp", "--host", "codex"], &[]));
+        let caller = json!({"threadId": super::THREAD});
+        let (failed, text) = server.call("lane", &json!({"work": "Parse"}), Some(caller));
+
+        assert!(!failed, "{text}");
+        assert!(text.contains("\"judgement\""), "{text}");
+        assert_eq!(install.builds_run(), Vec::<String>::new());
+    }
 }
 
 /// A command that asks no gate after all goes on where the newer build can't be had.

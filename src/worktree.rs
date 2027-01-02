@@ -784,18 +784,28 @@ impl Worktree {
     /// from someone else, so it runs no program they name: no file monitor, no filter, and
     /// nothing in a submodule. `git status` would run all three.
     pub(crate) fn changed(&self) -> Result<Vec<String>, GitError> {
-        let unfiltered = self.unfiltered()?;
-        let ask = |arguments: &[&str]| {
-            let mut git = self.command();
-            git.args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
-                .envs(unfiltered.iter().map(|(name, value)| (name, value)));
-            Answer::ask(git, arguments, LOCAL_TIMEOUT, self.stop.as_deref())?.printed()
-        };
+        let edited = [
+            "diff-files",
+            "--name-only",
+            "-z",
+            "--ignore-submodules=dirty",
+        ];
+        let new = ["ls-files", "--others", "--exclude-standard", "-z"];
+        self.listed(&[self.staging()?, &edited, &new])
+    }
+
+    /// Those of them that are staged, asked for as [`Self::changed`] says.
+    pub(crate) fn staged(&self) -> Result<Vec<String>, GitError> {
+        self.listed(&[self.staging()?])
+    }
+
+    /// What asks Git for the staged files.
+    fn staging(&self) -> Result<&'static [&'static str], GitError> {
         let started = self
             .git(&["rev-parse", "--verify", "--quiet", "HEAD"])?
             .found()?
             .is_some();
-        let staged: &[&str] = if started {
+        Ok(if started {
             &[
                 "diff-index",
                 "--cached",
@@ -807,17 +817,19 @@ impl Worktree {
             ]
         } else {
             &["ls-files", "--cached", "-z"]
-        };
-        let edited = [
-            "diff-files",
-            "--name-only",
-            "-z",
-            "--ignore-submodules=dirty",
-        ];
-        let new = ["ls-files", "--others", "--exclude-standard", "-z"];
+        })
+    }
+
+    /// The files Git lists for each of `questions`, whose answers end each name with a NUL.
+    fn listed(&self, questions: &[&[&str]]) -> Result<Vec<String>, GitError> {
+        let unfiltered = self.unfiltered()?;
         let mut files = Vec::new();
-        for arguments in [staged, &edited, &new] {
-            let listed = ask(arguments)?;
+        for question in questions {
+            let mut git = self.command();
+            git.args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+                .envs(unfiltered.iter().map(|(name, value)| (name, value)));
+            let listed =
+                Answer::ask(git, question, LOCAL_TIMEOUT, self.stop.as_deref())?.printed()?;
             let listed = String::from_utf8_lossy(&listed);
             let names = listed.split('\0').filter(|name| !name.is_empty());
             files.extend(names.map(str::to_owned));

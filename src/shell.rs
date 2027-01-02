@@ -105,6 +105,7 @@ impl Reading {
             saved: HashMap::new(),
             piped: None,
             passed: None,
+            skippable: 0,
             running: Vec::new(),
             started: folder,
             made: HashSet::new(),
@@ -190,6 +191,8 @@ struct Reader<'a> {
     piped: Option<String>,
     /// What the last command passed on.
     passed: Option<String>,
+    /// How many of the parts being read the shell may skip.
+    skippable: usize,
     /// The scripts being read, so one that runs itself is read once.
     running: Vec<PathBuf>,
     /// The folder the text starts in.
@@ -226,7 +229,9 @@ impl Reader<'_> {
 
     /// Do `read`, which the shell may skip.
     fn perhaps(&mut self, read: impl FnOnce(&mut Self)) {
+        self.skippable += 1;
         let after = self.apart(read);
+        self.skippable -= 1;
         self.scope = mem::take(&mut self.scope).or(&after);
     }
 
@@ -354,7 +359,9 @@ impl Reader<'_> {
     fn branches<'b>(&mut self, branches: impl Iterator<Item = &'b CompoundList>, whole: bool) {
         let mut after = (!whole).then(|| self.scope.clone());
         for branch in branches {
+            self.skippable += 1;
             let scope = self.apart(|reader| reader.list(branch));
+            self.skippable -= 1;
             after = Some(match after {
                 Some(after) => after.or(&scope),
                 None => scope,
@@ -378,9 +385,6 @@ impl Reader<'_> {
                     ) => {
                         let file = self.expand(&file.value);
                         self.write(file.as_deref());
-                        if !matches!(kind, IoFileRedirectKind::Append) {
-                            self.empty(file.as_deref());
-                        }
                     }
                     (_, IoFileRedirectTarget::ProcessSubstitution(_, subshell)) => {
                         self.apart(|reader| reader.list(&subshell.list));
@@ -389,12 +393,9 @@ impl Reader<'_> {
                 }
                 None
             }
-            IoRedirect::OutputAndError(file, appends) => {
+            IoRedirect::OutputAndError(file, _) => {
                 let file = self.expand(&file.value);
                 self.write(file.as_deref());
-                if !appends {
-                    self.empty(file.as_deref());
-                }
                 None
             }
             IoRedirect::HereDocument(_, document) => {
@@ -424,19 +425,22 @@ impl Reader<'_> {
             .extend(file.and_then(|file| self.scope.path(file)));
     }
 
-    /// The command replaces what `file` held, or removes it.
-    fn empty(&mut self, file: Option<&str>) {
-        let path = file.and_then(|file| self.scope.path(file));
-        self.saved.extend(path.map(|path| (path, String::new())));
+    /// The command leaves nothing in `file`. Where the shell may skip it, what the file held still
+    /// counts.
+    fn empty(&mut self, file: PathBuf) {
+        if self.skippable == 0 {
+            self.saved.insert(file, String::new());
+        }
     }
 
     fn simple(&mut self, command: &SimpleCommand) {
         self.left = self.left.saturating_sub(1);
         let before = self.reading.writes.len();
         let mut input = self.piped.take();
-        self.passed = None;
         // Which of the writes add to what the file held.
         let mut appended = HashSet::new();
+        // Whether its output goes to a file.
+        let mut kept = false;
         let mut words = Vec::new();
         let mut assigned = Vec::new();
         let alone = command.word_or_name.is_none();
@@ -454,6 +458,13 @@ impl Reader<'_> {
                     ) {
                         appended.extend(first..reader.reading.writes.len());
                     }
+                    kept |= match redirect {
+                        IoRedirect::File(None | Some(1), _, IoFileRedirectTarget::Filename(_)) => {
+                            reader.reading.writes.len() > first
+                        }
+                        IoRedirect::OutputAndError(..) => true,
+                        _ => false,
+                    };
                 }
                 CommandPrefixOrSuffixItem::Word(word) => words.extend(reader.words(&word.value)),
                 CommandPrefixOrSuffixItem::AssignmentWord(assignment, word) => {
@@ -523,13 +534,25 @@ impl Reader<'_> {
             }
             _ => false,
         };
+        if words.is_empty() || matches!(program, Some(":" | "true")) {
+            let replaced = |(at, file): (usize, &PathBuf)| {
+                (at >= before && at < first && !appended.contains(&at)).then(|| file.clone())
+            };
+            let writes = self.reading.writes.iter().enumerate();
+            let replaced: Vec<PathBuf> = writes.filter_map(replaced).collect();
+            for file in replaced {
+                self.empty(file);
+            }
+        }
+        // Set last, since a command in its words passes on its own.
+        self.passed = None;
         if let Some(text) = input.filter(|_| copies) {
             for (at, file) in self.reading.writes.iter().enumerate().skip(before) {
                 let held = appended.contains(&at).then(|| self.text_of(file)).flatten();
                 let text = held.unwrap_or_default() + &text;
                 self.saved.insert(file.clone(), text);
             }
-            self.passed = Some(text);
+            self.passed = (!kept).then_some(text);
         }
     }
 
@@ -1059,7 +1082,9 @@ impl Reader<'_> {
             "tee" => self.write_each(operands(arguments, |_| false)),
             "rm" => {
                 for file in operands(arguments, |_| false) {
-                    self.empty(file);
+                    if let Some(path) = file.and_then(|file| self.scope.path(file)) {
+                        self.empty(path);
+                    }
                 }
             }
             "touch" => self.write_each(operands(arguments, |option| {
@@ -1246,20 +1271,23 @@ impl Reader<'_> {
             || path.is_dir()
             || self.made.contains(&path)
         {
-            let files = named.iter().flatten().filter_map(|source| {
-                let name = Path::new(source).file_name()?;
-                Some(path.join(name))
-            });
-            self.reading.writes.extend(files);
-        } else {
-            if let [Some(source)] = named.as_slice()
-                && let Some(source) = self.scope.path(source)
-                && let Some(text) = self.text_of(&source)
-            {
-                self.saved.insert(path.clone(), text);
+            for source in named.into_iter().flatten() {
+                if let Some(name) = Path::new(source).file_name() {
+                    self.copy(Some(source), path.join(name));
+                }
             }
-            self.reading.writes.push(path);
+        } else {
+            self.copy(named.first().copied().flatten(), path);
         }
+    }
+
+    /// Write `file` with what `source` holds.
+    fn copy(&mut self, source: Option<&str>, file: PathBuf) {
+        let source = source.and_then(|source| self.scope.path(source));
+        if let Some(text) = source.and_then(|source| self.text_of(&source)) {
+            self.saved.insert(file.clone(), text);
+        }
+        self.reading.writes.push(file);
     }
 
     fn git(&mut self, arguments: &[Word], input: Option<&str>) {
@@ -1398,16 +1426,23 @@ impl Reader<'_> {
     fn script(&mut self, program: &str, arguments: &[Word], input: Option<&str>) {
         let letters = Letters::of(program);
         let mut before = "";
-        let mut unknown = false;
+        let (mut unknown, mut guessed) = (false, false);
         // Those after the script, or the `-` that stands for it, are the script's own.
         let own = arguments
             .iter()
             .take_while(|given| {
                 let word = given.as_deref().unwrap_or_default();
                 let before = mem::replace(&mut before, word);
-                // A long option may take the word after it.
+                // A long option may take the word after it, which a file's name hardly is.
                 let long = before.starts_with("--") && !before.contains('=');
-                let value = letters.takes_next(before) || long && !self.is_known(word);
+                let guess = long
+                    && !word.is_empty()
+                    && !word.starts_with('-')
+                    && Path::new(word).extension().is_none()
+                    && !self.is_known(word);
+                let takes = letters.takes_next(before);
+                let value = takes || guess;
+                guessed |= guess && !takes;
                 unknown |= given.is_none() && !value;
                 !matches!(word, "-" | "--") && (word.is_empty() || word.starts_with('-') || value)
             })
@@ -1425,6 +1460,8 @@ impl Reader<'_> {
             (Some((at, "")), _) => own.get(at + 1).and_then(Option::as_deref),
             (Some((_, beside)), _) => Some(beside),
             (None, _) if unknown => None,
+            // That word may have been its script.
+            (None, []) if guessed => None,
             (None, []) => input,
             (None, [None, ..]) => None,
             // The code's own arguments follow a `-`.
@@ -1673,6 +1710,30 @@ mod tests {
             (
                 "rm own.py; cat >> own.py <<'EOF'\nprint(1)\nEOF\npython3 own.py",
                 &["own.py"],
+            ),
+            (
+                "[ -n \"$RESET\" ] || rm own.py; if x; then : > own.py; fi; python3 own.py",
+                &["own.py", "x.rs"],
+            ),
+            (
+                "sed s/a/b/ own.py > tmp.py && mv tmp.py own.py && python3 own.py",
+                &["tmp.py", "own.py", "x.rs"],
+            ),
+            (
+                "mkdir -p bin && cp own.py bin/ && python3 bin/own.py",
+                &["bin/own.py", "x.rs"],
+            ),
+            (
+                "db \"$(cat <<'EOF'\nn > 5\nEOF\n)\" | sh; cat <<'EOF' > q | sh\nn > 5\nEOF",
+                &["q"],
+            ),
+            (
+                "node --no-warnings tool.mjs edit.mjs; node --no-warnings \"$SCRIPT\" edit.mjs",
+                &[],
+            ),
+            (
+                "node --no-warnings other <<'EOF'\nfs.writeFileSync('x.rs', '')\nEOF",
+                &[],
             ),
             (
                 "cat <<'EOF' | tee new.py\nopen('x.rs', 'w')\nEOF\npython3 new.py",

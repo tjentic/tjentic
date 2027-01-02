@@ -157,7 +157,7 @@ requires = ["plugins-and-pins"]
 approach = "docs/project-standards/README.md, 'Always-on skills' and 'Skills before a step'. Show src/gates/skills/unread.rs."
 checks = [
   { id = "always-on", text = "A few skills are in the agent's instructions from the start of the session" },
-  { id = "step", text = "Before an agent writes a file or runs a command that a skill says it covers, the hook stops the step and gives the skill's text" },
+  { id = "step", text = "Before an agent writes a file or runs a command that a skill says it covers, the hook gives the skill's text. In a repository that sets this to refuse, as this one does, it also stops the step" },
   { id = "gap", text = "A skill that names no file or command is opened only if the agent chooses to" },
 ]
 questions = ["An agent is about to edit a Rust file and hasn't read the Rust rules. What happens? Then name a kind of skill this doesn't help with."]
@@ -210,9 +210,9 @@ approach = "docs/workflows/README.md, 'Hand off a task'."
 checks = [
   { id = "what", text = "A handoff opens a new tab or chat whose first message is the work" },
   { id = "ownership", text = "The new session owns the work once its client records that session, and the old one carries on with its own" },
-  { id = "failure", text = "If the new tab never starts, the offer waits to be tried again or cancelled, so the work isn't lost" },
+  { id = "failure", text = "If the new tab fails before that, the offer waits to be tried again or cancelled. After that, the session owns the work and tj recover opens it again" },
 ]
-questions = ["A handoff's new tab crashes before it reads its first message. Who owns the work, and what can be done?"]
+questions = ["A handoff's new tab never opens. Who owns the work, and what can be done? What changes if the tab opens and then crashes?"]
 
 [[concept]]
 id = "review"
@@ -235,8 +235,8 @@ requires = ["review"]
 approach = "docs/workflows/README.md, 'Re-reviews'."
 checks = [
   { id = "record", text = "Each finding has an ID, kept in the pull request's comment, and a later round says whether it is fixed" },
-  { id = "only-new", text = "A later round reads only what changed since the last one, unless the branch was rebased or moved to another base" },
-  { id = "limit", text = "After three failing rounds, another runs only once the file of every open blocker has changed, or someone allows it" },
+  { id = "only-new", text = "A later round usually reads only what changed since the last one. A rebase, another base branch, a conflict resolved in a merge or a more capable lane has it read everything again" },
+  { id = "limit", text = "After three failing rounds, another runs only once the file of every open blocker has changed, or someone allows it. After three more, only a person can allow one" },
 ]
 questions = ["Review rounds used to go on for ever. Which two things stop that now?"]
 

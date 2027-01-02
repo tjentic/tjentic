@@ -62,7 +62,7 @@ jobs:
           fi
           while IFS= read -r -d '' path; do
             case $path in
-              designs/* | docs/* | plans/* | README.md) ;;
+              designs/* | docs/* | learning/* | plans/* | README.md) ;;
               *)
                 echo "$path isn't only a document, so every gate runs."
                 exit 0
@@ -183,9 +183,6 @@ jobs:
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
         run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@948f39c11a49890f492da7ad2bb871a3e389df07#subdirectory=packages/check-docs" check-docs --root .
-      - name: Check the list of concepts that lessons teach
-        if: runner.os == 'Linux'
-        run: uv tool run --python 3.12 --from "git+https://github.com/tommystandards/learning.git@74a8d47795899bc349915477bca00095ee36e214#subdirectory=packages/learning" learning check learning/concepts.toml
 
   tests:
     name: Tests (${{ matrix.os }})

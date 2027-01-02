@@ -15,7 +15,7 @@ Assume the learner uses `tj` and hasn't read its code, and may not know Rust. Ex
 Read the page a concept's `approach` names, and then the code, before teaching it. The code is right where the two differ: say so, and file the difference as a work item.
 
 - [How TJentic is built](../docs/architecture/README.md) has the whole picture, and [its module map](../docs/architecture/README.md#module-map) says which file owns what.
-- Show one real thing for each concept: the output of a command that only reads, such as `tj sessions`, `tj lanes` or `tj selection`, or about 20 lines of code. Never run a command that changes the learner's sessions, items or store to show one.
+- Show one real thing for each concept: the output of a command that only reads, such as `tj item list`, `tj lanes` or `tj selection`, or about 20 lines of code. Never run a command that changes the learner's sessions, items or store to show one.
 
 ## Common misconceptions
 

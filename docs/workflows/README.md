@@ -338,7 +338,7 @@ The agent that ran the review ends its report to you with the line TJ gives it:
 To learn how this change works, start a new chat with: Use <plugin>:<skill> to teach me the change in https://github.com/tjentic/tjentic/pull/1048
 ```
 
-- **Once for each pull request**, on each computer. A later push that passes again offers nothing. When someone pushed while the review ran, the offer waits for the new head to pass.
+- **Once for each pull request**, on each computer. A later push that passes again offers nothing. When TJ sees that someone pushed while the review ran, the offer waits for the new head to pass.
 - **Only a change to more than Markdown files** gets a lesson.
 - **The merge doesn't wait** for the lesson, which you can take whenever you like.
 - **Nothing reaches GitHub:** the pull request's comment and status don't mention the lesson.

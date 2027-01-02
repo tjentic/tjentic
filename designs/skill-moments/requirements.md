@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 2 Jan 2027 |
+| Status | Accepted 2 Jan 2027 |
 | Level | Full: it changes what stops an agent in every repository, and what a skill must say to be published |
 | Item | [#1058](https://github.com/tjentic/tjentic/issues/1058) |
 | Design | [The design](design.md) |
@@ -11,7 +11,7 @@
 
 - A **skill** is a page of rules for one kind of work. An agent should have every skill that covers its work, and no other, in any project.
 - So each skill says when it loads, in one format that TJ owns and anyone who publishes skills can write.
-- Each also carries a proof: one step that must bring it, and one that must not. TJ's check runs both, and refuses a skill without them.
+- Each that isn't always on also carries a proof: one step that must bring it, and one that must not. TJ's check runs both, and refuses a skill without them.
 - TJ knows nothing about any kind of skill, such as tests, and never looks at a skill's name. It compares what an agent is about to do with what each skill says.
 
 ---
@@ -32,27 +32,32 @@ sequenceDiagram
     A->>S: Opens the pull request as those rules ask, and reports
 ```
 
-What a skill's author writes at the top of its `SKILL.md`. An always-on skill writes only `always-on: true`:
+What a skill's author writes at the top of its `SKILL.md`. This one covers tests inside Rust source files:
 
 ```yaml
 metadata:
-  # When it loads: the lines that fit, each a list
-  covers-files: ["**/tests/**/*.rs"]     # today: before the agent writes one of these
-  covers-commands: ["gh pr create"]      # today: before it runs this
-  covers-new-files: ["designs/**/*.md"]  # new: before it creates one of these
-  covers-text: ["#[test]"]               # new: before it writes this text in a file
-  covers-moments: [plan, report]         # new: when it does this, however it does it
-  covers-phrases: ["why did"]            # new: when its user says this
-  # The proof
-  loads-on: {write: tests/it/export.rs}  # new: a step that must bring it
-  not-on: {write: src/export.rs}         # new: one that must not
+  covers-text: {"**/*.rs": ["#[test]"]}
+  loads-on: {write: src/export.rs, text: "#[test]"}  # the proof: a step that must bring it
+  not-on: {write: src/export.rs}                     # and one that must not
 ```
+
+Any one key that matches brings the skill. An always-on skill writes only `always-on: true`, and needs no proof.
+
+| Key | The skill loads | A proof's step | |
+| --- | --- | --- | --- |
+| `covers-files: ["**/tests/**/*.rs"]` | Before the agent writes one of these | `{write: tests/it/export.rs}` | Today |
+| `covers-commands: ["gh pr create"]` | Before it runs this | `{run: gh pr create --fill}` | Today |
+| `covers-new-files: ["designs/**/*.md"]` | Before it creates one of these | `{create: designs/export.md}` | New |
+| `covers-text: {"**/*.rs": ["#[test]"]}` | Before it adds this text to one of these | `{write: src/export.rs, text: "#[test]"}` | New |
+| `covers-tools: ["mail/send_*"]` | Before it uses this tool, by its server and name | `{use: mail/send_message}` | New |
+| `covers-moments: [plan, report]` | When it does this, however it does it | Any of the others | New |
+| `covers-phrases: ["why did"]` | When its user says this | `{say: Why did it stop?}` | New |
 
 | Moment | When |
 | --- | --- |
 | `plan` | The agent is about to change something for the first time |
 | `review` | It starts reviewing something itself |
-| `findings` | It is about to read a review's findings |
+| `findings` | It is about to get a review's findings |
 | `failed-check` | It reads or reruns a check that failed |
 | `report` | It is about to finish something, so a report comes next |
 
@@ -91,26 +96,26 @@ Not goals:
 
 | # | Check |
 | --- | --- |
-| 1 | `tj skills check` refuses a skill that doesn't say when it loads, lacks its proof, fails it, names a moment that doesn't exist, or is in a folder that doesn't say what it is |
+| 1 | `tj skills check` refuses a skill that doesn't say when it loads, isn't always on and lacks its proof, fails it, names a moment that doesn't exist, or is in a folder that doesn't say what it is |
 | 2 | Every publisher of the skills selected here runs it in CI and passes, so a skill added later without its proof fails. Only 5 skills are always on |
 | 3 | A made-up skill on a subject nobody planned for, in a repository with none of these standards, loads on its step and not on another. Renaming it changes nothing |
-| 4 | A step in one language brings no skill for another. One that no skill covers goes ahead |
+| 4 | A file in one language brings no skill for another. A step that no skill covers goes ahead |
 | 5 | An agent that never opened a skill has its text before each of the five moments. A test shows each in Claude and in Codex |
-| 6 | So it does for a new file, a text and a phrase, and doesn't for an edit, a file without the text or a message without the phrase |
+| 6 | So it does for a new file, a text, a phrase and a tool TJ has never heard of, and doesn't for an edit, a file without the text, a message without the phrase or another tool |
 | 7 | Merging, opening a pull request and reading a failed check through an app's own tool count as the commands they stand for |
 | 8 | 5, 6 and 7 hold in a terminal and in an app's chat |
 | 9 | In a repository that sets nothing, the agent gets the text, not only the skill's name |
 | 10 | A skill made from the template is refused until its author says when it loads |
-| 11 | A session with a plugin that doesn't follow the format still starts, and TJ names the skills it can't enforce |
-| 12 | A skill is given once. After the conversation compacts, the agent has it again before it's next needed |
-| 13 | `tj skills for`, the stop before a step and the check before a merge name the same skills for the same work |
-| 14 | When TJ fails to tell which skills a step needs, it does what Tommy decides in [1.4](design.md#14-decisions) |
+| 11 | A session with a plugin that doesn't follow the format, or gets one of these keys wrong, still starts, and TJ names the skills it can't enforce |
+| 12 | A skill is given once, and a step goes ahead only when the agent has read it, even when several steps are sent together. Codex in a terminal is the one exception. After the conversation compacts, the agent has it again before it's next needed |
+| 13 | `tj skills for`, the stop before a step and the check before a merge name the same skills for the same change to a file, leaving out moments, which a finished change doesn't show |
+| 14 | When TJ fails, it stops the step and says what failed and how to go on. A broken or missing `tj` never keeps anyone from fixing it |
 
 ---
 
 ## 5. Blast radius and level
 
-Full, and large: a format with a check for every publisher, four new ways to say when a skill loads, and a stricter default.
+Full, and large: a format with a check for every publisher, five new ways to say when a skill loads, and a stricter default.
 
 - **B1:** reverts cleanly, if the last step is reverted first. **B3:** no shared data.
 - **B2, B4:** a format every publisher writes, and every session once `tj` updates itself.
@@ -120,6 +125,6 @@ Full, and large: a format with a check for every publisher, four new ways to say
 
 ## 6. Open questions
 
-- [ ] Whether these requirements and the [high-level design](design.md#1-how-a-skill-arrives) are accepted, with the decisions marked undecided there (owner: Tommy)
+None.
 
 Sources: #1058 and its comments, and the publishers' newest skills, read 2 Jan 2027.

@@ -140,9 +140,10 @@ pub fn check(folder: &Path) -> Result<Checked, CheckError> {
     for root in &plugins {
         checked.plugins += 1;
         let before = checked.faults.len();
-        let names = names(root);
+        let listed = listed(root);
         // A manifest that can't be read lists nothing, whatever its author wrote.
-        let read = names.is_ok().then(|| Skills::folders(root));
+        let read = listed.is_ok().then(|| Skills::folders(root));
+        let names = listed.and_then(|()| names(root));
         for file in &skills {
             // One inside another plugin's folder is that one's.
             let owner = file.ancestors().find(|folder| plugins.contains(*folder));
@@ -242,6 +243,19 @@ fn test(file: &Path, within: &Path, is_read: bool) -> Result<Loads, Flaw> {
     let proof = loads.proof.as_ref().ok_or(Flaw::Unproved)?;
     proof.test(&loads.coverage).map_err(Flaw::Proof)?;
     Ok(loads)
+}
+
+/// Whether the manifest for Claude of the plugin in `root`, which lists its skills' folders, can be
+/// read, or what is wrong with it.
+fn listed(root: &Path) -> Result<(), (PathBuf, Flaw)> {
+    let manifest = root.join(MANIFESTS[0]);
+    if !manifest.exists() {
+        return Ok(());
+    }
+    let read = fs::read(&manifest).map_err(Flaw::Read).and_then(|bytes| {
+        serde_json::from_slice::<revisions::Manifest>(&bytes).map_err(Flaw::Manifest)
+    });
+    read.map(drop).map_err(|why| (manifest, why))
 }
 
 /// The name each manifest of the plugin in `root` gives it, or what is wrong with one.

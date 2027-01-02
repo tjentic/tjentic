@@ -112,17 +112,27 @@ fn a_call_that_can_t_be_read_is_known_by_what_it_gives_its_tool() {
 
 #[test]
 fn a_command_in_a_call_that_can_t_be_read_is_known_however_it_is_described() {
-    let guess = |described: &str| {
+    let guess = |tool: &str, command: &str, described: &str| {
         let input = format!(
-            r#"{{"session_id":"s","cwd":7,"hook_event_name":"PreToolUse","tool_name":"Bash",
-            "tool_input":{{"command":"ls","description":"{described}"}}}}"#
+            r#"{{"session_id":"s","cwd":7,"hook_event_name":"PreToolUse","tool_name":"{tool}",
+            "tool_input":{{"command":"{command}","description":"{described}"}}}}"#
         );
         assert!(Call::read(input.as_bytes()).is_err());
         Call::guess(input.as_bytes()).name()
     };
 
-    assert_eq!(guess("List"), guess("Look"));
-    assert_eq!(guess(r"\ud800"), guess("Look"));
+    assert_eq!(guess("Bash", "ls", "List"), guess("Bash", "ls", "Look"));
+    assert_eq!(guess("Bash", "ls", r"\ud800"), guess("Bash", "ls", "Look"));
+    let unreadable = guess("Bash", r"ls \ud800", "List");
+    assert_eq!(unreadable, guess("Bash", r"ls \ud800", "Look"));
+    assert_ne!(unreadable, guess("Bash", r"rm \ud800", "List"));
+    // What a server's tool is given besides a command may be what it does.
+    let server = "mcp__ops__run";
+    assert_ne!(guess(server, "ls", "List"), guess(server, "ls", "Look"));
+    assert_ne!(
+        guess(server, "ls", r"List \ud800"),
+        guess(server, "ls", r"Look \ud800")
+    );
 }
 
 #[test]

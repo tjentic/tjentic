@@ -603,7 +603,7 @@ impl Install {
 /// What a plugin's manifest for Claude says of its skills.
 #[serde_as]
 #[derive(Default, Deserialize)]
-struct Manifest {
+pub(super) struct Manifest {
     /// The folders, besides `skills/`, each holding skills' folders, from the plugin's folder.
     #[serde_as(as = "OneOrMany<_>")]
     #[serde(default)]

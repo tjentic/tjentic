@@ -165,6 +165,27 @@ fn a_skill_that_no_session_reads_is_refused() {
 }
 
 #[test]
+fn a_fault_in_codex_s_manifest_hides_no_skill_that_claude_s_leaves_out() {
+    let always = "---\nmetadata:\n  always-on: true\n---\nT";
+    let folder = plugins(&[
+        (
+            "plugins/sky/.claude-plugin/plugin.json",
+            r#"{"name": "sky", "skills": ["./skills/tasks/"]}"#,
+        ),
+        ("plugins/sky/.codex-plugin/plugin.json", "{"),
+        ("plugins/sky/skills/conventions/clouds/SKILL.md", always),
+    ]);
+
+    let checked = check(folder.path()).unwrap();
+
+    let faults: Vec<&Flaw> = checked.faults.iter().map(|fault| &fault.why).collect();
+    assert!(
+        matches!(faults[..], [Flaw::Unlisted, Flaw::Manifest(_)]),
+        "{faults:?}"
+    );
+}
+
+#[test]
 fn every_plugin_in_the_folder_is_read_and_what_it_installed_is_not() {
     let always = "---\nmetadata:\n  always-on: true\n---\nT";
     let covers = format!("---\nmetadata:\n  covers-files: \"tides/*\"\n{PROOF}\n---\nT");
@@ -200,13 +221,18 @@ fn a_plugin_that_no_session_could_start_with_is_refused() {
         ("plugins/sea/skills/conventions/tides/SKILL.md", always),
         ("plugins/sea/skills/tasks/tides/SKILL.md", always),
     ];
-    let unnamed = [
-        ("plugins/sea/.claude-plugin/plugin.json", "{}"),
-        ("plugins/sea/skills/conventions/tides/SKILL.md", always),
-    ];
+    let listing = |manifest| {
+        [
+            ("plugins/sea/.claude-plugin/plugin.json", manifest),
+            ("plugins/sea/skills/conventions/tides/SKILL.md", always),
+        ]
+    };
+    let unnamed = listing(r#"{"skills": "./skills/conventions/"}"#);
+    let unlisted = listing(r#"{"name": "sea", "skills": 7}"#);
     for (files, why) in [
         (&two[..], "named tides"),
         (&unnamed[..], "isn't a plugin's manifest"),
+        (&unlisted[..], "isn't a plugin's manifest"),
     ] {
         let checked = check(plugins(files).path()).unwrap();
         let found: Vec<String> = checked.faults.iter().map(ToString::to_string).collect();

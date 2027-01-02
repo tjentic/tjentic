@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted 2 Jan 2027 |
+| Status | Built 2 Jan 2027, as accepted that day, in [#1133](https://github.com/tjentic/tjentic/pull/1133), [#1143](https://github.com/tjentic/tjentic/pull/1143), [the template's #129](https://github.com/tommystandards/plugin-template/pull/129) and one pull request for each publisher |
 | Requirements | [The requirements](requirements.md) |
 | Item | [#1058](https://github.com/tjentic/tjentic/issues/1058) |
 | Builds on | The gate before a step ([#815](https://github.com/tjentic/tjentic/pull/815)), and skills given back after a compaction ([#1063](https://github.com/tjentic/tjentic/pull/1063)) |
@@ -245,7 +245,8 @@ We wrote a proof for each skill here from what it is about, and ran them through
 | `template:new-plugin`, `template:naming`, `template:new-skill` | New files: a plugin's manifest, and a skill for the other two |
 | `dev:testing`, `rust:unit-tests`, `dev:logging`, `documentation:diagram`, `diesel:persistence`, `rust:persistence` | Text, such as `#[test]`, `tracing::` and `diesel::` in Rust files, and a `mermaid` block in Markdown |
 | `tjentic:mistakes`, `tjentic:legacy`, `learning:explain`, `learning:quiz`, `dev:adopting-conventions` | Phrases, such as "why did", "TJ Agents", "teach me", "quiz me" and "from now on" |
-| `dev:refactors`, `agent:lanes` | `tj item create`; `tj lane`, `tj handoff` and `tj fork` |
+| `dev:refactors` | The commands that create or edit a work item |
+| `agent:lanes` | `plan`, `review`, and `tj lane`, `tj handoff` and `tj fork` |
 | `github:authority` | The commands that write to GitHub |
 | `dev:modelling`, `dev:workarounds`, and `code-style`, `naming`, `domain-design` and `error-handling` of `rust` | Code files |
 
@@ -320,7 +321,7 @@ A session's start isn't a moment, since `always-on` already is one.
 
 | Question | Answer |
 | --- | --- |
-| How much does an agent read? | One that changes nothing: 2,984 words at the start, not 7,109. One that writes a Rust file: 12,310 in all, not 10,528, because planning rules it had to open itself now arrive. Each subagent that writes pays for its own |
+| How much does an agent read? | One that changes nothing: 2,984 words at the start, not 7,109. One that writes a Rust file: about 13,400 in all, not 10,528, because planning rules it had to open itself now arrive. Each subagent that writes pays for its own |
 | An agent sends several steps in one reply | Each that needs a skill is stopped until the model has read it. The first stop brings the text. The others only name the skill, so it's read once |
 | How does TJ know the model has read it? | Claude's `PostToolBatch` event says when a reply's steps are all answered, and so does Codex to TJ's relay in an app, as `thread/tokenUsage/updated`. The same call made again says so too, since an agent repeats a call only once it has read why it was stopped. Codex in a terminal says nothing, so there only the first is stopped, as today |
 | The client never says it, as in a session an older `tj` opened | Five minutes after the text was given count as read, so no step is stopped for ever. A reply that runs longer than that can write a later file before the agent has read its skill |
@@ -378,14 +379,14 @@ This is at `refuse`. At `warn` the step goes on with a warning, and at `off` wit
 
 ## 7. Delivery
 
-Each step is one pull request to `main` in its own repository, and needs the one before it.
+Each step needs the one before it, and goes to `main` in its own repository.
 
 | # | Step | Passes | State |
 | --- | --- | --- | --- |
-| 1 | **TJ:** first, prove that text a hook adds to a message reaches the model in Codex in a terminal. Then the `skills` module with the hook and the merge lock on it, the format, its page and its check, the moments, the app's tools and the default. [#703](https://github.com/tjentic/tjentic/issues/703) and [#1056](https://github.com/tjentic/tjentic/issues/1056) change the same files | 1, 3 to 8, 10 to 13 | In review |
-| 2 | **`plugin-template`:** `template:new-skill` starts from a starter file holding the keys and the proof, empty. Its own check leaves these keys to `tj skills check`, which its own action, in each publisher's CI, runs through TJ's | 9 | Needs 1 |
-| 3 | **Each publisher:** every skill gets its keys and proof, and CI runs `tj skills check` from that pull request on | 2, but the count | Needs 2 |
-| 4 | **Each publisher:** `dev:review` first says to open the skills of what you review. Then the 10 always-on marks go, with `agent:skills` | 2 | Needs 3 |
+| 1 | **TJ:** first, prove that text a hook adds to a message reaches the model in Codex in a terminal. Then the `skills` module with the hook and the merge lock on it, the format, its page and its check, the moments, the app's tools and the default. [#703](https://github.com/tjentic/tjentic/issues/703) and [#1056](https://github.com/tjentic/tjentic/issues/1056) change the same files | 1, 3 to 8, 10 to 13 | Built |
+| 2 | **`plugin-template`:** `template:new-skill` starts from a starter file holding the keys and the proof, empty. Its own check leaves these keys to `tj skills check`, which its own action, in each publisher's CI, runs through TJ's | 9 | Built |
+| 3 | **Each publisher:** every skill gets its keys and proof, and CI runs `tj skills check` from that pull request on | 2, but the count | Built, with step 4 in the same pull request |
+| 4 | **Each publisher:** `dev:review` first says to open the skills of what you review. Then the 10 always-on marks go, with `agent:skills` | 2 | Built, `dev` first |
 
 - The template comes before the publishers because its check refuses the new keys today: a scratch skill made from it failed with them, and passed with no key at all.
 - To go back, revert the newest step first. An older `tj` ignores the new keys, so `design:preflight` needs its always-on mark back before step 1 goes.

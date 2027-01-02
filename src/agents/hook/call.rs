@@ -196,17 +196,22 @@ impl Call {
         let told: HashMap<String, &RawValue> = serde_json::from_str(&input).unwrap_or_default();
         let unread = told.get("tool_input").map(|raw| raw.get());
         let unread = unread.filter(|raw| serde_json::from_str::<Value>(raw).is_err());
-        let command: Option<String> = unread.and_then(|raw| {
-            let arguments: HashMap<String, &RawValue> = serde_json::from_str(raw).ok()?;
-            arguments.field("command")
-        });
+        let tool_name: Option<String> = told.field("tool_name");
+        let is_servers = |name: &String| name.starts_with(SERVER);
+        // A server's tool may take a `command` that is only part of what it does.
+        let whole = unread.filter(|_| !tool_name.as_ref().is_some_and(is_servers));
+        let arguments: HashMap<String, &RawValue> = whole
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+        let command: Option<String> = arguments.field("command");
+        let unread = arguments.get("command").map(|raw| raw.get()).or(unread);
         Self {
             session_id: told.field("session_id"),
             agent_id: told.field("agent_id"),
             cwd: told.field("cwd"),
             hook_event_name: told.field("hook_event_name"),
             source: told.field("source"),
-            tool_name: told.field("tool_name"),
+            tool_name,
             unread_input: unread.filter(|_| command.is_none()).map(str::to_owned),
             tool_input: match command {
                 Some(command) => json!({ "command": command }),
@@ -238,10 +243,10 @@ impl Call {
     }
 
     /// The name of this call or message, which the same one made again has too. An agent words a
-    /// command's description anew each time, so only the command counts.
+    /// command's description anew each time, so only the command counts, but for a server's tool.
     pub(super) fn name(&self) -> Uuid {
         let command = &self.tool_input["command"];
-        let input = if command.is_string() {
+        let input = if command.is_string() && self.server_tool().is_none() {
             command
         } else {
             &self.tool_input

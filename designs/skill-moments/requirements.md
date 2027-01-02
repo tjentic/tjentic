@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted 2 Jan 2027 |
+| Status | Built 2 Jan 2027, as accepted that day and as [the design](./design.md) says |
 | Level | Full: it changes what stops an agent in every repository, and what a skill must say to be published |
 | Item | [#1058](https://github.com/tjentic/tjentic/issues/1058) |
 | Design | [The design](design.md) |

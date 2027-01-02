@@ -79,14 +79,19 @@ impl<'a> Requests<'a> {
             .is_some_and(|loaded| loaded.is_running)
     }
 
+    /// Whether the app asked for a turn of `thread` that Codex has yet to answer.
+    pub(super) fn is_starting(&self, thread: Uuid) -> bool {
+        self.pending
+            .values()
+            .any(|pending| matches!(pending, Pending::Turn(id) if *id == thread))
+    }
+
     /// Whether `thread` can be unloaded now without ending or losing anything.
     fn is_resting(&self, thread: Uuid) -> bool {
-        let is_starting =
-            |pending: &Pending<'_>| matches!(pending, Pending::Turn(id) if *id == thread);
         self.loaded.contains_key(&thread)
             && !self.is_running(thread)
             && !self.is_bringing_standards(thread)
-            && !self.pending.values().any(is_starting)
+            && !self.is_starting(thread)
             && self.available(thread, Operation::Transition).is_ok()
     }
 

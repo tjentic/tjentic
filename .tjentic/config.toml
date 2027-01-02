@@ -11,6 +11,10 @@ needs = ["review", "ci"]
 [lanes]
 skill = "agent:lanes"
 
+# The skill that teaches someone a finished change, which `tj review` offers once for each.
+[lessons]
+skill = "learning:explain"
+
 # The procedure `tj review` follows for each kind of change: a selected plugin's task skill,
 # read from the base branch. Whoever runs the review states its lane.
 [review]

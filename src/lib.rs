@@ -27,6 +27,7 @@ pub mod github;
 /// Saved native conversations.
 pub mod history;
 pub mod ipc;
+pub mod lessons;
 pub mod notes;
 /// The marketplace, each plugin revision's tree on disk, and Claude's record of its installs.
 pub mod plugins;

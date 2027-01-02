@@ -136,6 +136,13 @@ impl<'a> Open<'a> {
         client(self.rig) != self.client
     }
 
+    /// End the turn, and wait until the client it then restarts is open.
+    pub(super) fn restarts(&mut self) {
+        self.is("idle");
+        eventually("the session never restarted", || self.restarted());
+        self.client = client(self.rig);
+    }
+
     /// What the tab's `tj` said.
     fn said(&self) -> String {
         fs::read_to_string(self.rig.path("tab-said")).unwrap()

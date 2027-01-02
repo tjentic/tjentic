@@ -126,24 +126,29 @@ pub enum Work {
     Item(String),
     /// A work item another session gave it, which it owns already.
     Given(Reference),
+    /// Code its agent is about to write, in TJ's words: the next stage of work that was judged for
+    /// design or review.
+    Code(String),
 }
 
 impl Work {
-    /// Refuse a `place` that can't do it: a work item is one session's, from its start to its end.
+    /// Refuse a `place` that can't do it: a work item is one session's, from its start to its end,
+    /// and code its own agent writes is that agent's.
     pub fn check(&self, place: &Place) -> Result<(), Refusal> {
         match (self, place) {
             (Self::Item(_), Place::Subagent { .. }) => Err(Refusal::WholeItem),
             (Self::Given(_), Place::Subagent { .. } | Place::Tab { .. }) => Err(Refusal::Owned),
+            (Self::Code(_), Place::Subagent { .. } | Place::Tab { .. }) => Err(Refusal::OwnCode),
             _ => Ok(()),
         }
     }
 }
 
 impl fmt::Display for Work {
-    /// The task, the item's title or the item.
+    /// The task, the item's title, the item or the code.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Task(text) | Self::Item(text) => f.write_str(text),
+            Self::Task(text) | Self::Item(text) | Self::Code(text) => f.write_str(text),
             Self::Given(item) => item.fmt(f),
         }
     }
@@ -312,6 +317,12 @@ pub enum Refusal {
          or a tab only a task of its own"
     )]
     Owned,
+    /// The code is what this agent was about to write.
+    #[error(
+        "this is about code you write yourself: answer `here`, or call `lane` with a task to have \
+         a subagent or a tab write it"
+    )]
+    OwnCode,
     /// It has another answer.
     #[error("this judgement was already answered differently")]
     Answered,
@@ -536,13 +547,16 @@ mod tests {
             context: Context::Task,
         };
         let taken = || Work::Item("Fix the login".into());
+        let code = || Work::Code("Write login.rs".into());
         for (work, place, expected) in [
             (taken(), Place::Here, Ok(())),
             (taken(), tab.clone(), Ok(())),
             (taken(), subagent.clone(), Err(Refusal::WholeItem)),
             (Work::Given(item()), Place::Here, Ok(())),
             (Work::Given(item()), tab, Err(Refusal::Owned)),
-            (Work::Given(item()), subagent, Err(Refusal::Owned)),
+            (Work::Given(item()), subagent.clone(), Err(Refusal::Owned)),
+            (code(), Place::Here, Ok(())),
+            (code(), subagent, Err(Refusal::OwnCode)),
         ] {
             let now = Utc::now();
             let mut judgement = Judgement::ask(asker, work, Call::lane(), now);

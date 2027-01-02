@@ -18,7 +18,7 @@ use crate::{
     domain::{
         client::Client,
         item::handoff::Transfer,
-        lane::Setting,
+        lane::{Lane, Setting, stage::Stage},
         session::{
             Handle, Launch, Wrapper,
             restart::{
@@ -314,6 +314,22 @@ impl Session {
     /// The model and effort its conversation last ran with, where its client's history says.
     pub fn running(&self, folders: &Folders) -> Result<Option<Setting>, records::ReadError> {
         Ok(Last::of(self.conversation, folders)?.setting)
+    }
+
+    /// What its own work is, as it was last judged, before `/clear` too, or `None` where nobody
+    /// judged it.
+    pub fn stage(&self, folders: &Folders, store: &mut Store) -> Result<Option<Stage>, FindError> {
+        if let Some(launch) = self.launch.as_ref().filter(|_| self.is_subagent())
+            && let Some(title) = &launch.placement().title
+            && let Some(lane) = Lane::of_subagent(title.as_str())
+        {
+            return Ok(Some(Stage::on(lane)));
+        }
+        let mut conversations = vec![self.conversation];
+        if let Some(tab) = self.own_tab(folders)? {
+            conversations.extend(store.had(tab)?);
+        }
+        Ok(store.stage(&conversations)?)
     }
 
     /// Refuse it `item` when that belongs to a conversation it is a copy of, or that one is, and

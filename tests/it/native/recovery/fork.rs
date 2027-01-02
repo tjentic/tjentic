@@ -11,7 +11,7 @@ use super::{
     super::{
         client::Client,
         model::{Model, occurrences},
-        plugins,
+        plugins::{self, UNUSED},
         profile::{Profile, run, succeeded},
     },
     tab::Tab,
@@ -83,6 +83,19 @@ fn a_copy_in_a_tab_knows_what_was_said_and_goes_its_own_way(client: Client) {
         }
     }
     tab.say(SAID);
+    match client {
+        Client::Claude => model.call_claude("Skill", json!({"skill": "notes:pace"})),
+        Client::Codex => {
+            let file = plugins::codex_file(&model.request_with(SAID).unwrap(), "pace");
+            model.call_codex(
+                None,
+                "exec_command",
+                json!({"cmd": format!("cat '{file}'")}),
+            )
+        }
+    };
+    model.only_when_asked("Pace yourself.");
+    tab.say("Pace yourself.");
     let original = tab.conversation();
 
     // It opens while the original's turn goes on.
@@ -123,6 +136,10 @@ fn a_copy_in_a_tab_knows_what_was_said_and_goes_its_own_way(client: Client) {
     copy.say("And the printer?");
     let again = model.request_with("And the printer?").unwrap();
     assert!(occurrences(&again, COPY) > 0 && occurrences(&again, SAID) > 0);
+    copy.compacts();
+    copy.say("And the linker?");
+    let compacted = model.request_with("And the linker?").unwrap();
+    assert_eq!(occurrences(&compacted, UNUSED), 1, "{compacted}");
     succeeded(&tab.restart(original), "tj restart of the original");
     tab.rests();
     tab.say("And the checker?");

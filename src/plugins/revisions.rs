@@ -23,7 +23,7 @@ use crate::{
         plugin::Revision,
         standards::{
             self, SkillNameError, TagName,
-            coverage::{self, Coverage, Covered},
+            coverage::{self, Coverage, Listed},
         },
     },
 };
@@ -167,15 +167,14 @@ pub enum SkillsError {
     },
 }
 
-/// A plugin's skills as a session takes them: the text of the always-on ones, those that cover
-/// some of its steps, and how much of Claude's skill list all of them take.
+/// A plugin's skills as a session takes them: the text of the always-on ones, the others, and how
+/// much of Claude's skill list all of them take.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Skills {
     /// The always-on skills, each named by its folder, in no order.
     pub always_on: Vec<standards::Skill>,
-    /// The skills that say what they cover, in no order. An always-on one isn't among them, since
-    /// every agent starts with its text.
-    pub covered: Vec<Covered>,
+    /// The other skills, in no order, each with what it says it covers, if anything.
+    pub listed: Vec<Listed>,
     /// At most how many characters Claude's skill list spends on the skills: an entry each, of
     /// the skill's name and its frontmatter, the most of a description Claude lists.
     pub listing: usize,
@@ -630,13 +629,15 @@ impl Skills {
     /// of those whose frontmatter sets `metadata.always-on`, what the others say they cover, each
     /// named by its folder, and the most Claude's skill list spends on them all. A folder without
     /// a `SKILL.md` TJ can read holds no skill, as no client can list one there either. A skill
-    /// that says neither is read only for its size, so its file needn't be UTF-8.
+    /// that says neither is left out where TJ can't name it or its file isn't UTF-8, and counts
+    /// only for its size.
     pub fn read(
         plugin: &TagName,
         folders: impl IntoIterator<Item = PathBuf>,
     ) -> Result<Self, SkillsError> {
         let mut skills = Self::default();
         let mut named = HashMap::new();
+        let mut plain = Vec::new();
         for folder in folders {
             let file = folder.join("SKILL.md");
             let Ok(bytes) = fs::read(&file) else {
@@ -651,6 +652,7 @@ impl Skills {
                 None => (false, None),
             };
             if !always_on && coverage.is_none() {
+                plain.push((folder, file, bytes));
                 continue;
             }
             if std::str::from_utf8(&bytes).is_err() {
@@ -676,8 +678,19 @@ impl Skills {
                 let skill = standards::Skill::new(plugin.clone(), name, text).map_err(unnamed)?;
                 skills.always_on.push(skill);
             } else if let Some(coverage) = coverage {
-                let skill = Covered::new(plugin.clone(), name, file, coverage).map_err(unnamed)?;
-                skills.covered.push(skill);
+                let skill = Listed::new(plugin.clone(), name, file, coverage).map_err(unnamed)?;
+                skills.listed.push(skill);
+            }
+        }
+        for (folder, file, bytes) in plain {
+            if let Some(name) = folder.file_name().and_then(OsStr::to_str)
+                && std::str::from_utf8(&bytes).is_ok()
+                && !named.contains_key(name)
+                && let Ok(skill) =
+                    Listed::new(plugin.clone(), name.to_owned(), file, Coverage::default())
+            {
+                named.insert(name.to_owned(), folder.clone());
+                skills.listed.push(skill);
             }
         }
         Ok(skills)
@@ -699,7 +712,7 @@ pub enum TextError {
 }
 
 /// The text of `skill`, read from its file, as an always-on skill's is given.
-pub fn text(skill: &Covered) -> Result<standards::Skill, TextError> {
+pub fn text(skill: &Listed) -> Result<standards::Skill, TextError> {
     let read = Skill::read(skill.file())
         .map_err(TextError::File)?
         .ok_or_else(|| TextError::Gone(skill.file().to_owned()))?;
@@ -1033,7 +1046,7 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_s_coverage_is_read_from_a_string_or_a_list_and_an_always_on_one_covers_nothing() {
+    fn every_skill_but_the_always_on_ones_is_listed_with_what_it_says_it_covers() {
         let (folder, install) = installed(&[
             (
                 "pages/SKILL.md",
@@ -1050,23 +1063,24 @@ mod tests {
             ("plain/SKILL.md", b"---\nname: plain\n---\nN"),
         ]);
 
-        let mut covered = install.skills().unwrap().covered;
+        let mut listed = install.skills().unwrap().listed;
 
-        covered.sort_by_key(ToString::to_string);
+        listed.sort_by_key(ToString::to_string);
         let skill = |name: &str, files: &[&str], commands: &[&str]| {
             let coverage = Coverage::parse(files.iter().copied(), commands.iter().copied());
             let file = folder.path().join("skills").join(name).join("SKILL.md");
             let plugin = TagName::parse("notes").unwrap();
-            Covered::new(plugin, name.to_owned(), file, coverage.unwrap()).unwrap()
+            Listed::new(plugin, name.to_owned(), file, coverage.unwrap()).unwrap()
         };
         assert_eq!(
-            covered,
+            listed,
             [
                 skill("commits", &[], &["git commit"]),
                 skill("pages", &["docs/**/*.md", "AGENTS.md"], &[]),
+                skill("plain", &[], &[]),
             ]
         );
-        assert_eq!(text(&covered[0]).unwrap(), convention("commits", "C"));
+        assert_eq!(text(&listed[0]).unwrap(), convention("commits", "C"));
     }
 
     #[test]

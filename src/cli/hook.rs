@@ -29,13 +29,14 @@ impl Hook {
         // Without them a failure can't be recorded, and the call is answered all the same.
         let folders = Folders::from_environment().ok();
         let mut input = Vec::new();
-        if let [carrier, launch] = self.arguments.as_slice()
+        if let [carrier, launch, part @ ..] = self.arguments.as_slice()
             && let Some(Ok(carrier)) = carrier.to_str().map(str::parse)
             && io::stdin().read_to_end(&mut input).is_ok()
         {
             hook::answer(
                 carrier,
                 Path::new(launch),
+                part.first().and_then(|part| part.to_str()?.parse().ok()),
                 input,
                 std::env::home_dir(),
                 folders.as_ref().and_then(|folders| folders.state().ok()),

@@ -14,7 +14,7 @@ use tj::{
         plugin::Managed,
         standards::{
             TagName,
-            coverage::{Coverage, Covered},
+            coverage::{Coverage, Listed},
         },
     },
 };
@@ -49,6 +49,7 @@ fn codex_runs_the_hook_from_a_folder_whose_name_a_shell_would_split() {
         client: Agent::Codex,
         folder: project.clone(),
         skills: vec![covers_items(&skill)],
+        copy_of: None,
     };
     launch.write(&folder).unwrap();
     let mut loading = Loading::new(project.clone(), &[], &Managed::default(), &BTreeMap::new());
@@ -79,8 +80,8 @@ fn codex_runs_the_hook_from_a_folder_whose_name_a_shell_would_split() {
 }
 
 /// The skill in `file`, which covers creating an item.
-fn covers_items(file: &Path) -> Covered {
-    Covered::new(
+fn covers_items(file: &Path) -> Listed {
+    Listed::new(
         TagName::parse("notes").unwrap(),
         "items".to_owned(),
         file.to_path_buf(),

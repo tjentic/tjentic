@@ -128,7 +128,7 @@ pub(super) fn insert(
 }
 
 impl Store {
-    pub(super) fn record_report(&mut self, failure: &Failure) -> Result<Id<Report>, RecordError> {
+    pub(crate) fn record_report(&mut self, failure: &Failure) -> Result<Id<Report>, RecordError> {
         // A damaged row numbered below 0 makes SQLite number the new one below 1 too, which is
         // refused, so the insert commits only with a number that can be read back.
         self.connection.write(

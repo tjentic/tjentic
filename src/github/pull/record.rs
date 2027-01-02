@@ -10,6 +10,7 @@ use thiserror::Error;
 use super::Hidden;
 use crate::domain::{
     forge::Oid,
+    lane::{self, Lane},
     part,
     review::{
         Blank, Filed, Kind, Location, Severity,
@@ -33,8 +34,9 @@ const RECORD: &str = "<!-- tj-review-record ";
 const OPEN: &str = "<!-- tj-review-decisions -->";
 /// Closes the decision boxes.
 const CLOSE: &str = "<!-- /tj-review-decisions -->";
-/// The version of the record's JSON this `tj` writes. Version 2 adds each finding's rating.
-const VERSION: u32 = 2;
+/// The version of the record's JSON this `tj` writes. Version 2 adds each finding's rating, and
+/// version 3 the lane.
+const VERSION: u32 = 3;
 /// The earliest version this `tj` reads: version 1, whose findings have no rating.
 const OLDEST: u32 = 1;
 /// A box that allows another round at a handover.
@@ -78,6 +80,9 @@ pub(super) enum Unreadable {
     /// A finding's part isn't a part's name.
     #[error("the review record names a part that isn't a part's name")]
     Part(#[source] part::NameError),
+    /// Its lane isn't one.
+    #[error("the review record names a lane that isn't one")]
+    Lane(#[source] lane::ParseError),
     /// Its cap hands over before any review.
     #[error(transparent)]
     Cap(CapError),
@@ -199,6 +204,10 @@ struct Kept {
     head: String,
     base: String,
     merge_base: String,
+    /// The least capable lane that reviewed any of the change, which a record written before
+    /// version 3 doesn't hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lane: Option<String>,
     origin: Option<u64>,
     failing: u32,
     cap: u32,
@@ -350,6 +359,7 @@ impl Kept {
             head: record.head().as_str().to_owned(),
             base: record.base().to_owned(),
             merge_base: record.merge_base().as_str().to_owned(),
+            lane: record.lane().map(|lane| lane.to_string()),
             origin: record.origin(),
             failing: record.failing(),
             cap: record.cap().get(),
@@ -468,6 +478,12 @@ impl TryFrom<Kept> for Record {
             head: oid(&kept.head)?,
             base: kept.base,
             merge_base: oid(&kept.merge_base)?,
+            lane: kept
+                .lane
+                .as_deref()
+                .map(Lane::parse)
+                .transpose()
+                .map_err(Unreadable::Lane)?,
             origin: kept.origin,
             failing: kept.failing,
             cap: Cap::new(kept.cap).map_err(Unreadable::Cap)?,
@@ -518,7 +534,9 @@ mod tests {
         )
         .affecting(Some(part::Name::parse("review").unwrap()));
         let mut findings = Findings::new(vec![finding], Vec::new(), Vec::new());
-        record.merge(&candidate, &mut findings, &[]).unwrap();
+        record
+            .merge(&candidate, Lane::L4, &mut findings, &[])
+            .unwrap();
         record
     }
 
@@ -538,12 +556,15 @@ mod tests {
     }
 
     #[test]
-    fn a_version_1_record_reads_with_its_findings_unrated() {
+    fn a_version_1_record_reads_with_its_findings_unrated_and_no_lane() {
         let block = block(&record("Old."), 0, &Hidden::default());
         let rating = r#","rating":{"kind":"defect","severity":"HIGH","part":"review"}"#;
         assert!(block.contains(rating), "{block}");
+        let lane = r#","lane":"L4""#;
+        assert!(block.contains(lane), "{block}");
         let old = block
-            .replacen("\"version\":2", "\"version\":1", 1)
+            .replacen("\"version\":3", "\"version\":1", 1)
+            .replacen(lane, "", 1)
             .replacen(rating, "", 1);
 
         let (read, _) = read(&old, PULL).unwrap().unwrap();
@@ -554,6 +575,7 @@ mod tests {
                 .all(|tracked| tracked.rating().is_none())
         );
         assert_eq!(read.tracked().len(), 1);
+        assert_eq!(read.lane(), None);
         // Nothing will rate it again, so it is never offered for filing.
         let offered = boxes(&read, true);
         assert!(offered.iter().any(|line| line.contains("Waive R1-1")));
@@ -593,17 +615,17 @@ mod tests {
             read(&block, NonZeroU32::new(8).unwrap()),
             Some(Err(Unreadable::Pull(_)))
         ));
-        let newer = block.replacen("\"version\":2", "\"version\":3", 1);
+        let newer = block.replacen("\"version\":3", "\"version\":4", 1);
         assert!(matches!(
             read(&newer, PULL),
-            Some(Err(Unreadable::Newer(3)))
+            Some(Err(Unreadable::Newer(4)))
         ));
-        let older = block.replacen("\"version\":2", "\"version\":0", 1);
+        let older = block.replacen("\"version\":3", "\"version\":0", 1);
         assert!(matches!(
             read(&older, PULL),
             Some(Err(Unreadable::Older(0)))
         ));
-        let unknown = block.replacen("\"version\":2", "\"version\":2,\"x\":1", 1);
+        let unknown = block.replacen("\"version\":3", "\"version\":3,\"x\":1", 1);
         assert!(matches!(
             read(&unknown, PULL),
             Some(Err(Unreadable::Json(_)))
@@ -630,7 +652,9 @@ mod tests {
             Recommendation::new(Action::Fix, "Drop it.".to_owned()),
         );
         let mut findings = Findings::new(vec![exposing], Vec::new(), Vec::new());
-        record.merge(&candidate, &mut findings, &[]).unwrap();
+        record
+            .merge(&candidate, Lane::L4, &mut findings, &[])
+            .unwrap();
         assert!(
             !boxes(&record, true)
                 .iter()

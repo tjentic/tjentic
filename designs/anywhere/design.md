@@ -360,7 +360,7 @@ These leave `cli/` for the library, so what they take from `cli` today, such as 
 | The Claude and Codex branches in `cli.rs` and in `cli/`'s `mcp.rs`, `sessions.rs`, `items.rs`, `review.rs` and `launch.rs`, `terminal/recover.rs` and `session/startup.rs` | Methods of each agent's `Driver` |
 | `config.rs`'s `[claude]` table, `folders.rs`'s two profiles, and the profile variables and `--host claude` in `cli/handoff.rs` | Each agent's own folder |
 | Codex's trust question in `cli/codex.rs`, and its record in `codex/driver.rs` and `sqlite/trust.rs` | `agents/trust.rs`, for every agent |
-| `project/selection.rs`'s reading of each agent's settings files, `Selection::from_settings` in `domain/plugin.rs`, and `Place::Codex` in `domain/plugin/replica.rs`, `revisions/copies.rs`, `ipc/` and `cli/runtime.rs` | `plugins/claude.rs` and `plugins/codex.rs`. The lists in a repository's files must still agree, and a difference is still refused, with a message made from the list of agents. A copy's place becomes TJ's own folder or a named agent's profile. |
+| `project/selection.rs`'s reading of each agent's settings files, `Selection::of_session` and `of_review` in `domain/plugin.rs`, and `Place::Codex` in `domain/plugin/replica.rs`, `revisions/copies.rs`, `ipc/` and `cli/runtime.rs` | `plugins/claude.rs` and `plugins/codex.rs`. The lists in a repository's files must still agree, and a difference is still refused, with a message made from the list of agents. A copy's place becomes TJ's own folder or a named agent's profile. |
 | `codex_holding` in `processes.rs` | `agents/codex/` |
 | `update.rs`'s refusals that name `claude` and `codex` | Text made from the list of agents |
 

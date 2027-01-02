@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, eventually, exit_within, git},
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, eventually, exit_within, git},
     copy_of_tj, limits, output_of_a_copy, scratch, signal, stand_in, state, stores,
 };
 
@@ -288,6 +288,77 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_lo
     for absent in ["1.0.0-rc1", "notes' quiz", "other's rule"] {
         assert!(!arguments.contains(absent), "{absent}: {arguments}");
     }
+}
+
+#[test]
+fn two_skills_of_one_name_of_which_one_covers_steps_stop_the_start_in_both_clients() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    let install = rig.path("installs/notes");
+    rig.personal("notes@journal", &[]);
+    fs::write(
+        rig.project.join(".git/tjentic/config.toml"),
+        "plugins = [\"notes@journal\", \"notes@other\"]\n",
+    )
+    .unwrap();
+    let pace = install.join("skills/conventions/pace/SKILL.md");
+    fs::write(&pace, "---\nname: pace\n---\nnotes' pace.\n").unwrap();
+    let quiz = install.join("skills/tasks/quiz/SKILL.md");
+    fs::write(
+        &quiz,
+        "---\nname: quiz\nmetadata:\n  covers-files: docs/**\n---\nnotes' quiz.\n",
+    )
+    .unwrap();
+    let other = rig.path("installs/other");
+    let constant = other.join("skills/quiz/SKILL.md");
+    fs::create_dir_all(constant.parent().unwrap()).unwrap();
+    fs::write(
+        &constant,
+        "---\nname: quiz\nmetadata:\n  always-on: true\n---\nother's quiz.\n",
+    )
+    .unwrap();
+
+    // Both cover steps, or one is always on, whichever comes first.
+    let covers = (&install, &quiz);
+    let always = (&other, &constant);
+    for [journal, other] in [[covers, covers], [covers, always], [always, covers]] {
+        let record = |install: &Path| json!([{"scope": "user", "installPath": install}]);
+        let installs = json!({"notes@journal": record(journal.0), "notes@other": record(other.0)});
+        fs::write(
+            rig.path("claude/plugins/installed_plugins.json"),
+            json!({"version": 2, "plugins": installs}).to_string(),
+        )
+        .unwrap();
+        let skills =
+            [("notes@journal", journal.1), ("notes@other", other.1)].map(|(plugin, file)| {
+                json!({
+                    "name": "quiz", "description": "", "enabled": true, "path": file,
+                    "scope": "user", "pluginId": plugin,
+                })
+            });
+        fs::write(
+            rig.path("skills.json"),
+            json!({"data": [{"cwd": rig.project, "errors": [], "skills": skills}]}).to_string(),
+        )
+        .unwrap();
+
+        for mut client in [
+            rig.command(&rig.project, None),
+            rig.codex_command(&rig.project),
+        ] {
+            let output = client.output().unwrap();
+
+            let errors = stderr(&output);
+            assert!(!output.status.success(), "{skills:?} {errors}");
+            assert!(
+                errors.contains("two selected plugins named notes both have the skill quiz"),
+                "{errors}"
+            );
+        }
+    }
+    assert!(!rig.path("args").exists(), "Claude started");
 }
 
 /// Codex was given neither the plugin `notes` nor a skill of its.
@@ -658,7 +729,7 @@ fn a_program_cannot_speak_for_another_process_s_relay() {
     fs::write(&file, request.to_string()).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
     let refused = scratch(&mut command, rig.root.path())
-        .args(["relay", "--protocol", "5"])
+        .args(["relay", "--protocol", "7"])
         .stdin(File::open(file).unwrap())
         .output()
         .unwrap();
@@ -1204,8 +1275,10 @@ fn claim(rig: &Rig, transfer: &str, holder: u32) -> File {
 struct Listed<'a> {
     id: &'a str,
     created_at: i64,
-    /// The field that names its parent, `forkedFromId` or `parentThreadId`, and the parent.
-    parent: Option<(&'static str, &'a str)>,
+    /// The thread it is a copy of, which Codex says only in the copy's rollout.
+    original: Option<&'a str>,
+    /// The thread whose subagent it is.
+    parent: Option<&'a str>,
 }
 
 impl<'a> Listed<'a> {
@@ -1214,6 +1287,7 @@ impl<'a> Listed<'a> {
         Self {
             id,
             created_at,
+            original: None,
             parent: None,
         }
     }
@@ -1221,7 +1295,7 @@ impl<'a> Listed<'a> {
     /// A fork of `parent`.
     fn fork(id: &'a str, created_at: i64, parent: &'a str) -> Self {
         Self {
-            parent: Some(("forkedFromId", parent)),
+            original: Some(parent),
             ..Self::main(id, created_at)
         }
     }
@@ -1229,7 +1303,7 @@ impl<'a> Listed<'a> {
     /// A subagent of `parent`.
     fn subagent(id: &'a str, created_at: i64, parent: &'a str) -> Self {
         Self {
-            parent: Some(("parentThreadId", parent)),
+            parent: Some(parent),
             ..Self::main(id, created_at)
         }
     }
@@ -1241,23 +1315,24 @@ fn list_threads(rig: &Rig, threads: &[Listed]) {
         .iter()
         .map(|thread| {
             let rollout = rig.path(&format!("rollout-{}.jsonl", thread.id));
-            fs::write(
-                &rollout,
+            let lines = [
+                json!({"type": "session_meta", "payload": {
+                    "id": thread.id, "forked_from_id": thread.original,
+                }}),
                 json!({"type": "response_item", "payload": {
                     "type": "message", "role": "developer",
                     "content": [{"type": "input_text", "text": format!("TJ managed launch {LAUNCH}")}],
-                }})
-                .to_string(),
-            )
-            .unwrap();
+                }}),
+            ];
+            fs::write(&rollout, lines.map(|line| format!("{line}\n")).concat()).unwrap();
             let mut listed = json!({
                 "id": thread.id,
                 "createdAt": thread.created_at,
                 "cwd": rig.project,
                 "path": rollout,
             });
-            if let Some((field, parent)) = thread.parent {
-                listed[field] = json!(parent);
+            if let Some(parent) = thread.parent {
+                listed["parentThreadId"] = json!(parent);
             }
             listed
         })
@@ -1480,7 +1555,8 @@ fn a_claim_whose_lock_is_gone_gives_its_launch_s_codex_no_item() {
 }
 
 /// Runs `tj claude` through a sleep that ends the turn of the conversation `/clear` had opened,
-/// calls `after_waking` once the computer wakes, ends the session, and returns what the session was told.
+/// calls `after_waking` once the computer wakes, ends the session, and returns what that conversation
+/// was told.
 fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
@@ -1493,7 +1569,6 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     let pid = fs::read_to_string(rig.path("pid")).unwrap();
     let pid: u32 = pid.trim().parse().unwrap();
     let started = chrono::Utc::now().timestamp_millis();
-    let watched: Uuid = after(&rig.arguments(), "--session-id").parse().unwrap();
     let cleared = Uuid::new_v4();
     fs::create_dir_all(rig.path("claude/sessions")).unwrap();
     let record = |status: &str| {
@@ -1517,11 +1592,11 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     record("shell");
     thread::sleep(Duration::from_secs(12));
     signal(session.id(), Signal::SIGCONT);
-    after_waking(&rig, watched);
+    after_waking(&rig, cleared);
 
     signal(session.id(), Signal::SIGTERM);
     session.wait().unwrap();
-    told(&rig, watched)
+    told(&rig, cleared)
 }
 
 /// The messages waiting for the conversation `id`.
@@ -1660,6 +1735,7 @@ fn check_claude_tools(arguments: &str) {
             "create_threads",
             "t3_thread_launch",
             "t3_thread_configure",
+            "t3_thread_transfer",
         ] {
             expected.push(format!("{server}__{tool}"));
         }
@@ -1708,9 +1784,12 @@ fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
     assert_eq!(run("tj-codex", &["app-server"], wire), echoed);
 
     // Only the first user message may claim a handoff. A later quote stays ordinary text.
-    let first = json!({"type":"user","message":{"content":"ordinary first turn"}});
+    let first = json!({
+        "type":"user", "uuid":Uuid::new_v4(), "message":{"content":"ordinary first turn"}
+    });
     let quote = json!({"type":"user","message":{"content":"TJ handoff example"}});
-    let messages = format!("{wire}{first}\n{quote}\n");
+    let first_line = format!("{first}\n");
+    let messages = format!("{wire}{first_line}{quote}\n");
     let initialize = json!({
         "type":"control_request", "request_id":"app",
         "request":{"subtype":"initialize","appendSystemPrompt":"from app","extra":{"future":true}}
@@ -1740,7 +1819,15 @@ fn app_relays_preserve_unfamiliar_messages_and_drain_the_last_reply() {
                     .starts_with("from app")
             );
         }
-        assert_eq!(rest, format!("{messages}finished\n"));
+        // Claude says what became of a message only by its ID, so one without gets one.
+        let (kept, rest) = rest.split_at(wire.len() + first_line.len());
+        assert_eq!(kept, format!("{wire}{first_line}"));
+        let (named, rest) = rest.split_once('\n').unwrap();
+        let mut named: Value = serde_json::from_str(named).unwrap();
+        let id = named.as_object_mut().unwrap().remove("uuid").unwrap();
+        assert!(Uuid::parse_str(id.as_str().unwrap()).is_ok(), "{id}");
+        assert_eq!(named, quote);
+        assert_eq!(rest, "finished\n");
     }
 }
 
@@ -1889,6 +1976,31 @@ env > '{0}.env'
     let has = |name: &str| environment.lines().any(|line| line.starts_with(name));
     assert!(!has("CODEX_THREAD_ID=") && !has("TMUX="), "{environment}");
     assert!(has("T3CODE_THREAD_ID="), "{environment}");
+}
+
+#[test]
+fn a_claude_chat_with_unreadable_settings_is_refused_naming_them() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let started = rig.path("started");
+    let script = format!("#!/bin/sh\ncat >/dev/null; touch '{}'\n", started.display());
+    let input = "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n";
+    let mut command = relay_fixture(&rig, "claude", &script, input);
+    let output = output_of_a_copy(
+        command
+            .args(["--input-format", "stream-json", "--session-id"])
+            .arg(Uuid::new_v4().to_string())
+            .args(["--settings", "{\"env\":"]),
+    );
+
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let why = answer["result"].as_str().unwrap();
+    assert_eq!(answer["is_error"], true);
+    assert!(
+        why.contains("--settings") && why.contains("line 1 column 7"),
+        "{why}"
+    );
+    assert!(!started.exists());
 }
 
 #[test]

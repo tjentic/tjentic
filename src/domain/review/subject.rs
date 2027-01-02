@@ -1,13 +1,10 @@
 use easy_ext::ext;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, iter, path::Path};
 
 use strum::{Display, EnumIter};
 use thiserror::Error;
 
-use crate::domain::lane::Lane;
-
-/// What a changed path is, which decides the lane its review gets. A pull request is reviewed
-/// on the most capable lane of its subjects.
+/// What a changed path is, which decides the procedure its part of the review follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Display, EnumIter)]
 pub enum Subject {
     /// A path one of the repository's `design-paths` patterns matches, such as its requirements
@@ -26,16 +23,6 @@ pub enum Subject {
 }
 
 impl Subject {
-    /// The lane a review of this subject gets: an independent evaluation of a consequential
-    /// design, a high-stakes review, or an ordinary one.
-    pub fn lane(self) -> Lane {
-        match self {
-            Self::Design => Lane::L1,
-            Self::CriticalCode => Lane::L2,
-            Self::Code | Self::Documents => Lane::L4,
-        }
-    }
-
     /// The subject of `path`, `/`-separated from the repository's root: a design where a design
     /// pattern of `paths` matches, critical code where a critical one does, documents for a
     /// Markdown file, and code otherwise.
@@ -90,7 +77,14 @@ impl Paths {
 /// within one folder, `**` across any number. A pattern with no wildcard matches that path and
 /// every path under it, so `migrations` covers `migrations/**`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct PathPatterns(Vec<glob::Pattern>);
+pub struct PathPatterns(Vec<PathPattern>);
+
+/// One pattern, and what matches it: itself, and what is under it when it has no wildcard.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PathPattern {
+    written: glob::Pattern,
+    under: Option<glob::Pattern>,
+}
 
 /// A path pattern isn't one TJ can match.
 #[derive(Debug, Error)]
@@ -195,20 +189,27 @@ impl PathPatterns {
                     pattern: pattern.to_owned(),
                     source,
                 };
-                let mut compiled = vec![glob::Pattern::new(pattern).map_err(invalid)?];
-                if !pattern.contains(['*', '?', '[']) {
-                    compiled.push(glob::Pattern::new(&format!("{pattern}/**")).map_err(invalid)?);
-                }
-                Ok(compiled)
+                let written = glob::Pattern::new(pattern).map_err(invalid)?;
+                let under = (!pattern.contains(['*', '?', '[']))
+                    .then(|| glob::Pattern::new(&format!("{pattern}/**")))
+                    .transpose()
+                    .map_err(invalid)?;
+                Ok(PathPattern { written, under })
             })
-            .collect::<Result<Vec<_>, _>>()
-            .map(|patterns| Self(patterns.concat()))
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    /// The patterns as they were written.
+    pub fn as_strs(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|pattern| pattern.written.as_str())
     }
 
     /// Whether a pattern matches `path`.
     pub fn matches(&self, path: &str) -> bool {
         self.0
             .iter()
+            .flat_map(|pattern| iter::once(&pattern.written).chain(&pattern.under))
             .any(|pattern| pattern.matches_with(path, Self::OPTIONS))
     }
 }
@@ -228,12 +229,6 @@ impl Subjects {
                 .push(path.to_owned());
         }
         Self(subjects)
-    }
-
-    /// The subject whose lane the review gets: the one with the most capable lane, the first
-    /// of equals. None for a change of nothing.
-    pub fn lead(&self) -> Option<Subject> {
-        self.0.keys().copied().min_by_key(|subject| subject.lane())
     }
 
     /// Each subject, in order, with its paths.
@@ -259,40 +254,35 @@ mod tests {
         }
     }
 
-    fn lead(changed: &[&str]) -> Option<(Subject, Lane)> {
-        let rules = paths(&["designs/**"], &["src/**", "migrations/**"]);
-        Subjects::of(changed.iter().copied(), &rules)
-            .lead()
-            .map(|subject| (subject, subject.lane()))
-    }
-
     #[test]
-    fn a_design_critical_code_other_code_documents_and_a_mix_get_their_lanes() {
+    fn a_change_s_paths_are_grouped_by_subject_in_order() {
+        let rules = paths(&["designs/**"], &["src/**", "migrations/**"]);
+        let changed = [
+            "docs/README.md",
+            "src/cli.rs",
+            "install.sh",
+            "designs/x.md",
+            "migrations/2026/up.sql",
+        ];
+
+        let subjects = Subjects::of(changed, &rules);
+
+        let grouped: Vec<(Subject, Vec<&str>)> = subjects
+            .iter()
+            .map(|(subject, paths)| (subject, paths.iter().map(String::as_str).collect()))
+            .collect();
         assert_eq!(
-            lead(&["designs/review/design.md"]),
-            Some((Subject::Design, Lane::L1))
+            grouped,
+            [
+                (Subject::Design, vec!["designs/x.md"]),
+                (
+                    Subject::CriticalCode,
+                    vec!["src/cli.rs", "migrations/2026/up.sql"]
+                ),
+                (Subject::Code, vec!["install.sh"]),
+                (Subject::Documents, vec!["docs/README.md"]),
+            ]
         );
-        assert_eq!(
-            lead(&["src/main.rs", "migrations/2026/up.sql"]),
-            Some((Subject::CriticalCode, Lane::L2))
-        );
-        assert_eq!(
-            lead(&["install.sh", ".github/workflows/ci.yml"]),
-            Some((Subject::Code, Lane::L4))
-        );
-        assert_eq!(
-            lead(&["docs/README.md", "AGENTS.md"]),
-            Some((Subject::Documents, Lane::L4))
-        );
-        assert_eq!(
-            lead(&["docs/README.md", "src/cli.rs", "designs/x.md", "install.sh"]),
-            Some((Subject::Design, Lane::L1))
-        );
-        assert_eq!(
-            lead(&["docs/README.md", "src/cli.rs"]),
-            Some((Subject::CriticalCode, Lane::L2))
-        );
-        assert_eq!(lead(&[]), None);
     }
 
     #[test]

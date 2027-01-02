@@ -8,7 +8,7 @@ pub mod ports;
 pub mod record;
 /// The review itself, from `pending` to its result.
 pub mod service;
-/// What each changed path is, which decides the review's lane.
+/// What each changed path is, which decides the procedure its part follows.
 pub mod subject;
 /// A finished review GitHub didn't get, kept until it does.
 pub mod unposted;
@@ -27,7 +27,7 @@ use thiserror::Error;
 use super::{
     client::Effort,
     forge::Oid,
-    lane::Lane,
+    lane::{Lane, Reason, Stated},
     part,
     plugin::{self, Identity, NameError, Revision},
     priority::Priority,
@@ -937,7 +937,7 @@ impl Change {
 }
 
 /// The review procedures a repository names, one for each subject. One it doesn't name is TJ's
-/// default, except critical code's, which is code's.
+/// default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Procedures {
     code: Option<Skill>,
@@ -962,13 +962,13 @@ impl Procedures {
         }
     }
 
-    /// The procedure `subject` gets: its own, or for critical code the code's, because
-    /// critical code is code. None is TJ's default, never another subject's, so a design is
-    /// never reviewed as code.
+    /// The procedure `subject` gets: its own. None is TJ's default, never another subject's, so
+    /// a design is never reviewed as code. The settings refuse design and critical paths without
+    /// their procedure, so those two always have their own.
     pub fn of(&self, subject: Subject) -> Option<&Skill> {
         match subject {
             Subject::Design => self.design.as_ref(),
-            Subject::CriticalCode => self.critical.as_ref().or(self.code.as_ref()),
+            Subject::CriticalCode => self.critical.as_ref(),
             Subject::Code => self.code.as_ref(),
             Subject::Documents => self.documents.as_ref(),
         }
@@ -1037,11 +1037,8 @@ pub struct Standards {
     revisions: Vec<Revision>,
     conventions: standards::Skills,
     parts: Vec<Part>,
-    /// The selected plugins from another marketplace, which TJ doesn't read.
+    /// The selected plugins TJ doesn't pin, so doesn't read.
     skipped: Vec<Identity>,
-    /// The selected plugins of replaced marketplaces, left out and not applied under their new
-    /// identities, as the settings spell them.
-    replaced: Vec<String>,
     /// Whether the clone's personal layer selects a plugin of another marketplace, which the
     /// comment never names.
     private: bool,
@@ -1061,23 +1058,15 @@ impl Standards {
             conventions,
             parts,
             skipped: Vec::new(),
-            replaced: Vec::new(),
             private: false,
         }
     }
 
-    /// These standards, naming the selected plugins of another marketplace, by their full
+    /// These standards, naming the selected plugins TJ doesn't pin, by their full
     /// identities, as not applied.
     #[must_use]
     pub fn with_skipped(self, skipped: Vec<Identity>) -> Self {
         Self { skipped, ..self }
-    }
-
-    /// These standards, naming the selected plugins of replaced marketplaces that nothing
-    /// applies, as not applied.
-    #[must_use]
-    pub fn with_replaced(self, replaced: Vec<String>) -> Self {
-        Self { replaced, ..self }
     }
 
     /// These standards, saying that the personal layer selects a plugin of another marketplace.
@@ -1096,11 +1085,6 @@ impl Standards {
         &self.skipped
     }
 
-    /// The selected plugins of replaced marketplaces that nothing applies.
-    pub(crate) fn replaced(&self) -> &[String] {
-        &self.replaced
-    }
-
     /// The plugins applied, each at its pin.
     pub(crate) fn revisions(&self) -> &[Revision] {
         &self.revisions
@@ -1114,14 +1098,6 @@ impl Standards {
     /// Each part of the change, in the order of its subject.
     pub(crate) fn parts(&self) -> &[Part] {
         &self.parts
-    }
-
-    /// The subject whose lane the review gets: the most capable of the parts'.
-    pub(crate) fn lead(&self) -> Option<Subject> {
-        self.parts
-            .iter()
-            .map(Part::subject)
-            .min_by_key(|subject| subject.lane())
     }
 }
 
@@ -1157,21 +1133,21 @@ impl Model {
     }
 }
 
-/// Who ran both passes, on the lane the change required.
+/// Who ran both passes, on the lane stated for the review.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reviewer {
     agent: Slug,
-    lane: Lane,
+    stated: Stated,
     model: Model,
     /// The models that reached a limit before this one ran, in order.
     limited: Vec<String>,
 }
 
 impl Reviewer {
-    pub(crate) fn new(agent: Slug, lane: Lane, model: Model) -> Self {
+    pub(crate) fn new(agent: Slug, stated: Stated, model: Model) -> Self {
         Self {
             agent,
-            lane,
+            stated,
             model,
             limited: Vec::new(),
         }
@@ -1193,9 +1169,24 @@ impl Reviewer {
         self.agent.as_str()
     }
 
-    /// The lane TJ chose from the subjects of the change.
+    /// The lane whoever ran the review stated for it.
     pub fn lane(&self) -> Lane {
-        self.lane
+        self.stated.lane
+    }
+
+    /// The lane the review counts as in the record: the one below the lane stated when another
+    /// model stood in for that lane's own, so stating it again gets its own model's review.
+    pub(crate) fn counted_lane(&self) -> Lane {
+        if self.limited.is_empty() {
+            self.lane()
+        } else {
+            self.lane().below()
+        }
+    }
+
+    /// Why the review has that lane.
+    pub(crate) fn reason(&self) -> &Reason {
+        &self.stated.reason
     }
 
     /// The model used for this attempt.
@@ -1736,14 +1727,11 @@ mod tests {
     }
 
     #[test]
-    fn critical_code_falls_back_to_code_s_procedure_and_every_other_subject_to_tj_s() {
+    fn a_subject_without_its_own_procedure_gets_tj_s_never_another_subject_s() {
         let skill = |text| Some(Skill::parse(text).unwrap());
         let code = Procedures::new(skill("example:review"), None, None, None);
         assert_eq!(code.of(Subject::Code), skill("example:review").as_ref());
-        assert_eq!(
-            code.of(Subject::CriticalCode),
-            skill("example:review").as_ref()
-        );
+        assert_eq!(code.of(Subject::CriticalCode), None);
         assert_eq!(code.of(Subject::Documents), None);
         assert_eq!(code.of(Subject::Design), None);
         let each = Procedures::new(

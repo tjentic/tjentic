@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use url::Url;
 
-use crate::local_github::GitHub;
+use crate::local_github::{GitHub, settings};
 #[cfg(unix)]
 use crate::signal;
 
@@ -168,7 +168,14 @@ impl Repositories {
             &["push", "--quiet", bare_path, "feature:refs/pull/7/head"],
         );
         git(&author, &["checkout", "--quiet", "main"]);
-        let base = commit(&author, &[("later.md", "on main\n")], "Later on main");
+        let base = commit(
+            &author,
+            &[
+                ("later.md", "on main\n"),
+                (".claude/settings.json", &settings(&[])),
+            ],
+            "Later on main",
+        );
         git(&author, &["push", "--quiet", bare_path, "main"]);
         git(path, &["clone", "--quiet", bare_path, "clone"]);
         let other = path.join("other");
@@ -206,7 +213,7 @@ impl Repositories {
     }
 }
 
-/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
+/// A pull request on a local GitHub, the clone that reviews it, and the acme marketplace
 /// and its publishers on a local GitHub API.
 pub(super) struct Forge {
     root: TempDir,
@@ -330,8 +337,8 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin the clone loads, pinned at `commit` in the tommystandards marketplace, whose
-    /// publisher holds `files` there. `name` is the plugin's identity, in the `tommystandards`
+    /// A plugin the clone loads, pinned at `commit` in the acme marketplace, whose
+    /// publisher holds `files` there. `name` is the plugin's identity, in the `acme`
     /// marketplace unless it names another, which the base branch's Claude settings enable instead.
     fn plugin(&mut self, name: &str, commit: char, files: &[(&str, &str)]) {
         if name.contains('@') {
@@ -346,16 +353,12 @@ impl Forge {
     /// marketplace.
     fn enable_elsewhere(&mut self, identity: &str) {
         self.others.push(identity.to_owned());
-        let enabled: serde_json::Map<String, Value> = self
-            .others
-            .iter()
-            .map(|identity| (identity.clone(), Value::Bool(true)))
-            .collect();
-        let settings = json!({"enabledPlugins": enabled}).to_string();
+        let identities: Vec<&str> = self.others.iter().map(String::as_str).collect();
+        let settings = settings(&identities);
         self.settle(".claude/settings.json", &settings);
     }
 
-    /// Pin `name` at `commit` in a new commit of the tommystandards marketplace, and publish it
+    /// Pin `name` at `commit` in a new commit of the acme marketplace, and publish it
     /// there holding `files`.
     fn pin(&self, name: &str, commit: char, files: &[(&str, &str)]) {
         let pin = commit.to_string().repeat(40);
@@ -371,7 +374,7 @@ impl Forge {
             .marketplace(&format!("{:040}", self.marketplace.get()), &plugins);
     }
 
-    /// Have the clone's sessions load `name` of the tommystandards marketplace, through its
+    /// Have the clone's sessions load `name` of the acme marketplace, through its
     /// personal layer.
     fn select(&self, name: &str) {
         let personal = self
@@ -388,7 +391,7 @@ impl Forge {
             .step_by(2)
             .map(str::to_owned)
             .collect();
-        let identity = format!("{name}@tommystandards");
+        let identity = format!("{name}@acme");
         if !selected.contains(&identity) {
             selected.push(identity);
         }
@@ -403,8 +406,17 @@ impl Forge {
         command
     }
 
-    /// `tj review` with `args`, as an agent runs it.
+    /// `tj review` with `args`, as an agent runs it, on lane L4 unless they state a lane.
     pub(super) fn handing_over(&self, args: &[&str]) -> Command {
+        let mut command = self.unstated(args);
+        if !args.contains(&"--lane") {
+            command.args(["--lane", "L4", "--reason", "Ordinary review"]);
+        }
+        command
+    }
+
+    /// `tj review` with `args` alone.
+    fn unstated(&self, args: &[&str]) -> Command {
         let mut path = vec![self.path().join("bin")];
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         let bare = Url::from_file_path(self.path().join("github.git")).unwrap();
@@ -604,7 +616,7 @@ fn the_review_runs_in_a_new_checkout_of_the_head_from_another_worktree() {
     assert!(!brief.contains("<procedure"));
     assert!(brief.contains("<native-review>\nNo issues found.\n</native-review>"));
     assert!(
-        comment.contains("Procedures: code (2 paths, lane L4): TJ's default."),
+        comment.contains("Procedures: code (2 paths): TJ's default."),
         "{comment}"
     );
     // TJ applies no plugin of its own.
@@ -984,7 +996,7 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     assert!(brief.contains("<procedure name=\"example:review\">\nReview well.\n</procedure>"));
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains("Procedures: code (2 paths, lane L4): example:review."),
+        comment.contains("Procedures: code (2 paths): example:review."),
         "{comment}"
     );
     assert!(
@@ -1055,25 +1067,6 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert_eq!(forge.calls(), Vec::<Value>::new());
-    // A procedure of a plugin selected from a replaced marketplace.
-    let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"example:review\"\n");
-    forge.plugin(
-        "example@tjentic",
-        'b',
-        &[("skills/tasks/review/SKILL.md", "Go.")],
-    );
-    let output = forge.review(&[]);
-    assert_eq!(code(&output), 2);
-    assert!(
-        stderr(&output).contains(
-            "TJ can't apply example:review: this repository selects example@tjentic, whose \
-             marketplace tommystandards replaced"
-        ),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
     // A procedure of a plugin of another marketplace.
     let mut forge = Forge::new();
     forge.configure("[review]\ncode = \"example:review\"\n");
@@ -1085,9 +1078,8 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains(
-            "TJ can't apply example:review: the example plugin comes from another marketplace"
-        ),
+        stderr(&output)
+            .contains("TJ can't apply example:review: TJ doesn't pin the example plugin"),
         "{}",
         stderr(&output)
     );
@@ -1131,8 +1123,7 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 
     assert_eq!(code(&refused), 2, "{}", stderr(&refused));
     assert!(
-        stderr(&refused)
-            .contains("cannot read the tommystandards marketplace, and TJ has never read it"),
+        stderr(&refused).contains("cannot read the acme marketplace, and TJ has never read it"),
         "{}",
         stderr(&refused)
     );
@@ -1146,7 +1137,7 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 
     assert_eq!(code(&offline), 0, "{}", stderr(&offline));
     assert!(
-        stderr(&offline).contains("tj review used the tommystandards marketplace at"),
+        stderr(&offline).contains("tj review used the acme marketplace at"),
         "{}",
         stderr(&offline)
     );
@@ -1183,22 +1174,18 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
         &[("skills/conventions/y/SKILL.md", "Added rule.")],
     );
     let enable = |identities: &[&str]| {
-        let claude: serde_json::Map<String, Value> = identities
-            .iter()
-            .map(|identity| ((*identity).to_owned(), Value::Bool(true)))
-            .collect();
         let codex = identities
             .iter()
             .map(|identity| format!("[plugins.\"{identity}\"]\nenabled = true\n"))
             .collect::<Vec<_>>()
             .concat();
-        (json!({"enabledPlugins": claude}).to_string(), codex)
+        (settings(identities), codex)
     };
-    let (claude, codex) = enable(&["example@tommystandards"]);
+    let (claude, codex) = enable(&["example@acme"]);
     forge.settle(".claude/settings.json", &claude);
     forge.settle(".codex/config.toml", &codex);
     // The pull request drops example and adds sample.
-    let (claude, codex) = enable(&["sample@tommystandards"]);
+    let (claude, codex) = enable(&["sample@acme"]);
     forge.publish(&[
         (".claude/settings.json", &claude),
         (".codex/config.toml", &codex),
@@ -1215,52 +1202,69 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
 }
 
 #[test]
-fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them() {
+fn a_design_is_reviewed_on_the_lane_the_caller_states_not_l1() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ndesign-paths = [\"designs/**\"]\ncritical-paths = [\"app.txt\"]\n");
-
-    // The pull request changes app.txt, which the base's settings make critical.
-    let critical = forge.review(&[]);
-
-    assert_eq!(code(&critical), 0, "{}", stderr(&critical));
-    let args = strings(&forge.calls()[1], "args");
-    assert_eq!(after(&args, "--model"), "opus");
-    assert_eq!(after(&args, "--effort"), "xhigh");
-    let comment = forge.comments().pop().unwrap();
-    assert!(
-        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L2, for its critical code)."),
-        "{comment}"
+    forge.plugin(
+        "example",
+        'a',
+        &[("skills/tasks/design/SKILL.md", "Check the design.")],
     );
-    assert!(
-        comment.contains(
-            "Procedures: critical code (1 path, lane L2): TJ's default; code (1 path, lane L4): \
-             TJ's default."
+    forge.configure("[review]\ndesign = \"example:design\"\ndesign-paths = [\"designs/**\"]\n");
+    forge.publish(&[("designs/lanes.md", "# Design\n\nOne more line.\n")]);
+
+    let output = forge.review(&["--lane", "L4", "--reason", "One line of a settled design"]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.ran(), ["native sonnet high", "judge sonnet high"]);
+    let comment = forge.comments().pop().unwrap();
+    for expected in [
+        "Reviewer: claude, `sonnet` at `high` (lane L4: ` One line of a settled design `).",
+        "Procedures: design (1 path): example:design;",
+    ] {
+        assert!(comment.contains(expected), "{expected}: {comment}");
+    }
+}
+
+#[test]
+fn a_review_without_a_lane_and_reason_is_refused_before_any_status() {
+    let forge = Forge::new();
+    for (stated, said) in [
+        (&[][..], "--lane <LANE>"),
+        (&["--lane", "L4"], "--reason <REASON>"),
+        (&["--reason", "Ordinary review"], "--lane <LANE>"),
+        (
+            &["--lane", "L7", "--reason", "Ordinary review"],
+            "expected one of L1, L2, L3, L4, L5, L6",
         ),
-        "{comment}"
-    );
+        (&["--lane", "L4", "--reason", " "], "it can't be empty"),
+    ] {
+        let output = forge
+            .unstated(&[&["7", "--host", "claude"], stated].concat())
+            .output()
+            .unwrap();
 
-    forge.publish(&[("designs/lanes.md", "# Design\n")]);
-    let design = forge.review(&[]);
+        assert_eq!(code(&output), 2, "{stated:?}");
+        assert!(stderr(&output).contains(said), "{}", stderr(&output));
+    }
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
+}
 
-    assert_eq!(code(&design), 0, "{}", stderr(&design));
-    let comment = forge.comments().pop().unwrap();
+#[test]
+fn paths_that_only_chose_the_lane_are_refused_before_any_status() {
+    let mut forge = Forge::new();
+    forge.configure("[review]\ndesign-paths = [\"designs/**\"]\n");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert!(
-        comment.contains("Reviewer: claude, `fable` at `xhigh` (lane L1, for its design)."),
-        "{comment}"
+        stderr(&output).contains("which tj review --lane states"),
+        "{}",
+        stderr(&output)
     );
-
-    // Without `design-paths`, no folder holds designs, `designs/` included.
-    forge.configure("[review]\ncritical-paths = [\"app.txt\"]\n");
-    forge.publish(&[("designs/lanes.md", "# Design\n\nMore.\n")]);
-    let undesigned = forge.review(&[]);
-
-    assert_eq!(code(&undesigned), 0, "{}", stderr(&undesigned));
-    let comment = forge.comments().pop().unwrap();
-    assert!(
-        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L2, for its critical code)."),
-        "{comment}"
-    );
-    assert!(comment.contains("documents (1 path, lane L4)"), "{comment}");
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]
@@ -1301,11 +1305,11 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
         "{comment}"
     );
     assert!(
-        comment.contains("Not reviewed against, being from another marketplace: ` my_tool@team `."),
+        comment.contains("Not reviewed against, since TJ doesn't pin them: ` my_tool@team `."),
         "{comment}"
     );
 
-    // In a repository that selects no plugin of the tommystandards marketplace, none applies.
+    // In a repository that selects no plugin of the acme marketplace, none applies.
     let mut forge = Forge::new();
     forge.plugin(
         "my_tool@team",
@@ -1319,25 +1323,42 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
 }
 
 #[test]
-fn a_plugin_of_a_replaced_marketplace_is_named_unless_its_successor_applies() {
+fn a_review_takes_its_marketplace_from_the_base_branch() {
     let mut forge = Forge::new();
-    forge.plugin("example", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
-    for stale in ["example@tjentic", "other@tjentic"] {
-        forge.plugin(stale, 'b', &[("skills/conventions/y/SKILL.md", "Two.")]);
+    for (name, commit, text) in [
+        ("example", 'a', "Base rule."),
+        ("sample", 'b', "Added rule."),
+        ("extra", 'c', "The clone's rule."),
+    ] {
+        forge.pin(name, commit, &[("skills/conventions/x/SKILL.md", text)]);
     }
+    forge.settle(".claude/settings.json", &settings(&["example@acme"]));
+    // The pull request and the clone each point the name elsewhere, and add a plugin of theirs.
+    let moved =
+        settings(&["example@acme", "sample@acme"]).replace("acme/marketplace", "moved/marketplace");
+    forge.publish(&[(".claude/settings.json", &moved)]);
+    forge.select("extra");
+    let layer = forge.path().join("clone/.git/tjentic/config.toml");
+    let plugins = fs::read_to_string(&layer).unwrap();
+    fs::write(
+        &layer,
+        format!("{plugins}\n[marketplaces]\nacme = \"clone/marketplace\"\n"),
+    )
+    .unwrap();
 
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
-    let comment = &forge.comments()[0];
+    let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
     assert!(
-        comment.contains(
-            "Not reviewed against, being from a replaced marketplace: ` other@tjentic `. Select \
-             each from the `tommystandards` marketplace instead."
-        ),
-        "{comment}"
+        brief.contains("Base rule.")
+            && !brief.contains("Added rule.")
+            && !brief.contains("The clone's rule."),
+        "{brief}"
     );
-    assert!(!comment.contains("example@tjentic"), "{comment}");
+    for elsewhere in ["/repos/moved/", "/repos/clone/"] {
+        assert_eq!(forge.github.requests(elsewhere), Vec::<u16>::new());
+    }
 }
 
 #[test]
@@ -1729,11 +1750,17 @@ fn a_blocking_finding_the_reviewer_recommends_filing_still_blocks_and_waits_for_
 #[test]
 fn a_failing_round_names_the_review_of_each_kind_of_file_a_fix_may_change() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"example:review\"\ncritical-paths = [\"app.txt\"]\n");
+    forge.configure(
+        "[review]\ncode = \"example:review\"\ncritical = \"example:critical\"\n\
+         critical-paths = [\"app.txt\"]\n",
+    );
     forge.plugin(
         "example",
         'a',
-        &[("skills/tasks/review/SKILL.md", "Code review.")],
+        &[
+            ("skills/tasks/review/SKILL.md", "Code review."),
+            ("skills/tasks/critical/SKILL.md", "Critical review."),
+        ],
     );
     forge.answer(
         "findings.json",
@@ -1743,17 +1770,77 @@ fn a_failing_round_names_the_review_of_each_kind_of_file_a_fix_may_change() {
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 1, "{}", stderr(&output));
-    // Critical code takes code's skill, and no path here is a design.
+    // No path here is a design.
     let said = format!(
         "check {}..HEAD, your fixes alone, and fix what that finds: a new blocker in a fix costs \
          another round. Check each kind of file the fixes change as follows, and run your client's \
          built-in review too where a skill doesn't run it:\n\
-         - critical code: example:review\n\
+         - critical code: example:critical\n\
          - code: example:review\n\
          - documents: your client's built-in review\n",
         &forge.head[..12]
     );
     assert!(stdout(&output).ends_with(&said), "{}", stdout(&output));
+}
+
+/// What `tj review` prints to have the lesson on the pull request offered.
+const LESSON: &str = "start a new chat with: Use example:teach to teach me the change in \
+                      https://github.com/tjentic/demo/pull/7\n";
+
+#[test]
+fn a_lesson_is_offered_once_when_a_pull_request_s_review_first_passes() {
+    let mut forge = Forge::new();
+    forge.configure("[lessons]\nskill = \"example:teach\"\n");
+    forge.answer("findings.json", &findings(&[DEFECT]));
+
+    let blocked = forge.review(&[]);
+    forge.publish(&[("app.txt", "x = 1\n")]);
+    forge.verdicts(&[("R1-1", true)], &[]);
+    let passed = forge.review(&[]);
+    forge.publish(&[("app.txt", "x = 1\ny = 2\n")]);
+    forge.verdicts(&[], &[]);
+    let pushed = forge.review(&[]);
+
+    assert_eq!(code(&blocked), 1, "{}", stderr(&blocked));
+    assert!(!stdout(&blocked).contains("lesson"), "{}", stdout(&blocked));
+    assert_eq!(code(&passed), 0, "{}", stderr(&passed));
+    assert!(stdout(&passed).ends_with(LESSON), "{}", stdout(&passed));
+    assert_eq!(code(&pushed), 0, "{}", stderr(&pushed));
+    assert!(!stdout(&pushed).contains("lesson"), "{}", stdout(&pushed));
+    assert!(!forge.comments().concat().contains("lesson"));
+}
+
+#[test]
+fn no_lesson_is_offered_without_a_skill_that_teaches_or_on_documents_alone() {
+    let unset = Forge::new();
+    let mut documents = Forge::new();
+    documents.configure("[lessons]\nskill = \"example:teach\"\n");
+    let author = documents.author();
+    git(&author, &["checkout", "--quiet", "-B", "feature", "main"]);
+    documents.publish(&[("docs/guide.md", "How to use it.\n")]);
+
+    for forge in [&unset, &documents] {
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        assert!(!stdout(&output).contains("lesson"), "{}", stdout(&output));
+    }
+}
+
+#[test]
+fn a_lesson_setting_tj_cannot_read_is_named_and_leaves_the_review_alone() {
+    let mut forge = Forge::new();
+    forge.configure("[lessons]\nskil = \"example:teach\"\n");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+    assert!(
+        stderr(&output).contains("[lessons] table holds only `skill`"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]
@@ -2630,15 +2717,12 @@ fn a_failed_claude_pass_says_its_result_not_its_json() {
     );
 }
 
-impl Forge {
-    /// A pull request that changes a design, so its review runs on L1's Fable.
-    fn with_a_design() -> Self {
-        let mut forge = Self::new();
-        forge.configure("[review]\ndesign-paths = [\"designs/**\"]\n");
-        forge.publish(&[("designs/lanes.md", "# Design\n")]);
-        forge
-    }
+/// A review stated for L2, more capable than the L4 [`Forge::review`] states.
+const CORE_CHANGE: [&str; 4] = ["--lane", "L2", "--reason", "Core change"];
+/// A review stated for L1, which runs on Fable.
+const CRITICAL_DESIGN: [&str; 4] = ["--lane", "L1", "--reason", "Critical design"];
 
+impl Forge {
     /// The pass, model and effort of each call, in order.
     fn ran(&self) -> Vec<String> {
         self.calls()
@@ -2679,10 +2763,10 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
             ],
         ),
     ] {
-        let mut forge = Forge::with_a_design();
+        let forge = Forge::new();
         forge.answer(pass, "limit fable");
 
-        let output = forge.review(&[]);
+        let output = forge.review(&CRITICAL_DESIGN);
 
         assert_eq!(code(&output), 0, "{pass}: {}", stderr(&output));
         assert_eq!(forge.ran(), ran);
@@ -2694,15 +2778,14 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
         );
         let [comment] = forge.comments().try_into().unwrap();
         assert!(
-            comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L1, for its design)."),
+            comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L1: ` Critical design `)."),
             "{comment}"
         );
         assert!(comment.contains(stood_in), "{comment}");
 
-        // The next review tries Fable first, which has room again.
+        // The next review tries Fable first, which has room again, with nothing pushed.
         forge.answer(pass, "answer");
-        forge.publish(&[("designs/lanes.md", "# Design\n\nMore.\n")]);
-        let next = forge.review(&[]);
+        let next = forge.review(&CRITICAL_DESIGN);
 
         assert_eq!(code(&next), 0, "{pass}: {}", stderr(&next));
         assert_eq!(
@@ -2721,12 +2804,10 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
 
 #[test]
 fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
-    let design = "[review]\ndesign-paths = [\"app.txt\"]\n";
-    let critical = "[review]\ncritical-paths = [\"app.txt\"]\n";
     let haiku = "[lanes.claude.L4]\nmodel = \"haiku\"\n";
-    for (settings, lanes, limited, ran, exit, by, why) in [
+    for (lane, lanes, limited, ran, exit, by, why) in [
         (
-            critical,
+            "L2",
             "",
             "limit opus",
             &[
@@ -2739,7 +2820,7 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             "`sonnet` did this review because `opus`, the lane's model, reached a usage",
         ),
         (
-            "",
+            "L4",
             haiku,
             "limit haiku sonnet",
             &[
@@ -2753,7 +2834,7 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             "`opus` did this review because `haiku`, the lane's model, and `sonnet` reached a usage",
         ),
         (
-            "",
+            "L4",
             "",
             "limit sonnet",
             &["native sonnet high", "native opus high", "judge opus high"],
@@ -2762,7 +2843,7 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             "`opus` did this review because `sonnet`, the lane's model, reached a usage",
         ),
         (
-            design,
+            "L1",
             "",
             "limit fable opus sonnet",
             &[
@@ -2775,14 +2856,13 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             "`sonnet` did this review because `fable`, the lane's model, and `opus` reached a usage",
         ),
     ] {
-        let mut forge = Forge::new();
-        forge.configure(settings);
+        let forge = Forge::new();
         let own = super::settings(forge.path());
         fs::create_dir_all(&own).unwrap();
         fs::write(own.join("config.toml"), lanes).unwrap();
         forge.answer("native", limited);
 
-        let output = forge.review(&[]);
+        let output = forge.review(&["--lane", lane, "--reason", "Its judgement"]);
 
         assert_eq!(code(&output), exit, "{limited}: {}", stderr(&output));
         assert_eq!(forge.ran(), ran, "{limited}");
@@ -2810,15 +2890,14 @@ fn a_failure_other_than_a_limit_is_reported_on_the_model_that_failed() {
         ("throttle", "claude failed (exit "),
         ("hang", "claude did not finish within 2 seconds"),
     ] {
-        let forge = Forge::with_a_design();
+        let forge = Forge::new();
         forge.answer("native", behaviour);
 
-        let deadline: &[&str] = if behaviour == "hang" {
-            &["--pass-seconds", "2"]
-        } else {
-            &[]
-        };
-        let output = forge.review(deadline);
+        let mut stated = CRITICAL_DESIGN.to_vec();
+        if behaviour == "hang" {
+            stated.extend(["--pass-seconds", "2"]);
+        }
+        let output = forge.review(&stated);
 
         assert_eq!(code(&output), 2, "{behaviour}: {}", stderr(&output));
         assert_eq!(forge.ran(), ["native fable xhigh"]);
@@ -3333,6 +3412,27 @@ fn a_push_during_the_review_is_said_in_the_output_and_the_comment() {
 }
 
 #[test]
+fn a_push_during_the_review_leaves_the_lesson_for_the_new_head() {
+    let mut forge = Forge::new();
+    forge.configure("[lessons]\nskill = \"example:teach\"\n");
+    let pushed = forge.path().join("gh/pushed");
+    fs::write(&pushed, "c".repeat(40)).unwrap();
+
+    let outdated = forge.review(&[]);
+    fs::remove_file(&pushed).unwrap();
+    let current = forge.review(&[]);
+
+    assert_eq!(code(&outdated), 0, "{}", stderr(&outdated));
+    assert!(
+        !stdout(&outdated).contains("lesson"),
+        "{}",
+        stdout(&outdated)
+    );
+    assert_eq!(code(&current), 0, "{}", stderr(&current));
+    assert!(stdout(&current).contains(LESSON), "{}", stdout(&current));
+}
+
+#[test]
 fn a_folder_a_killed_review_left_is_removed_and_a_running_review_s_kept() {
     let forge = Forge::new();
     let reviews = super::cache(forge.path()).join("reviews");
@@ -3733,6 +3833,102 @@ impl Forge {
     }
 }
 
+#[test]
+fn a_head_reviewed_on_one_lane_is_reviewed_whole_again_on_a_more_capable_one() {
+    let mut forge = Forge::new();
+    assert_eq!(code(&forge.review(&[])), 0);
+    let passes = forge.passes();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+
+    let output = forge.review(&CORE_CHANGE);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(
+            "this change was reviewed on lane L4 or a more capable one, so lane L2 reviews the \
+             whole pull request again"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert!(forge.passes() > passes, "a reviewer ran");
+    assert_eq!(forge.since(), None);
+    assert_eq!(forge.states(), ["pending", "success", "pending", "failure"]);
+    let comment = forge.comments()[1].clone();
+    assert!(comment.contains("(lane L2: ` Core change `)"), "{comment}");
+    assert!(comment.contains("Round 2, failing 1 of 3."), "{comment}");
+
+    // The record now holds L2, so neither lane reviews the same head again.
+    let passes = forge.passes();
+    for lane in [&CORE_CHANGE[..], &[]] {
+        let output = forge.review(lane);
+        assert_eq!(code(&output), 1, "{}", stderr(&output));
+        assert!(
+            stdout(&output).starts_with("Already reviewed on lane L2 or a more capable one: "),
+            "{}",
+            stdout(&output)
+        );
+    }
+    assert_eq!(forge.passes(), passes);
+
+    // Merging the base branch in changes nothing the author wrote.
+    forge.advance_main(&[("more.md", "more\n")]);
+    forge.merge_main();
+    forge.verdicts(&[("R2-1", true)], &[]);
+
+    let output = forge.review(&CRITICAL_DESIGN);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(forge.passes() > passes, "a reviewer ran");
+    assert_eq!(forge.since(), None);
+    // Nothing is more capable than L1.
+    let output = forge.review(&[]);
+    assert!(
+        stdout(&output).starts_with("Already reviewed on lane L1: ")
+            && !stderr(&output).contains("more capable"),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_run_that_leaves_a_more_capable_lane_unused_says_so() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    assert_eq!(code(&forge.review(&[])), 1);
+    let passes = forge.passes();
+    forge.tick("Waive R1-1");
+
+    let output = forge.review(&CORE_CHANGE);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes, "ticks need no reviewer");
+    assert!(
+        stderr(&output).contains("Run it again to use lane L2"),
+        "{}",
+        stderr(&output)
+    );
+
+    forge.answer("findings.json", &findings(&[]));
+    assert_eq!(code(&forge.review(&CORE_CHANGE)), 0);
+    assert!(forge.passes() > passes, "a reviewer ran");
+
+    let mut waiting = Forge::new();
+    waiting.fail(3);
+    let passes = waiting.passes();
+
+    let output = waiting.review(&CORE_CHANGE);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(waiting.passes(), passes);
+    assert!(
+        stderr(&output).contains("which lane L2 doesn't change"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 /// The file the blocker round `round` raises is on in [`Forge::fail`].
 fn blocked(round: u32) -> String {
     if round == 1 {
@@ -3872,6 +4068,20 @@ fn nothing_new_sets_the_status_again_with_no_reviewer_or_comment() {
     assert_eq!(forge.passes(), passes);
     assert_eq!(forge.comments().len(), 1);
     assert_eq!(forge.states(), ["pending", "failure", "failure"]);
+    assert!(
+        stderr(&output).contains(
+            "no reviewer ran, because nothing has changed since round 1, and all of it was read \
+             on lane L4 or a more capable one, so this repeats that result. State a lane more \
+             capable than L4 to"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).starts_with("Already reviewed on lane L4 or a more capable one: "),
+        "{}",
+        stdout(&output)
+    );
     // A tick applies with nothing pushed.
     forge.tick("Waive R1-1");
     let output = forge.review(&[]);
@@ -5040,7 +5250,12 @@ fn a_change_while_a_kept_review_is_fetched_starts_the_run_again_on_what_is_there
     forge.keep_a_review();
     let passes = forge.passes();
     let old = forge.base.clone();
-    forge.configure("[review]\ndesign-paths = [\"app.txt\"]\n");
+    forge.plugin(
+        "example",
+        'a',
+        &[("skills/tasks/design/SKILL.md", "Design review.")],
+    );
+    forge.configure("[review]\ndesign = \"example:design\"\ndesign-paths = [\"app.txt\"]\n");
     // The next run first reads the base branch where the kept review had it.
     fs::write(forge.path().join("gh/base-was"), format!("1 {old}")).unwrap();
 
@@ -5055,6 +5270,24 @@ fn a_change_while_a_kept_review_is_fetched_starts_the_run_again_on_what_is_there
         "{}",
         forge.shown()
     );
+}
+
+#[test]
+fn a_kept_review_says_it_ran_on_its_own_lane_not_the_one_stated_now() {
+    let forge = Forge::new();
+    forge.keep_a_review();
+    let passes = forge.passes();
+
+    let output = forge.review(&CRITICAL_DESIGN);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes);
+    assert!(
+        stderr(&output).contains("not the one stated now"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(forge.shown().contains("(lane L4: "), "{}", forge.shown());
 }
 
 #[cfg(unix)]

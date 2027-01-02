@@ -10,7 +10,11 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::{Reaper, local_github::GitHub, output_of_a_copy, say_yes, scratch, stand_in, state};
+use crate::{
+    Reaper,
+    local_github::{GitHub, settings},
+    output_of_a_copy, say_yes, scratch, stand_in, state,
+};
 
 struct Machine {
     #[cfg(target_os = "macos")]
@@ -239,16 +243,14 @@ fn a_broken_settings_file_is_left_intact_and_a_terminal_needs_no_app() {
     }
 }
 
-#[test]
-fn only_a_trusted_project_fetches_and_reads_the_selected_pin() {
-    let machine = Machine::new();
-    machine.clients();
-    let root = machine.root.path();
-    let _reaper = Reaper(root);
-    let folder = root.join("project");
+/// The commit that `paper` is pinned to.
+const PAPER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// The machine's project, which selects `paper`, and the GitHub whose marketplace pins it.
+fn select_paper(machine: &Machine) -> (PathBuf, GitHub) {
+    let folder = machine.root.path().join("project");
     let github = GitHub::start();
-    let pin = "a".repeat(40);
-    github.marketplace(&"b".repeat(40), &[("paper", &pin)]);
+    github.marketplace(&"b".repeat(40), &[("paper", PAPER)]);
     assert!(
         Command::new("git")
             .current_dir(&folder)
@@ -261,23 +263,52 @@ fn only_a_trusted_project_fetches_and_reads_the_selected_pin() {
     fs::create_dir(folder.join(".codex")).unwrap();
     fs::write(
         folder.join(".claude/settings.json"),
-        r#"{"enabledPlugins":{"paper@tommystandards":true}}"#,
+        settings(&["paper@acme"]),
     )
     .unwrap();
     fs::write(
         folder.join(".codex/config.toml"),
-        "[plugins.'paper@tommystandards']\nenabled = true\n",
+        "[plugins.'paper@acme']\nenabled = true\n",
     )
     .unwrap();
     fs::write(machine.programs.join(".cargo-lock"), "").unwrap();
-    let run = || {
-        output_of_a_copy(
-            machine
-                .command()
-                .arg("--github-api")
-                .arg(github.api().as_str()),
-        )
-    };
+    (folder, github)
+}
+
+/// Publish `paper` with an always-on skill and one that covers the project's pages.
+fn publish_paper(github: &GitHub) {
+    github.publish(
+        "paper",
+        PAPER,
+        &[
+            (".claude-plugin/plugin.json", r#"{"name":"paper"}"#),
+            (
+                "skills/habit/SKILL.md",
+                "---\nmetadata:\n  always-on: true\n---\nA habit\n",
+            ),
+            (
+                "skills/pages/SKILL.md",
+                "---\nmetadata:\n  covers-files: docs/**\n---\nA page\n",
+            ),
+        ],
+        &[],
+    );
+}
+
+/// Run setup against `github`.
+fn run_with(machine: &Machine, github: &GitHub) -> Output {
+    let mut setup = machine.command();
+    output_of_a_copy(setup.arg("--github-api").arg(github.api().as_str()))
+}
+
+#[test]
+fn only_a_trusted_project_fetches_and_reads_the_selected_pin() {
+    let machine = Machine::new();
+    machine.clients();
+    let root = machine.root.path();
+    let _reaper = Reaper(root);
+    let (folder, github) = select_paper(&machine);
+    let run = || run_with(&machine, &github);
     let refused = run();
     assert!(!refused.status.success());
     assert!(
@@ -293,23 +324,56 @@ fn only_a_trusted_project_fetches_and_reads_the_selected_pin() {
         String::from_utf8_lossy(&missing.stdout).contains("paper"),
         "{missing:?}"
     );
-    github.publish(
-        "paper",
-        &pin,
-        &[
-            (".claude-plugin/plugin.json", r#"{"name":"paper"}"#),
-            (
-                "skills/habit/SKILL.md",
-                "---\nmetadata:\n  always-on: true\n---\nA habit\n",
-            ),
-        ],
-        &[],
-    );
+    publish_paper(&github);
     let found = run();
     assert!(found.status.success(), "{found:?}");
     let text = String::from_utf8(found.stdout).unwrap();
     assert!(
-        text.contains(&pin) && text.contains("1 always-on"),
+        text.contains(PAPER) && text.contains("1 always-on"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_personal_skill_of_a_pinned_skill_s_name_is_refused_as_a_start_refuses_it() {
+    let machine = Machine::new();
+    machine.clients();
+    let root = machine.root.path();
+    let _reaper = Reaper(root);
+    let (folder, github) = select_paper(&machine);
+    publish_paper(&github);
+    say_yes(root, &state(root), &folder);
+    let layer = folder.join(".git/tjentic");
+    fs::create_dir_all(&layer).unwrap();
+    fs::write(layer.join("config.toml"), "plugins = ['paper@journal']\n").unwrap();
+    let install = root.join("installed paper");
+    fs::create_dir_all(install.join(".claude-plugin")).unwrap();
+    fs::write(
+        install.join(".claude-plugin/plugin.json"),
+        r#"{"name":"paper"}"#,
+    )
+    .unwrap();
+    let record =
+        json!({"version":2,"plugins":{"paper@journal":[{"scope":"user","installPath":install}]}});
+    fs::create_dir_all(root.join("claude/plugins")).unwrap();
+    fs::write(
+        root.join("claude/plugins/installed_plugins.json"),
+        record.to_string(),
+    )
+    .unwrap();
+    fs::create_dir_all(install.join("skills/pages")).unwrap();
+    fs::write(
+        install.join("skills/pages/SKILL.md"),
+        "---\nmetadata:\n  covers-files: docs/**\n---\nMy page\n",
+    )
+    .unwrap();
+
+    let refused = run_with(&machine, &github);
+
+    assert!(!refused.status.success());
+    let text = String::from_utf8(refused.stdout).unwrap();
+    assert!(
+        text.contains("two selected plugins named paper both have the skill pages"),
         "{text}"
     );
 }

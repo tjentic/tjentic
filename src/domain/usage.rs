@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, TimeDelta};
 use strum::VariantArray as _;
 use thiserror::Error;
 
@@ -13,6 +13,79 @@ use super::{
 use ports::{Meter, Unusable};
 
 pub mod ports;
+
+/// What a client says of its account's plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Usage {
+    /// Each window the plan counts use in.
+    pub windows: Vec<Window>,
+    /// What that stops now.
+    pub limits: Limits,
+}
+
+/// A span of time in which a plan allows so much use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    /// How long it is.
+    pub period: Period,
+    /// The model or product whose use it counts, as the client names it, or `None` for all use.
+    pub counts: Option<String>,
+    /// How much of it is used.
+    pub used: Used,
+    /// When it resets, in the user's time zone, where the client says.
+    pub resets: Option<DateTime<FixedOffset>>,
+}
+
+/// How long a window is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Period {
+    /// As long as this.
+    Lasting(TimeDelta),
+    /// What the client calls it, where it doesn't say how long it is.
+    Named(String),
+}
+
+impl fmt::Display for Period {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let minutes = match self {
+            Self::Lasting(length) => length.num_minutes(),
+            Self::Named(name) => return formatter.write_str(name),
+        };
+        let (each, unit) = [(7 * 24 * 60, "week"), (24 * 60, "day"), (60, "hour")]
+            .into_iter()
+            .find(|(each, _)| minutes >= *each && minutes % each == 0)
+            .unwrap_or((1, "minute"));
+        let count = minutes / each;
+        let plural = if count == 1 { "" } else { "s" };
+        write!(formatter, "{count} {unit}{plural}")
+    }
+}
+
+/// How much of a window is used, as a whole percentage from 0 to 100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Used(u8);
+
+impl Used {
+    /// `percent` without its fraction, so that only a full window reads as 100.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to what a u8 holds"
+    )]
+    pub fn from_percent(percent: f64) -> Self {
+        Self(percent.clamp(0.0, 100.0) as u8)
+    }
+
+    /// The percentage used.
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+
+    /// The percentage left.
+    pub fn left(self) -> u8 {
+        100 - self.0
+    }
+}
 
 /// A usage or spend limit an account has reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,8 +177,8 @@ pub struct Asked {
     pub lane: Lane,
     /// Whether it must run on that lane's own model, and waits when that is at its limit.
     pub own_model: bool,
-    /// Whether it resumes a conversation, which only the client that holds it can open.
-    pub resumes: bool,
+    /// Whether it must run on that client, as a conversation the client holds does, or a subagent.
+    pub own_client: bool,
 }
 
 /// Where work opens.
@@ -146,10 +219,10 @@ impl Place {
 #[derive(Debug, Error)]
 pub enum NoRoom {
     /// The work must keep its lane's own model.
-    #[error("no tab was opened: {0}, and --own-model keeps this work on that model")]
+    #[error("nothing was started: {0}, and --own-model keeps this work on that model")]
     OwnModel(Stopped),
     /// No model it may run on can be used.
-    #[error("no tab was opened: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
+    #[error("nothing was started: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
     Everywhere(Vec<Stopped>, #[source] Option<Unusable>),
 }
 
@@ -191,7 +264,7 @@ impl Asked {
         let mut open = vec![(self.client, limits)];
         let mut unusable = None;
         for &client in Client::VARIANTS {
-            if client != self.client && !self.resumes {
+            if client != self.client && !self.own_client {
                 let limits = meter
                     .check_opens(client)
                     .map_err(Unusable::from)
@@ -269,7 +342,36 @@ mod tests {
             client,
             lane,
             own_model: false,
-            resumes: false,
+            own_client: false,
+        }
+    }
+
+    #[test]
+    fn a_window_reads_in_its_largest_whole_unit() {
+        for (minutes, expected) in [
+            (300, "5 hours"),
+            (10080, "1 week"),
+            (43200, "30 days"),
+            (60, "1 hour"),
+            (90, "90 minutes"),
+        ] {
+            let period = Period::Lasting(TimeDelta::minutes(minutes));
+
+            assert_eq!(period.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn only_a_full_window_reads_as_all_used() {
+        for (percent, used, left) in [
+            (0.0, 0, 100),
+            (99.9, 99, 1),
+            (100.0, 100, 0),
+            (130.0, 100, 0),
+        ] {
+            let window = Used::from_percent(percent);
+
+            assert_eq!((window.percent(), window.left()), (used, left), "{percent}");
         }
     }
 
@@ -409,7 +511,7 @@ mod tests {
             Client::Codex => Some(at_limit(&[])),
         });
         let asked = Asked {
-            resumes: true,
+            own_client: true,
             ..asked(Client::Claude, Lane::L1)
         };
 
@@ -451,7 +553,7 @@ mod tests {
                 .place(&Ladder::default(), &accounts)
                 .unwrap_err()
                 .to_string(),
-            "no tab was opened: claude fable is at its limit until 30 Dec, 02:00, and --own-model \
+            "nothing was started: claude fable is at its limit until 30 Dec, 02:00, and --own-model \
              keeps this work on that model"
         );
 

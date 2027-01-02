@@ -231,7 +231,7 @@ pub struct MarkedError {
     pub source: Cause,
 }
 
-/// An open item, as a listing shows it.
+/// An item, as a listing shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     /// The item's reference and address.
@@ -240,9 +240,9 @@ pub struct Listed {
     pub title: String,
 }
 
-/// The tracker's open items could not be listed.
+/// The tracker's items could not be listed.
 #[derive(Debug, Error)]
-#[error("could not list the open items in {tracker}")]
+#[error("could not list the items in {tracker}")]
 pub struct ListError {
     /// The tracker's name, as messages show it.
     pub tracker: &'static str,
@@ -338,6 +338,11 @@ pub trait Tracker {
     /// Every open item at the destination, whoever created it and however. One missed would
     /// read as no such work, so a listing that can't be finished is an error.
     fn open(&self) -> Result<Vec<Listed>, ListError>;
+
+    /// Every closed item at the destination that closed at or after `since`, or changed since
+    /// then where the tracker doesn't say when an item closed. As with [`Self::open`], a listing
+    /// that can't be finished is an error.
+    fn closed_since(&self, since: DateTime<Utc>) -> Result<Vec<Listed>, ListError>;
 
     /// The work item `item` as the tracker holds it, unchecked.
     fn read(&self, item: &Reference) -> Result<Saved, ReadError>;

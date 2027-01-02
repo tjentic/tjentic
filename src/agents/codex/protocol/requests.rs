@@ -1,6 +1,9 @@
 //! Matches Codex replies to pending requests so each thread can open, move and accept work
 //! independently.
 
+mod reopening;
+
+use self::reopening::{Loaded, Reopening};
 use super::{
     Refusal, parameters,
     parameters::{Input, Request, Target},
@@ -20,11 +23,12 @@ use crate::{
     },
     app,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use serde_with::DeserializeFromStr;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
 };
 use strum::EnumString;
@@ -32,13 +36,27 @@ use uuid::Uuid;
 
 impl Handler for Requests<'_> {
     fn preparing(&self) -> bool {
+        let is_holding = |pending: &Pending<'_>| matches!(pending, Pending::Delivery { held, .. } if !held.is_empty());
         !self.preparing.is_empty()
+            || !self.reopening.is_empty()
+            || !self.released.is_empty()
+            || self.pending.values().any(is_holding)
     }
     fn drain_limit(&self) -> Option<std::time::Duration> {
         Some(std::time::Duration::from_secs(10))
     }
     fn ready(&mut self) -> Result<Option<Delivery>> {
         use std::sync::mpsc::TryRecvError;
+        if let Some(message) = self.deliveries.pop_front() {
+            return Ok(Some(Delivery::Replace(message)));
+        }
+        if let Some(message) = self.released.pop_front() {
+            return Ok(Some(match self.app(Ok(message.clone()))? {
+                Delivery::Pass => Delivery::Replace(message),
+                delivery => delivery,
+            }));
+        }
+        self.reopen_due();
         let (mut job, result) = match self.ready.try_recv() {
             Ok(pair) => pair,
             Err(TryRecvError::Empty) => return Ok(None),
@@ -47,10 +65,14 @@ impl Handler for Requests<'_> {
             }
         };
         self.preparing.remove(&job.request);
+        if let Some(thread) = self.reopens_with(&job.request) {
+            self.unload(thread, job, result);
+            return Ok(Some(Delivery::Consumed));
+        }
         match result.and_then(|opening| self.open(&mut job, opening)) {
             Ok(()) => Ok(Some(Delivery::Replace(job.message))),
             Err(error) => {
-                refuse(&job.request, &error.to_string())?;
+                refuse(&job.request, &error.display_full().to_string())?;
                 Ok(None)
             }
         }
@@ -60,24 +82,45 @@ impl Handler for Requests<'_> {
         let Ok(msg) = message else {
             return refuse(&Value::Null, "unreadable Codex request");
         };
+        if self.holds(&msg) || self.awaits_delivery(&msg) {
+            return Ok(Delivery::Consumed);
+        }
         let id = msg["id"].clone();
         match self.request(msg) {
             Ok(delivery) => Ok(delivery),
-            Err(error) => refuse(&id, &error.to_string()),
+            Err(error) => refuse(&id, &error.display_full().to_string()),
         }
     }
 
     fn agent(&mut self, msg: &Value) -> Result<Delivery> {
         // Server requests use an independent ID space, even with a matching ID.
         if let Some(method) = msg.get("method") {
+            let thread = result_object::<parameters::Subscription>(&msg["params"]);
             // Codex also unloads a thread the app didn't unsubscribe from, as when it archives one.
             let unloaded = method == "thread/closed"
                 || (method == "thread/status/changed"
                     && msg["params"]["status"]["type"] == "notLoaded");
-            if unloaded
-                && let Ok(closed) = result_object::<parameters::Subscription>(&msg["params"])
-            {
-                self.closed(closed.thread_id);
+            if let Ok(on) = &thread {
+                if unloaded {
+                    self.loaded.remove(&on.thread_id);
+                }
+                if self.hides(on.thread_id, method) {
+                    return Ok(Delivery::Consumed);
+                }
+                if method == "turn/started" || method == "turn/completed" {
+                    self.runs(on.thread_id, method == "turn/started");
+                }
+            }
+            if let Ok(on) = thread {
+                if unloaded {
+                    self.closed(on.thread_id);
+                } else if method == "turn/started" {
+                    self.deliver(on.thread_id);
+                } else if method == "item/completed"
+                    && let Ok(Item::ContextCompaction) = result_object(&msg["params"]["item"])
+                {
+                    self.compacted(on.thread_id);
+                }
             }
             return Ok(Delivery::Pass);
         }
@@ -87,12 +130,38 @@ impl Handler for Requests<'_> {
         let Some(pending) = self.pending.remove(&id) else {
             return Ok(Delivery::Pass);
         };
-        if msg.get("error").is_some() {
+        if let Pending::Delivery { update, held } = pending {
+            let given = match msg.get("error") {
+                Some(error) => Err(error.to_string().into()),
+                None => update.map_or(Ok(()), |update| self.threads.confirm(update, Ok(()))),
+            };
+            // The thread's next turn brings them otherwise.
+            if let Err(error) = given {
+                eprintln!("tj: giving Codex this chat's standards: {error}");
+            }
+            self.released.extend(held);
+            return Ok(Delivery::Consumed);
+        }
+        if let Pending::Unload(load) = pending {
+            // Whatever became of that, Codex says next whether it has the thread loaded.
+            self.deliveries.push_back(load);
+            return Ok(Delivery::Consumed);
+        }
+        let failed = msg.get("error");
+        if let Some(thread) = self.reopens_with(&id) {
+            let reply = match failed {
+                Some(error) => Err(error.to_string().into()),
+                None => self.answer(pending, &msg["result"]),
+            };
+            self.reloaded(thread, reply)?;
+            return Ok(Delivery::Consumed);
+        }
+        if failed.is_some() {
             return Ok(Delivery::Pass);
         }
         match self.answer(pending, &msg["result"]) {
             Ok(()) => Ok(Delivery::Pass),
-            Err(error) => refuse(&id, &error.to_string()),
+            Err(error) => refuse(&id, &error.display_full().to_string()),
         }
     }
 }
@@ -121,8 +190,25 @@ fn result_object<'de, T: Deserialize<'de>>(value: &'de Value) -> Result<T> {
 struct Thread {
     id: Uuid,
     cwd: PathBuf,
+    status: Option<Status>,
     #[serde(rename = "turns")]
     _turns: Vec<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum Status {
+    Active,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum Item {
+    ContextCompaction,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Deserialize)]
@@ -164,6 +250,8 @@ impl Call for Read {
 
 enum Pending<'a> {
     Open {
+        /// What the app asked for.
+        params: Value,
         opening: Box<Opening<'a>>,
         access: Option<app::Access>,
         host: Option<String>,
@@ -172,8 +260,19 @@ enum Pending<'a> {
         update: Update,
         change: Change,
     },
+    /// TJ's own request, which brings a thread its changed standards.
+    Delivery {
+        /// Nothing once that thread has closed.
+        update: Option<Update>,
+        /// What the app sent for the thread meanwhile, from the first message that starts a turn.
+        held: Vec<Value>,
+    },
     Close(Uuid),
     RetiredTurn,
+    /// A turn of this thread that brings nothing of TJ's.
+    Turn(Uuid),
+    /// TJ's own request, which unloads a thread for this one to load again.
+    Unload(Value),
 }
 
 enum Change {
@@ -222,7 +321,8 @@ impl Pending<'_> {
                     }
             }
             Self::Close(thread) => *thread == id,
-            Self::RetiredTurn => false,
+            // The app doesn't know of TJ's own request, so it can't wait for it.
+            Self::RetiredTurn | Self::Delivery { .. } | Self::Turn(_) | Self::Unload(_) => false,
         }
     }
 }
@@ -264,12 +364,20 @@ impl Job {
 pub(super) struct Requests<'a> {
     submit: std::sync::mpsc::SyncSender<Job>,
     ready: std::sync::mpsc::Receiver<(Job, Result<Opening<'a>>)>,
-    preparing: HashMap<RequestId, Option<Uuid>>,
+    preparing: HashMap<RequestId, Origin>,
+    /// TJ's own requests that have yet to go to Codex.
+    deliveries: VecDeque<Value>,
 
     relay: &'a Relay,
     folder: PathBuf,
+    /// The plugins the app server's own arguments name.
+    chosen: BTreeSet<String>,
     pending: HashMap<RequestId, Pending<'a>>,
     threads: Threads<'a>,
+    loaded: HashMap<Uuid, Loaded>,
+    reopening: HashMap<Uuid, Reopening>,
+    /// What TJ held for the app, which can go now.
+    released: VecDeque<Value>,
 }
 
 impl Drop for Requests<'_> {
@@ -287,6 +395,7 @@ impl<'a> Requests<'a> {
         relay: &'a Relay,
         folder: PathBuf,
         empty: &'a Path,
+        chosen: BTreeSet<String>,
     ) -> Result<std::process::ExitCode> {
         std::thread::scope(|scope| {
             let (submit, jobs) = std::sync::mpsc::sync_channel::<Job>(64);
@@ -303,10 +412,15 @@ impl<'a> Requests<'a> {
                 submit,
                 ready,
                 preparing: HashMap::new(),
+                deliveries: VecDeque::new(),
                 relay,
                 folder,
+                chosen,
                 threads: Threads::default(),
                 pending: HashMap::new(),
+                loaded: HashMap::new(),
+                reopening: HashMap::new(),
+                released: VecDeque::new(),
             };
             stream::run(relay, command, requests)
         })
@@ -344,8 +458,9 @@ impl<'a> Requests<'a> {
                     return Err("send the handoff as the first turn of its chat".into());
                 }
                 // Codex starts a queued message by itself, and has no field in one for these.
-                if self.threads.awaits_standards(queued.thread_id) {
-                    // The turn on its way may be bringing them.
+                if self.reopens(queued.thread_id) || self.threads.awaits_standards(queued.thread_id)
+                {
+                    // The turn on its way may be bringing them, and a resume may change them.
                     self.available(queued.thread_id, Operation::Transition)?;
                     return Err("Codex doesn't have this chat's current project standards yet. Send a message without queueing it first, so that Codex gets them".into());
                 }
@@ -379,11 +494,24 @@ impl<'a> Requests<'a> {
             .pending
             .values()
             .any(|pending| pending.blocks(thread, operation))
-            || self.preparing.values().any(|v| *v == Some(thread))
+            || self
+                .preparing
+                .values()
+                .any(|origin| origin.original() == Some(thread))
         {
             return Err("wait for Codex to answer the pending request for this thread".into());
         }
         Ok(())
+    }
+
+    /// Whether a resume of `thread` still waits for its answer.
+    fn reopens(&self, thread: Uuid) -> bool {
+        self.preparing
+            .values()
+            .any(|origin| origin.resume() == Some(thread))
+            || self.pending.values().any(|pending| {
+                matches!(pending, Pending::Open { opening, .. } if opening.resumes(thread))
+            })
     }
 
     fn check_folders(&self, params: &Value) -> Result<()> {
@@ -421,18 +549,20 @@ impl<'a> Requests<'a> {
                 origin,
             })
             .map_err(|_| "Codex preparation queue unavailable")?;
-        self.preparing.insert(request, original);
+        self.preparing.insert(request, origin);
         Ok(Delivery::Consumed)
     }
 
     fn open(&mut self, job: &mut Job, opening: Opening<'a>) -> Result<()> {
         let params = &mut job.message["params"];
-        let (access, host) = parameters::configure(params, opening.settings()?)?;
+        let asked = params.clone();
+        let (access, host) = parameters::configure(params, opening.settings()?, &self.chosen)?;
         // The app can withdraw trust while this opening is queued.
         parameters::check_paths(params, &self.relay.trust)?;
         self.pending.insert(
             job.request.clone(),
             Pending::Open {
+                params: asked,
                 opening: Box::new(opening),
                 access,
                 host,
@@ -451,11 +581,13 @@ impl<'a> Requests<'a> {
         let id = target.thread_id;
         self.check_folders(&message["params"])?;
         let cwd = target.cwd.as_deref();
+        let mut is_corrected = false;
         let (update, change) = if let Some(input) = input {
             self.available(id, Operation::Transition)?;
-            let turn = self
-                .threads
-                .turn(id, cwd, input.iter().filter_map(Input::text))?;
+            is_corrected = self.threads.correct(id, &mut message["params"]["input"]);
+            let is_next = !self.is_running(id);
+            let texts = input.iter().filter_map(Input::text);
+            let turn = self.threads.turn(id, cwd, texts, is_next)?;
             (turn, Change::Turn)
         } else {
             let relocation = self.threads.relocate(id, cwd)?;
@@ -468,10 +600,19 @@ impl<'a> Requests<'a> {
             (relocation, Change::Settings)
         };
         let Some(update) = update else {
-            return Ok(Delivery::Pass);
+            if matches!(change, Change::Turn) {
+                self.pending.insert(request, Pending::Turn(id));
+            }
+            return Ok(if is_corrected {
+                Delivery::Replace(message)
+            } else {
+                Delivery::Pass
+            });
         };
         let delivery = if let Some(text) = update.standards() {
             parameters::standards(&mut message["params"], text)?;
+            Delivery::Replace(message)
+        } else if is_corrected {
             Delivery::Replace(message)
         } else {
             Delivery::Pass
@@ -481,20 +622,128 @@ impl<'a> Requests<'a> {
         Ok(delivery)
     }
 
+    /// Whether TJ's own request is bringing the thread `id` its changed standards.
+    fn is_delivering(&self, id: Uuid) -> bool {
+        self.pending.values().any(|pending| {
+            matches!(pending, Pending::Delivery { update: Some(update), .. }
+                if update.thread() == id)
+        })
+    }
+
+    /// Hold `msg` until Codex answers the request that brings its thread the changed standards. Any
+    /// turn it starts then runs on them, and brings them itself when Codex refused that request.
+    fn awaits_delivery(&mut self, msg: &Value) -> bool {
+        let Ok(on) = result_object::<parameters::Subscription>(&msg["params"]) else {
+            return false;
+        };
+        let held = self.pending.values_mut().find_map(|pending| match pending {
+            Pending::Delivery {
+                update: Some(update),
+                held,
+            } if update.thread() == on.thread_id => Some(held),
+            _ => None,
+        });
+        let Some(held) = held else {
+            return false;
+        };
+        let starts_turn = matches!(
+            Request::read(msg),
+            Ok(Request::Turn { .. } | Request::Queue { .. })
+        );
+        // What follows a held message stays behind it.
+        let is_held = starts_turn || !held.is_empty();
+        if is_held {
+            held.push(msg.clone());
+        }
+        is_held
+    }
+
+    /// Give the thread `id` its changed standards again. Codex compacted it, which drops them and
+    /// puts back those it loaded the thread with.
+    fn compacted(&mut self, id: Uuid) {
+        if let Some(loaded) = self.loaded.get(&id) {
+            if let Err(error) = self.threads.compacted(id, loaded.standards()) {
+                eprintln!("tj: recording this chat's standards: {error}");
+            }
+            self.deliver(id);
+        }
+    }
+
+    /// Give the running thread `id` its standards when they changed and no turn is bringing them.
+    /// Codex starts a queued message by itself, so no request of the app carries them to it.
+    // WORKAROUND(Codex 0.172.0, https://github.com/openai/codex/issues/19045): a loaded thread
+    // keeps its old developer instructions, whatever a resume gives it, and a compaction puts them
+    // back. Remove, with `is_delivering`, `awaits_delivery`, `compacted`, `Pending::Delivery`,
+    // `Loaded::standards`, the same in `Threads` and `Chat`, and the refusal to queue a message that
+    // awaits standards, when a message queued before a resume runs with the developer instructions
+    // the resume named, before and after a compaction.
+    fn deliver(&mut self, id: Uuid) {
+        let is_turn_bringing = |pending: &Pending| {
+            matches!(pending, Pending::Update { update, .. }
+                if update.thread() == id && update.standards().is_some())
+        };
+        if self.is_delivering(id) || self.pending.values().any(is_turn_bringing) {
+            return;
+        }
+        // The thread's next turn brings them otherwise.
+        let update = match self.threads.deliver(id) {
+            Ok(Some(update)) => update,
+            Ok(None) => return,
+            Err(error) => return eprintln!("tj: giving Codex this chat's standards: {error}"),
+        };
+        let request = Uuid::new_v4().to_string();
+        let text = parameters::replacing(update.standards().unwrap_or_default());
+        self.deliveries.push_back(json!({
+            "id":request, "method":"thread/inject_items", "params":{"threadId":id, "items":[
+                {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":text}]}
+            ]}
+        }));
+        self.pending.insert(
+            RequestId::Text(request),
+            Pending::Delivery {
+                update: Some(update),
+                held: Vec::new(),
+            },
+        );
+    }
+
     fn answer(&mut self, pending: Pending<'a>, result: &Value) -> Result<()> {
         match pending {
             Pending::Open {
+                params,
                 opening,
                 access,
                 host,
             } => {
-                let reply = result_object::<Thread>(&result["thread"])
-                    .map(|thread| (thread.id, thread.cwd));
+                let thread = result_object::<Thread>(&result["thread"]);
+                let id = thread.as_ref().ok().map(|thread| thread.id);
+                let is_running = thread
+                    .as_ref()
+                    .is_ok_and(|thread| matches!(thread.status, Some(Status::Active)));
+                let is_begun = !params["threadId"].is_null();
+                let reply = thread.map(|thread| (thread.id, thread.cwd));
                 self.threads.opened(*opening, reply, host, access)?;
+                if let Some(id) = id {
+                    // A thread Codex had loaded already keeps the standards it has.
+                    let standards = match self.loaded.get(&id) {
+                        Some(loaded) => loaded.standards(),
+                        None => self.threads.standards(id),
+                    };
+                    let standards = standards.map(str::to_owned);
+                    self.loaded
+                        .insert(id, Loaded::new(params, standards, is_begun, is_running));
+                }
+                // A queued message starts as soon as the turn that runs now ends.
+                if let Some(id) = id
+                    && is_running
+                {
+                    self.deliver(id);
+                }
             }
             Pending::Update { update, change } => {
                 self.threads.confirm(update, change.confirm(result))?;
             }
+            Pending::Delivery { .. } | Pending::Turn(_) | Pending::Unload(_) => {}
             Pending::RetiredTurn => Change::Turn.confirm(result)?,
             Pending::Close(id) => match SubscriptionStatus::deserialize(&result["status"])? {
                 SubscriptionStatus::Unsubscribed
@@ -510,6 +759,12 @@ impl<'a> Requests<'a> {
         // Keep the request ID reserved until its reply arrives, but never
         // credit a reopened chat with the closed chat's standards.
         for pending in self.pending.values_mut() {
+            if let Pending::Delivery { update, held } = pending
+                && update.as_ref().is_some_and(|update| update.thread() == id)
+            {
+                *update = None;
+                self.released.extend(held.drain(..));
+            }
             if let Pending::Update { update, .. } = pending
                 && update.thread() == id
                 && update.only_standards()

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tj::{
     domain::{
         client::Effort,
-        lane::{Ladder, Lane},
+        lane::{Ladder, Lane, Reason, Stated},
         part::Parts,
         plugin::{Name, Pin, Revision},
         review::{
@@ -302,7 +302,10 @@ fn worker() {
         .render(&candidate, tree.change(&candidate).unwrap())
         .unwrap();
     let subjects = change.subjects(&Paths::default());
-    let lane = subjects.lead().unwrap().lane();
+    let stated = Stated {
+        lane: Lane::L4,
+        reason: Reason::new("Ordinary review").unwrap(),
+    };
     let pass = Pass::new(
         &checkout,
         folder.path(),
@@ -318,7 +321,7 @@ fn worker() {
     let caller = Caller::new(|_| None).unwrap();
     let selected = selection::Request::new(&agents, Some(AGENT), &caller)
         .unwrap()
-        .prepare(lane, &Ladder::default(), &pass);
+        .prepare(stated, &Ladder::default(), &pass);
     if answer == "unconfined" {
         assert!(selected.is_err_and(|e| e.downcast_ref() == Some(&Unavailable::NoConfinement)));
         return;

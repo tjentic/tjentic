@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use super::{Pass, Returned, Schema, brief::Brief, claude::Claude, codex::Codex, unreadable};
 use crate::domain::{
-    lane::{Ladder, Lane},
+    lane::{Ladder, Lane, Stated},
     review::{
         Candidate, Change, Findings, Model, Reviewer, Standards,
         ports::{Cause, PassError, Passes},
@@ -116,7 +116,7 @@ impl<'a> Selected<'a> {
     pub fn prepare(
         adapter: &'a dyn Adapter,
         pass: &Pass,
-        lane: Lane,
+        stated: Stated,
         model: Model,
     ) -> Result<Self, Cause> {
         let agent = Slug::parse(adapter.name())?;
@@ -125,7 +125,7 @@ impl<'a> Selected<'a> {
             adapter,
             pass: pass.clone(),
             confined,
-            reviewer: Reviewer::new(agent, lane, model),
+            reviewer: Reviewer::new(agent, stated, model),
             stand_ins: Vec::new(),
             reason: None,
         })

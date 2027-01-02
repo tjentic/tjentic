@@ -62,7 +62,7 @@ jobs:
           fi
           while IFS= read -r -d '' path; do
             case $path in
-              designs/* | docs/* | plans/* | README.md) ;;
+              designs/* | docs/* | learning/* | plans/* | README.md) ;;
               *)
                 echo "$path isn't only a document, so every gate runs."
                 exit 0
@@ -74,10 +74,11 @@ jobs:
             echo "$gate=false" >> "$GITHUB_OUTPUT"
           done
 
-  # A job of its own, so that it runs while the tests do. The Windows tests take longest in a run.
+  # A job of its own, so that it runs while the tests do.
   lint:
     name: Lint and standards (${{ matrix.os }})
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -123,7 +124,7 @@ jobs:
           key: ${{ steps.checkers.outputs.key }}
       - name: Install the Rust standards checker
         run: |
-          cargo install --locked --git https://github.com/tommystandards/rust.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
+          cargo install --locked --git https://github.com/tommystandards/rust.git --rev 778ab6eb19b3749a2490ab30db5bd7e76e482163 check-rust-standards
       - name: Install Diesel's command
         if: runner.os == 'Linux'
         run: |
@@ -182,15 +183,29 @@ jobs:
           version: "0.14.0"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
-        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@9930952155840305fcb52b998c3e9c4906a7ad8e#subdirectory=packages/check-docs" check-docs --root .
+        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@948f39c11a49890f492da7ad2bb871a3e389df07#subdirectory=packages/check-docs" check-docs --root .
 
+  # The review cases take longer on Windows than all its other tests together, so its tests are two
+  # jobs. One runs what a filter names and the other skips what the same filter names, so together
+  # they run every test, whatever the tests are called.
   tests:
-    name: Tests (${{ matrix.os }})
+    name: Tests (${{ matrix.tests }})
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - tests: ubuntu-latest
+            os: ubuntu-latest
+            saves: true
+          - tests: windows-latest, review
+            os: windows-latest
+            filter: "review::"
+          - tests: windows-latest, all but review
+            os: windows-latest
+            filter: "--skip review::"
+            saves: true
     runs-on: ${{ matrix.os }}
-    # A hung test fails the job rather than holding the runner; a run takes about 10 minutes.
+    # A hung test fails the job rather than holding the runner.
     timeout-minutes: 30
     defaults:
       run:
@@ -202,12 +217,23 @@ jobs:
       - name: Restore the crates tj depends on
         id: cargo
         uses: ./.github/actions/cargo-cache
-        with:
-          build: tests
+      - name: Build the tests
+        id: build
+        run: cargo test --locked --all-features --no-run
       - name: Test the Rust crate
-        run: cargo test --locked --all-features
+        env:
+          FILTER: ${{ matrix.filter }}
+        run: |
+          set -euo pipefail
+          # The review cases write many small repositories, which takes a quarter less time on the
+          # workspace's drive. The other tests keep Windows' own temporary folder, since its short
+          # name, RUNNER~1, and its other drive are paths `tj` must handle.
+          if [[ $FILTER == "review::" ]]; then export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"; fi
+          read -ra filter <<< "$FILTER"
+          cargo test --locked --all-features -- "${filter[@]}"
+      # One job on each system saves them for every job that restores them, also when a test fails.
       - name: Save the crates tj depends on
-        if: steps.cargo.outputs.save == 'true'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.saves && steps.cargo.outputs.save == 'true' }}
         uses: ./.github/actions/cargo-cache/save
         with:
           key: ${{ steps.cargo.outputs.key }}
@@ -294,6 +320,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.install != 'false'
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -374,7 +401,7 @@ jobs:
           git -C clone -c user.name=CI -c user.email=ci@example.invalid commit --quiet --allow-empty -m "Move the followed branch"
           moved=$(git -C clone rev-parse HEAD)
           git -C clone push --quiet "$source" "HEAD:refs/heads/follow#ed"
-          timeout 900 bash -lc 'tj review https://github.com/tjentic/tjentic/pull/1 --host claude' > "$RUNNER_TEMP/review.log" 2>&1 || true
+          timeout 900 bash -lc 'tj review https://github.com/tjentic/tjentic/pull/1 --host claude --lane L4 --reason "The update check only"' > "$RUNNER_TEMP/review.log" 2>&1 || true
           cat "$RUNNER_TEMP/review.log"
           grep -q "^tj: updated to ${moved:0:7}\. Starting tj review\.$" "$RUNNER_TEMP/review.log"
           test "$(bash -lc 'tj --version')" = "tj 0.1.0 $moved"

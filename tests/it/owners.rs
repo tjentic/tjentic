@@ -97,6 +97,7 @@ fn launched(
         title: Some(Title::parse(title).unwrap()),
         item: None,
         parent: None,
+        copy_of: None,
     };
     let wrapper = Wrapper::running(pid, &Table).unwrap().unwrap();
     let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
@@ -116,6 +117,52 @@ fn file(project: &Project, owner: &[&str]) -> Output {
         .env("CLAUDE_CODE_SESSION_ID", FILER)
         .output()
         .unwrap()
+}
+
+/// The answer to `judgement` of a session [`runs_on_l3`] gave a history, which keeps the work.
+fn here(judgement: &str) -> [&str; 8] {
+    [
+        "--judgement",
+        judgement,
+        "--place",
+        "here",
+        "--lane",
+        "L3",
+        "--reason",
+        "its own work",
+    ]
+}
+
+/// Save in the profile of `root` that the Claude session `id` runs on L3's model and effort, so
+/// work it keeps on L3 needs no restart.
+pub(super) fn runs_on_l3(root: &Path, id: &str) {
+    let history = root.join("claude/projects/kept");
+    fs::create_dir_all(&history).unwrap();
+    let last = json!({"type": "assistant", "sessionId": id, "effort": "high",
+        "message": {"model": "claude-opus-5-6", "content": []}});
+    fs::write(history.join(format!("{id}.jsonl")), format!("{last}\n")).unwrap();
+}
+
+/// What the command `make` builds gives, once the agent it runs for has answered the judgement TJ
+/// asks for first, if it asks.
+pub(super) fn answered(make: impl Fn() -> Command) -> Output {
+    let asked = make().output().unwrap();
+    let said = serde_json::from_slice::<Value>(&asked.stdout).unwrap_or_default();
+    match said["judgement"].as_str() {
+        Some(judgement) => make().args(here(judgement)).output().unwrap(),
+        None => asked,
+    }
+}
+
+/// File the item for [`FILER`] itself.
+fn keep(project: &Project) -> Value {
+    runs_on_l3(project.root.path(), FILER);
+    let asked = json(&file(project, &["--owner", "self"]));
+    let judgement = asked["judgement"].as_str().unwrap();
+    json(&file(
+        project,
+        &[&["--owner", "self"][..], &here(judgement)].concat(),
+    ))
 }
 
 /// The project, with [`FILER`] and [`OWNER`] running in it.
@@ -161,7 +208,7 @@ fn an_item_without_an_owner_is_refused_with_the_sessions_running_here() {
     assert!(error.contains(&owner.to_string()), "{error}");
     assert_eq!(project.calls(POST), 0);
     // Named as its row says, the filer keeps the item and is told nothing.
-    let filed = json(&file(&project, &["--owner", "self"]));
+    let filed = keep(&project);
     assert_eq!(filed["owner"], format!("claude:{FILER}"));
     assert_eq!(filed["told"], json!(null));
     let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
@@ -319,6 +366,7 @@ fn open_items_are_listed_with_their_owner_and_the_unowned_alone_on_request() {
         String::from_utf8(output.stdout).unwrap()
     };
 
+    let filing = project.calls("GET graphql ");
     let all = list(&["list"]);
     let row = all.lines().find(|line| line.starts_with("#1 ")).unwrap();
     for part in [
@@ -337,7 +385,7 @@ fn open_items_are_listed_with_their_owner_and_the_unowned_alone_on_request() {
     );
 
     // Two issues to a page, each page starting after the last issue read.
-    assert_eq!(project.calls("GET graphql "), 2);
+    assert_eq!(project.calls("GET graphql ") - filing, 2);
 
     let unowned = list(&["list", "--unowned"]);
     assert!(
@@ -385,17 +433,22 @@ fn giving_an_item_to_a_session_takes_it_from_the_one_that_had_it() {
 /// `tj sessions link` of the first item, run by the Claude session `caller`, or by a person's own
 /// shell.
 fn link(project: &Project, caller: Option<&str>, arguments: &[&str]) -> Output {
-    let mut command = super::tj(project.root.path());
-    command
-        .args(["sessions", "link", "--item", ITEM])
-        .args(arguments)
-        .current_dir(project.root.path());
     if let Some(caller) = caller {
-        command
-            .env("CLAUDECODE", "1")
-            .env("CLAUDE_CODE_SESSION_ID", caller);
+        runs_on_l3(project.root.path(), caller);
     }
-    command.output().unwrap()
+    answered(|| {
+        let mut command = super::tj(project.root.path());
+        command
+            .args(["sessions", "link", "--item", ITEM])
+            .args(arguments)
+            .current_dir(project.root.path());
+        if let Some(caller) = caller {
+            command
+                .env("CLAUDECODE", "1")
+                .env("CLAUDE_CODE_SESSION_ID", caller);
+        }
+        command
+    })
 }
 
 #[test]
@@ -533,7 +586,6 @@ fn the_conversations_of_one_claude_screen_keep_its_items() {
     let project = Project::new(Some(SELECTION));
     let state = super::state(project.root.path());
     let folder = project.root.path().join("checkout");
-    running(&state, Client::Claude, FILER, &folder, "Build priority");
     let cleared = Handle::new(Client::Claude, OWNER.parse().unwrap());
     launched(
         &state,
@@ -608,9 +660,9 @@ fn the_conversations_of_one_claude_screen_keep_its_items() {
     assert_eq!(store.item_owner(&item).unwrap(), Some(cleared));
     assert!(take(after).status.success());
     assert_eq!(store.item_owner(&item).unwrap(), Some(after));
-    // Claude's servers go on naming the first conversation.
+    // Claude's servers go on naming the first conversation, for the one it has open.
     assert!(take(cleared).status.success());
-    assert_eq!(store.item_owner(&item).unwrap(), Some(cleared));
+    assert_eq!(store.item_owner(&item).unwrap(), Some(after));
 }
 
 #[test]
@@ -668,6 +720,9 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
     let original = store.session(owner).unwrap().unwrap();
     let launch = original.launch().unwrap();
     let path = ClaimPath::new(original.cwd()).unwrap();
+    // The launch that `running` records is this process's, so a `tj` it starts is in a terminal
+    // inside the app, where the session is asked for the item's lane.
+    runs_on_l3(root, OWNER);
     let mut claimant = ClaimOwner {
         session: owner,
         launch: Some(launch),
@@ -682,20 +737,16 @@ fn a_conversation_continued_in_an_app_outlives_its_old_launch() {
         ("continued", original.cwd()),
         ("resumed", root),
     ] {
-        let linked = super::tj(root)
-            .args([
-                "sessions",
-                "link",
-                "--item",
-                ITEM,
-                "--session",
-                &owner.to_string(),
-            ])
-            .current_dir(directory)
-            .env("T3CODE_THREAD_ID", thread)
-            .env("CLAUDE_CODE_SESSION_ID", OWNER)
-            .output()
-            .unwrap();
+        let linked = answered(|| {
+            let mut command = super::tj(root);
+            command
+                .args(["sessions", "link", "--item", ITEM])
+                .args(["--session", &owner.to_string()])
+                .current_dir(directory)
+                .env("T3CODE_THREAD_ID", thread)
+                .env("CLAUDE_CODE_SESSION_ID", OWNER);
+            command
+        });
         assert!(linked.status.success(), "{linked:?}");
         let session = store.session(owner).unwrap().unwrap();
         assert_eq!(*session.state(), State::Active);
@@ -783,16 +834,16 @@ fn a_t3_owner_can_give_its_item_to_a_fork_but_the_fork_cannot_take_it() {
         .unwrap()
         .register_discovered(known, &folder, Utc::now())
         .unwrap();
+    runs_on_l3(root, FILER);
     let mut args = FIELDS.to_vec();
     args.extend(["--owner", "self"]);
-    json(
-        &project
-            .command(&args)
+    json(&answered(|| {
+        let mut command = project.command(&args);
+        command
             .env("CLAUDE_CODE_SESSION_ID", FILER)
-            .env("T3CODE_THREAD_ID", "original")
-            .output()
-            .unwrap(),
-    );
+            .env("T3CODE_THREAD_ID", "original");
+        command
+    }));
     fs::write(
         folder.join(".tjentic/config.toml"),
         "[gates.items.ownership]\nmode = \"refuse\"\n",
@@ -813,14 +864,8 @@ printf '%s' "$THREAD_RESPONSE"
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
     let take = |response: &str| {
         super::tj(root)
-            .args([
-                "sessions",
-                "link",
-                "--item",
-                ITEM,
-                "--session",
-                &fork.to_string(),
-            ])
+            .args(["sessions", "link", "--item", ITEM])
+            .args(["--session", &fork.to_string()])
             .current_dir(root)
             .env("T3CODE_CLI_PATH", &cli)
             .env("THREAD_RESPONSE", response)
@@ -879,21 +924,17 @@ printf '%s' "$THREAD_RESPONSE"
     let launcher = home.join(".t3/bin/t3");
     fs::create_dir_all(launcher.parent().unwrap()).unwrap();
     fs::copy(&cli, launcher).unwrap();
-    let outside = super::tj(root)
-        .args([
-            "sessions",
-            "link",
-            "--item",
-            ITEM,
-            "--session",
-            &fork.to_string(),
-        ])
-        .current_dir(root)
-        .env("HOME", home)
-        .env("THREAD_RESPONSE", settled)
-        .env("CLAUDE_CODE_SESSION_ID", OWNER)
-        .output()
-        .unwrap();
+    let outside = answered(|| {
+        let mut command = super::tj(root);
+        command
+            .args(["sessions", "link", "--item", ITEM])
+            .args(["--session", &fork.to_string()])
+            .current_dir(root)
+            .env("HOME", &home)
+            .env("THREAD_RESPONSE", settled)
+            .env("CLAUDE_CODE_SESSION_ID", OWNER);
+        command
+    });
     assert!(outside.status.success(), "{outside:?}");
     assert_eq!(store.item_owner(&item).unwrap(), Some(fork));
 }
@@ -1207,7 +1248,14 @@ fn a_codex_session_is_told_of_an_item_in_its_first_prompt_when_next_opened() {
         None,
     );
     let title = tj::domain::item::Title::parse("Review never settles").unwrap();
-    let assignment = Assignment::filed(TypedUuid::new_v4(), &created, &title, codex, None);
+    let assignment = Assignment::filed(
+        TypedUuid::new_v4(),
+        &created,
+        &title,
+        codex,
+        None,
+        Utc::now(),
+    );
     let mut store = bench.store();
     store.register_discovered(codex, &work, Utc::now()).unwrap();
     store.assign(&assignment, Utc::now()).unwrap();

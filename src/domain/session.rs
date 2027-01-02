@@ -1,8 +1,13 @@
 //! Tracks a conversation's identity, host, ownership and state across launches and resumes.
 
+/// A copy of a conversation, made for one task.
+pub mod fork;
 /// The operating-system boundary the session area needs.
 pub mod ports;
+pub mod restart;
 pub mod service;
+/// What a conversation's turns used, as its client counts it.
+pub mod spent;
 
 use std::{
     ffi::OsString,
@@ -19,9 +24,9 @@ use super::{
     client::{self, Client},
     lane,
     note::Briefing,
-    plugin::{Identity, replica::Replica},
+    plugin::{Identity, Managed, replica::Replica},
     slug::{self, Slug},
-    standards::Skills,
+    standards::{Skills, coverage::Listed},
     tracker::Reference,
 };
 use ports::{ProcessTableError, Processes};
@@ -142,6 +147,11 @@ impl EndReason {
     /// An app stopped its agent without declaring the conversation closed.
     pub fn relay_stopped() -> Self {
         Self::parse("relay-stopped").expect("the relay stop reason is a valid slug")
+    }
+
+    /// The client never opened.
+    pub fn not_started() -> Self {
+        Self::parse("not-started").expect("the reason is a valid slug")
     }
 
     /// Accept any lowercase reason.
@@ -419,6 +429,8 @@ pub struct Placement {
     pub item: Option<Reference>,
     /// The session that started this one.
     pub parent: Option<Handle>,
+    /// The conversation it opens a copy of.
+    pub copy_of: Option<Handle>,
 }
 
 /// A client launch recorded before the client assigns a conversation ID.
@@ -469,6 +481,12 @@ impl TypedUuidKind for Launch {
 }
 
 impl Launch {
+    /// What names the launch `id` in the conversation it opens, which tells that conversation
+    /// from every other.
+    pub fn label(id: TypedUuid<Self>) -> String {
+        format!("TJ managed launch {id}")
+    }
+
     /// Record a launch in the selected host.
     pub fn start(
         id: TypedUuid<Launch>,
@@ -1099,6 +1117,18 @@ pub enum Conversation {
     New,
     /// This saved one, in its recorded folder.
     Resume(Handle),
+    /// A copy of this one, with its history and permissions, which it leaves as it is.
+    Fork(Handle),
+}
+
+impl Conversation {
+    /// The one it is a copy of.
+    pub(crate) fn original(self) -> Option<Handle> {
+        match self {
+            Self::Fork(original) => Some(original),
+            Self::New | Self::Resume(_) => None,
+        }
+    }
 }
 
 /// What a launch opens a client's own screen with: the conversation, the folder it starts in,
@@ -1115,16 +1145,27 @@ pub struct Start {
     pub folder: PathBuf,
     /// Each plugin it loads, held at its pin where this client loads it.
     pub plugins: Vec<Replica>,
+    /// Which of the client's own plugins it turns off for those.
+    pub managed: Managed,
+    /// Whether trust in the repository covers these plugins' hooks: its default branch, or this
+    /// clone, declares their marketplace.
+    pub vouched: bool,
     /// The text of the selected plugins' always-on skills, which goes into TJ's instructions.
     /// Every other skill reaches the session, and its subagents, through the client's own
     /// skill list.
     pub always_on: Skills,
+    /// The selected plugins' other skills. TJ's hook puts one in front of an agent before a step it
+    /// covers, and gives the agent back one it opened after a compaction.
+    pub listed: Vec<Listed>,
+    /// Whether its repository refuses code whose lane nobody judged, for which it gets TJ's hook
+    /// though no skill is listed.
+    pub judges_code: bool,
     /// At most how many characters Claude's skill list spends on the selected plugins' skills,
     /// each skill's name and the most of its description Claude may list.
     pub listing: usize,
     /// The plugins of other marketplaces that the clone's personal layer selects, which TJ
-    /// neither pins nor loads: each client adds their always-on skills to TJ's instructions
-    /// from its own install of them.
+    /// neither pins nor loads: each client adds their always-on skills to TJ's instructions, and
+    /// what the others cover to TJ's hook, from its own install of them.
     pub personal: Vec<Identity>,
     /// The memory notes it starts with, and what the check of them found; `None` when TJ can't
     /// tell where they are.
@@ -1346,6 +1387,7 @@ mod tests {
                 title: Some(Title::parse(id).unwrap()),
                 item: item_id.map(item),
                 parent: None,
+                copy_of: None,
             },
             Wrapper::new(pid, at(0)),
             at(0),

@@ -5,18 +5,23 @@ use std::io::Write;
 
 use anyhow::{Context, Result};
 use comfy_table::Table;
-use tj::{escape::StrExt, project::pinned::Pinned, worktree::Worktree};
+use tj::{domain::plugin::Name, escape::StrExt, project::pinned::Pinned, worktree::Worktree};
 
 use super::{Invocation, TableExt, arguments::GitHubApi};
 
-/// Print the plugins the project of the current folder's worktree selects, each with its pin
-/// in the tommystandards marketplace on GitHub through `api`, and a note for each plugin left out.
+/// Print the plugins the project of the current folder's worktree selects, each with its pin in
+/// the marketplace its settings declare, read from GitHub through `api`, and a note for each
+/// plugin left out.
 pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
     let directory = invocation.directory()?;
     // Read from the root, or from the folder itself where Git finds none.
     let worktree = Worktree::discover(directory).ok();
     let directory = worktree.as_ref().map_or(directory, Worktree::root);
-    let Pinned { selection, plugins } = Pinned::read(directory, &invocation.folders, api.url())?;
+    let Pinned {
+        selection,
+        plugins,
+        needed_by,
+    } = Pinned::read(directory, &invocation.folders, api.url())?;
     let printed = if plugins.is_empty() {
         "this project selects no plugins".to_owned()
     } else {
@@ -27,10 +32,11 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
                 Some(location) => location.to_string(),
                 None => format!(
                     "needed by {}",
-                    plugins
-                        .iter()
-                        .filter(|other| other.dependencies().contains(plugin.name()))
-                        .map(|other| other.name().as_str())
+                    needed_by
+                        .get(plugin.name())
+                        .into_iter()
+                        .flatten()
+                        .map(Name::as_str)
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),

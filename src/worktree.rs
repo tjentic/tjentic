@@ -13,8 +13,8 @@ use crate::{
 use easy_ext::ext;
 use file_id::FileId;
 use std::{
-    collections::{HashMap, HashSet},
-    fs,
+    collections::{BTreeSet, HashMap, HashSet},
+    env, fs,
     hash::{Hash, Hasher},
     io,
     num::ParseIntError,
@@ -148,9 +148,16 @@ impl DiscoverError {
 pub(crate) struct Branch {
     name: String,
     commit: Oid,
+    guessed: bool,
 }
 
 impl Branch {
+    /// Whether no remote vouches that it is the default branch: none records which of its
+    /// branches is, or only one of several that isn't `origin`, and may be anyone's fork.
+    pub(crate) fn is_guessed(&self) -> bool {
+        self.guessed
+    }
+
     /// The ref it was read from, short enough to show.
     pub(crate) fn name(&self) -> &str {
         &self.name
@@ -310,6 +317,53 @@ fn rev_parse(
     Answer::ask(git, &["rev-parse", option], LOCAL_TIMEOUT, stop)?.line()
 }
 
+/// The addresses of a clone's remotes, in lower case, as GitHub ignores it.
+pub(crate) struct Remotes(BTreeSet<String>);
+
+impl Remotes {
+    /// Those `git remote -v` lists.
+    pub(crate) fn parse(listed: &str) -> Self {
+        let addresses = listed.lines().filter_map(|line| {
+            let address = line.split_whitespace().nth(1)?.trim_end_matches('/');
+            Some(address.trim_end_matches(".git").to_lowercase())
+        });
+        Self(addresses.collect())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether one is of `repository`, such as `owner/name`, on any host, since an SSH alias
+    /// hides which.
+    pub(crate) fn include(&self, repository: &str) -> bool {
+        let repository = repository.to_lowercase();
+        self.0.iter().any(|address| {
+            address
+                .strip_suffix(&repository)
+                .is_some_and(|before| before.ends_with(['/', ':']))
+        })
+    }
+
+    /// Whether one's host is github.com, or an SSH alias that names GitHub.
+    pub(crate) fn name_github(&self) -> bool {
+        self.0.iter().any(|address| {
+            let address = address
+                .split_once("://")
+                .map_or(&**address, |(_, rest)| rest);
+            // A user name and token can come before the host, as in `me:token@github.com/o/r`.
+            let host = address.split('/').next().unwrap_or(address);
+            let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+            let host = host.split(':').next().unwrap_or(host);
+            let alias = host.contains("github") && !host.contains('.');
+            // An alias for a second account is often `github.com-work`.
+            let named = host.strip_prefix("github.com");
+            let named = named.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+            alias || named || host.ends_with(".github.com")
+        })
+    }
+}
+
 impl Worktree {
     /// Resolve the same binding from the root or any subdirectory of a linked checkout.
     pub fn discover(directory: &Path) -> Result<Self, DiscoverError> {
@@ -416,15 +470,19 @@ impl Worktree {
     /// first commit.
     pub(crate) fn default_branch(&self) -> Result<Option<Branch>, DefaultBranchError> {
         const PRIMARY: &str = "main-worktree/HEAD";
-        let Some(RemoteHead { remote, target }) =
-            self.remote_head().map_err(DefaultBranchError::Query)?
+        let remotes = self.remote_names().map_err(DefaultBranchError::Query)?;
+        let Some(RemoteHead { remote, target }) = self
+            .remote_head(&remotes)
+            .map_err(DefaultBranchError::Query)?
         else {
             let primary = self.commit(PRIMARY).map_err(DefaultBranchError::Query)?;
             return Ok(primary.map(|commit| Branch {
                 name: PRIMARY.to_owned(),
                 commit,
+                guessed: !remotes.is_empty(),
             }));
         };
+        let guessed = remote != "origin" && remotes.len() > 1;
         let Some(commit) = self.commit(&target).map_err(DefaultBranchError::Query)? else {
             return Err(DefaultBranchError::Dangling { remote, target });
         };
@@ -439,25 +497,46 @@ impl Worktree {
             return Ok(Some(Branch {
                 name: branch.to_owned(),
                 commit: local,
+                guessed,
             }));
         }
         Ok(Some(Branch {
             name: target.trim_start_matches("refs/remotes/").to_owned(),
             commit,
+            guessed,
         }))
     }
 
-    /// The `HEAD` that names the default branch: `origin`'s, or else the only remote's. A
-    /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
-    fn remote_head(&self) -> Result<Option<RemoteHead>, QueryError> {
+    /// Where the clone's remotes are.
+    pub(crate) fn remotes(&self) -> Result<Remotes, GitError> {
+        let listed = self.git(&["remote", "-v"]).and_then(Answer::printed)?;
+        Ok(Remotes::parse(&String::from_utf8_lossy(&listed)))
+    }
+
+    /// Whether the checked-out branch's history holds `commit`. One this clone never fetched
+    /// isn't in it.
+    pub(crate) fn contains(&self, commit: &Oid) -> bool {
+        self.head()
+            .is_ok_and(|head| self.is_ancestor(commit, &head).unwrap_or(false))
+    }
+
+    /// The remotes' names.
+    fn remote_names(&self) -> Result<Vec<String>, QueryError> {
         let remotes = self
             .git(&["remote"])
             .and_then(Answer::printed)
             .map_err(QueryError::Git)?;
         let remotes = String::from_utf8(remotes)
             .map_err(|source| QueryError::Git(GitError::Encoding(source)))?;
+        Ok(remotes.lines().map(str::to_owned).collect())
+    }
+
+    /// The `HEAD` that names the default branch: `origin`'s, or else the only one of `remotes`
+    /// with one. A `HEAD` whose branch is gone still counts, and one that names no branch
+    /// doesn't.
+    fn remote_head(&self, remotes: &[String]) -> Result<Option<RemoteHead>, QueryError> {
         let mut heads = Vec::new();
-        for remote in remotes.lines() {
+        for remote in remotes {
             let head = format!("refs/remotes/{remote}/HEAD");
             // A remote can be named by a URL, as a partial fetch from one writes it. No ref is
             // under such a name, and asking for one is an error.
@@ -541,6 +620,94 @@ impl Worktree {
             .map_err(unread)
     }
 
+    /// Every file the checkout changes from its last commit, staged or not, and every new file it
+    /// doesn't ignore, each from the root with `/` between its folders. A file written again as it
+    /// was may be among them.
+    ///
+    /// It is asked before the user has allowed anything in the repository, whose settings may come
+    /// from someone else, so it runs no program they name: no file monitor, no filter, and
+    /// nothing in a submodule. `git status` would run all three.
+    pub(crate) fn changed(&self) -> Result<Vec<String>, GitError> {
+        let unfiltered = self.unfiltered()?;
+        let ask = |arguments: &[&str]| {
+            let mut git = self.command();
+            git.args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+                .envs(unfiltered.iter().map(|(name, value)| (name, value)));
+            Answer::ask(git, arguments, LOCAL_TIMEOUT, self.stop.as_deref())?.printed()
+        };
+        let started = self
+            .git(&["rev-parse", "--verify", "--quiet", "HEAD"])?
+            .found()?
+            .is_some();
+        let staged: &[&str] = if started {
+            &[
+                "diff-index",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=dirty",
+                "HEAD",
+            ]
+        } else {
+            &["ls-files", "--cached", "-z"]
+        };
+        let edited = [
+            "diff-files",
+            "--name-only",
+            "-z",
+            "--ignore-submodules=dirty",
+        ];
+        let new = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let mut files = Vec::new();
+        for arguments in [staged, &edited, &new] {
+            let listed = ask(arguments)?;
+            let listed = String::from_utf8_lossy(&listed);
+            let names = listed.split('\0').filter(|name| !name.is_empty());
+            files.extend(names.map(str::to_owned));
+        }
+        Ok(files)
+    }
+
+    /// Whether Git leaves `file`, from the root, out of what it tracks, as it does a build's output.
+    /// It runs no program the settings name, as [`Self::changed`] says.
+    pub(crate) fn ignores(&self, file: &str) -> Result<bool, GitError> {
+        let mut git = self.command();
+        git.args(["--no-optional-locks", "-c", "core.fsmonitor=false"]);
+        let arguments = ["check-ignore", "--quiet", "--", file];
+        let found = Answer::ask(git, &arguments, LOCAL_TIMEOUT, self.stop.as_deref())?.found()?;
+        Ok(found.is_some())
+    }
+
+    /// The variables that turn every filter the settings name off for one Git command, after any
+    /// settings the environment already gives. Git compares a file whose recorded time and size
+    /// tell it nothing by its content, through the file's filter, in `git diff-files` too.
+    fn unfiltered(&self) -> Result<Vec<(String, String)>, GitError> {
+        let named = self
+            .git(&["config", "--name-only", "-z", "--get-regexp", r"^filter\."])?
+            .found()?
+            .unwrap_or_default();
+        // A name TJ would misspell is a filter left on.
+        let named = String::from_utf8(named).map_err(GitError::Encoding)?;
+        let filters: BTreeSet<&str> = named
+            .split('\0')
+            .filter_map(|setting| Some(setting.rsplit_once('.')?.0))
+            .collect();
+        let given = env::var("GIT_CONFIG_COUNT").ok();
+        let mut count: usize = given.and_then(|count| count.parse().ok()).unwrap_or(0);
+        let mut variables = Vec::new();
+        // Not as `-c`, which would end a name at its first `=`.
+        for filter in filters {
+            for (key, value) in [("clean", ""), ("process", ""), ("required", "false")] {
+                variables.push((format!("GIT_CONFIG_KEY_{count}"), format!("{filter}.{key}")));
+                variables.push((format!("GIT_CONFIG_VALUE_{count}"), value.to_owned()));
+                count += 1;
+            }
+        }
+        variables.push(("GIT_CONFIG_COUNT".to_owned(), count.to_string()));
+        Ok(variables)
+    }
+
     /// What `commit` holds at `path`, as `<mode> <type> <object>\t<path>`, or nothing.
     fn entry_at(&self, commit: &Oid, path: &str) -> Result<String, GitError> {
         let entry = self
@@ -552,13 +719,23 @@ impl Worktree {
     /// Run a query of this repository's history. It ignores replacement objects, and a partial
     /// clone must not contact its promisor remote just to answer it.
     fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
+        Answer::ask(
+            self.command(),
+            arguments,
+            LOCAL_TIMEOUT,
+            self.stop.as_deref(),
+        )
+    }
+
+    /// Git in this repository, as [`Self::git`] runs it.
+    fn command(&self) -> Command {
         let mut git = Command::new("git");
         git.arg("--no-replace-objects")
             .arg("-C")
             .arg(&self.root)
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_ALLOW_PROTOCOL", "");
-        Answer::ask(git, arguments, LOCAL_TIMEOUT, self.stop.as_deref())
+        git
     }
 
     /// The commit that `revision` names, if it names one.
@@ -584,6 +761,16 @@ impl Worktree {
             ])?
             .found()?;
         Ok(answer.is_some())
+    }
+}
+
+/// A path that may be in a repository's checkout.
+#[ext(PathExt)]
+pub(crate) impl Path {
+    /// The root of the innermost checkout that holds it, itself included, found by its `.git`
+    /// without running Git.
+    fn repository(&self) -> Option<&Path> {
+        self.ancestors().find(|folder| folder.join(".git").exists())
     }
 }
 
@@ -1265,8 +1452,8 @@ impl Detached {
 
     /// What changed since `record`'s head `P` to `candidate`'s head: the
     /// diff from `P` moved onto today's merge base, written to `diff` relative to the checkout's
-    /// root, and the lines it touches. `git merge-tree` moves `P` onto the base, so a merge of
-    /// the base branch drops out, and writes only a tree, so the checkout needs no Git identity.
+    /// root unless it is empty, and the lines it touches. `git merge-tree` moves `P` onto the
+    /// base, so a merge of the base branch drops out, and writes only a tree, so the checkout needs no Git identity.
     /// `None` when there is no such change to read: the pull request has another base branch
     /// than the record's, `P` isn't in the head's history, as after a
     /// rebase, the record's merge base isn't in today's, as after a retarget, or `P` doesn't
@@ -1358,8 +1545,6 @@ impl Detached {
         ])
         .and_then(Answer::printed)
         .map_err(failed)?;
-        let file = self.root().join(diff);
-        fs::write(&file, printed).map_err(|source| SinceError::Write { file, source })?;
         let listed = git(&[
             "--attr-source",
             attributes,
@@ -1404,6 +1589,11 @@ impl Detached {
             .and_then(Answer::printed)
             .map_err(failed)?;
             hunks.read(&path, &String::from_utf8_lossy(&one));
+        }
+        // With nothing changed, a round that reads the whole pull request finds no empty diff.
+        if !hunks.is_empty() {
+            let file = self.root().join(diff);
+            fs::write(&file, printed).map_err(|source| SinceError::Write { file, source })?;
         }
         Ok(Some(Since::new(
             previous.clone(),

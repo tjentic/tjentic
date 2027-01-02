@@ -155,6 +155,17 @@ pub fn tracker(directory: &Path) -> Option<Selection> {
     Some(selected.tracker.selection())
 }
 
+/// What a tab opened for a whole item is told to do with it.
+pub const DO: &str = "Read this item, then do its work.";
+
+/// What `item` is called in the project of `directory`, which [`named`] reads back there.
+pub fn name(item: &Reference, directory: &Path) -> String {
+    match tracker(directory) {
+        Some(own) if own.contains(item) => item.short(Some(&own)),
+        _ => item.to_string(),
+    }
+}
+
 /// The item `text` names, as the tracker that has it spells it, so it is the same reference the
 /// tracker's own items have. A bare number is an item of the tracker the current folder's project
 /// uses unless told otherwise, and any address may be of any tracker the project lists.

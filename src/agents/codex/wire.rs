@@ -163,6 +163,12 @@ pub struct Hook {
     /// The plugin it comes from, as `<plugin>@<marketplace>`, when one does.
     #[serde(default)]
     pub plugin_id: Option<String>,
+    /// Where else it comes from, such as `sessionFlags` for one given with `-c`.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The command it runs.
+    #[serde(default)]
+    pub command: Option<String>,
 }
 
 impl Call for HooksList {
@@ -218,7 +224,7 @@ pub struct ThreadList {
     pub current_account_only: bool,
     /// Empty: every provider.
     pub model_providers: Vec<String>,
-    /// `cli`: threads the interactive CLI started.
+    /// `cli` and `exec`: threads the CLI started, on its screen or without one.
     pub source_kinds: Vec<&'static str>,
     /// The folders.
     pub cwd: Vec<PathBuf>,
@@ -257,15 +263,32 @@ pub struct Thread {
     /// Its rollout file.
     #[serde(default)]
     pub path: Option<PathBuf>,
-    /// The thread it was forked from, if it was.
-    #[serde(default)]
-    pub forked_from_id: Option<String>,
     /// The thread that started it, if it is a subagent's.
     #[serde(default)]
     pub parent_thread_id: Option<String>,
 }
 
 impl Call for ThreadList {
+    const METHOD: &'static str = "thread/list";
+    type Answer = ThreadPage;
+}
+
+/// `thread/list` of one thread, whatever started it, of the current account.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadNamed {
+    /// Only the account signed in now.
+    pub current_account_only: bool,
+    /// Empty: every provider.
+    pub model_providers: Vec<String>,
+    /// What started it, all that a session or a subagent comes from: left out, Codex drops one
+    /// that `codex exec` started.
+    pub source_kinds: Vec<&'static str>,
+    /// The thread's ID.
+    pub included_thread_ids: Vec<String>,
+}
+
+impl Call for ThreadNamed {
     const METHOD: &'static str = "thread/list";
     type Answer = ThreadPage;
 }
@@ -361,6 +384,8 @@ pub struct RateLimits {
 pub struct Snapshot {
     /// Its ID, `codex` for every model's use.
     pub limit_id: Option<String>,
+    /// What Codex calls it, where it has a name.
+    pub limit_name: Option<String>,
     /// The model it counts, when it counts one.
     pub normal_model_slug: Option<String>,
     /// Its shorter window.
@@ -383,6 +408,8 @@ pub struct Snapshot {
 pub struct Window {
     /// How much is used, from 0 to 100.
     pub used_percent: i32,
+    /// How long it is, in minutes.
+    pub window_duration_mins: Option<i64>,
     /// When it resets, in seconds since 1970.
     pub resets_at: Option<i64>,
 }
@@ -453,14 +480,12 @@ mod tests {
                 "path": "/home/me/.codex/sessions/rollout.jsonl",
                 "preview": "hello",
                 "status": {"type": "notLoaded"},
-                "forkedFromId": null,
             }],
             "nextCursor": "next",
         }))
         .unwrap();
 
         assert_eq!(page.data[0].created_at, 1_700_000_000);
-        assert_eq!(page.data[0].forked_from_id, None);
         assert_eq!(page.next_cursor.as_deref(), Some("next"));
     }
 
@@ -469,20 +494,14 @@ mod tests {
         let answer: ConfigAnswer = serde_json::from_value(json!({
             "config": {
                 "developer_instructions": null,
-                "plugins": {"example@tommystandards": {}, "alpha@tommystandards": {"enabled": false}},
+                "plugins": {"example@acme": {}, "alpha@acme": {"enabled": false}},
                 "model": "gpt",
             },
         }))
         .unwrap();
 
         assert_eq!(answer.config.developer_instructions, None);
-        assert_eq!(
-            answer.config.plugins["example@tommystandards"].enabled,
-            None
-        );
-        assert_eq!(
-            answer.config.plugins["alpha@tommystandards"].enabled,
-            Some(false)
-        );
+        assert_eq!(answer.config.plugins["example@acme"].enabled, None);
+        assert_eq!(answer.config.plugins["alpha@acme"].enabled, Some(false));
     }
 }

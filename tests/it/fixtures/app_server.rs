@@ -90,7 +90,19 @@ fn main() {
                     .collect();
                 format!(r#"{{"data":[{}]}}"#, offered.join(","))
             }
-            "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),
+            // One hook of TJ's copy of `example`, where the arguments enable it.
+            "hooks/list" => {
+                let copy = args.iter().find_map(|arg| {
+                    let named = &arg[arg.find("\"example@tj-")? + 1..];
+                    named.split('"').next()
+                });
+                let hook = copy.map_or_else(String::new, |copy| {
+                    format!(
+                        r#"{{"key":"{copy}:hooks/hooks.json:session_start:0:0","currentHash":"sha256:ab/cd","pluginId":"{copy}"}}"#
+                    )
+                });
+                format!(r#"{{"data":[{{"hooks":[{hook}]}}]}}"#)
+            }
             // The thread as a search for it finds it.
             "thread/resume" => {
                 let thread = text(&line, "threadId").expect("a thread to resume");

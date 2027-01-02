@@ -25,7 +25,11 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{Reaper, local_github::GitHub, say_yes, scratch, signal, stand_in, state};
+use super::{
+    Reaper,
+    local_github::{GitHub, settings},
+    say_yes, scratch, signal, stand_in, state,
+};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -40,7 +44,10 @@ pub(super) const EXIT: i32 = 7;
 /// TJ's instructions to `instructions`, its subagents' to `subagents` and the clone's memory index
 /// to `index`, all in the folder named by its own location's parent. A new conversation, or what it adds to a resumed one, it records in Claude's history,
 /// as Claude does, unless
-/// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
+/// `STAND_IN_NO_RECORD` is set. It runs `STAND_IN_AGENT`, if set, as its agent's shell would, with
+/// what that prints in `agent`. Run without a screen, as a subagent, it writes its arguments to
+/// `subagent-args` and TJ's instructions to `subagent-instructions`, and becomes the script
+/// `STAND_IN_SUBAGENT`. Otherwise it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended. Asked for its limits, it only
 /// prints `usage.json` from the same folder, which says it is at none until a test writes another,
 /// and writes a setting of a test's own, then the variables it must not get, to `usage-env`.
@@ -49,6 +56,19 @@ out="$(dirname "$0")/.."
 case " $* " in
 *" --input-format=stream-json "*) printf '%s|%s|%s|%s\n' "$TJ_TEST_SETTING" "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$GIT_INDEX_FILE" > "$out/usage-env"; cat "$out/usage.json" 2> /dev/null; exit 0 ;;
 esac
+if [ "$1" = -p ]; then
+    printf '%s\n' "$@" > "$out/subagent-args"
+    next=
+    for argument in "$@"; do
+        if [ "$next" = instructions ]; then cp "$argument" "$out/subagent-instructions"; fi
+        if [ "$next" = session ]; then session="$argument"; fi
+        next=
+        if [ "$argument" = --append-system-prompt-file ]; then next=instructions; fi
+        if [ "$argument" = --session-id ]; then next=session; fi
+    done
+    export out CLAUDECODE=1 CLAUDE_CODE_SESSION_ID="$session"
+    exec sh -c "$STAND_IN_SUBAGENT"
+fi
 printf '%s\n' "$PWD" > "$out/cwd"
 printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"
 env | grep '^GIT_' | sort > "$out/git-env" || true
@@ -74,6 +94,10 @@ if [ -n "$session" ] && [ -z "$STAND_IN_NO_RECORD" ]; then
     file="${file:-$CLAUDE_CONFIG_DIR/projects/stand-in/$session.jsonl}"
     printf '{"type":"user","sessionId":"%s","cwd":"%s","message":{"content":"go"}}\n' \
         "$session" "$PWD" >> "$file"
+fi
+if [ -n "$STAND_IN_AGENT" ]; then
+    export out CLAUDECODE=1 CLAUDE_CODE_SESSION_ID="$session" CLIENT="$$"
+    sh -c "$STAND_IN_AGENT" > "$out/agent" 2>&1
 fi
 if [ -n "$STAND_IN_WAIT" ]; then
     printf '%s\n' "$$" > "$out/pid.part" && mv "$out/pid.part" "$out/pid"
@@ -138,10 +162,10 @@ impl Rig {
             );
         }
         let project = root.path().join("project");
-        let settings = r#"{"enabledPlugins": {"example@tommystandards": true, "old@tjentic-rust": true, "other@elsewhere": true}}"#;
-        let codex = "[plugins.\"example@tommystandards\"]\nenabled = true\n";
+        let settings = &settings(&["example@acme", "other@elsewhere"]);
+        let codex = "[plugins.\"example@acme\"]\nenabled = true\n";
         for (path, text) in [
-            (".claude/settings.json", settings),
+            (".claude/settings.json", settings.as_str()),
             (".codex/config.toml", codex),
         ] {
             let file = project.join(path);
@@ -182,8 +206,8 @@ impl Rig {
         self.launcher("codex", folder, None)
     }
 
-    /// `tj <client>` in `folder`, from a plain shell, or from inside the Claude session `inside`.
-    fn launcher(&self, client: &str, folder: &Path, inside: Option<&str>) -> Command {
+    /// `tj` in `folder`, from a plain shell, with the rig's clients on `PATH`.
+    pub(super) fn tj(&self, folder: &Path) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         scratch(&mut command, self.root.path());
         let path = std::env::join_paths(
@@ -192,11 +216,17 @@ impl Rig {
         )
         .unwrap();
         command
-            .args([client, "--github-api", self.github.api().as_str()])
             .current_dir(folder)
             .env("PATH", path)
             .env("HOME", self.path("home"))
             .stdin(Stdio::null());
+        command
+    }
+
+    /// `tj <client>` in `folder`, from a plain shell, or from inside the Claude session `inside`.
+    fn launcher(&self, client: &str, folder: &Path, inside: Option<&str>) -> Command {
+        let mut command = self.tj(folder);
+        command.args([client, "--github-api", self.github.api().as_str()]);
         if let Some(session) = inside {
             command
                 .env("CLAUDECODE", "1")
@@ -293,6 +323,38 @@ pub(super) fn after<'a>(arguments: &'a [String], flag: &str) -> &'a str {
 }
 
 #[test]
+fn codex_trusts_a_copys_hooks_only_where_the_default_branch_declares_its_marketplace() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let launched = || {
+        let output = rig.codex_command(&rig.project).output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{said}");
+        let arguments = rig.codex_arguments().join("\n");
+        assert!(arguments.contains("example@tj-"), "{arguments}");
+        (arguments, said)
+    };
+
+    let (arguments, _) = launched();
+    assert!(arguments.contains("trusted_hash"), "{arguments}");
+
+    // The default branch, `origin`'s, declares nothing, so only this branch does.
+    let upstream = rig.path("upstream");
+    git(&upstream, &["init", "--quiet", "-b", "main"]);
+    git(
+        &upstream,
+        &["commit", "--quiet", "--allow-empty", "-m", "Start"],
+    );
+    git(&rig.project, &["remote", "add", "origin", "../upstream"]);
+    git(&rig.project, &["fetch", "--quiet", "origin"]);
+    git(&rig.project, &["remote", "set-head", "origin", "main"]);
+    let (arguments, said) = launched();
+    assert!(!arguments.contains("trusted_hash"), "{arguments}");
+    assert!(said.contains("only this branch takes"), "{said}");
+}
+
+#[test]
 fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
@@ -345,10 +407,12 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         fs::read_to_string(Path::new(monitor).join("monitors").join("monitors.json")).unwrap();
     assert!(monitors.contains(" watch"), "{monitors}");
     let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
-    for identity in ["example@tommystandards", "old@tjentic-rust"] {
-        assert_eq!(settings["enabledPlugins"][identity], false, "{settings}");
-    }
-    assert!(settings["enabledPlugins"].get("other@elsewhere").is_none());
+    // An install of the plugin never takes the place of TJ's copy, and another marketplace's
+    // plugin is left as the client has it.
+    assert_eq!(
+        settings["enabledPlugins"],
+        serde_json::json!({"example@acme": false})
+    );
     let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
     assert_eq!(
         tools["mcpServers"]["tj"]["args"],
@@ -443,7 +507,7 @@ pub(super) fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// Whether the process `pid` still exists.
-fn exists(pid: &str) -> bool {
+pub(super) fn exists(pid: &str) -> bool {
     Command::new("kill")
         .args(["-0", pid])
         .stderr(Stdio::null())
@@ -505,11 +569,39 @@ impl Rig {
         )
     }
 
-    /// As [`Self::handoff`], from the session `markers` name.
+    /// As [`Self::handoff`], from the session `markers` name, which answers the judgement TJ
+    /// asks for with the lane and reason in `arguments`.
     pub(super) fn handoff_as(&self, markers: &[(&str, &str)], arguments: &[&str]) -> Output {
-        let kitten = self.path("bin/kitten");
-        fs::write(&kitten, KITTEN).unwrap();
-        fs::set_permissions(&kitten, fs::Permissions::from_mode(0o755)).unwrap();
+        let asked = self.hand_off(markers, arguments);
+        let judgement = serde_json::from_slice::<Value>(&asked.stdout)
+            .ok()
+            .and_then(|said| said["judgement"].as_str().map(str::to_owned));
+        match judgement {
+            Some(judgement) => {
+                self.hand_off(markers, &[arguments, &["--judgement", &judgement]].concat())
+            }
+            None => asked,
+        }
+    }
+
+    /// One `tj handoff` with `arguments`, from the session `markers` name.
+    pub(super) fn hand_off(&self, markers: &[(&str, &str)], arguments: &[&str]) -> Output {
+        self.tj_in_kitty(markers, &[&["handoff"], arguments].concat())
+    }
+
+    /// `tj` with `arguments` in the project, in a Kitty window, from the session `markers` name.
+    pub(super) fn tj_in_kitty(&self, markers: &[(&str, &str)], arguments: &[&str]) -> Output {
+        self.tj_from(&self.project, markers, arguments)
+    }
+
+    /// [`Self::tj_in_kitty`], from `folder`.
+    pub(super) fn tj_from(
+        &self,
+        folder: &Path,
+        markers: &[(&str, &str)],
+        arguments: &[&str],
+    ) -> Output {
+        self.kitten();
         let path = std::env::join_paths(
             std::iter::once(self.path("bin"))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -518,18 +610,21 @@ impl Rig {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         scratch(&mut command, self.root.path());
         command
-            .arg("handoff")
             .args(arguments)
-            .current_dir(&self.project)
+            .current_dir(folder)
             .env("PATH", path)
             .env("HOME", self.path("home"))
             .envs(markers.iter().copied())
-            .env_remove("TMUX")
-            .env("KITTY_LISTEN_ON", "unix:/kitty")
-            .env("KITTY_WINDOW_ID", "3")
-            .env("KITTY_PID", std::process::id().to_string())
             .stdin(Stdio::null());
+        in_kitty(&mut command);
         command.output().unwrap()
+    }
+
+    /// Put the stand-in `kitten` among the executables.
+    pub(super) fn kitten(&self) {
+        let kitten = self.path("bin/kitten");
+        fs::write(&kitten, KITTEN).unwrap();
+        fs::set_permissions(&kitten, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     /// `tj item status ITEM --json` in the project.
@@ -671,6 +766,21 @@ fn a_handoff_without_a_lane_or_a_screen_is_refused_before_anything_is_recorded()
     assert!(String::from_utf8_lossy(&refused.stderr).contains("install tmux"));
 }
 
+/// Have `command` run as in a Kitty window.
+pub(super) fn in_kitty(command: &mut Command) {
+    command
+        .env_remove("TMUX")
+        .env("KITTY_LISTEN_ON", "unix:/kitty")
+        .env("KITTY_WINDOW_ID", "3")
+        .env("KITTY_PID", std::process::id().to_string());
+}
+
+/// Runs the command it is given, then again with the judgement that asked for, as an agent does.
+const JUDGED: &str = r#"#!/bin/sh
+judgement="$("$@" | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
+exec "$@" --judgement "$judgement"
+"#;
+
 impl Rig {
     /// `tj handoff` of a task from a plain shell, with no terminal.
     fn plain_handoff(&self) -> Command {
@@ -683,6 +793,28 @@ impl Rig {
             ])
             .current_dir(&self.project)
             .env("HOME", self.path("home"))
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// The program that runs a command as an agent does, [`JUDGED`].
+    pub(super) fn judged(&self) -> PathBuf {
+        self.path_with(&["judged"], JUDGED);
+        self.path("bin/judged")
+    }
+
+    /// [`Self::plain_handoff`] from a Claude session, which answers the judgement TJ asks for.
+    fn session_handoff(&self) -> Command {
+        let plain = self.plain_handoff();
+        let mut command = Command::new(self.judged());
+        scratch(&mut command, self.root.path());
+        command
+            .arg(plain.get_program())
+            .args(plain.get_args())
+            .current_dir(&self.project)
+            .env("HOME", self.path("home"))
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", Uuid::new_v4().to_string())
             .stdin(Stdio::null());
         command
     }
@@ -714,12 +846,10 @@ fn a_handoff_in_any_other_terminal_opens_the_recipient_in_the_user_s_default() {
     );
 
     let offered = rig
-        .plain_handoff()
+        .session_handoff()
         .env("PATH", path)
         .env_remove("SSH_CONNECTION")
         .env("DISPLAY", ":0")
-        .env("CLAUDECODE", "1")
-        .env("CLAUDE_CODE_SESSION_ID", Uuid::new_v4().to_string())
         .output()
         .unwrap();
 
@@ -756,13 +886,13 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
          case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
          while [ \"$1\" != --session-id ]; do shift; done\n\
          export ONLY_THE_CLIENT_S=1\nunset CLAUDE_CONFIG_DIR\n\
-         CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" '{tj}' handoff Task --title 'A task' \
+         CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" judged '{tj}' handoff Task --title 'A task' \
          --lane L4 --reason r > \"$out/said\" 2>&1\n\
-         CODEX_THREAD_ID={thread} '{tj}' handoff Other --title 'Another' \
+         CODEX_THREAD_ID={thread} judged '{tj}' handoff Other --title 'Another' \
          --lane L4 --reason r >> \"$out/said\" 2>&1\n\
          CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" sh -c '(\n\
          while kill -0 $$ 2> /dev/null; do sleep 0.1; done\n\
-         \"$0\" handoff Third --title Third --lane L4 --reason r >> \"$1/said\" 2>&1\n\
+         judged \"$0\" handoff Third --title Third --lane L4 --reason r >> \"$1/said\" 2>&1\n\
          : > \"$1/finished\") &' '{tj}' \"$out\"\n\
          tries=0\n\
          while [ ! -e \"$out/finished\" ] && [ $tries -lt 300 ]; do\n\
@@ -772,6 +902,7 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
         thread = Uuid::new_v4()
     );
     rig.path_with(&["claude"], &client);
+    rig.path_with(&["judged"], JUDGED);
     let config = super::settings(rig.root.path());
     fs::create_dir_all(&config).unwrap();
     fs::write(
@@ -848,14 +979,10 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
     )
     .unwrap();
     let offered = rig
-        .plain_handoff()
+        .session_handoff()
         .env("PATH", path)
         .env("T3CODE_THREAD_ID", "sender")
         .env("T3CODE_CLI_PATH", "/sender/t3")
-        .env(
-            "CLAUDE_CODE_SESSION_ID",
-            "019a0000-0000-7000-8000-0000000000a1",
-        )
         .output()
         .unwrap();
 
@@ -864,15 +991,11 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
         "{}",
         String::from_utf8_lossy(&offered.stderr)
     );
-    // `tj` doesn't wait for the terminal it starts.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let given = loop {
-        match fs::read_to_string(rig.path("given")) {
-            Ok(given) if given.lines().count() == 3 => break given,
-            _ => assert!(Instant::now() < deadline, "the terminal never started"),
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
+    // TJ leaves the command running, as one that is itself the terminal.
+    eventually("the command never ran", || {
+        fs::read_to_string(rig.path("given")).is_ok_and(|given| given.lines().count() == 3)
+    });
+    let given = fs::read_to_string(rig.path("given")).unwrap();
     let script = given.trim().strip_prefix("--\nsh\n").unwrap();
     let script = fs::read_to_string(script).unwrap();
     assert!(script.contains(" claude --handoff "), "{script}");
@@ -911,6 +1034,7 @@ fn a_session_in_a_terminal_inside_an_app_hands_off_through_the_terminal() {
         title: None,
         item: None,
         parent: None,
+        copy_of: None,
     };
     let wrapper = Wrapper::running(std::process::id(), &Table)
         .unwrap()
@@ -926,8 +1050,9 @@ fn a_session_in_a_terminal_inside_an_app_hands_off_through_the_terminal() {
         )
         .unwrap();
 
+    // Such a session is asked for the work's lane first, as in any terminal.
     let offered = rig
-        .plain_handoff()
+        .session_handoff()
         .env("T3CODE_THREAD_ID", "sender")
         .env("CLAUDE_CODE_SESSION_ID", sender.to_string())
         .output()

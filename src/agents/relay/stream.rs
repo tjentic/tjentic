@@ -21,6 +21,11 @@ use std::{
 };
 
 pub(in crate::agents) trait Handler {
+    /// The client to run in place of this one, when the chat is due a restart and nothing runs in
+    /// it. The app sees nothing of the change.
+    fn reopen(&mut self) -> Result<Option<Command>> {
+        Ok(None)
+    }
     /// Only a protocol that holds an app's messages back needs these: the next one to send, and
     /// whether any is still held.
     fn ready(&mut self) -> Result<Option<Delivery>> {
@@ -41,7 +46,8 @@ pub(in crate::agents) trait Handler {
 pub(in crate::agents) enum Delivery {
     Pass,
     Replace(Value),
-    Prepend(Value),
+    /// The first message, then the one that came, or the second in its place.
+    Prepend(Value, Option<Value>),
     Consumed,
     Stop(ExitCode),
 }
@@ -51,9 +57,12 @@ impl Delivery {
         match self {
             Self::Pass => out.write_all(bytes)?,
             Self::Replace(message) => out.write_all(format!("{message}\n").as_bytes())?,
-            Self::Prepend(message) => {
-                out.write_all(format!("{message}\n").as_bytes())?;
-                out.write_all(bytes)?;
+            Self::Prepend(first, message) => {
+                out.write_all(format!("{first}\n").as_bytes())?;
+                match message {
+                    Some(message) => out.write_all(format!("{message}\n").as_bytes())?,
+                    None => out.write_all(bytes)?,
+                }
             }
             Self::Consumed => return Ok(None),
             Self::Stop(code) => return Ok(Some(code)),
@@ -71,8 +80,14 @@ pub(in crate::agents) fn run(
     let mut pipes = Pipes::start(command)?;
     let _ = relay.ended.set(pipes.endings.shared_flag());
     loop {
-        if let Some(delivery) = handler.ready()? {
-            let input = pipes.input.as_mut().ok_or("agent input is closed")?;
+        if pipes.input.is_some()
+            && let Some(command) = handler.reopen()?
+        {
+            pipes.reopen(command)?;
+        }
+        while let Some(input) = pipes.input.as_mut()
+            && let Some(delivery) = handler.ready()?
+        {
             if let Some(code) = delivery.write(&[], input)? {
                 return Ok(code);
             }
@@ -91,7 +106,7 @@ pub(in crate::agents) fn run(
                 };
                 delivery.write(&bytes, io::stdout().lock())?
             }
-            Event::Closed | Event::Exited => return pipes.finish(),
+            Event::Closed | Event::Exited(_) => return pipes.finish(),
             Event::Failed(error) => return Err(error.into()),
         };
         if let Some(code) = stop {
@@ -105,7 +120,8 @@ enum Event {
     App(Vec<u8>),
     Agent(Vec<u8>),
     Closed,
-    Exited,
+    /// The client that was started so many others later.
+    Exited(usize),
     Failed(io::Error),
 }
 
@@ -142,35 +158,59 @@ fn read(
 struct Pipes {
     child: Option<Child>,
     input: Option<ChildStdin>,
+    /// How many clients ran before this one.
+    replaced: usize,
+    send: SyncSender<Event>,
     events: Receiver<Event>,
     endings: Endings,
     eof: bool,
     deadline: Option<Instant>,
 }
 impl Pipes {
-    fn start(mut command: Command) -> Result<Self> {
+    fn start(command: Command) -> Result<Self> {
+        // The callback handles cross-session refusals. Accepting one here
+        // would terminate every chat sharing this relay.
+        let endings = Endings::take(Work::Service, |_| false)?;
+        let (send, events) = mpsc::sync_channel(64);
+        read(io::stdin(), send.clone(), Event::App, Event::Closed);
+        let mut pipes = Self {
+            child: None,
+            input: None,
+            replaced: 0,
+            send,
+            events,
+            endings,
+            eof: false,
+            deadline: None,
+        };
+        pipes.run(command)?;
+        Ok(pipes)
+    }
+
+    fn run(&mut self, mut command: Command) -> Result<()> {
         super::isolate(&mut command);
         command
             .without_repository()
             .on_own_profiles()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        // The callback handles cross-session refusals. Accepting one here
-        // would terminate every chat sharing this relay.
-        let endings = Endings::take(Work::Service, |_| false)?;
         let mut child = Child::start(command, Seat::Apart)?;
         let (input, output) = child.take_pipes().ok_or("cannot open agent pipes")?;
-        let (tx, events) = mpsc::sync_channel(64);
-        read(io::stdin(), tx.clone(), Event::App, Event::Closed);
-        read(output, tx, Event::Agent, Event::Exited);
-        Ok(Self {
-            child: Some(child),
-            input: Some(input),
-            events,
-            endings,
-            eof: false,
-            deadline: None,
-        })
+        let exited = Event::Exited(self.replaced);
+        read(output, self.send.clone(), Event::Agent, exited);
+        self.child = Some(child);
+        self.input = Some(input);
+        Ok(())
+    }
+
+    /// End the client, and run `command` in its place.
+    fn reopen(&mut self, command: Command) -> Result<()> {
+        self.input.take();
+        if let Some(child) = self.child.take() {
+            ending::close(child).1?;
+        }
+        self.replaced += 1;
+        self.run(command)
     }
     fn receive(&mut self, drain: Option<Duration>, preparing: bool) -> Result<Event> {
         loop {
@@ -178,7 +218,7 @@ impl Pipes {
                 self.deadline = drain.map(|limit| Instant::now() + limit);
             }
             if self.endings.asked() || self.deadline.is_some_and(|d| Instant::now() >= d) {
-                return Ok(Event::Exited);
+                return Ok(Event::Exited(self.replaced));
             }
             match self.events.recv_timeout(Duration::from_millis(100)) {
                 Ok(Event::Closed) => {
@@ -186,8 +226,11 @@ impl Pipes {
                     // while a request (including our own initialization) is in flight.
                     self.eof = true;
                 }
+                Ok(Event::Exited(client)) if client < self.replaced => {}
                 Ok(event) => return Ok(event),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(Event::Exited),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Ok(Event::Exited(self.replaced));
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => return Ok(Event::Tick),
             }
         }

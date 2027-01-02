@@ -610,13 +610,20 @@ impl Trust {
         folder.parent().is_none() || self.holds_home(folder)
     }
 
-    /// The agents' files that `folder` holds.
+    /// The agents' files that `folder` holds. A folder of theirs with nothing in it is none:
+    /// Codex's sandbox on Linux puts an empty `.codex` in `/tmp` while a command runs.
     fn held(&self, folder: &Path) -> Vec<String> {
-        self.files
-            .iter()
-            .filter(|name| fs::symlink_metadata(folder.join(name)).is_ok())
-            .cloned()
-            .collect()
+        let holds = |name: &&String| {
+            let path = folder.join(name);
+            match fs::symlink_metadata(&path) {
+                Ok(found) if found.is_dir() => match fs::read_dir(&path) {
+                    Ok(mut entries) => entries.next().is_some(),
+                    Err(error) => error.kind() != io::ErrorKind::NotFound,
+                },
+                found => found.is_ok(),
+            }
+        };
+        self.files.iter().filter(holds).cloned().collect()
     }
 }
 
@@ -865,6 +872,24 @@ mod tests {
 
         assert_eq!(machine.missing(&project), [shared]);
         assert_eq!(machine.missing(&other.join("linked")), [other]);
+    }
+
+    #[test]
+    fn an_agent_s_folder_needs_a_yes_only_once_something_is_in_it() {
+        let machine = Machine::new();
+        let plain = machine.folder("shared/plain");
+        let [above, own] =
+            ["shared", "shared/plain"].map(|folder| machine.folder(&format!("{folder}/{RULES}")));
+        assert_eq!(machine.missing(&plain), NOTHING);
+
+        fs::write(above.join("hooks.json"), "{}").unwrap();
+        assert_eq!(machine.missing(&plain), [machine.folder("shared")]);
+
+        fs::write(own.join("hooks.json"), "{}").unwrap();
+        assert_eq!(
+            machine.missing(&plain),
+            [plain.clone(), machine.folder("shared")]
+        );
     }
 
     #[test]

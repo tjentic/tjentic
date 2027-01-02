@@ -47,6 +47,26 @@ From your project directory, run `tj claude` for Claude Code or `tj codex` for C
 
 To resume a **known session ID**, run `tj recover SESSION_UUID` from any directory. Replace `SESSION_UUID` with the conversation's UUID. TJ finds which client has it and opens it in the directory that client recorded, with TJ's workflow tools and the project's selected standards.
 
+## Restart a session
+
+`tj restart` closes a session's client and opens the same conversation again in the same tab, with the project's skills and settings as they are now.
+
+```sh
+tj restart               # an agent, for its own session
+tj restart SESSION_UUID  # you, from any shell
+```
+
+- **It waits for the turn to end,** then takes a second or two. After its own restart an agent goes on by itself; after yours, the session waits for you.
+- **Yours prints the model it goes on with.** Claude records one you pick with `/model` only with your next message, so a restart before that goes on with the one before.
+- **It keeps the model family, effort and permissions the session has,** and takes the family's newest model, as any start does. Only [a lane that an agent judged](../lanes/README.md#here) moves it to another model. A Claude that had to be killed comes back in plan mode, and its tab says so.
+- **You lose** a message half typed in it, and what it runs in the background. Its [subagents](../lanes/README.md#a-subagent) go on.
+- **It is refused** for a session that is closed or that TJ didn't open, and to another session's agent. `tj recover` opens a closed one.
+- **A chat in an app restarts too,** and the app shows nothing of it. After its agent's own restart, T3 Code sends the message that has it go on. In another app it goes on with your next one.
+- **It is dropped, and says why,** when TJ can't prepare it, such as when a plugin can't be fetched, or can't tell for a minute what the client is doing. The client stays open as it was, and an app's chat that was to go on by itself is told so.
+- **It waits up to a minute** when another process holds TJ's store as the client closes. After that the tab says why and how to open the conversation again.
+- **It is refused in a conversation you opened inside Codex** with `/resume` or `/fork`, because the tab would open its own one again. It is dropped when you open one while it waits, or while Codex is in its own Plan mode.
+- **Codex keeps the always-on skills' text it started with** until its next compaction.
+
 ## Start a chat in T3 Code
 
 1. [Run setup](#set-up-a-new-computer) on each machine that runs chats, including each linked environment. For a WSL server, install and run it inside the selected distribution. When the server uses `--base-dir`, set `T3CODE_HOME` to that same absolute directory before setup.
@@ -60,7 +80,7 @@ Setup checks for T3 Code's launcher or local server data and edits its [server s
 - If setup reports legacy settings, save the provider in T3 Code and rerun setup. Repair a malformed settings file first. For linked or read-only files, change the provider command at its source.
 - To stop using TJ in T3 Code, set the command back to `claude` or `codex` and open a new chat.
 
-T3 Code keeps its instructions, model, effort and permission mode. A [handoff](../workflows/README.md#hand-off-a-task) opens in the sender's environment. Resuming a chat keeps its items. A fork starts a separate conversation. An open Codex chat can move to another folder you trust. TJ's tools then work there, and the chat keeps the plugins and standards it started with until you resume it. To move a Claude chat, resume it in the other folder.
+T3 Code keeps its instructions, model, effort and permission mode. A [handoff](../workflows/README.md#hand-off-a-task) opens in the sender's environment. Resuming a chat keeps its items. A fork starts a separate conversation. An open Codex chat can move to another folder you trust. TJ's tools then work there, and the chat keeps the plugins and standards it started with until you resume or [restart](#restart-a-session) it. To move a Claude chat, resume it in the other folder.
 
 Another app can use the same paths if it opens Claude with stream-json input and a session or resume ID, or Codex with `app-server` over standard input and output. A one-off question, a title or a Claude call with `--no-session-persistence` gets no standards. In a repository you haven't trusted, those calls start in an empty temporary folder, so the client loads none of the project's files or settings by itself. That is no sandbox: a path in the request can still reach the project.
 
@@ -77,7 +97,7 @@ permission_mode = "bypassPermissions"
 
 - **A handoff's terminal tab opens in this mode too**, even when you switched the session that sent it to a stricter one.
 - **Which launches.** TJ passes `--permission-mode=<mode>` for `tj claude`, `tj recover` and a handoff's terminal tab. `tj review` keeps its own confined mode, and `claude` started without TJ keeps yours.
-- **Within a session**, you can still switch modes. Subagents follow Claude's own rules.
+- **Within a session**, you can still switch modes. A [subagent](../lanes/README.md#a-subagent) starts in the mode its session last recorded.
 - **Where it is set.** Only this file sets it, for all your projects. TJ refuses a `[claude]` table in a clone's `.git/tjentic/config.toml`. The mode comes before a `permissions.defaultMode` in Claude's settings.
 - **What TJ checks:** that the mode isn't empty and that the file holds no table or key it doesn't know. Claude checks the name, so any mode your Claude Code accepts works, such as `acceptEdits`, `auto`, `plan`, `dontAsk` or `bypassPermissions`, and a name it doesn't know stops the launch with Claude's own error.
 - **The default:** leave the key out to keep Claude's.
@@ -90,7 +110,8 @@ While TJ has work running, the computer doesn't go to sleep for being idle. Ther
 
 | Work | From | Until |
 | --- | --- | --- |
-| A Claude session's turn, its subagents included | The turn starts | 5 seconds after it ends, so a turn that starts at once is covered |
+| A Claude session's turn | The turn starts | 5 seconds after it ends, so a turn that starts at once is covered |
+| A [subagent](../lanes/README.md#a-subagent) | It starts | It ends |
 | A Codex session's turn | The turn starts | It ends. Codex holds it itself, since TJ turns on its `prevent_idle_sleep` feature, which Codex still calls experimental |
 | `tj review` | The review starts. When `tj` updates itself first, it also holds while it builds | It ends, and 15 seconds more when an agent ran it, whichever app the agent is in, so its next turn can take over |
 
@@ -237,9 +258,17 @@ This doesn't stop an agent that uses `kill -9`, ends a client itself, looks up t
 
 ## Keep TJentic current
 
-Before a command that starts or resumes a session, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL Cargo's install record (`.crates2.json`, beside Cargo's `bin` folder) names. `tj claude`, `tj codex`, `tj review`, `tj recover` with a session and `tj handoff` with a task or `--retry` check. So does each chat an app starts or resumes through TJ, and TJ's `handoff` tool. Other commands never check.
+`tj` checks that it is current before it starts or resumes a session, and before anything asks a gate it doesn't know:
 
-When the `handoff` tool updates TJ, it asks the agent to have you restart the TJ tool server, which still runs the old build, and to try again. When an app's chat updates TJ, restart the app if it says so. The next command that checks also brings the programs that apps start, `tj-claude` and `tj-codex`, to the new build, so an update that stopped halfway finishes then.
+| Checks | What |
+| --- | --- |
+| Every time | `tj claude`, `tj codex`, `tj review`, `tj recover` with a session, `tj handoff` with a task or `--retry`, `tj fork`, an [answer to a judgement](../lanes/README.md) that opens a tab, given to a command or a tool, and each chat an app starts or resumes through TJ |
+| Only when this `tj` can't use the repository's `[gates]`, as when `main` gains a gate only a newer build knows | `tj lane`, `tj item create`, `tj register`, `tj sessions link`, and the `lane`, `create_item` and `watch_pull_request` tools |
+| Never | Every other command and tool |
+
+To check, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL Cargo's install record (`.crates2.json`, beside Cargo's `bin` folder) names.
+
+An open session's tools keep working after an update: the installed `tj` answers each call, so nothing needs restarting. A tool that updates TJ itself has the new build answer that same call. When an app's chat updates TJ, restart the app if it says so. The next command that checks also brings the programs that apps start, `tj-claude` and `tj-codex`, to the new build, so an update that stopped halfway finishes then.
 
 If the build is behind, `tj` copies its store, has Cargo rebuild it from the branch with the toolchain the branch pins, and runs the command again from the new build, in the same terminal. The build reuses TJ's cache folder, so it compiles only what changed; clearing the folder costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. Two `tj` never update one install at once: the second waits for the first and starts its build. A background runtime of the old build retires when the next session connects and finds its program replaced.
 
@@ -276,7 +305,7 @@ Anything written after the copy is lost. A pinned build isn't updated: run `./in
 
 ## Find a past conversation
 
-Use `tj recover` to list Claude Code and Codex conversations or search their text, including conversations you started with plain `claude` or `codex`. When you know the exact UUID, resume it from any directory.
+Use `tj recover` to list Claude Code and Codex conversations or search their text, including conversations you started with plain `claude` or `codex`. Those of [subagents](../lanes/README.md#a-subagent) are left out. When you know the exact UUID, resume it from any directory.
 
 ```sh
 tj recover
@@ -330,7 +359,7 @@ TJ keeps sessions, tracker links, managed launches, worktree claims, items, hand
 
 Restart each when it suits you. Until then:
 
-- Its conversation carries on, and `tj` commands in its shell work, but its built-in `tj` tools refuse, saying "tj was updated: restart this session with tj recover, or update this tj if it is older".
+- Its conversation carries on, and `tj` commands in its shell and its built-in `tj` tools work, since the installed `tj` answers them.
 - Its `tj watch` ends. Started again, it listens to the new store.
 - `tj sessions outdated` lists it, whichever project it is in.
 

@@ -1,5 +1,12 @@
 //! Capability lanes: how much model and effort a delegated piece of work gets.
 
+pub mod judgement;
+pub mod ports;
+pub mod service;
+pub mod stage;
+
+use std::fmt;
+
 use enum_map::{Enum, EnumMap};
 use strum::{Display, VariantArray};
 use thiserror::Error;
@@ -73,6 +80,20 @@ impl Lane {
         }
     }
 
+    /// What a subagent on this lane is called, as an agent picks it and as it is shown:
+    /// `agents:l6`.
+    pub fn subagent(self) -> String {
+        format!("agents:{}", self.to_string().to_lowercase())
+    }
+
+    /// The lane of the subagent called `name`, or `None` where that is no subagent's name.
+    pub fn of_subagent(name: &str) -> Option<Self> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|lane| lane.subagent() == name)
+    }
+
     /// This lane, then each less capable one, then each more capable one, the nearest first: the
     /// order work tries them in when a model is at its limit.
     pub fn nearest(self) -> impl Iterator<Item = Self> {
@@ -81,10 +102,19 @@ impl Lane {
         lanes.filter(move |lane| *lane >= self).chain(above)
     }
 
+    /// The next less capable lane, or this one when none is.
+    pub(crate) fn below(self) -> Self {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|lane| *lane > self)
+            .unwrap_or(self)
+    }
+
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.
-    pub(crate) fn parse(name: &str) -> Result<Self, ParseError> {
+    pub fn parse(name: &str) -> Result<Self, ParseError> {
         Self::VARIANTS
             .iter()
             .copied()
@@ -93,6 +123,40 @@ impl Lane {
                 name: name.to_owned(),
             })
     }
+}
+
+/// Why a piece of work has its lane, for a person to read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Reason(String);
+
+/// The reason holds no words.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("the reason says why the work has its lane, so it can't be empty")]
+pub struct ReasonError;
+
+impl Reason {
+    /// `text` without the space around it.
+    pub fn new(text: &str) -> Result<Self, ReasonError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(ReasonError);
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    /// Its words.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The lane whoever asks for a piece of work states for it, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Stated {
+    /// The capability the work needs.
+    pub lane: Lane,
+    /// Why.
+    pub reason: Reason,
 }
 
 /// The model family and effort delegated work gets.
@@ -115,6 +179,20 @@ impl Setting {
     /// How much reasoning to ask of the model.
     pub fn effort(&self) -> &Effort {
         &self.effort
+    }
+}
+
+impl fmt::Display for Setting {
+    /// As a person reads it: `Opus, xhigh`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let family = self.family.to_string();
+        let (first, rest) = family.split_at(1);
+        write!(
+            f,
+            "{}{rest}, {}",
+            first.to_uppercase(),
+            self.effort.as_str()
+        )
     }
 }
 
@@ -251,6 +329,15 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_is_named_for_its_lane() {
+        assert_eq!(Lane::L6.subagent(), "agents:l6");
+        for &lane in Lane::VARIANTS {
+            assert_eq!(Lane::of_subagent(&lane.subagent()), Some(lane));
+        }
+        assert_eq!(Lane::of_subagent("agents:l7"), None);
+    }
+
+    #[test]
     fn an_unknown_lane_is_refused_by_name_and_shown_escaped() {
         for text in ["L7", "L1\u{1b}[31m"] {
             let error = Lane::parse(text).unwrap_err();
@@ -267,6 +354,15 @@ mod tests {
         for text in ["", "l3", " L3", "L03", "3"] {
             assert!(Lane::parse(text).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_reason_needs_words() {
+        assert_eq!(Reason::new(" \n\t"), Err(ReasonError));
+        assert_eq!(
+            Reason::new(" Ordinary review\n").unwrap().as_str(),
+            "Ordinary review"
+        );
     }
 
     #[test]

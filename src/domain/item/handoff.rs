@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::domain::{
     client::Client,
-    lane::{Lane, Setting},
+    lane::{Lane, Setting, Stated},
     session::{self, Handle},
 };
 
@@ -171,19 +171,18 @@ pub struct StateError(String);
 /// The lane an offer was made on, and what it gives the recipient's client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decision {
-    /// The lane the work needs.
-    pub lane: Lane,
+    /// The lane the work needs, and why.
+    pub stated: Stated,
     /// The model family and effort the recipient opens with, whose family says its client: the
     /// lane's own, or another's while that model is at its limit.
     pub setting: Setting,
-    /// Why the work has that lane.
-    pub reason: String,
 }
 
 impl fmt::Display for Decision {
     /// As a person reads it: `L1 · Fable, xhigh · consequential design`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} · {} · {}", self.lane, self.setting, self.reason)
+        let Stated { lane, reason } = &self.stated;
+        write!(f, "{lane} · {} · {}", self.setting, reason.as_str())
     }
 }
 

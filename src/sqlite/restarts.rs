@@ -226,24 +226,25 @@ impl Restarts for Store {
     }
 
     fn take_failure(&mut self, launch: TypedUuid<Launch>) -> Result<Option<String>, SaveError> {
-        self.connection
-            .immediate_transaction(|conn| {
-                let last: Option<(String, Option<String>, bool)> = restarts::table
-                    .filter(restarts::launch.eq(launch.to_string()))
-                    .filter(restarts::state.ne(DUE))
-                    .order(restarts::ended_at.desc())
-                    .select((restarts::id, restarts::failure, restarts::told))
-                    .first(conn)
-                    .optional()?;
-                let Some((id, Some(why), false)) = last else {
-                    return Ok(None);
-                };
-                diesel::update(restarts::table.find(id))
-                    .set(restarts::told.eq(true))
-                    .execute(conn)?;
-                Ok(Some(why))
-            })
-            .map_err(|e: diesel::result::Error| SaveError(Box::new(StorageError::from(e))))
+        let failed = |error| SaveError(Box::new(StorageError::from(error)));
+        let last: Option<(String, Option<String>, bool)> = restarts::table
+            .filter(restarts::launch.eq(launch.to_string()))
+            .filter(restarts::state.ne(DUE))
+            .order(restarts::ended_at.desc())
+            .select((restarts::id, restarts::failure, restarts::told))
+            .first(&mut self.connection)
+            .optional()
+            .map_err(failed)?;
+        // Most calls have none to take, and those needn't wait for the store's lock.
+        let Some((id, Some(why), false)) = last else {
+            return Ok(None);
+        };
+        // Of two that take it at once, the store lets one.
+        let taken = diesel::update(restarts::table.find(id).filter(restarts::told.eq(false)))
+            .set(restarts::told.eq(true))
+            .execute(&mut self.connection)
+            .map_err(failed)?;
+        Ok((taken == 1).then_some(why))
     }
 }
 

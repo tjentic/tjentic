@@ -302,20 +302,17 @@ impl Store {
         Ok(judgements)
     }
 
-    /// What the work of a session that has had `conversations` is, as it was last judged to stay
-    /// there, or as the handoff that opened it was. An answer whose restart didn't happen changed
-    /// nothing. `None` where nobody judged it.
-    pub fn stage(&mut self, conversations: &[Handle]) -> Result<Option<Stage>, ReadError> {
+    /// What the work of `conversation` is, as it was last judged to stay there, or as the handoff
+    /// that opened it was. An answer whose restart didn't happen changed nothing. `None` where
+    /// nobody judged it.
+    pub fn stage(&mut self, conversation: Handle) -> Result<Option<Stage>, ReadError> {
         // A conversation's ID is a UUID of its client's, so no other client has the same.
-        let ids: Vec<String> = conversations
-            .iter()
-            .map(|conversation| conversation.native_id().to_string())
-            .collect();
+        let id = conversation.native_id().to_string();
         let restarted = restarts::table
             .filter(restarts::state.eq(DONE))
             .select(restarts::id);
         let judged = judgements::table
-            .filter(judgements::native_id.eq_any(&ids))
+            .filter(judgements::native_id.eq(&id))
             .filter(judgements::place.eq(HERE))
             .filter(
                 judgements::moves
@@ -339,7 +336,7 @@ impl Store {
             .filter(transfers::requested_thread.is_null())
             .select(transfers::id);
         let given: Option<String> = lane_decisions::table
-            .filter(lane_decisions::thread.eq_any(&ids))
+            .filter(lane_decisions::thread.eq(&id))
             .filter(lane_decisions::id.eq_any(opened))
             .select(lane_decisions::lane)
             .first(&mut self.connection)

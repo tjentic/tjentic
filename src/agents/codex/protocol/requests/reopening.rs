@@ -85,7 +85,7 @@ impl<'a> Requests<'a> {
             |pending: &Pending<'_>| matches!(pending, Pending::Turn(id) if *id == thread);
         self.loaded.contains_key(&thread)
             && !self.is_running(thread)
-            && !self.is_delivering(thread)
+            && !self.is_bringing_standards(thread)
             && !self.pending.values().any(is_starting)
             && self.available(thread, Operation::Transition).is_ok()
     }

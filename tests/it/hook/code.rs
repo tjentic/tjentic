@@ -276,6 +276,26 @@ fn a_gate_set_to_warn_says_so_once_and_off_says_nothing() {
     assert!(context.contains("was judged L1"), "{context}");
     assert_eq!(said(&warned, "Write", &writes(&warned, "b.rs")), None);
 
+    // A write stopped for a skill first says nothing of it, so the next one does.
+    let covered = session("warn");
+    judged(&covered, design(), Lane::L1, true, Utc::now());
+    covered.write(
+        ".tjentic/config.toml",
+        "[gates.skills.unread]\nmode = \"refuse\"\n\n[gates.lanes.code]\nmode = \"warn\"\n",
+    );
+    covered.git(&["add", "."]);
+    covered.git(&["commit", "--quiet", "--message=Refuse"]);
+    covered.launch(
+        vec![covered.skill("sources", &["*.rs"], &[])],
+        Answers::Untold,
+        None,
+    );
+    let write = writes(&covered, "a.rs");
+    assert!(is_stopped(&covered, "Write", &write));
+    let second = said(&covered, "Write", &write).unwrap();
+    let context = second["additionalContext"].as_str().unwrap();
+    assert!(context.contains("was judged L1"), "{context}");
+
     let off = session("off");
     judged(&off, design(), Lane::L1, true, Utc::now());
     assert_eq!(said(&off, "Write", &writes(&off, "a.rs")), None);

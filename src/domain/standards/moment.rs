@@ -33,7 +33,11 @@ impl Moment {
             Self::Plan => !step.written().is_empty(),
             Self::Review => runs(&["gh pr diff", "codex review"]),
             Self::Findings => {
-                runs(&["tj review", "gh pr view --comments", "gh pr view -c"])
+                let views = ["gh pr view --comments", "gh pr view -c"];
+                let issues = ["gh issue view --comments", "gh issue view -c"];
+                runs(&["tj review"])
+                    || runs(&views)
+                    || runs(&issues)
                     || step.commands().iter().any(Command::views_findings)
                     || reads(&["pulls", "comments"])
                     || reads(&["pulls", "reviews"])
@@ -73,9 +77,10 @@ impl Command {
             })
     }
 
-    /// Whether it is `gh pr view` with comments or reviews among its `--json` fields.
+    /// Whether it is `gh pr view` or `gh issue view` with comments or reviews among its `--json`
+    /// fields.
     fn views_findings(&self) -> bool {
-        self.starts_with("gh pr view --json")
+        (self.starts_with("gh pr view --json") || self.starts_with("gh issue view --json"))
             && self.words().any(|word| {
                 let fields = word.strip_prefix("--json=").unwrap_or(word);
                 let mut fields = fields.split(',');

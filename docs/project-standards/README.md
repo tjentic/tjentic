@@ -182,7 +182,7 @@ mode = "warn"
 TJ asks through a hook that each client runs before such a call:
 
 - **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session with no skill gets no hook, unless the repository [refuses code nobody judged](../lanes/README.md#stop-code-on-a-designs-model).
-- **Your messages:** in a terminal the hook reads them, and in an app's chat TJ does, outside the client.
+- **Your messages:** the hook reads them, but for those in an app's Codex chat, which TJ reads outside Codex.
 - **An app's own Codex hooks:** those it gives one chat run beside TJ's. Those it gives Codex's app-server as `-c` arguments don't run in a chat that gets TJ's.
 - **What you see:** Claude notes in its screen that the hook ran after a compaction.
 
@@ -195,6 +195,7 @@ Where the gate is `refuse`, a step whose skills TJ can't tell is stopped, and th
 | A command isn't Bash it can read, a call isn't what the client says it sends, it can't tell what a commit holds, or it takes longer than 20 seconds | That call, once | Write it more plainly, or make the same call again |
 | A skill's file is gone | That call, once. Another step the skill covers isn't stopped for it again | Make the same call again. `tj restart` brings the file back |
 | The session's list of skills can't be read | Every step but a `tj` command, a tool of TJ's and opening a skill | `tj restart` writes it again. You can also open `claude` or `codex` itself, where TJ's hook doesn't run |
+| The launch is over while its agent works on, as when an app closes a Codex chat in the middle of a turn | Nothing | Nothing to do |
 | The record of what the agent has had can't be written, as on a full disk | Each step that needs a skill | Make room on the disk |
 | The `[gates]` table can't be read | What `refuse` stops | Fix what `tj report` names |
 | Which files a push or a review ships | Nothing. What it ships has no record, so [the merge is refused](#skills-before-a-merge) where that gate is `refuse` | Fix what `tj report` names, then run `tj review` again |

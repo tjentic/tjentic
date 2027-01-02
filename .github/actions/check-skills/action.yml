@@ -25,7 +25,7 @@ runs:
         cd "$ACTION/../../.."
         from=$(find src migrations build.rs Cargo.lock Cargo.toml rust-toolchain.toml -type f -print0 |
           LC_ALL=C sort -z | xargs -0 cat | git hash-object --stdin)
-        echo "key=tj-skills-check-$ImageOS-$RUNNER_ARCH-$from" >> "$GITHUB_OUTPUT"
+        echo "key=tj-skills-check-${ImageOS:-$RUNNER_OS}-$RUNNER_ARCH-$from" >> "$GITHUB_OUTPUT"
         echo "folder=$PWD" >> "$GITHUB_OUTPUT"
     - name: Restore tj
       id: restored

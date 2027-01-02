@@ -290,14 +290,18 @@ impl<'a> Threads<'a> {
         }))
     }
 
-    /// The text of the skills that a message of `texts` needs and the agent of `id` hasn't had.
-    pub(in crate::agents) fn hear<'t>(
-        &self,
-        id: Uuid,
-        texts: impl Iterator<Item = &'t str>,
-    ) -> Option<String> {
+    /// The text of the skills that `message` needs and the agent of `id` hasn't had. They count as
+    /// had once it is [`Self::heard`].
+    pub(in crate::agents) fn hear(&self, id: Uuid, message: &str) -> Option<String> {
         let chat = &self.live.get(&id)?.chat;
-        chat.hook(id, |hook| hook.hear(&texts.collect::<Vec<_>>().join("\n")))
+        chat.hook(id, |hook| hook.hear(message))
+    }
+
+    /// The client of `id` took the text that [`Self::hear`] gave for `message`.
+    pub(in crate::agents) fn heard(&self, id: Uuid, message: &str) {
+        if let Some(running) = self.live.get(&id) {
+            running.chat.hook(id, |hook| hook.heard(message));
+        }
     }
 
     /// Every step of a reply of `id` is answered.

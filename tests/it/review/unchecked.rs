@@ -528,7 +528,10 @@ fn one_change_needs_the_same_skills_wherever_tj_is_asked() {
         .map(|(file, text)| (file.as_str(), *text))
         .collect();
     forge.plugin("sample", 'b', &files);
-    forge.publish(&[("app.txt", "x = 2\nMARK\n")]);
+    // One mark is there already, so the branch adds another.
+    forge.advance_main(&[("app.txt", "x = 1\nMARK\n")]);
+    forge.merge_main();
+    forge.publish(&[("app.txt", "x = 2\nMARK\nMARK\n")]);
     let keys = |name| match name {
         "fresh" => Keys {
             new_files: vec!["**/*.txt".to_owned()],
@@ -597,7 +600,7 @@ fn one_change_needs_the_same_skills_wherever_tj_is_asked() {
     let feature = ["sample:fresh", "sample:text"];
     assert_eq!(printed(&["write", "app.txt", "--text", "MARK"]), app);
     assert_eq!(printed(&["create", "feature.txt"]), feature);
-    assert_eq!(written("app.txt", "x = 1\nMARK\n"), app);
+    assert_eq!(written("app.txt", "x = 1\nMARK\nMARK\n"), app);
     assert_eq!(written("feature.txt", "y = 1\n"), feature);
 
     // Once the branch holds both, as it ships and as it is reviewed.

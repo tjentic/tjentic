@@ -102,19 +102,10 @@ pub enum AccessError {
     },
 }
 
-/// What giving skills came to.
-#[derive(Debug)]
-pub struct Given<'a> {
-    /// Those whose text isn't already on its way to the agent, with another step it sent.
-    pub fresh: Vec<&'a Listed>,
-    /// Why they won't be given again once the conversation compacts.
-    pub unremembered: Option<AccessError>,
-}
-
 /// What a file holds.
 #[derive(Default)]
 struct Lines {
-    /// The skills the agent has read, and the marks made.
+    /// The skills no step is stopped for any more, and the marks made.
     had: HashSet<String>,
     /// When each skill was given with a call, and which.
     given: HashMap<String, (SystemTime, Uuid)>,
@@ -165,7 +156,9 @@ impl Held {
     /// Those of `skills` the agent hasn't had, so that it must be given one it needs `with` what
     /// it is about to read.
     pub fn lacks(&self, skills: &Selected, with: With) -> Result<Selected, AccessError> {
-        let lines = self.locked()?.lines()?;
+        // Held until both are read, since another run may be giving the same skill.
+        let mut file = self.locked()?;
+        let lines = file.lines()?;
         let remembered = self.remembered();
         Ok(skills.only(|skill| {
             let name = skill.to_string();
@@ -187,8 +180,14 @@ impl Held {
         }))
     }
 
-    /// The text of `skills` goes to the agent `with` this.
-    pub fn give<'a>(&self, skills: &[&'a Listed], with: With) -> Result<Given<'a>, AccessError> {
+    /// The text of `skills` goes to the agent `with` this. Gives those whose text isn't already on
+    /// its way, with another step it sent: each is then one it is to [`Self::remember`] or to
+    /// [`Self::miss`].
+    pub fn give<'a>(
+        &self,
+        skills: &[&'a Listed],
+        with: With,
+    ) -> Result<Vec<&'a Listed>, AccessError> {
         let mut file = self.locked()?;
         let lines = file.lines()?;
         let on_its_way = |skill: &Listed| {
@@ -204,14 +203,17 @@ impl Held {
             (With::Step(_), Answers::Untold) => skill.to_string(),
             (With::Message(message), _) => format!("{WITH_MESSAGE}\t{at}\t{message}\t{skill}"),
         }))?;
-        Ok(Given {
-            unremembered: self.remember(&fresh).err(),
-            fresh,
-        })
+        Ok(fresh)
     }
 
-    /// The text of each of `skills` couldn't be given after all. The agent isn't to be given them
-    /// again for the same call, though it never read them.
+    /// The conversation has the text of `skills`, so they are given again once it compacts.
+    pub fn remember(&self, skills: &[&Listed]) -> Result<(), AccessError> {
+        let lost = skills.iter().filter(|skill| !skill.coverage().returns());
+        self.add_remembered(lost.map(ToString::to_string))
+    }
+
+    /// The text of each of `skills` couldn't be given after all. It stops no other step, though the
+    /// agent never [`read`](Self::read) it.
     pub fn miss(&self, skills: impl IntoIterator<Item = String>) -> Result<(), AccessError> {
         let skills = skills.into_iter();
         self.locked()?
@@ -335,11 +337,6 @@ impl Held {
         lines.lines().map(str::to_owned).collect()
     }
 
-    fn remember(&self, skills: &[&Listed]) -> Result<(), AccessError> {
-        let lost = skills.iter().filter(|skill| !skill.coverage().returns());
-        self.add_remembered(lost.map(ToString::to_string))
-    }
-
     /// Add `names` to what the conversation remembers, in one write, since an agent's calls can
     /// run together. The first of a conversation's removes those of conversations that opened none
     /// for [`REMEMBERED`].
@@ -427,6 +424,8 @@ impl Lines {
                     read.had.insert(had.to_owned());
                 }
                 [MISSED, skill] => {
+                    read.given.remove(skill);
+                    read.had.insert(skill.to_owned());
                     read.missed.insert(skill.to_owned());
                 }
                 [GIVEN, millis, call, skill] => {

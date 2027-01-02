@@ -123,7 +123,8 @@ const HEARD: &str = "These skills cover this message, so apply them to what you 
 pub enum Messages {
     /// A person, in a client only its hook sees them in first.
     Typed,
-    /// An app, whose messages TJ's relay sees first, or another agent, as it does a subagent's.
+    /// A Codex app, whose messages TJ's relay sees first, or another agent, as it does a
+    /// subagent's.
     Given,
 }
 
@@ -507,8 +508,8 @@ struct Stop<'a> {
 /// What an agent lacks to ship a checkout, with that.
 type Lacked<'a> = (&'a Shipment, Unready<'a>);
 
-/// A chat open in an app, for TJ's relay, which sees each message before its client does and is told
-/// when the steps of a reply are answered. Both are as if its client had told the hook.
+/// A Codex chat open in an app, for TJ's relay, which sees each message before Codex does and is
+/// told when the steps of a reply are answered. Both are as if Codex had told the hook.
 pub(super) struct Chat<'a> {
     /// The folder of the launch it opened with.
     pub(super) scratch: &'a Path,
@@ -519,26 +520,35 @@ pub(super) struct Chat<'a> {
 }
 
 impl Chat<'_> {
-    /// The text of the skills that `message` needs and its agent hasn't had, to go with it.
+    /// The text of the skills that `message` needs and its agent hasn't had, to go with it. They
+    /// count as had once it is [`Self::heard`].
     pub(super) fn hear(&self, message: &str) -> Option<String> {
-        let printed = self.tell(Call::message(self.conversation, message))?;
+        let printed = self.tell(Call::message(self.conversation, message), false)?;
         let added = &printed["hookSpecificOutput"]["additionalContext"];
         added.as_str().map(str::to_owned)
     }
 
-    /// Every step of a reply is answered.
-    pub(super) fn answered(&self) {
-        self.tell(Call::answered(self.conversation));
+    /// Codex took `message` with the text [`Self::hear`] gave for it.
+    pub(super) fn heard(&self, message: &str) {
+        self.tell(Call::message(self.conversation, message), true);
     }
 
-    fn tell(&self, call: Call) -> Option<Value> {
+    /// Every step of a reply is answered.
+    pub(super) fn answered(&self) {
+        self.tell(Call::answered(self.conversation), true);
+    }
+
+    fn tell(&self, call: Call, keeps: bool) -> Option<Value> {
         let path = self.scratch.join(Launch::FILE);
         if !path.exists() {
             // It opened without the hook, as one does that has no skills.
             return None;
         }
         let state = Some(self.state.to_path_buf());
-        let run = Run::new(Carrier::Context, Some(&path), None, call, state);
+        let run = Run {
+            keeps,
+            ..Run::new(Carrier::Context, Some(&path), None, call, state)
+        };
         let client = run.launch().map(|launch| launch.client);
         let Answer { printed, failures } = run.answer(None);
         if !failures.is_empty() {
@@ -561,6 +571,8 @@ struct Run<'a> {
     /// Which part of an answer given in parts this run gives.
     part: Option<usize>,
     call: Call,
+    /// Whether it keeps what it gives with a message as had, which waits where that may not arrive.
+    keeps: bool,
     home: Option<PathBuf>,
     /// TJ's state, where there is one.
     state: Option<PathBuf>,
@@ -609,6 +621,12 @@ pub fn answer(
         _ => (None, None, None),
     };
     let path = path.filter(|_| carrier.is_some());
+    let scratch = path.and_then(Path::parent);
+    if scratch.is_some_and(|scratch| matches!(scratch.try_exists(), Ok(false))) {
+        // Its launch ended, as one does when an app closes a chat whose turn goes on. Nothing says
+        // any more what the agent has had, and nothing it could do would bring that back.
+        return;
+    }
     let read = Call::read(input);
     let call = match &read {
         Ok(call) => call.clone(),
@@ -724,6 +742,7 @@ impl<'a> Run<'a> {
                 .and_then(|path| Launch::read(path).map_err(HookError::Launch)),
             part,
             call,
+            keeps: true,
             home: None,
             state,
             folders: None,
@@ -843,19 +862,16 @@ impl<'a> Run<'a> {
                 failures,
             };
         };
-        let mut said = Vec::new();
-        match code {
+        let warning = match code {
             Some(Told::Stopped { reason, skill }) => {
                 return Answer {
                     printed: Some(self.stops(&reason, skill.as_deref())),
                     failures,
                 };
             }
-            Some(Told::Warned(warning)) if !matches!(held.marked(WARNED), Ok(true)) => {
-                said.push(warning);
-            }
-            Some(Told::Warned(_)) | None => {}
-        }
+            Some(Told::Warned(warning)) => Some(warning),
+            None => None,
+        };
         let mut unread = Unread::new(lacking.needed(&Work::Step(&step)));
         let unclear = unclear.into_iter().map(HookError::from).collect::<Vec<_>>();
         if let Some(unheld) = unheld {
@@ -918,6 +934,9 @@ impl<'a> Run<'a> {
             failures.extend(unclear);
             return Answer { printed, failures };
         }
+        // Once nothing stops the step, which would leave the warning unsaid.
+        let warning = warning.filter(|_| !matches!(held.marked(WARNED), Ok(true)));
+        let mut said: Vec<String> = warning.into_iter().collect();
         if mode == Mode::Warn {
             said.extend(
                 unclear
@@ -931,10 +950,9 @@ impl<'a> Run<'a> {
         said.extend(warnings(&held, unread, warned, &mut failures));
         if !opens.is_empty() {
             let opens: Vec<&Listed> = opens.iter().collect();
-            match held.give(&opens, With::Step(self.call.name())) {
-                Ok(given) => failures.extend(given.unremembered.map(HookError::Held)),
-                Err(error) => failures.push(HookError::Held(error)),
-            }
+            let given = held.give(&opens, With::Step(self.call.name()));
+            let remembered = given.and_then(|fresh| held.remember(&fresh));
+            failures.extend(remembered.err().map(HookError::Held));
         }
         if let (Some(answered), Some(records), true) = (&answered, self.records(), asks) {
             if !shipments.is_empty() {
@@ -982,28 +1000,12 @@ impl<'a> Run<'a> {
                 skills.push(skill);
             }
         }
-        let given = held.give(&skills, With::Step(self.call.name()))?;
-        let mut failures: Vec<HookError> = given
-            .unremembered
-            .map(HookError::Held)
-            .into_iter()
-            .collect();
-        let mut texts = Vec::new();
-        let mut untold = Vec::new();
-        let mut missed = Vec::new();
-        for skill in &given.fresh {
-            match skill.tagged() {
-                Ok(text) => texts.push(text),
-                Err(error) => {
-                    untold.push(error);
-                    missed.push(skill.to_string());
-                }
-            }
-        }
-        if !missed.is_empty() {
-            held.miss(missed)?;
-        }
-        let text = match (given.fresh.len(), skills.len() - given.fresh.len()) {
+        let fresh = held.give(&skills, With::Step(self.call.name()))?;
+        let Texts { texts, untold } = Texts::read(&fresh);
+        let mut failures = Vec::new();
+        failures.extend(settle(held, &fresh, &untold)?.map(HookError::Held));
+        let untold: Vec<HookError> = untold.into_iter().map(|(_, error)| error).collect();
+        let text = match (fresh.len(), skills.len() - fresh.len()) {
             (_, 0) => Text::Here,
             (0, _) => Text::Elsewhere,
             _ => Text::Partly,
@@ -1110,16 +1112,19 @@ impl<'a> Run<'a> {
         let skills: Vec<&Listed> = unread.skills().collect();
         let said = match mode {
             Mode::Refuse => {
-                let given = held.give(&skills, with)?;
-                failures.extend(given.unremembered.map(HookError::Held));
-                let texts = tagged(skills, &mut failures);
+                let Texts { texts, untold } = Texts::read(&skills);
+                if self.keeps {
+                    held.give(&skills, with)?;
+                    failures.extend(settle(&held, &skills, &untold)?.map(HookError::Held));
+                }
+                failures.extend(untold.into_iter().map(|(_, error)| error));
                 texts.part(HEARD, self.part)
             }
             // The first of the runs that give the parts says it for all.
             Mode::Warn if self.part.is_none_or(|part| part == 0) => {
                 let told = held.told()?;
                 let unread = unread.only(|skill| !told.contains(&skill.to_string()));
-                if let Some(unread) = &unread {
+                if let Some(unread) = unread.as_ref().filter(|_| self.keeps) {
                     held.tell(unread.skills().map(ToString::to_string))?;
                 }
                 unread.map(|unread| Heard(unread).to_string())
@@ -1139,13 +1144,12 @@ impl<'a> Run<'a> {
         let (Some(launch), Some(held)) = (self.launch(), self.held_by(self.call.agent())) else {
             return Ok(Answer::default());
         };
-        let mut failures = Vec::new();
-        let texts = tagged(held.compacted(&launch.skills)?, &mut failures);
+        let Texts { texts, untold } = Texts::read(&held.compacted(&launch.skills)?);
         let given = texts.part(GIVEN_BACK, self.part);
         Ok(Answer {
             printed: given
                 .map(|given| printed("SessionStart", json!({ "additionalContext": given }))),
-            failures,
+            failures: untold.into_iter().map(|(_, error)| error).collect(),
         })
     }
 
@@ -1215,15 +1219,42 @@ fn warnings(
     said
 }
 
-/// The text of each of `skills`, adding those that can't be read to `failures`.
-fn tagged<'a>(
-    skills: impl IntoIterator<Item = &'a Listed>,
-    failures: &mut Vec<HookError>,
-) -> Vec<String> {
-    let texts = skills.into_iter().map(Listed::tagged);
-    texts
-        .filter_map(|text| text.map_err(|error| failures.push(error)).ok())
-        .collect()
+/// The text of skills, each in its tag, and those whose text can't be read.
+struct Texts<'a> {
+    texts: Vec<String>,
+    untold: Vec<(&'a Listed, HookError)>,
+}
+
+impl<'a> Texts<'a> {
+    fn read(skills: &[&'a Listed]) -> Self {
+        let mut read = Self {
+            texts: Vec::new(),
+            untold: Vec::new(),
+        };
+        for skill in skills {
+            match skill.tagged() {
+                Ok(text) => read.texts.push(text),
+                Err(error) => read.untold.push((*skill, error)),
+            }
+        }
+        read
+    }
+}
+
+/// Keep which of the skills `given` to the agent of `held` it has the text of, where it is
+/// `untold` that of some. Gives why they won't be given again once the conversation compacts, if
+/// that can't be kept.
+fn settle(
+    held: &Held,
+    given: &[&Listed],
+    untold: &[(&Listed, HookError)],
+) -> Result<Option<AccessError>, AccessError> {
+    let is_untold = |skill: &Listed| untold.iter().any(|(missed, _)| *missed == skill);
+    if !untold.is_empty() {
+        held.miss(untold.iter().map(|(skill, _)| skill.to_string()))?;
+    }
+    let read = given.iter().copied().filter(|skill| !is_untold(skill));
+    Ok(held.remember(&read.collect::<Vec<_>>()).err())
 }
 
 /// What the hook prints to say `said` of `event`.
@@ -1415,3 +1446,6 @@ impl Listed {
         Ok(Skills::new([revisions::text(self).map_err(unread)?]).to_string())
     }
 }
+
+#[cfg(test)]
+mod tests;

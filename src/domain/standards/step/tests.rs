@@ -5,6 +5,9 @@ fn a_text_adds_only_the_lines_its_file_did_not_hold() {
     let now = "use std::fs;\n#[test]\nfn a() {}\n";
 
     assert_eq!(now.added_to("use std::fs;\nfn a() {}\n"), "#[test]");
+    // One it holds already is added once more.
+    let more = format!("{now}#[test]\nfn b() {{}}\n");
+    assert_eq!(more.added_to(now), "#[test]\nfn b() {}");
 }
 
 #[test]

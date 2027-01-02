@@ -130,6 +130,11 @@ impl Handler for Requests<'_> {
         let Ok(id) = RequestId::deserialize(&msg["id"]) else {
             return Ok(Delivery::Pass);
         };
+        if let Some((thread, message)) = self.heard.remove(&id)
+            && msg.get("error").is_none()
+        {
+            self.threads.heard(thread, &message);
+        }
         let Some(pending) = self.pending.remove(&id) else {
             return Ok(Delivery::Pass);
         };
@@ -138,7 +143,8 @@ impl Handler for Requests<'_> {
                 Some(error) => Err(error.to_string().into()),
                 None => update.map_or(Ok(()), |update| self.threads.confirm(update, Ok(()))),
             };
-            // The thread's next turn brings them otherwise.
+            // The thread's next turn brings changed standards otherwise, and a message's skills
+            // still count as unread.
             if let Err(error) = given {
                 eprintln!("tj: giving Codex this chat's standards: {error}");
             }
@@ -377,6 +383,8 @@ pub(super) struct Requests<'a> {
     chosen: BTreeSet<String>,
     pending: HashMap<RequestId, Pending<'a>>,
     threads: Threads<'a>,
+    /// The thread and the message whose skills each request brings it.
+    heard: HashMap<RequestId, (Uuid, String)>,
     loaded: HashMap<Uuid, Loaded>,
     reopening: HashMap<Uuid, Reopening>,
     /// What TJ held for the app, which can go now.
@@ -421,6 +429,7 @@ impl<'a> Requests<'a> {
                 chosen,
                 threads: Threads::default(),
                 pending: HashMap::new(),
+                heard: HashMap::new(),
                 loaded: HashMap::new(),
                 reopening: HashMap::new(),
                 released: VecDeque::new(),
@@ -469,8 +478,9 @@ impl<'a> Requests<'a> {
                 }
                 parameters::check_paths(params, &self.relay.trust)?;
                 let thread = queued.thread_id;
-                let texts = queued.input.iter().filter_map(Input::text);
-                let Some(text) = self.threads.hear(thread, texts) else {
+                let texts: Vec<&str> = queued.input.iter().filter_map(Input::text).collect();
+                let message = texts.join("\n");
+                let Some(text) = self.threads.hear(thread, &message) else {
                     return Ok(Delivery::Pass);
                 };
                 let request = Uuid::new_v4().to_string();
@@ -478,7 +488,9 @@ impl<'a> Requests<'a> {
                 self.deliveries.extend([skills, msg]);
                 let (update, held) = (None, Vec::new());
                 let pending = Pending::Delivery { update, held };
-                self.pending.insert(RequestId::Text(request), pending);
+                let request = RequestId::Text(request);
+                self.heard.insert(request.clone(), (thread, message));
+                self.pending.insert(request, pending);
                 Ok(Delivery::Consumed)
             }
             Request::Unsubscribe {
@@ -602,8 +614,10 @@ impl<'a> Requests<'a> {
             let is_next = !self.is_running(id);
             let texts = || input.iter().filter_map(Input::text);
             let turn = self.threads.turn(id, cwd, texts(), is_next)?;
-            if let Some(text) = self.threads.hear(id, texts()) {
+            let said = texts().collect::<Vec<_>>().join("\n");
+            if let Some(text) = self.threads.hear(id, &said) {
                 parameters::add_context(&mut message["params"], "tj-skills", &text)?;
+                self.heard.insert(request.clone(), (id, said));
                 is_changed = true;
             }
             (turn, Change::Turn)

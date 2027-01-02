@@ -117,8 +117,7 @@ impl Selected {
 
 // skills/held.rs
 /// The skills one agent has had, for as long as its conversation can be opened again, and the
-/// calls it was stopped for once. It has a skill once the model was sent its text, or, where the
-/// gate only warns, was told to open it.
+/// calls it was stopped for once. It has a skill once the model was sent its text.
 pub struct Held { … }
 
 /// What a skill's text goes with, by a name that the same call or message gives again.
@@ -128,10 +127,15 @@ impl Held {
     /// Those the agent hasn't read. A message's own runs are each told the same ones, and the
     /// same call again means the agent read why it was stopped.
     pub fn lacks(&self, skills: &Selected, with: With) -> Result<Selected, AccessError> { … }
-    /// Their text goes to the model. Gives those whose text isn't already on its way.
-    pub fn give<'a>(&self, skills: &[&'a Listed], with: With) -> Result<Given<'a>, AccessError> { … }
-    /// The agent counts as having them: it opened them itself, or was told to.
-    pub fn had(&self, skills: &[&Listed]) -> Result<(), AccessError> { … }
+    /// Their text goes to the model, or it opened them itself. Gives those whose text isn't
+    /// already on its way: each is then one to remember or to miss.
+    pub fn give<'a>(&self, skills: &[&'a Listed], with: With) -> Result<Vec<&'a Listed>, AccessError> { … }
+    /// The conversation has their text, so they are given again once it compacts.
+    pub fn remember(&self, skills: &[&Listed]) -> Result<(), AccessError> { … }
+    /// Their text couldn't be given. They stop no other step, and never count as read.
+    pub fn miss(&self, skills: impl IntoIterator<Item = String>) -> Result<(), AccessError> { … }
+    /// A warning names these to the agent, which it does once. It still lacks them.
+    pub fn tell(&self, names: impl IntoIterator<Item = String>) -> Result<(), AccessError> { … }
     /// A reply's steps are all answered, so the model reads what was given before its next one.
     pub fn answered(&self) -> Result<(), AccessError> { … }
     /// Whether this same call, its tool, what it runs or writes, and its folder, was stopped
@@ -148,8 +152,8 @@ impl Held {
 | Caller | Asks |
 | --- | --- |
 | The hook, before a step | `selected.needed(&Work::Step(&step))`, of those `held.lacks`, then gives what comes back |
-| The hook, on a message, or TJ's relay in an app | The same, with `Work::Message` |
-| The hook, when an agent opened a skill itself | `held.had` |
+| The hook, on a message, or TJ's relay in an app's Codex chat | The same, with `Work::Message` |
+| The hook, when an agent opened a skill itself | `held.give` and `held.remember`, and nothing is printed |
 | The hook after a reply's steps, or the relay | `held.answered()` |
 | The merge lock of [#1056](https://github.com/tjentic/tjentic/issues/1056) | `needed`, with `Work::Change`, against its own record of what each agent held |
 | `tj skills for` | `needed` alone |
@@ -321,7 +325,7 @@ A session's start isn't a moment, since `always-on` already is one.
 | A project turns every hook off in Claude's settings | TJ's goes too, even in the middle of a session. [#884](https://github.com/tjentic/tjentic/issues/884) decides whether TJ overrides that |
 | What brings a skill back after a compaction? | Its next step. One that names any new file, text, phrase, `review`, `findings` or `failed-check` is given back at once, as an opened skill is today, since no later step may come |
 | A message's skills are too long for Claude, which cuts at 10,000 characters | They go in parts, each from its own run of the hook. Each run works out the same list, since a skill given with this message still counts as lacking for the message's other runs, and gives its own part of it. For the agent's steps it counts as read at once |
-| A message waits in Codex's queue while the agent works | Codex starts it by itself and takes no added text with it. TJ's relay adds the text to the conversation as Codex starts it, and only then does it count as read |
+| A message waits in Codex's queue while the agent works | Codex starts it by itself and takes no added text with it. TJ's relay adds the text to the conversation as the message joins the queue, so it is there before the message starts. It counts as read once Codex took it, as the text with any other message does |
 | Which messages are searched for phrases? | Only what a user typed: not text they pasted, where the client marks it, a handoff's task, a subagent's prompt or another agent's message. Text that no client marks as pasted is searched, which costs only the extra text |
 | How long is a file new? | Until the main branch has it where this branch left it. Another agent that goes on with the page gets the same skills, and the merge lock asks for no others. `tj skills for write` takes the file as one the main branch has, and `create` as new |
 | What does a phrase do at `warn` or `off`? | As a step does: names the skill once, or nothing |
@@ -338,8 +342,9 @@ This is at `refuse`. At `warn` the step goes on with a warning, and at `off` wit
 | --- | --- | --- |
 | It can't read a call, or a command only zsh accepts. It can't tell which files a commit holds. It runs out of its own 20 seconds, or fails inside | Stops that call once and says so | Write it more plainly, or send the same call again |
 | What the client sent can't be read at all | Stops it once, known by its bytes. It goes ahead where nothing can remember that | Send the same call again |
-| A skill's own file is gone or unreadable | Stops one call, naming the file. The skill then counts as had, so it stops no other | Send the same call again. `tj restart` brings the file back |
+| A skill's own file is gone or unreadable | Stops one call, naming the file. The skill then stops no other, though nothing says the agent read it | Send the same call again. `tj restart` brings the file back |
 | It can't read the session's skills | Stops each step, naming the file and the error, except a `tj` command, TJ's own tools and opening a skill | `tj restart` writes them again. A person can open `claude` or `codex` itself, where TJ's hook doesn't run |
+| The launch is over while its agent works on, as when an app closes a Codex chat in the middle of a turn | Nothing: what the agent had went with it, and no step could bring it back | Nothing to do |
 | It can't read its record of what the agent has had | Starts the record again, so the agent gets its skills once more | Nothing to do |
 | It can't write that record, as on a full disk | Stops each step that needs a skill, naming the file and the error. Every other step goes on | Free the disk |
 | It can't read the gate's setting, so nothing says what the repository chose | Uses `refuse`, since the skills are still known, whatever the setting says | Fix the setting it names |
@@ -412,7 +417,7 @@ Not verified:
 
 - That text Codex's own hook adds to a message reaches the model. It is read from Codex's documentation.
 - That a hook sees a built-in review its user typed, and the app's own tools in Codex.
-- That Claude sends `PostToolBatch` when every step of a reply was stopped. Step 1 tests it, and the ten seconds hold if it doesn't.
+- That Claude sends `PostToolBatch` when every step of a reply was stopped. Step 1 tests it, and the five minutes hold if it doesn't.
 - The new keys in TJ itself. The 85 proofs ran in a trial outside it, and were written by the same agent that chose the keys.
 
 Tested by the work on [#884](https://github.com/tjentic/tjentic/issues/884), with a stand-in model, on macOS only: text added to a message reaches the model in Claude, and in Codex through TJ's relay. Claude asks about a server's tool and its plan tool before each runs. With today's rule, the second of two writes sent together goes through.

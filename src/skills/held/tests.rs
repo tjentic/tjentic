@@ -87,6 +87,24 @@ fn a_skill_on_its_way_counts_as_read_five_minutes_later_though_nothing_says_so()
 }
 
 #[test]
+fn a_skill_whose_text_was_missed_stops_no_step_and_is_never_read() {
+    for answers in [Answers::Told, Answers::Untold] {
+        let rig = Rig::new();
+        let held = rig.held(answers, Duration::ZERO);
+        held.give(&[&pages()], step("one")).unwrap();
+        held.miss(["notes:pages".to_owned()]).unwrap();
+
+        for _ in 0..2 {
+            assert!(!lacks(&held, &pages(), step("two")), "{answers:?}");
+            let pages = Selected::new(vec![pages()]);
+            let read = held.read(&pages, &Selected::default()).unwrap();
+            assert!(read.is_empty(), "{answers:?}: {read:?}");
+            held.answered().unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_clock_set_back_makes_no_agent_wait() {
     let rig = Rig::new();
     let later = rig.held(Answers::Told, Duration::from_hours(1));
@@ -132,6 +150,7 @@ fn only_a_skill_no_step_brings_back_is_given_again_after_a_compaction() {
     let rig = Rig::new();
     let held = rig.held(Answers::Untold, Duration::ZERO);
     held.give(&[&pages(), &letters()], step("one")).unwrap();
+    held.remember(&[&pages(), &letters()]).unwrap();
     let skills = Selected::new(vec![pages(), letters()]);
 
     // A client may ask more than once for one compaction.

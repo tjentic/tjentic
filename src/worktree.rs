@@ -323,17 +323,7 @@ impl RawFile {
             .flat_map(|file| file.before.iter().chain([&file.object]))
             .map(String::as_str)
             .collect();
-        let texts = if objects.is_empty() {
-            HashMap::new()
-        } else {
-            let mut input = tempfile::tempfile().map_err(GitError::Execute)?;
-            for object in objects {
-                writeln!(input, "{object}").map_err(GitError::Execute)?;
-            }
-            input.rewind().map_err(GitError::Execute)?;
-            let printed = git(&["cat-file", "--batch"], input)?.printed()?;
-            printed.objects().ok_or(ContentsError::Texts)?
-        };
+        let texts = Self::texts(&objects, git)?;
         let text = |object: &String| texts.get(object).map_or("", String::as_str);
         let content = |file: &Self| {
             let blob = Oid::parse(&file.object).map_err(|_| UnknownFileError {
@@ -345,6 +335,24 @@ impl RawFile {
             Ok(Content::new(written, blob))
         };
         left().map(content).collect()
+    }
+
+    /// The text of each of `objects` that the repository has, by its ID. `git` runs Git with
+    /// arguments and an input.
+    fn texts(
+        objects: &BTreeSet<&str>,
+        git: impl FnOnce(&[&str], File) -> Result<Answer, GitError>,
+    ) -> Result<HashMap<String, String>, ContentsError> {
+        if objects.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut input = tempfile::tempfile().map_err(GitError::Execute)?;
+        for object in objects {
+            writeln!(input, "{object}").map_err(GitError::Execute)?;
+        }
+        input.rewind().map_err(GitError::Execute)?;
+        let printed = git(&["cat-file", "--batch"], input)?.printed()?;
+        printed.objects().ok_or(ContentsError::Texts)
     }
 
     /// Whether the change leaves a file there, and not nothing or a submodule.
@@ -767,11 +775,19 @@ impl Worktree {
     }
 
     /// Those of `files`, from the root, that the main branch didn't hold where the checked-out
-    /// one left it. Where the main branch is gone, as after its remote renamed it, the last commit
-    /// stands for that.
+    /// one left it, or doesn't hold now where a clone with a cut history can't tell where that was.
+    /// Where the main branch is gone, as after its remote renamed it, the last commit stands for
+    /// that.
     pub(crate) fn new_files(&self, files: &[&str]) -> Result<Vec<String>, NewError> {
         let left = match self.default_branch() {
-            Ok(Some(branch)) => self.merge_bases(branch.commit()).map_err(NewError::Query)?,
+            Ok(Some(branch)) => {
+                let bases = self.merge_bases(branch.commit()).map_err(NewError::Query)?;
+                if bases.is_empty() {
+                    vec![branch.commit().clone()]
+                } else {
+                    bases
+                }
+            }
             Ok(None) => Vec::new(),
             Err(DefaultBranchError::Dangling { .. }) => self
                 .commit("HEAD")
@@ -782,8 +798,7 @@ impl Worktree {
         };
         let mut held = HashSet::new();
         for commit in &left {
-            // As many as a command line takes on any system.
-            for files in files.chunks(100) {
+            for files in files.chunks(ARGUMENTS) {
                 let list = ["ls-tree", "-z", "--name-only", commit.as_str(), "--"];
                 let listed = self
                     .git(&[&list, files].concat())
@@ -797,10 +812,36 @@ impl Worktree {
         Ok(new.map(|file| (*file).to_owned()).collect())
     }
 
-    /// The bytes of `file`, from the root, in the last commit, or `None` where that doesn't hold
-    /// it or it can't be read.
-    pub(crate) fn committed(&self, file: &str) -> Option<Vec<u8>> {
-        self.file_at(&self.head().ok()?, file).ok()?
+    /// The text of each of `files`, from the root, that the last commit holds and the clone has,
+    /// by its path.
+    pub(crate) fn committed(
+        &self,
+        files: &[&str],
+    ) -> Result<HashMap<String, String>, ContentsError> {
+        let Ok(head) = self.head() else {
+            return Ok(HashMap::new());
+        };
+        let mut held = Vec::new();
+        for files in files.chunks(ARGUMENTS) {
+            let list = ["ls-tree", "-z", head.as_str(), "--"];
+            let listed = self.git(&[&list, files].concat())?.printed()?;
+            let listed = String::from_utf8_lossy(&listed);
+            held.extend(listed.split('\0').filter_map(|entry| {
+                let (entry, path) = entry.split_once('\t')?;
+                let object = entry.strip_prefix("100")?.rsplit(' ').next()?;
+                Some((path.to_owned(), object.to_owned()))
+            }));
+        }
+        let objects = held.iter().map(|(_, object)| object.as_str()).collect();
+        let texts = RawFile::texts(&objects, |arguments, input| self.given(arguments, input))?;
+        let text = |(path, object)| Some((path, texts.get(&object)?.clone()));
+        Ok(held.into_iter().filter_map(text).collect())
+    }
+
+    /// Run Git with `arguments` and `input`.
+    fn given(&self, arguments: &[&str], input: File) -> Result<Answer, GitError> {
+        let stop = self.stop.as_deref();
+        Answer::given(self.command(), arguments, input.into(), LOCAL_TIMEOUT, stop)
     }
 
     /// What the checked-out branch adds to the default branch as the remote last had it. A local
@@ -834,10 +875,7 @@ impl Worktree {
             .map_err(|error| AheadError::Files(ContentsError::Git(error)))?;
         let files = RawFile::parse(&listed)
             .map_err(|error| AheadError::Files(ContentsError::Record(error)))?;
-        let read = |arguments: &[&str], input: File| {
-            let stop = self.stop.as_deref();
-            Answer::given(self.command(), arguments, input.into(), LOCAL_TIMEOUT, stop)
-        };
+        let read = |arguments: &[&str], input: File| self.given(arguments, input);
         Ok(Ahead {
             paths: files.iter().map(|file| file.path.clone()).collect(),
             contents: RawFile::contents(&files, asks, read).map_err(AheadError::Files)?,
@@ -1050,6 +1088,9 @@ pub(crate) impl Path {
 const NETWORK_TIMEOUT: Duration = Duration::from_mins(10);
 /// How long one local Git command may take, such as the checkout of a review's large head.
 const LOCAL_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// How many paths one Git command is given, which is as many as a command line takes on any system.
+const ARGUMENTS: usize = 100;
 
 /// The variables that point Git at another repository, index, object store or history, as
 /// `git rev-parse --local-env-vars` lists them (Git 2.56), without its settings variables.

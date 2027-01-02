@@ -42,6 +42,22 @@ fn a_call_shows_the_moment_its_client_says_it_is() {
 }
 
 #[test]
+fn a_tool_of_a_plugin_s_server_goes_by_the_server_s_own_name() {
+    for (tool, named) in [
+        ("mcp__mail__send_letter", "mail/send_letter"),
+        (
+            "mcp__plugin_post-room_mail__send_letter",
+            "mail/send_letter",
+        ),
+        ("mcp__plugin_post_sea_mail__send", "sea_mail/send"),
+        ("mcp__plugin_mail__send", "plugin_mail/send"),
+    ] {
+        let doing = call(tool, &json!({})).doing(None, &|_| None).unwrap();
+        assert_eq!(doing.tool.unwrap().as_str(), named, "{tool}");
+    }
+}
+
+#[test]
 fn a_patch_adds_to_each_file_only_what_it_writes_there() {
     let patch = "*** Begin Patch\n*** Update File: a.rs\n@@\n-old\n+one\n*** Add File: \
                  b.rs\n+two\n+three\n*** End Patch";

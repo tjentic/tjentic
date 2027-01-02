@@ -900,6 +900,7 @@ fn a_step_is_stopped_where_the_session_s_skills_can_not_be_read_until_they_are()
     // What repairs it, or helps an agent go on, isn't stopped.
     for call in [
         session.run_call("tj restart"),
+        session.run_call("cd docs && tj restart"),
         session.run_call("tj report | tail -n 20"),
         session.call(None, "Skill", &json!({ "skill": "notes:pages" })),
         session.call(None, "mcp__tj__lane", &json!({ "work": "x" })),
@@ -920,6 +921,16 @@ fn a_step_is_stopped_where_the_session_s_skills_can_not_be_read_until_they_are()
 
     fs::write(&file, skills).unwrap();
     assert_eq!(session.stopped("Write", &session.page()), ["pages"]);
+}
+
+#[test]
+fn a_turn_that_outlives_its_launch_goes_on() {
+    let session = Session::new("refuse");
+    fs::remove_dir_all(session.scratch()).unwrap();
+
+    assert_eq!(session.stopped("Write", &session.page()), [""; 0]);
+
+    assert!(!session.report().contains("tj hook"));
 }
 
 #[test]

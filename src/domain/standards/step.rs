@@ -1,7 +1,7 @@
 //! One step of an agent's work, before it runs: the files it writes, the commands it runs and the
 //! tools it uses.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use easy_ext::ext;
 use thiserror::Error;
@@ -11,10 +11,19 @@ use super::moment::Moment;
 /// A word of a command, or what a file holds.
 #[ext(StrExt)]
 pub(crate) impl str {
-    /// The lines of it that the text `before` doesn't have.
+    /// The lines of it that the text `before` doesn't have, or has fewer times.
     fn added_to(&self, before: &str) -> String {
-        let held: HashSet<&str> = before.lines().collect();
-        let added: Vec<&str> = self.lines().filter(|line| !held.contains(line)).collect();
+        let mut held: HashMap<&str, usize> = HashMap::new();
+        for line in before.lines() {
+            *held.entry(line).or_default() += 1;
+        }
+        let mut added = Vec::new();
+        for line in self.lines() {
+            match held.get_mut(line) {
+                Some(left) if *left > 0 => *left -= 1,
+                _ => added.push(line),
+            }
+        }
         added.join("\n")
     }
 

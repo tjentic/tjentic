@@ -167,6 +167,26 @@ fn no_failure_keeps_a_message_from_the_agent() {
 }
 
 #[test]
+fn a_skill_whose_file_was_gone_comes_with_a_message_once_it_is_back() {
+    let session = Session::new("refuse");
+    let keys = Keys {
+        phrases: vec!["why did".to_owned()],
+        ..Keys::default()
+    };
+    let letters = session.skill_of(LETTERS, keys.clone());
+    session.launch(vec![letters.clone()], Answers::Told, None);
+    fs::remove_file(letters.file()).unwrap();
+    assert_eq!(session.hears("Why did exports lose rows?"), None);
+
+    // As `tj restart` opens the conversation again.
+    fs::remove_dir_all(session.scratch()).unwrap();
+    fs::create_dir(session.scratch()).unwrap();
+    session.launch(vec![session.skill_of(LETTERS, keys)], Answers::Told, None);
+
+    assert!(session.hears("Why did exports lose rows?").is_some());
+}
+
+#[test]
 fn a_skill_with_only_a_phrase_is_given_back_after_a_compaction() {
     let session = Session::new("refuse");
     let keys = Keys {
@@ -334,6 +354,34 @@ fn a_commit_brings_the_skills_of_new_files_and_texts_whatever_wrote_them() {
     assert_eq!(brings(&commit("edited")), [false, false]);
     session.write("tides/kept.csv", "x\nhigh water\n");
     assert_eq!(brings(&commit("texted")), [false, true]);
+    session.git(&["commit", "--quiet", "--all", "--message=High water"]);
+    session.write("tides/kept.csv", "x\nhigh water\nlow water\n");
+    assert_eq!(brings(&commit("left it")), [false, false]);
+    session.write("tides/kept.csv", "x\nhigh water\nhigh water\n");
+    assert_eq!(brings(&commit("texted again")), [false, true]);
     session.write("tides/new.csv", "x\n");
     assert_eq!(brings(&commit("created")), [true, true]);
+}
+
+#[test]
+fn a_file_the_main_branch_holds_is_not_new_to_a_history_cut_off_from_it() {
+    let session = Session::new("refuse");
+    let new = Keys {
+        new_files: vec!["tides/*.csv".to_owned()],
+        ..Keys::default()
+    };
+    session.launch(vec![session.skill_of("new", new)], Answers::Told, None);
+    fs::create_dir(session.repository().join("tides")).unwrap();
+    session.write("tides/kept.csv", "x\n");
+    session.git(&["add", "."]);
+    session.git(&["commit", "--quiet", "--message=Tides"]);
+    session.git(&["checkout", "--quiet", "--orphan", "cut"]);
+    session.git(&["commit", "--quiet", "--message=Cut"]);
+    let why = |name: &str| {
+        let input = json!({ "file_path": session.repository().join(name), "content": "y" });
+        session.why(&session.call(None, "Write", &input))
+    };
+
+    assert_eq!(why("tides/kept.csv"), None);
+    assert!(why("tides/new.csv").is_some());
 }

@@ -22,7 +22,7 @@ use crate::{
     },
     shell::{Reading, Run},
     skills::{Selected, held::Agent},
-    worktree::{DiscoverError, GitError, NewError, PathExt as _, Worktree},
+    worktree::{ContentsError, DiscoverError, NewError, PathExt as _, Worktree},
 };
 
 /// TJ's own tools that stand for a command, as both clients name them, with that command.
@@ -40,9 +40,11 @@ const SERVER: &str = "mcp__";
 /// the skill of that name.
 const REVIEWS: [&str; 3] = ["code-review", "review", "security-review"];
 
-/// The programs that only read or print, as an agent opens a skill's file or cuts what a command
-/// prints.
-const READERS: [&str; 8] = ["cat", "echo", "grep", "head", "nl", "sed", "tail", "wc"];
+/// The commands that only move, read or print, as an agent opens a skill's file or cuts what a
+/// command prints.
+const READERS: [&str; 9] = [
+    "cat", "cd", "echo", "grep", "head", "nl", "sed", "tail", "wc",
+];
 
 /// What the client tells its hook, as far as TJ reads it. Both clients name these alike.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -152,7 +154,7 @@ pub(super) enum StepError {
     Changed {
         folder: PathBuf,
         #[source]
-        source: GitError,
+        source: ContentsError,
     },
     #[error("TJ can't tell which files in {} are new", .folder.display())]
     New {
@@ -298,7 +300,13 @@ impl Call {
             folder: Some(self.cwd.clone()),
             words: words.iter().map(|word| Some((*word).to_owned())).collect(),
         }));
-        let tool = server_tool.map(|(server, tool)| Tool::parse(&format!("{server}/{tool}")));
+        let tool = server_tool.map(|(server, tool)| {
+            // Claude names a plugin's server `plugin_<plugin>_<server>`, and plugins `in-kebab-case`.
+            let of_plugin = server.strip_prefix("plugin_");
+            let named = of_plugin.and_then(|named| named.split_once('_'));
+            let server = named.map_or(server, |(_, server)| server);
+            Tool::parse(&format!("{server}/{tool}"))
+        });
         Ok(Doing {
             reading,
             added,
@@ -651,7 +659,7 @@ pub(super) impl Path {
             folder: folder(),
             source,
         };
-        let changed = worktree.changed().map_err(failed)?;
+        let changed = worktree.changed().map_err(|error| failed(error.into()))?;
         let committed = match named {
             None => changed.clone(),
             Some(named) => {
@@ -659,7 +667,7 @@ pub(super) impl Path {
                     |file: &&String| named.paths.iter().any(|path| path.stages(file, &worktree));
                 let mut committed: Vec<String> = changed.iter().filter(stages).cloned().collect();
                 if named.takes_staged {
-                    committed.extend(worktree.staged().map_err(failed)?);
+                    committed.extend(worktree.staged().map_err(|error| failed(error.into()))?);
                 }
                 committed
             }
@@ -668,11 +676,13 @@ pub(super) impl Path {
             root: worktree.root().to_path_buf(),
             path,
         };
+        let asked = changed.iter().map(String::as_str);
+        let asked: Vec<&str> = asked.filter(|path| skills.asks_for_text(path)).collect();
+        let before = worktree.committed(&asked).map_err(failed)?;
         let gained = |path: String| {
             let added = if skills.asks_for_text(&path) {
-                let before = worktree.committed(&path).unwrap_or_default();
                 let now = worktree.root().join(&path).held();
-                now.added_to(&String::from_utf8_lossy(&before))
+                now.added_to(before.get(&path).map_or("", String::as_str))
             } else {
                 String::new()
             };

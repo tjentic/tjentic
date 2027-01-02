@@ -181,7 +181,7 @@ pub struct Skills {
 
 /// A skill whose keys TJ can't use, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Error)]
-#[error("{skill} is never given to an agent, which has to open it itself: {why}")]
+#[error("what {skill} covers brings it to no agent: {why}")]
 pub struct Unusable {
     skill: String,
     why: String,
@@ -1161,6 +1161,19 @@ mod tests {
                 .collect();
             assert_eq!(covers, [("pace", false), ("pages", true)].into());
         }
+    }
+
+    #[test]
+    fn what_a_skill_s_other_keys_hold_keeps_none_of_its_own_from_counting() {
+        let numbered =
+            "ports:\n  1: Leith\nmetadata:\n  tides:\n    1: [high]\n  covers-files: \"docs/**\"";
+        let file = format!("---\n{numbered}\n---\nP");
+        let (_folder, install) = installed(&[("pages/SKILL.md", file.as_bytes())]);
+
+        let skills = install.skills().unwrap();
+
+        assert!(skills.unusable.is_empty(), "{:?}", skills.unusable);
+        assert!(!skills.listed[0].coverage().is_empty());
     }
 
     #[test]

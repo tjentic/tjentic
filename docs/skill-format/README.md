@@ -42,7 +42,7 @@ Any one key that matches brings the skill. Each takes one pattern or a list, apa
 
 - **Files:** `*` stays in one folder and `**` crosses folders. Write one pattern for each choice, since braces aren't read. Reading a file is never covered.
 - **Commands:** the program may be in any folder, and options and their values may stand between the words, so `git commit` covers `git -C docs commit -m x`. A word starting with `-` may stand anywhere later, as it is written. Leave out an option's value.
-- **Tools:** write them as `server/tool`, whatever each client calls them.
+- **Tools:** write them as `server/tool`, whatever each client calls them. A server that a plugin brings goes by its own name.
 - **Phrases:** whole words, in any case. Text the user pasted, and a message another agent wrote, aren't searched.
 
 For a skill that every conversation needs from its start, write only `always-on: true`, with no proof. Every agent then reads it, so keep these few.

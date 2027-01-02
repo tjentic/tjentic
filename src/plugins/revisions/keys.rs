@@ -58,8 +58,12 @@ pub(super) struct Covers {
     loads_on: Given,
     #[serde(rename = "not-on", default)]
     not_on: Given,
+    #[expect(
+        clippy::zero_sized_map_values,
+        reason = "serde flattens into nothing but a map"
+    )]
     #[serde(flatten)]
-    others: BTreeMap<String, serde_json::Value>,
+    others: BTreeMap<String, IgnoredAny>,
 }
 
 /// One pattern or a list of them. Anything else, such as a key written without a value, is

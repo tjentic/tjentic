@@ -4,7 +4,7 @@
 mod claude;
 mod lanes;
 
-use super::{App, Model, Profile, install, launch, plugins, project};
+use super::{App, Model, Profile, install, launch, plugins, project, settings};
 use newtype_uuid::GenericUuid as _;
 use serde_json::{Value, json};
 use std::{
@@ -903,6 +903,41 @@ fn a_chat_keeps_its_changed_standards_however_often_it_compacts() {
         let request = after_compaction(&mut app, prompt);
         assert!(follows(&request, "unpicked", "notes"), "{prompt}");
     }
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_whose_project_selects_no_standards_any_more_is_told_so() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
+    app.turn(&id, "Finish the first turn");
+    std::fs::write(folder.join(".claude/settings.json"), settings(&[])).unwrap();
+    std::fs::write(folder.join(".codex/config.toml"), "").unwrap();
+    app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
+
+    let withdrawn = |prompt| {
+        let request = model.request_with(prompt).unwrap().to_string();
+        let told = request.match_indices("no longer apply").map(|(at, _)| at);
+        let told: Vec<_> = told.collect();
+        let given = request.rfind(&format!("notes: {}", super::ALWAYS));
+        assert!(given < told.last().copied(), "{prompt}");
+        told.len()
+    };
+    for prompt in ["Go on", "Keep going"] {
+        app.turn(&id, prompt);
+        assert_eq!(withdrawn(prompt), 1, "{prompt}");
+    }
+    // Codex puts back the standards it loaded the thread with.
+    app.call("thread/compact/start", &json!({"threadId":id}));
+    app.until(|m| m["method"] == "turn/completed");
+    app.turn(&id, "After a compaction");
+    withdrawn("After a compaction");
 }
 
 #[test]

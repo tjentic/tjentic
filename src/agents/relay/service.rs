@@ -147,7 +147,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 .filter(|l| l.wrapper() == owner && l.state().is_open())
                 .and_then(|l| l.session())
                 .ok_or("the conversation is no longer open")?;
-            store.record_standards(session, digest.as_deref())?;
+            store.record_standards(session, &digest.unwrap_or_default())?;
         }
         Action::Bind {
             seen,
@@ -175,7 +175,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             let handle = Handle::new(client, thread);
             store.open_launch(launch, Some(handle), &Table, now)?;
             if let Some(digest) = seen {
-                store.record_standards(handle, Some(&digest))?;
+                store.record_standards(handle, &digest)?;
             }
         }
         Action::Move {

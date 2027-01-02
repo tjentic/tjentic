@@ -218,7 +218,7 @@ Compacting a conversation drops the text of the skills its agent had. Each comes
 
 ### Running sessions
 
-A running session keeps the pins it started with. TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj restart` or `tj recover` opens it again. Codex keeps the original instructions in the thread history until its next compaction. When an app resumes or forks a thread whose standards have changed, TJ gives Codex the current text on the next turn. After a compaction only the current instructions remain, except in a thread that stayed open: Codex puts the original text back there, and TJ gives the current text again after it.
+A running session keeps the pins it started with. TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj restart` or `tj recover` opens it again. Codex keeps the original instructions in the thread history until its next compaction. When an app resumes or forks a thread whose standards have changed, TJ gives Codex the current text on the next turn. Where the project selects none any more, it tells Codex that the earlier ones no longer apply. After a compaction only the current instructions remain, except in a thread that stayed open: Codex puts the original text back there, and TJ gives the current text again after it.
 
 A Codex thread that an app resumes while it is still open also gets the current [skills that cover a step](#skills-before-a-step):
 

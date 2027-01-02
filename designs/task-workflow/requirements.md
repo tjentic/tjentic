@@ -211,4 +211,4 @@ Tommy answers each. Where a recommendation changes an earlier decision of his, t
 - [ ] **5. What may TJ write in a repository with no settings?** *Recommendation:* only the draft pull request, since the rest appears under his name in front of other people. `tj review` still works there when he asks.
 - [ ] **6. May an agent read his own requests each week to find upkeep he keeps asking for?** Code can't tell that two differently worded requests ask for the same thing. *Recommendation:* yes, last in the order. TJ checks that each group cites real requests, he sees the list first, and no message leaves the computer for a tracker.
 
-Sources: the linked items, pull requests and pages, and TJ's code and docs at `916397d2`, read 2 Jan 2027.
+Sources: the linked items, pull requests and pages, and TJ's code and docs at `0389ad2f`, read 2 Jan 2027.

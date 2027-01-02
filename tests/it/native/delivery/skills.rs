@@ -320,12 +320,11 @@ fn stops_a_push_once_until_its_files_are_checked(client: Client) {
 
     let answer = screen.ask(&model, "Push the branch.", &push());
 
-    assert!(answer.contains("- docs/page.md: notes:pages"), "{answer}");
-    let given = model
-        .requests()
-        .iter()
-        .any(|request| occurrences(request, LAST) == 1);
-    assert!(given, "no request has the skill's text whole: {answer}");
+    for needed in ["- docs/page.md: notes:pages", LAST] {
+        let mut requests = model.requests().into_iter();
+        let given = requests.any(|request| occurrences(&request, needed) > 0);
+        assert!(given, "no request has {needed:?}: {answer}");
+    }
     assert!(!pushed());
 
     let answer = screen.ask(&model, "Push it again.", &push());

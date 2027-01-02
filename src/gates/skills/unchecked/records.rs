@@ -57,7 +57,7 @@ impl Records {
         }
     }
 
-    /// Record that an agent holding `skills` shipped each of `contents`.
+    /// Record that an agent holding `skills` shipped each of `contents`, once for the same skills.
     pub fn add(&self, contents: &[Content], skills: &BTreeSet<String>) -> Result<(), RecordError> {
         if contents.is_empty() {
             return Ok(());
@@ -66,6 +66,10 @@ impl Records {
         let names: Vec<&str> = skills.iter().map(String::as_str).collect();
         let shipment = names.join(" ") + "\n";
         for content in contents {
+            let shipments = self.shipments(content).unwrap_or_default();
+            if shipments.contains(skills) {
+                continue;
+            }
             let path = self.file(content);
             // In one write, so that two agents' shipments stay two lines.
             let written = fs::create_dir_all(path.parent().unwrap_or(&self.folder))
@@ -184,6 +188,6 @@ mod tests {
             .add(std::slice::from_ref(&new), &skills(&[]))
             .unwrap();
         assert_eq!(records.shipments(&old).unwrap(), Vec::new());
-        assert_eq!(records.shipments(&new).unwrap().len(), 3);
+        assert_eq!(records.shipments(&new).unwrap().len(), 2);
     }
 }

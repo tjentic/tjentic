@@ -12,7 +12,7 @@
 ### In 30 seconds
 
 - An agent **ships** a file when it runs `git push` or `tj review` on a branch that changes it. TJ's hook treats both as steps, and asks about each file whose content has no record yet.
-- An agent **answers for** a file it has written or committed since that file was last recorded. Before it ships, it gets the text of each skill it lacks, and is told to check each file it doesn't answer for. The step is stopped once for that.
+- An agent **answers for** a file it has written or committed since that file was last recorded. Before it ships, it gets the text of each skill it lacks, and is told to check each file it doesn't answer for. The step is stopped once for that, or once for each 100 files to check.
 - When the step goes ahead, the hook records, for each file the agent answers for, the skills that agent has.
 - `tj review` looks up the record of each file the pull request changes. One that is missing, or shows no agent with every skill that applies, stops the review before any status, so GitHub refuses the merge.
 - It is a new gate that ships at `warn`. A repository turns it to `refuse`, and a pull request that only changes that setting is never held to it.
@@ -230,8 +230,8 @@ Beside the launch's file, as the record of what an agent has had is kept today, 
 - **What it lists.** Every file that differs between the checkout's last commit and its merge base with the default branch as the remote last had it. A commit made on a local `main` is listed. Uncommitted work isn't shipped, so it isn't.
 - **What is open.** Those whose record shows no shipment holding every skill the session applies to the file: its always-on skills, and each other skill whose patterns match the path. A file already recorded asks nothing again, after a compaction or a restart too.
 - **What the agent lacks.** Of the open files: the skills it hasn't had, and the files it doesn't answer for.
-- **The mode** is the new gate's, read from the main branch of the repository being shipped. `refuse` stops the call once, with the text of each skill and the list of files to check, 100 at a time, and then counts the skills as had and the files as answered for. `warn` names both and lets the call go. `off` says nothing.
-- **The record.** When the call goes ahead, each open file the agent answers for gets one shipment: the session's always-on skills and what the agent has had. While the agent lacks a skill, which `warn` lets go, it still answers for the file, so shipping it again with the skill is recorded too.
+- **The mode** is the new gate's, read from the main branch of the repository being shipped. `refuse` stops the call, with the text of each skill and the list of files to check, and then counts the skills as had and the files as answered for. `warn` names both and lets the call go. `off` says nothing.
+- **The record.** When the call goes ahead, each open file the agent answers for gets one shipment: the session's always-on skills and what the agent has had. While the agent lacks a skill, which `warn` lets go, it still answers for that content, so shipping it again with the skill is recorded too.
 - **When it can't.** What the hook can't list or write stops nothing and is told to `tj report`, as every failure of the hook is. The content then has no record.
 
 ### 4.3 The records

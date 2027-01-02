@@ -62,6 +62,11 @@ impl<'a> Unready<'a> {
         self.files.iter().take(NAMED).map(|(content, _)| *content)
     }
 
+    /// The text that lists them, each with the skills that cover it.
+    pub fn listed(&self) -> Option<String> {
+        (!self.files.is_empty()).then(|| format!("Check these files:{}", Files(self)))
+    }
+
     /// How many more it will be asked to check.
     fn more(&self) -> usize {
         self.files.len().saturating_sub(NAMED)
@@ -86,24 +91,28 @@ impl<'a> Unready<'a> {
             .map(|broken| broken.map(Warning))
             .map_err(Refusal)
     }
+}
 
-    /// The files to check, each with the skills that cover it.
-    fn write_files(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (content, skills) in self.files.iter().take(NAMED) {
+/// A line for each file to check, with the skills that cover it.
+struct Files<'a>(&'a Unready<'a>);
+
+impl fmt::Display for Files<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (content, skills) in self.0.files.iter().take(NAMED) {
             write!(f, "\n- {}", content.path().visible())?;
             if !skills.is_empty() {
                 let skills: Vec<&str> = skills.iter().map(String::as_str).collect();
                 write!(f, ": {}", skills.join(", "))?;
             }
         }
-        match self.more() {
+        match self.0.more() {
             0 => Ok(()),
             more => write!(f, "\n\nTJ names {more} more the next time."),
         }
     }
 }
 
-/// The step is stopped once. The text of the skills goes with this.
+/// The step is stopped. The text of the skills and the list of files go with this.
 #[derive(Debug)]
 pub struct Refusal<'a>(pub Unready<'a>);
 
@@ -122,10 +131,10 @@ impl fmt::Display for Refusal<'_> {
         }
         if !self.0.files.is_empty() {
             f.write_str(
-                "\n\nYou neither wrote nor committed these since they were last shipped. Read \
-                 each one and check it against the skills beside it and those that are always on:",
+                "\n\nYou neither wrote nor committed the files listed with this message since \
+                 they were last shipped. Read each one and check it against the skills beside it \
+                 and those that are always on.",
             )?;
-            self.0.write_files(f)?;
         }
         f.write_str("\n\nFix and commit what differs, then make the same call again")?;
         if self.0.more() == 0 {
@@ -156,7 +165,7 @@ impl fmt::Display for Warning<'_> {
                 "\n\nCheck these, which you neither wrote nor committed since they were last \
                  shipped, against the skills beside them and those that are always on:",
             )?;
-            self.0.write_files(f)?;
+            write!(f, "{}", Files(&self.0))?;
         }
         f.write_str("\n\nThen fix what differs.")
     }

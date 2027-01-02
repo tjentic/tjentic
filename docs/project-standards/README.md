@@ -213,12 +213,12 @@ mode = "refuse"
 
 | Value | `git push` and `tj review` in a session | `tj review`, for a file with no such record |
 | --- | --- | --- |
-| `refuse` | Stopped once, with the text of each skill the agent lacks and the files it has to check, 100 at a time | Stops before any status, so GitHub refuses the merge |
+| `refuse` | Stopped, with the text of each skill the agent lacks and the files it has to check | Stops before any status, so GitHub refuses the merge |
 | `warn`, the default | Go ahead, naming both | Lists the files, and reviews |
 | `off` | Go ahead | Reviews |
 
 1. **An agent ships a file when it runs `git push` or `tj review`** on a branch that changes it, against the default branch as the remote last had it. TJ asks only about content that has no record yet.
-2. **The agent lacks** each skill that covers such a file and whose text it hasn't had, and each such file it hasn't written or committed since the file was last recorded. TJ tells it to check those files. The same call, made again, goes through.
+2. **The agent lacks** each skill that covers such a file and whose text it hasn't had, and each such file it hasn't written or committed since the file was last recorded. TJ tells it to check those files. The same call, made again, goes through, or is stopped for the next 100 where there are more.
 3. **TJ records what the agent held:** the session's always-on skills and every skill it has had, for each of those files as the last commit holds it.
 4. **`tj review` looks up each file the pull request adds or changes.** It passes when one agent held every always-on skill and every skill that covers the file, of the plugins the review applies. Two agents that each held half don't make up for each other.
 

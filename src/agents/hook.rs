@@ -686,7 +686,7 @@ fn decide(
                     given: unread.skills().map(ToString::to_string).collect(),
                     asked: Vec::new(),
                     reasons: vec![Refusal(unread).to_string()],
-                    texts: vec![texts],
+                    texts: vec![texts.to_string()],
                 });
             }
         }
@@ -696,7 +696,8 @@ fn decide(
         contents: Vec::new(),
         skills: launch.always_on.union(&knows.had).cloned().collect(),
         written: agent.written.clone(),
-        files: Vec::new(),
+        answers: Vec::new(),
+        worktrees: BTreeSet::new(),
     });
     if let Some(shipment) = &mut shipment {
         for folder in ships {
@@ -746,8 +747,9 @@ fn decide(
 struct Stop {
     /// What each gate that stops it says.
     reasons: Vec<String>,
-    texts: Vec<Skills>,
-    /// The skills those are the texts of.
+    /// What the agent needs in full: the skills' texts and the lists of files to check.
+    texts: Vec<String>,
+    /// The skills whose texts those give.
     given: Vec<String>,
     /// The files it asks the agent to check, as [`Agent::written`] holds them.
     asked: Vec<String>,
@@ -755,9 +757,7 @@ struct Stop {
 
 impl Stop {
     fn said(&self, carrier: Carrier) -> Value {
-        let texts = self.texts.iter().map(ToString::to_string);
-        let texts: Vec<String> = texts.filter(|text| !text.is_empty()).collect();
-        let text = (!texts.is_empty()).then(|| texts.join("\n\n"));
+        let text = (!self.texts.is_empty()).then(|| self.texts.join("\n\n"));
         carrier.refuse(&self.reasons.join("\n\n"), text.as_deref())
     }
 }
@@ -768,8 +768,10 @@ struct Shipment {
     contents: Vec<Content>,
     skills: BTreeSet<String>,
     written: Record,
-    /// The files, as [`Agent::written`] holds those the agent answers for no more.
-    files: Vec<String>,
+    /// What the agent answers for since, as [`Agent::written`] holds it.
+    answers: Vec<String>,
+    /// The roots of the worktrees asked about.
+    worktrees: BTreeSet<PathBuf>,
 }
 
 impl Shipment {
@@ -777,7 +779,7 @@ impl Shipment {
         self.records
             .add(&self.contents, &self.skills)
             .map_err(HookError::Shipment)?;
-        self.written.add(&self.files).map_err(HookError::Record)
+        self.written.add(&self.answers).map_err(HookError::Record)
     }
 }
 
@@ -797,6 +799,9 @@ impl Launch {
         let Some(worktree) = folder.worktree()? else {
             return Ok(None);
         };
+        if !shipment.worktrees.insert(worktree.root().to_path_buf()) {
+            return Ok(None);
+        }
         let settings = Settings::read(&worktree);
         let mode = settings
             .as_ref()
@@ -827,7 +832,13 @@ impl Launch {
             return Ok(None);
         };
         let path = |content: &Content| worktree.root().join(content.path());
-        let answers = |content: &Content| knows.written.contains(&path(content).key());
+        // The file as it is now, apart from what it may become.
+        let version = |content: &Content| path(content).join(content.blob().as_str());
+        let answers = |content: &Content| {
+            [path(content), version(content)]
+                .iter()
+                .any(|file| knows.written.contains(&file.key()))
+        };
         let given = stop.iter().flat_map(|stop| stop.given.iter().cloned());
         let given: BTreeSet<String> = given.collect();
         let step = shipping::step(&unchecked);
@@ -843,7 +854,7 @@ impl Launch {
             Ok(None) => {}
             Ok(Some(shipping::Warning(unready))) => {
                 // By its content too, since another's later change to the file is another matter.
-                let named = |content: &Content| path(content).join(content.blob().as_str()).key();
+                let named = |content: &Content| version(content).key();
                 let unready = unready.only(
                     |skill| !knows.named.contains(&skill.to_string()),
                     |content| !knows.named.contains(&named(content)),
@@ -868,17 +879,24 @@ impl Launch {
                     stop.given.extend(unready.skills().map(ToString::to_string));
                     let asked = unready.named().map(|file| path(file).answered());
                     stop.asked.extend(asked);
+                    let texts = Some(texts.to_string()).filter(|texts| !texts.is_empty());
+                    stop.texts.extend(unready.listed().into_iter().chain(texts));
                     stop.reasons.push(shipping::Refusal(unready).to_string());
-                    stop.texts.push(texts);
                 }
             }
         }
         for content in unchecked.contents().filter(|content| answers(content)) {
-            // While it lacks a skill, it still answers for the file, to ship it again with that.
+            // While it lacks a skill, it answers for the file as it is, to ship that again with it.
             let mut covering = applied.covering(content.path());
-            if covering.all(|skill| knows.had(skill)) {
-                shipment.files.push(path(content).unanswered());
-            }
+            let version = version(content);
+            shipment.answers.extend([
+                path(content).unanswered(),
+                if covering.all(|skill| knows.had(skill)) {
+                    version.unanswered()
+                } else {
+                    version.answered()
+                },
+            ]);
             shipment.contents.push(content.clone());
         }
         Ok(warning)
@@ -1210,8 +1228,8 @@ struct Agent {
     had: Record,
     /// What a warning named, so that it is told once: skills, and files by their key.
     named: Record,
-    /// The files it answers for: a line adds each it wrote, committed or was asked to check, and
-    /// one takes it out once it shipped it.
+    /// The files it answers for: a line adds each it wrote, committed or was asked to check, or
+    /// one version of it that it shipped without a skill, and one takes it out once it shipped it.
     written: Record,
 }
 

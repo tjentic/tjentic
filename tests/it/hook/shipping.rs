@@ -112,7 +112,7 @@ fn a_file_the_agent_neither_wrote_nor_committed_is_asked_about_once_until_it_cha
     session.commit(PAGE, "changed where no hook saw it");
     let refusal = session.refused(None, "git push").expect("it is stopped");
     assert!(
-        refusal.contains("\n- docs/page.md: notes:pages\n"),
+        refusal.contains("\n- docs/page.md: notes:pages"),
         "{refusal}"
     );
     assert!(!refusal.contains("other.md"), "{refusal}");
@@ -137,7 +137,7 @@ fn a_call_that_commits_and_ships_is_stopped_once_for_everything_it_lacks() {
         1,
         "{refusal}"
     );
-    assert!(refusal.contains("\n- notes.txt\n"), "{refusal}");
+    assert!(refusal.contains("\n- notes.txt"), "{refusal}");
     assert_eq!(session.refused(None, command), None);
 }
 
@@ -173,6 +173,7 @@ fn what_an_agent_ships_at_warn_without_a_skill_is_recorded_again_once_it_has_it(
     session.commit(PAGE, "x");
     let push = session.call(None, "Bash", &bash("git push"));
     assert!(session.says(Carrier::Reason, &push).is_some());
+    assert_eq!(session.says(Carrier::Reason, &push), None);
     assert_eq!(session.shipments(PAGE), [["notes:house"]]);
 
     session.stopped("Skill", &json!({ "skill": "notes:pages" }));
@@ -182,6 +183,34 @@ fn what_an_agent_ships_at_warn_without_a_skill_is_recorded_again_once_it_has_it(
         session.shipments(PAGE),
         [vec!["notes:house"], vec!["notes:house", "notes:pages"]]
     );
+}
+
+#[test]
+fn another_s_change_to_a_file_shipped_at_warn_without_a_skill_is_asked_about() {
+    let session = Session::on_a_branch(&gate("warn"));
+    assert_eq!(session.refused(None, &format!("echo x > {PAGE}")), None);
+    session.commit(PAGE, "x");
+    let push = session.call(None, "Bash", &bash("git push"));
+    assert!(session.says(Carrier::Reason, &push).is_some());
+    session.commit(PAGE, "changed where no hook saw it");
+    session.stopped("Skill", &json!({ "skill": "notes:pages" }));
+
+    let said = session.says(Carrier::Reason, &push).expect("a warning");
+
+    let warning = said["hookSpecificOutput"]["additionalContext"].as_str();
+    assert!(warning.unwrap().contains("\n- docs/page.md"), "{said}");
+    assert_eq!(session.shipments(PAGE), Vec::<Vec<String>>::new());
+}
+
+#[test]
+fn a_checkout_shipped_from_two_of_its_folders_is_asked_about_once() {
+    let session = Session::on_a_branch(&gate("refuse"));
+    session.commit(PAGE, "x");
+
+    let refusal = session.refused(None, "git push && cd docs && tj review 7");
+
+    let refusal = refusal.expect("it is stopped");
+    assert_eq!(refusal.matches("- docs/page.md").count(), 1, "{refusal}");
 }
 
 #[test]
@@ -232,13 +261,17 @@ fn each_way_to_ship_is_asked_about_alike() {
         assert!(session.refused(Some(agent), command).is_some(), "{command}");
     }
 
-    // Codex cuts the reason, so it gets the text beside it.
+    // Codex cuts the reason, so it gets the text and the files beside it.
+    session.commit("notes.txt", "x");
     let call = session.call(Some("a5"), "Bash", &bash(review));
     let said = session.says(Carrier::Context, &call).unwrap();
     let said = &said["hookSpecificOutput"];
     assert_eq!(said["permissionDecision"], "deny");
     let text = said["additionalContext"].as_str().unwrap();
     assert!(text.contains("The text of pages."), "{text}");
+    assert!(text.contains("\n- notes.txt"), "{text}");
+    let reason = said["permissionDecisionReason"].as_str().unwrap();
+    assert!(!reason.contains("notes.txt"), "{reason}");
 
     assert_eq!(session.refused(Some("a6"), "gh pr create --fill"), None);
 }

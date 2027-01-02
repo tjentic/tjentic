@@ -7,11 +7,16 @@ use crate::{
         trust::Trust,
     },
     app,
+    domain::plugin::Managed,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use serde_with::{DefaultOnError, DeserializeFromStr, serde_as};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    mem,
+    path::{Path, PathBuf},
+};
 use strum::EnumString;
 use uuid::Uuid;
 
@@ -129,9 +134,12 @@ impl Input {
     }
 }
 
+/// Add TJ's `settings` to `params`, which open a thread. `chosen` are the plugins the app server's
+/// own arguments name, which TJ turns off where the thread's project has their marketplace pinned.
 pub(super) fn configure(
     params: &mut Value,
     settings: &Settings,
+    chosen: &BTreeSet<String>,
 ) -> Result<(Option<app::Access>, Option<String>)> {
     let config = &mut params["config"];
     if config.is_null() {
@@ -140,7 +148,14 @@ pub(super) fn configure(
     if !config.is_object() {
         return Err("Codex config must be an object".into());
     }
-    app_plugins(config);
+    if !matches!(config["plugins"], Value::Null | Value::Object(_)) {
+        return Err("Codex config.plugins must be an object".into());
+    }
+    let managed = Managed::from(&settings.managed);
+    app_plugins(config, &managed);
+    for identity in chosen.iter().filter(|identity| managed.covers(identity)) {
+        config["plugins"][identity] = json!({"enabled":false});
+    }
     let (access, host) = servers(config)?;
     let own = settings
         .config
@@ -150,8 +165,18 @@ pub(super) fn configure(
     for server in own.keys().filter_map(|key| server_field(key)) {
         remove_server(table, server.0);
     }
+    if own.contains_key("hooks") {
+        let hooks = &mut config["hooks"];
+        if !hooks.is_object() {
+            *hooks = json!({});
+        }
+        // So that the app's `hooks.PreToolUse` is found too.
+        one_form(config)?;
+    }
     for (k, v) in own {
-        if k == "plugins" || k == "projects" || k == "hooks" {
+        if k == "hooks" {
+            add_hooks(&mut config[k], v);
+        } else if k == "plugins" || k == "projects" {
             json_patch::merge(&mut config[k], v);
         } else {
             config[k] = v.clone();
@@ -171,6 +196,83 @@ pub(super) fn configure(
             .join("\n\n")
     );
     Ok((access, host))
+}
+
+/// Take from `params`, which opened a thread, what a turn or an update can have changed since, so
+/// that Codex loads the thread with what it saved of those.
+pub(super) fn keep_changed(params: &mut Value) {
+    const CHANGED: [&str; 10] = [
+        "approvalPolicy",
+        "approvalsReviewer",
+        "history",
+        "model",
+        "modelProvider",
+        "path",
+        "permissions",
+        "personality",
+        "sandbox",
+        "serviceTier",
+    ];
+    /// The same as settings, which can be tables.
+    const CHANGED_SETTINGS: [&str; 10] = [
+        "approval_policy",
+        "approvals_reviewer",
+        "default_permissions",
+        "model",
+        "model_provider",
+        "model_reasoning_effort",
+        "personality",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "service_tier",
+    ];
+    if let Some(params) = params.as_object_mut() {
+        params.retain(|key, _| !CHANGED.contains(&key.as_str()));
+    }
+    if let Some(config) = params["config"].as_object_mut() {
+        config.retain(|key, _| {
+            let setting = key.split_once('.').map_or(key.as_str(), |(table, _)| table);
+            !CHANGED_SETTINGS.contains(&setting)
+        });
+    }
+}
+
+/// Add TJ's `own` hooks to the app's `hooks`, after its own for the same event, so that both run
+/// and those the app or the user trusts keep their keys.
+fn add_hooks(hooks: &mut Value, own: &Value) {
+    let mut trusted = own["state"].clone();
+    for (event, groups) in own.as_object().into_iter().flatten() {
+        if event == "state" {
+            continue;
+        }
+        let (Some(theirs), Some(groups)) = (hooks[event].as_array_mut(), groups.as_array()) else {
+            hooks[event] = groups.clone();
+            continue;
+        };
+        if let Some(state) = trusted.as_object_mut() {
+            *state = mem::take(state)
+                .into_iter()
+                .map(|(key, hash)| (moved(&key, event, theirs.len()).unwrap_or(key), hash))
+                .collect();
+        }
+        theirs.extend(groups.iter().cloned());
+    }
+    if !trusted.is_null() {
+        json_patch::merge(&mut hooks["state"], &trusted);
+    }
+}
+
+/// The key in `hooks.state` of the hook `key`, once `places` groups come before its own, or `None`
+/// for a hook that isn't among the `event`'s in the settings TJ gives. Codex keys each hook
+/// [by its place](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/hooks/src/lib.rs#L125),
+/// as in `/<session-flags>/config.toml:pre_tool_use:0:0`.
+fn moved(key: &str, event: &str, places: usize) -> Option<String> {
+    let mut parts = key.rsplitn(4, ':');
+    let (hook, group) = (parts.next()?, parts.next()?.parse::<usize>().ok()?);
+    let (label, source) = (parts.next()?, parts.next()?);
+    let ours =
+        source.contains("<session-flags>") && label.replace('_', "").eq_ignore_ascii_case(event);
+    ours.then(|| format!("{source}:{label}:{}:{hook}", group + places))
 }
 
 /// The server and field that the dotted setting `key` names, if it names both.
@@ -193,6 +295,20 @@ fn remove_server(table: &mut Map<String, Value>, name: &str) {
 /// takes the settings in no fixed order, so a table can replace the fields named beside it.
 fn one_form(config: &mut Value) -> Result<()> {
     let table = config.as_object_mut().ok_or("invalid Codex settings")?;
+    // A feature is on or off, or a table that says so in `enabled`.
+    let is_feature_with_fields = |key: &String| {
+        let fields = format!("{key}.");
+        key.starts_with("features.") && table.keys().any(|other| other.starts_with(&fields))
+    };
+    let features: Vec<_> = table
+        .iter()
+        .filter(|(key, on)| on.is_boolean() && is_feature_with_fields(key))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in features {
+        let on = table.remove(&key).ok_or("missing Codex setting")?;
+        table.insert(format!("{key}.enabled"), on);
+    }
     let dotted: Vec<_> = table
         .keys()
         .filter(|key| {
@@ -211,6 +327,8 @@ fn one_form(config: &mut Value) -> Result<()> {
         for part in parts {
             if slot.is_null() {
                 *slot = json!({});
+            } else if slot.is_boolean() && key.starts_with("features.") {
+                *slot = json!({"enabled": slot.take()});
             }
             slot = slot
                 .as_object_mut()
@@ -308,9 +426,9 @@ fn servers(config: &mut Value) -> Result<(Option<app::Access>, Option<String>)> 
 }
 
 /// Send changed standards once, alongside the app's own context.
-// WORKAROUND(Codex 0.172.0, https://github.com/tjentic/tjentic/issues/853): a loaded thread keeps
-// its old developer instructions until it compacts, whatever a resume gives it. Remove when a
-// resumed thread's next turn follows the developer instructions the resume named.
+// WORKAROUND(Codex 0.172.0, https://github.com/openai/codex/issues/19045): a resumed thread
+// keeps its old developer instructions, one that was still loaded even after it compacts. Remove
+// when its next turn follows the developer instructions the resume named.
 pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
     let context = &mut params["additionalContext"];
     if context.is_null() {
@@ -323,33 +441,44 @@ pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
     while context.contains_key(&key) {
         key.push('-');
     }
-    let update = format!("These project standards replace the previous TJ standards.\n{text}");
-    context.insert(key, json!({"kind":"application", "value":update}));
+    context.insert(key, json!({"kind":"application", "value":replacing(text)}));
     Ok(())
 }
 
-fn app_plugins(config: &mut Value) {
+/// What a thread reads when its standards change to `text`, which is empty where its project selects
+/// none any more.
+pub(super) fn replacing(text: &str) -> String {
+    if text.is_empty() {
+        return "The TJ standards earlier in this conversation no longer apply, because this project \
+                selects none now."
+            .to_owned();
+    }
+    format!("These project standards replace the previous TJ standards.\n{text}")
+}
+
+fn app_plugins(config: &mut Value, managed: &Managed) {
     if let Some(table) = config.as_object_mut() {
         if let Some(plugins) = table.get_mut("plugins") {
-            relay::app_plugins(plugins);
+            relay::app_plugins(plugins, managed);
         }
         // Codex also accepts dotted overrides alongside whole tables.
-        table.retain(|key, _| !names_managed_plugin(key));
+        table.retain(|key, _| !named_plugin(key).is_some_and(|name| relay::managed(name, managed)));
     }
 }
 
-/// Whether the dotted setting `key` is about a plugin whose loading TJ decides.
-fn names_managed_plugin(key: &str) -> bool {
-    key.strip_prefix("plugins.").is_some_and(|name| {
-        let identity = name.strip_suffix(".enabled").unwrap_or(name);
-        relay::managed(identity.trim_matches(['"', '\'']))
-    })
+/// The plugin the dotted setting `key` is about, if any.
+fn named_plugin(key: &str) -> Option<&str> {
+    let name = key.strip_prefix("plugins.")?;
+    let identity = name.strip_suffix(".enabled").unwrap_or(name);
+    Some(identity.trim_matches(['"', '\'']))
 }
 
-/// The app server's own `args`, without the settings that choose a plugin whose loading TJ
-/// decides. They would apply to every thread, whatever its project selects.
-pub(super) fn arguments(args: Vec<String>) -> Vec<String> {
+/// The app server's own `args`, without the settings that choose a TJ copy of a plugin, and the
+/// other plugins they name. They apply to every thread, whatever its project selects, so
+/// [`configure`] turns off those a thread's project has pinned.
+pub(super) fn arguments(args: Vec<String>) -> (Vec<String>, BTreeSet<String>) {
     let mut kept = Vec::with_capacity(args.len());
+    let mut chosen = BTreeSet::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--" {
@@ -365,7 +494,7 @@ pub(super) fn arguments(args: Vec<String>) -> Vec<String> {
         };
         match setting {
             Some(setting) => {
-                if let Some(setting) = without_managed_plugins(setting) {
+                if let Some(setting) = without_copies(setting, &mut chosen) {
                     kept.extend(["-c".to_owned(), setting]);
                 }
             }
@@ -373,17 +502,26 @@ pub(super) fn arguments(args: Vec<String>) -> Vec<String> {
         }
     }
     kept.extend(args);
-    kept
+    (kept, chosen)
 }
 
-/// The `key=value` setting without TJ's plugins, or `None` when nothing else is left of it.
-fn without_managed_plugins(setting: String) -> Option<String> {
+/// The `key=value` setting without TJ's copies, or `None` when nothing else is left of it. Every
+/// other plugin it names goes into `chosen`.
+fn without_copies(setting: String, chosen: &mut BTreeSet<String>) -> Option<String> {
     let Some((key, value)) = setting.split_once('=') else {
         return Some(setting);
     };
+    let none = Managed::default();
+    let mut keep = |identity: &str| {
+        let kept = !relay::managed(identity, &none);
+        if kept {
+            chosen.insert(identity.to_owned());
+        }
+        kept
+    };
     let key = key.trim();
-    if names_managed_plugin(key) {
-        return None;
+    if let Some(identity) = named_plugin(key) {
+        return keep(identity).then_some(setting);
     }
     if key != "plugins" {
         return Some(setting);
@@ -393,7 +531,7 @@ fn without_managed_plugins(setting: String) -> Option<String> {
         return Some(setting);
     };
     if let Some(plugins) = table.get_mut(key).and_then(toml::Value::as_table_mut) {
-        plugins.retain(|identity, _| !relay::managed(identity));
+        plugins.retain(|identity, _| keep(identity));
     }
     table.get(key).map(|plugins| format!("{key}={plugins}"))
 }
@@ -523,20 +661,40 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_loaded_again_keeps_what_was_changed_since_the_app_opened_it() {
+        let mut params = json!({
+            "cwd":"/work", "model":"old", "approvalPolicy":"never",
+            "config":{
+                "model_reasoning_effort":"low", "approval_policy":"never",
+                "sandbox_mode":"danger-full-access",
+                "sandbox_workspace_write":{"network_access":true},
+                "sandbox_workspace_write.network_access":true,
+                "model_verbosity":"low", "mcp_servers.t3-code":{"url":"http://localhost"}
+            }
+        });
+        keep_changed(&mut params);
+        assert_eq!(
+            params,
+            json!({"cwd":"/work","config":{
+                "model_verbosity":"low", "mcp_servers.t3-code":{"url":"http://localhost"}}})
+        );
+    }
+
+    #[test]
     fn only_unrelated_app_plugin_overrides_survive() {
         let mut config = json!({
             "plugins": {
-                "other@tommystandards":{"enabled":true},
-                "old@tjentic-rust":{"enabled":true},
+                "other@acme":{"enabled":true},
                 "other@tj-0123456789abcdef-0000000007":{"enabled":true},
                 "extra@elsewhere":{"enabled":true}
             },
-            "plugins.other@tommystandards.enabled":true,
-            "plugins.\"old@tjentic\".enabled":true,
+            "plugins.other@acme.enabled":true,
+            "plugins.\"quoted@acme\".enabled":true,
             "plugins.extra@elsewhere.enabled":true,
             "features.plugins":true
         });
-        app_plugins(&mut config);
+        let managed = Managed::new(Some("acme".to_owned()), BTreeSet::new());
+        app_plugins(&mut config, &managed);
         assert_eq!(
             config,
             json!({
@@ -548,34 +706,55 @@ mod tests {
     }
 
     #[test]
-    fn the_app_servers_own_arguments_cannot_choose_a_managed_plugin() {
+    fn a_plugin_the_app_servers_own_arguments_choose_is_off_where_its_marketplace_is_pinned() {
         let args = [
             "-c",
-            "plugins.\"old@tjentic\".enabled=true",
+            "plugins.\"notes@tj-0123456789abcdef-0000000007\".enabled=true",
             "app-server",
-            "--config=plugins.other@tommystandards.enabled=true",
+            "--config=plugins.other@acme.enabled=true",
             "-cmodel=\"x\"",
             "--config",
-            "plugins={\"old@tjentic\"={enabled=true},\"extra@elsewhere\"={enabled=true}}",
+            "plugins={\"notes@tj-0123456789abcdef-0000000007\"={enabled=true},\"extra@elsewhere\"={enabled=true}}",
             "--",
             "-c",
-            "plugins.old@tjentic.enabled=true",
+            "plugins.last@acme.enabled=true",
         ];
-        let kept = arguments(args.map(str::to_owned).to_vec());
+        let (kept, chosen) = arguments(args.map(str::to_owned).to_vec());
 
         assert_eq!(
             kept,
             [
                 "app-server",
                 "-c",
+                "plugins.other@acme.enabled=true",
+                "-c",
                 "model=\"x\"",
                 "-c",
                 "plugins={ \"extra@elsewhere\" = { enabled = true } }",
                 "--",
                 "-c",
-                "plugins.old@tjentic.enabled=true",
+                "plugins.last@acme.enabled=true",
             ]
         );
+        for (pinned, off) in [
+            (Some("acme"), json!({"other@acme":{"enabled":false}})),
+            (None, Value::Null),
+        ] {
+            let managed = Managed::new(pinned.map(str::to_owned), BTreeSet::new());
+            let settings = Settings {
+                config: json!({}),
+                managed: (&managed).into(),
+                ..Settings::default()
+            };
+            let mut params = json!({});
+
+            configure(&mut params, &settings, &chosen).unwrap();
+
+            assert_eq!(params["config"]["plugins"], off);
+
+            let mut malformed = json!({"config": {"plugins": []}});
+            assert!(configure(&mut malformed, &settings, &chosen).is_err());
+        }
     }
 
     #[test]
@@ -583,7 +762,9 @@ mod tests {
         let [state, root] = [(); 2].map(|()| tempfile::tempdir().unwrap());
         let trust = Trust::new(state.path(), None, [".codex"]);
         // A folder with nothing an agent reads needs no yes.
-        std::fs::create_dir(root.path().join(".codex")).unwrap();
+        let read = root.path().join(".codex");
+        std::fs::create_dir(&read).unwrap();
+        std::fs::write(read.join("config.toml"), "").unwrap();
         for named in [
             json!({"dynamicTools":[{"inputSchema":{"properties":{"cwd":{"type":"string"}}}}]}),
             json!({"outputSchema":{"properties":{"cwd":{"type":"string"}}}}),
@@ -630,7 +811,7 @@ mod tests {
             "model_reasoning_effort":"high"
         }});
 
-        configure(&mut params, &settings).unwrap();
+        configure(&mut params, &settings, &BTreeSet::new()).unwrap();
 
         assert_eq!(
             params["config"],
@@ -647,6 +828,73 @@ mod tests {
                 "model_reasoning_effort":"high"
             })
         );
+    }
+
+    #[test]
+    fn a_feature_an_app_turns_on_stays_on_beside_tj_s_settings_of_it() {
+        let settings = Settings {
+            config: json!({"features.code_mode.direct_only_tool_namespaces":["mcp__tj"]}),
+            ..Settings::default()
+        };
+        for (given, expected) in [
+            (
+                json!({"features":{"code_mode":true}}),
+                json!({"features":{"code_mode":{
+                    "enabled":true, "direct_only_tool_namespaces":["mcp__tj"]}}}),
+            ),
+            (
+                json!({"features.code_mode":true}),
+                json!({"features.code_mode.enabled":true,
+                    "features.code_mode.direct_only_tool_namespaces":["mcp__tj"]}),
+            ),
+        ] {
+            let mut params = json!({"config":given});
+            configure(&mut params, &settings, &BTreeSet::new()).unwrap();
+            assert_eq!(params["config"], expected);
+        }
+    }
+
+    #[test]
+    fn an_app_s_hooks_stay_before_tj_s_whose_trust_follows_their_new_places() {
+        let group = |command: &str| json!({"hooks":[{"type":"command","command":command}]});
+        let settings = Settings {
+            config: json!({"hooks":{
+                "PreToolUse":[group("tj")],
+                "PostCompact":[group("tj")],
+                "state":{
+                    "/<session-flags>/config.toml:pre_tool_use:0:0":{"trusted_hash":"pre"},
+                    "/<session-flags>/config.toml:post_compact:0:0":{"trusted_hash":"post"},
+                    "notes@tj:hooks/hooks.json:pre_tool_use:0:0":{"trusted_hash":"plugin"}
+                }
+            }}),
+            ..Settings::default()
+        };
+        let theirs = json!([group("one"), group("two")]);
+        let state = json!({"/<session-flags>/config.toml:pre_tool_use:0:0":{"trusted_hash":"app"}});
+        for config in [
+            json!({"hooks":{"PreToolUse":theirs,"Stop":[group("stop")],"state":state}}),
+            json!({"hooks":{"state":state},"hooks.PreToolUse":theirs,"hooks.Stop":[group("stop")]}),
+        ] {
+            let mut params = json!({"config":config});
+
+            configure(&mut params, &settings, &BTreeSet::new()).unwrap();
+
+            assert_eq!(
+                params["config"],
+                json!({"hooks":{
+                    "PreToolUse":[group("one"),group("two"),group("tj")],
+                    "PostCompact":[group("tj")],
+                    "Stop":[group("stop")],
+                    "state":{
+                        "/<session-flags>/config.toml:pre_tool_use:0:0":{"trusted_hash":"app"},
+                        "/<session-flags>/config.toml:pre_tool_use:2:0":{"trusted_hash":"pre"},
+                        "/<session-flags>/config.toml:post_compact:0:0":{"trusted_hash":"post"},
+                        "notes@tj:hooks/hooks.json:pre_tool_use:0:0":{"trusted_hash":"plugin"}
+                    }
+                }}),
+                "{config}"
+            );
+        }
     }
 
     #[test]
@@ -707,6 +955,7 @@ mod tests {
                 "delegate_task",
                 "t3_thread_launch",
                 "t3_thread_configure",
+                "t3_thread_transfer",
             ];
             assert_eq!(disabled.len(), expected.len());
             for name in expected {

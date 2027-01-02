@@ -1,10 +1,11 @@
 //! Handoffs from and to chats of the pinned Claude Code, through the same T3 Code stand-in.
 
-use super::{App, Model, Profile, endpoint, fail_commits, install, launch, project};
+use super::{App, Model, Profile, endpoint, fail_commits, install, judged, plugins, project};
 use crate::local_github::GitHub;
 use serde_json::{Value, json};
 use std::{
-    env, fs, os::unix::fs::PermissionsExt as _, path::Path, sync::mpsc::Receiver, time::Duration,
+    env, fs, iter, os::unix::fs::PermissionsExt as _, path::Path, sync::mpsc::Receiver,
+    time::Duration,
 };
 use tj::{domain::session::Handle, sqlite::Store};
 use uuid::Uuid;
@@ -23,7 +24,7 @@ impl Host {
         let folder = project(&profile, "notes");
         Self {
             profile,
-            github: launch::skills_github(),
+            github: plugins::github(),
             folder,
         }
     }
@@ -49,27 +50,41 @@ impl Host {
 
     /// Hand off from the chat `sender`, with `programs` first on `PATH`, and return the transfer.
     fn handoff(&self, sender: Uuid, programs: Option<&Path>) -> Uuid {
-        let mut command = self.profile.command(self.profile.folder("program/tj"));
-        if let Some(programs) = programs {
-            let path = command
-                .get_envs()
-                .find_map(|(name, value)| (name == "PATH").then_some(value).flatten())
-                .map(ToOwned::to_owned)
-                .unwrap();
-            let path = [programs.to_path_buf()]
-                .into_iter()
-                .chain(env::split_paths(&path));
-            command.env("PATH", env::join_paths(path).unwrap());
-        }
-        let result = command
-            .current_dir(&self.folder)
-            .env("CLAUDE_CODE_SESSION_ID", sender.to_string())
-            .env("CLAUDECODE", "1")
-            .env("T3CODE_THREAD_ID", "sender")
-            .args(["handoff", "Check the sender", "--title", "Check sender"])
-            .args(["--lane", "L1", "--reason", "Shared session behaviour"])
-            .output()
-            .unwrap();
+        let task = ["Check the sender", "--title", "Check sender"];
+        self.offer(sender, programs, &task)
+    }
+
+    /// Hand off to the closed chat `to`, as [`Self::handoff`] does to a new one.
+    fn handoff_to(&self, sender: Uuid, to: Uuid) -> Uuid {
+        let to = to.to_string();
+        let task = ["Go on there", "--title", "Go on", "--to", &to];
+        self.offer(sender, None, &task)
+    }
+
+    fn offer(&self, sender: Uuid, programs: Option<&Path>, task: &[&str]) -> Uuid {
+        let offer = || {
+            let mut command = self.profile.command(self.profile.folder("program/tj"));
+            if let Some(programs) = programs {
+                let path = command
+                    .get_envs()
+                    .find_map(|(name, value)| (name == "PATH").then_some(value).flatten())
+                    .map(ToOwned::to_owned)
+                    .unwrap();
+                let path = [programs.to_path_buf()]
+                    .into_iter()
+                    .chain(env::split_paths(&path));
+                command.env("PATH", env::join_paths(path).unwrap());
+            }
+            command
+                .current_dir(&self.folder)
+                .env("CLAUDE_CODE_SESSION_ID", sender.to_string())
+                .env("CLAUDECODE", "1")
+                .env("T3CODE_THREAD_ID", "sender")
+                .arg("handoff")
+                .args(task);
+            command
+        };
+        let result = judged(offer).output().unwrap();
         assert!(result.status.success(), "{result:?}");
         let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
         receipt["transfer"].as_str().unwrap().parse().unwrap()
@@ -98,7 +113,7 @@ impl Host {
 }
 
 /// Send `prompt` and return how the turn ended.
-fn turn(app: &mut App, id: Uuid, prompt: &str) -> Value {
+pub(super) fn turn(app: &mut App, id: impl serde::Serialize, prompt: &str) -> Value {
     app.send(
         &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
         "message":{"role":"user","content":prompt}}),
@@ -236,6 +251,183 @@ fn a_message_sent_before_claude_starts_on_a_handoff_waits_for_it() {
 
 #[test]
 #[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_handoff_withdrawn_before_claude_starts_on_it_frees_the_chat_and_the_work() {
+    for (request, unrecorded, identified) in [
+        ("cancel_async_message", false, true),
+        ("cancel_async_message", true, true),
+        ("interrupt", false, true),
+        // An app needn't give its messages UUIDs.
+        ("interrupt", false, false),
+    ] {
+        let model = Model::start();
+        let host = Host::new(&model);
+        let sender = Uuid::new_v4();
+        let (mut app, opened) = host.chat("--session-id", sender, "sender");
+        assert_eq!(turn(&mut app, sender, "sender ready")["is_error"], false);
+        let transfer = host.handoff(sender, None);
+        let launch = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+        let assignment = launch["message"].as_str().unwrap();
+        let id = Uuid::new_v4();
+        let claude = read_the_withdrawal_too(&host.profile);
+        let (mut chat, _) = host.chat("--session-id", id, "new-thread");
+
+        let failing = unrecorded.then(|| fail_commits(&host.profile));
+        if let Some(failing) = &failing {
+            fs::write(failing, "\"Assignment\"\n").unwrap();
+        }
+
+        let withdrawn = Uuid::new_v4();
+        let held = Uuid::new_v4();
+        let sent = [(assignment, withdrawn), ("and one mistake", held)];
+        let sent = &sent[..if request == "interrupt" { 2 } else { 1 }];
+        for (prompt, uuid) in sent {
+            let mut message = json!({"type":"user","session_id":id,"parent_tool_use_id":null,
+                "message":{"role":"user","content":prompt}});
+            if identified {
+                message["uuid"] = json!(uuid);
+            }
+            chat.send(&message);
+        }
+        chat.send(&json!({"type":"control_request","request_id":"withdraw",
+            "request":{"subtype":request,"message_uuid":withdrawn,"cancel_queued":true}}));
+        if request == "interrupt" {
+            let receipt = chat.until(|message| message["type"] == "control_response");
+            let cancelled = &receipt["response"]["response"]["cancelled"];
+            if identified {
+                assert_eq!(*cancelled, json!([withdrawn, held]), "{receipt}");
+            } else {
+                assert_eq!(cancelled.as_array().map(Vec::len), Some(2), "{receipt}");
+            }
+        }
+
+        let next = turn(&mut chat, id, "something else");
+        assert_eq!(next["is_error"], false, "{request}: {next}");
+        assert!(model.request_with("something else").is_some(), "{request}");
+        for (prompt, _) in sent {
+            assert!(model.request_with(prompt).is_none(), "{request}: {prompt}");
+        }
+        if let Some(failing) = failing {
+            fs::remove_file(failing).unwrap();
+        }
+        fs::remove_file(claude).unwrap();
+        drop(chat);
+        let (mut chat, _) = host.chat("--resume", id, "new-thread");
+        assert_eq!(turn(&mut chat, id, "continue")["is_error"], false);
+        assert_eq!(host.receiver(transfer), None, "{request}");
+        let other = Uuid::new_v4();
+        let (mut taker, _) = host.chat("--session-id", other, "other-thread");
+        assert_eq!(turn(&mut taker, other, assignment)["is_error"], false);
+        assert_eq!(host.receiver(transfer), Some(other), "{request}");
+    }
+}
+
+/// Put a `claude` first on `PATH` that runs `chat` in place of the pinned one, `$claude`, for each
+/// chat until it is removed.
+fn replace_claude(profile: &Profile, chat: &str) -> std::path::PathBuf {
+    let claude = profile.bin().join("claude");
+    assert!(!claude.exists());
+    let real = which::which("claude").unwrap();
+    let script = format!(
+        "#!/bin/sh\nclaude='{}'\ncase \"$*\" in *stream-json*) ;; *) exec \"$claude\" \"$@\" ;; esac\n{chat}\n",
+        real.display()
+    );
+    fs::write(&claude, script).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    claude
+}
+
+/// Have each chat of the `claude` returned, until it is removed, read a handoff together with the
+/// request after it. Claude would otherwise start on the handoff first on a busy computer.
+fn read_the_withdrawal_too(profile: &Profile) -> std::path::PathBuf {
+    replace_claude(
+        profile,
+        // TJ's own request to initialize the chat comes before both.
+        r#"IFS= read -r initialize; IFS= read -r handoff; IFS= read -r withdrawal
+{ printf '%s\n' "$initialize" "$handoff" "$withdrawal"; cat; } | "$claude" "$@""#,
+    )
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_withdrawal_tj_could_not_record_is_recorded_before_the_next_turn() {
+    let model = Model::start();
+    let host = Host::new(&model);
+    let sender = Uuid::new_v4();
+    let (mut app, opened) = host.chat("--session-id", sender, "sender");
+    assert_eq!(turn(&mut app, sender, "sender ready")["is_error"], false);
+    let kept = host.handoff(sender, None);
+    let launch = opened.recv_timeout(Duration::from_secs(2)).unwrap();
+    let assignment = launch["message"].as_str().unwrap();
+    let id = Uuid::new_v4();
+    let (mut chat, _) = host.chat("--session-id", id, "new-thread");
+    // The chat has this one, though Claude couldn't answer it.
+    model.refuse(Some(assignment));
+    assert_eq!(turn(&mut chat, id, assignment)["is_error"], true);
+    model.refuse(None);
+    drop(chat);
+    let withdrawn = host.handoff_to(sender, id);
+    let sent = next_message(&opened);
+    read_the_withdrawal_too(&host.profile);
+    let (mut chat, _) = host.chat("--resume", id, "new-thread");
+    let failing = fail_commits(&host.profile);
+    fs::write(&failing, "\"Assignment\"\n").unwrap();
+    let uuid = Uuid::new_v4();
+    chat.send(
+        &json!({"type":"user","session_id":id,"parent_tool_use_id":null,"uuid":uuid,
+        "message":{"role":"user","content":sent}}),
+    );
+    chat.send(&json!({"type":"control_request","request_id":"withdraw",
+        "request":{"subtype":"cancel_async_message","message_uuid":uuid}}));
+    chat.until(|message| message["command_uuid"] == json!(uuid) && message["state"] == "cancelled");
+    fs::remove_file(failing).unwrap();
+
+    let next = turn(&mut chat, id, "continue");
+
+    assert_eq!(next["is_error"], false, "{next}");
+    assert_eq!(host.receiver(kept), Some(id));
+    assert_eq!(host.receiver(withdrawn), None);
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
+fn a_chat_killed_before_claude_reads_its_handoff_reopens_without_it() {
+    let model = Model::start();
+    let host = Host::new(&model);
+    let sender = Uuid::new_v4();
+    let (mut app, opened) = host.chat("--session-id", sender, "sender");
+    assert_eq!(turn(&mut app, sender, "sender ready")["is_error"], false);
+    let id = Uuid::new_v4();
+    let (mut chat, _) = host.chat("--session-id", id, "new-thread");
+    assert_eq!(turn(&mut chat, id, "hello")["is_error"], false);
+    drop(chat);
+    let transfer = host.handoff_to(sender, id);
+    let sent = next_message(&opened);
+    let stalled = host.profile.folder("got");
+    let claude = replace_claude(
+        &host.profile,
+        &format!("exec cat > '{}'", stalled.display()),
+    );
+    let (mut chat, _) = host.chat("--resume", id, "new-thread");
+    chat.send(
+        &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
+        "message":{"role":"user","content":sent}}),
+    );
+    crate::claude::eventually("the handoff never reached Claude", || {
+        fs::read_to_string(&stalled).is_ok_and(|got| got.contains(&transfer.to_string()))
+    });
+    chat.child.kill().unwrap();
+    drop(chat);
+    fs::remove_file(claude).unwrap();
+
+    let (mut chat, _) = host.chat("--resume", id, "new-thread");
+    let next = turn(&mut chat, id, "something else");
+
+    assert_eq!(next["is_error"], false, "{next}");
+    assert_eq!(host.receiver(transfer), None);
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code with a T3 Code stand-in"]
 fn a_chat_that_ends_says_claude_never_got_the_messages_tj_held() {
     // TJ can't record that Claude started, or can't take the handoff again after a failed turn.
     for (refused, held) in [
@@ -283,6 +475,13 @@ fn a_chat_that_ends_says_claude_never_got_the_messages_tj_held() {
             assert!(model.request_with(prompt).is_none(), "{prompt}");
         }
     }
+}
+
+/// The next message T3 Code was given for a chat.
+fn next_message(opened: &Receiver<Value>) -> String {
+    iter::from_fn(|| opened.recv_timeout(Duration::from_secs(2)).ok())
+        .find_map(|call| call["message"].as_str().map(str::to_owned))
+        .expect("a message within its time")
 }
 
 /// Who has the work of a handoff once the chat it was opened for couldn't answer.

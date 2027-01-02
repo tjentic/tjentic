@@ -280,6 +280,7 @@ fn an_agent_is_told_once_a_minute_which_session_it_may_not_end() {
             title: title.map(|title| Title::parse(title).unwrap()),
             item: None,
             parent: None,
+            copy_of: None,
         };
         let wrapper = Wrapper::new(tj, at(0));
         let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, at(0));
@@ -348,4 +349,17 @@ fn an_agent_is_told_once_a_minute_which_session_it_may_not_end() {
         );
     }
     assert_eq!(pending(tmp.path(), unopened), []);
+
+    // Once another tab has had that one, its watch serves the one it was cleared to instead.
+    for (tj, conversation, second) in [(10, unopened, 700), (20, session(), 701)] {
+        let tab = Wrapper::new(tj, at(0));
+        store.note_caller(tab, conversation, at(second)).unwrap();
+    }
+    let refusal = Refusal {
+        asker: by_tj(10),
+        kept: Kept::Runtime,
+    };
+    assert!(!store.refuse(refusal, at(800)).unwrap());
+    assert_eq!(pending(tmp.path(), session()).len(), told.len());
+    assert_eq!(pending(tmp.path(), unopened).len(), 1);
 }

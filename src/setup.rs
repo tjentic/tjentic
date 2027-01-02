@@ -18,8 +18,13 @@ use crate::{
     },
     app,
     command::Group,
-    domain::{client::Client, plugin::Selection, standards::Skills},
+    domain::{
+        client::Client,
+        plugin::Selection,
+        standards::{Skills, coverage::Listed},
+    },
     folders::Folders,
+    notes::session as notes,
     plugins::{
         revisions::Tree,
         upstream::{self, Upstream},
@@ -140,9 +145,9 @@ impl Report {
             worktree.root().display()
         ));
         let selection = Checkout::new(worktree).selection()?;
-        pinned::print_notes(&selection)?;
+        pinned::note(&selection, &mut notes::aloud)?;
         let personal: Vec<_> = selection.personal().map(|(id, _)| id.clone()).collect();
-        let pinned = self.pins(selection, folders.state()?, api)?;
+        let (pinned, listed) = self.pins(selection, folders.state()?, api)?;
         if !personal.is_empty() {
             let names = personal
                 .iter()
@@ -151,7 +156,7 @@ impl Report {
                 .join(", ");
             for &client in clients {
                 let product = client.product();
-                match agents::check_personal(client, folders, directory, &personal, &pinned) {
+                match agents::check_personal(client, folders, directory, &personal, &pinned, &listed) {
                     Ok(true) => self.note(format!("Verified {names} in the terminal's {product} profile")),
                     Ok(false) => self.note(format!("{product} personal plugins unchecked ({names}). Only a running client can list the skills it loads")),
                     Err(error) => self.problem(format!("Cannot verify {product} personal plugins. {}", error.display_full())),
@@ -162,27 +167,35 @@ impl Report {
         Ok(())
     }
 
+    /// The skills of the selected pins that are always on, and those that say what they cover.
     fn pins(
         &mut self,
         selection: Selection,
         state: &Path,
         api: Option<&Url>,
-    ) -> Result<Skills, Failure> {
+    ) -> Result<(Skills, Vec<Listed>), Failure> {
         let mut pinned = Skills::new([]);
+        let mut listed = Vec::new();
         if selection.is_empty() {
             self.note("This project selects no pinned plugins");
-            return Ok(pinned);
+            return Ok((pinned, listed));
         }
         let stop = Arc::new(AtomicBool::new(false));
         let upstream = Upstream::new(api, &selection, &stop)?;
         let prepared = upstream::prepare(selection, state, &upstream, &stop)?;
         if let Some(stale) = prepared.stale {
             self.note(format!(
-                "Using cached marketplace {} because {}",
+                "Using the {} marketplace at {}, as last read, because {}",
+                stale.marketplace,
                 stale.commit.as_str(),
                 stale.reason
             ));
         }
+        pinned::note_unpinned(
+            prepared.managed.marketplace(),
+            &prepared.unpinned,
+            &mut notes::aloud,
+        )?;
         for copy in prepared.replicas {
             let skills = Tree::new(copy.revision().clone(), copy.folder()).skills()?;
             self.note(format!(
@@ -191,8 +204,9 @@ impl Report {
                 skills.always_on.len()
             ));
             pinned.add(skills.always_on)?;
+            listed.extend(skills.listed);
         }
-        Ok(pinned)
+        Ok((pinned, listed))
     }
 }
 

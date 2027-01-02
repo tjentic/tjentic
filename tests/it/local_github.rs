@@ -1,4 +1,4 @@
-//! A local GitHub REST API for the tests: the tommystandards marketplace's default branch and its
+//! A local GitHub REST API for the tests: the acme marketplace's default branch and its
 //! manifests, and publishers' tarballs.
 
 use std::{
@@ -17,10 +17,27 @@ use std::{
 use flate2::{Compression, write::GzEncoder};
 use url::Url;
 
+/// The part of Claude's settings that declares the marketplace [`GitHub::marketplace`] serves.
+pub(crate) const DECLARED: &str = r#""extraKnownMarketplaces": {"acme": {"source": {"source": "github", "repo": "acme/marketplace"}}}"#;
+
+/// Claude's settings that declare that marketplace and enable `identities`.
+pub(crate) fn settings(identities: &[&str]) -> String {
+    let enabled: Vec<String> = identities
+        .iter()
+        .map(|identity| format!(r#""{identity}": true"#))
+        .collect();
+    format!(
+        r#"{{{DECLARED}, "enabledPlugins": {{{}}}}}"#,
+        enabled.join(", ")
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     /// The marketplace's default branch.
     pub(crate) head: String,
+    /// The commit of each other marketplace, or other branch, by its request's path.
+    pub(crate) heads: BTreeMap<String, String>,
     /// Each marketplace commit's manifest.
     pub(crate) manifests: BTreeMap<String, String>,
     /// Each `owner/name/commit`'s gzipped tarball.
@@ -98,10 +115,7 @@ impl GitHub {
         state.head = commit.to_owned();
         state.manifests.insert(
             commit.to_owned(),
-            format!(
-                r#"{{"name": "tommystandards", "plugins": [{}]}}"#,
-                entries.join(",")
-            ),
+            format!(r#"{{"name": "acme", "plugins": [{}]}}"#, entries.join(",")),
         );
     }
 
@@ -236,21 +250,24 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) {
     let mut state = state.lock().unwrap();
     let (status, headers, body, cut) = if state.down {
         (503, String::new(), b"down".to_vec(), false)
-    } else if target == "/repos/tommystandards/marketplace/commits/HEAD" {
-        let current = format!("\"{}\"", state.head);
+    } else if let Some(head) = (target == "/repos/acme/marketplace/commits/HEAD")
+        .then(|| state.head.clone())
+        .or_else(|| state.heads.get(&target).cloned())
+    {
+        let current = format!("\"{head}\"");
         if etag.as_deref() == Some(current.as_str()) {
             (304, format!("ETag: {current}\r\n"), Vec::new(), false)
         } else {
             (
                 200,
                 format!("ETag: {current}\r\n"),
-                state.head.clone().into_bytes(),
+                head.into_bytes(),
                 false,
             )
         }
-    } else if let Some(commit) = target.strip_prefix(
-        "/repos/tommystandards/marketplace/contents/.claude-plugin/marketplace.json?ref=",
-    ) {
+    } else if let Some((_, commit)) =
+        target.split_once("/marketplace/contents/.claude-plugin/marketplace.json?ref=")
+    {
         match state.manifests.get(commit) {
             Some(manifest) => (200, String::new(), manifest.clone().into_bytes(), false),
             None => (404, String::new(), b"{}".to_vec(), false),

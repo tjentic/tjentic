@@ -3,7 +3,7 @@
 //! It holds whoever asks from inside a session, for any item but its own. A person's own shell
 //! may give an item to any session.
 
-use std::{fmt, path::PathBuf};
+use std::fmt;
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -14,10 +14,9 @@ use crate::{
         tracker,
     },
     session::presence::{Activity, Presence},
-    worktree::{DiscoverError, Worktree},
 };
 
-use crate::gates::{Mode, Settings};
+use crate::gates::{Mode, ModeError, Settings, settings};
 
 /// A proposed change would displace a session that may still have the item open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,23 +65,6 @@ pub enum CheckError<E> {
     /// The recorded sessions can't be read.
     #[error("cannot read who owns the item")]
     Read(#[source] E),
-}
-
-/// How the owner's repository sets the gate can't be told.
-#[derive(Debug, Error)]
-pub enum ModeError {
-    /// Whether the owner works in a repository, and in which.
-    #[error("cannot tell which repository {} is in", folder.display())]
-    Worktree {
-        /// The folder the owner works in.
-        folder: PathBuf,
-        /// Why.
-        #[source]
-        source: DiscoverError,
-    },
-    /// The repository's gates.
-    #[error(transparent)]
-    Settings(crate::gates::ReadError),
 }
 
 /// A session's new role on an item, which the gate let through.
@@ -172,15 +154,5 @@ impl Change {
 
 /// How the repository `owner` works in sets the gate, wherever the session that asks runs.
 fn mode(owner: &Session) -> Result<Mode, ModeError> {
-    let folder = owner.worktree().unwrap_or(owner.cwd());
-    let worktree = Worktree::discover_if_in_git(folder).map_err(|source| ModeError::Worktree {
-        folder: folder.to_path_buf(),
-        source,
-    })?;
-    // An owner outside any repository has none to set the gate.
-    worktree.map_or(Ok(Mode::default()), |worktree| {
-        Settings::read(&worktree)
-            .map(Settings::item_ownership)
-            .map_err(ModeError::Settings)
-    })
+    settings(owner.worktree().unwrap_or(owner.cwd())).map(Settings::item_ownership)
 }

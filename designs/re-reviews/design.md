@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 19 Dec 2026, with the [requirements](requirements.md) and their [open questions](requirements.md#7-open-questions) decided as recommended; that shipped in [#374](https://github.com/tjentic/tjentic/pull/374). [Earned rounds](#45-the-cap-and-the-handover) were accepted by Tommy and built in [#666](https://github.com/tjentic/tjentic/pull/666), 24 Dec 2026 |
+| Status | Accepted by Tommy, 19 Dec 2026, with the [requirements](requirements.md) and their [open questions](requirements.md#7-open-questions) decided as recommended; that shipped in [#374](https://github.com/tjentic/tjentic/pull/374). [Earned rounds](#45-the-cap-and-the-handover) were accepted by Tommy and built in [#666](https://github.com/tjentic/tjentic/pull/666), 24 Dec 2026. The reread on a [more capable lane](#41-what-a-round-reads) was proposed by an agent and accepted by Tommy, 31 Dec 2026 |
 | Level | Full, as the [requirements](requirements.md#6-blast-radius-and-level) say, confirmed by Tommy on 19 Dec 2026 |
 | Requirements | [requirements.md](requirements.md) |
-| Items | [#308](https://github.com/tjentic/tjentic/issues/308), [#368](https://github.com/tjentic/tjentic/issues/368) and [#663](https://github.com/tjentic/tjentic/issues/663) |
+| Items | [#308](https://github.com/tjentic/tjentic/issues/308), [#368](https://github.com/tjentic/tjentic/issues/368), [#663](https://github.com/tjentic/tjentic/issues/663) and [#982](https://github.com/tjentic/tjentic/issues/982) |
 
 ### In 30 seconds
 
@@ -50,12 +50,12 @@ config:
 flowchart TB
     start(["tj review runs, and<br>applies any ticked boxes"])
     failed{"Is a blocker still open<br>after 3 failing rounds?"}
-    new{"Anything new pushed?"}
+    new{"Anything new pushed, or a<br>more capable lane stated?"}
     fixes{"Does the push change every<br>open blocker's file, or<br>can TJ not compare it?"}
     stop("Handed over to you. No<br>reviewer until you tick a box")
     again("Set the status<br>again. No reviewer")
     carry("Move the record<br>forward. No reviewer")
-    review["The reviewer reads only the<br>new changes, and checks<br>each earlier finding"]
+    review["The reviewer reads the new<br>changes, or everything on a<br>more capable lane, and checks<br>each earlier finding"]
     wait("Wait for the fixes, naming the<br>blockers left. No reviewer")
     post("Post the comment, saying what<br>comes next, and set the status")
 
@@ -87,11 +87,11 @@ text = "Does the push change every open blocker's file, or can TJ not compare it
 answers = { yes = "review", no = "wait" }
 
 [questions.new]
-text = "Anything new pushed?"
+text = "Anything new pushed, or a more capable lane stated?"
 answers = { no = "again", "only main merged in" = "carry", yes = "review" }
 
 [steps.review]
-text = "The reviewer reads only the new changes, and checks each earlier finding"
+text = "The reviewer reads the new changes, or everything on a more capable lane, and checks each earlier finding"
 then = "post"
 
 [outcomes.stop]
@@ -116,6 +116,7 @@ text = "Post the comment, saying what comes next, and set the status"
 - **TJ's code answers every question** from Git and its own record. The agent's word counts for nothing, and only the reviewer's verdict closes a blocker.
 - **Ticks come first:** waived and filed findings stop counting before the questions.
 - **A round without progress,** which fixed no blocker and found a new one, takes the "yes" answer before the third failing round.
+- **A more capable lane** counts when nothing new was pushed, or only the base branch merged in, and this run applied no ticked boxes.
 - **The first review** of a pull request has no record yet, so it goes straight to the reviewer and reads the whole pull request.
 
 ---
@@ -232,10 +233,12 @@ What each state looks like, and what you do:
 | A rebase, or any push that leaves the last reviewed commit out of the head's history | The whole pull request again |
 | A retarget to another base branch, even with nothing pushed | The whole pull request again |
 | A merge of the base that needed conflicts resolved | The whole pull request again |
-| Nothing new | Nothing: no reviewer runs |
+| Nothing new, on the same lane or a less capable one | Nothing: no reviewer runs, and TJ says it repeats the earlier result |
+| Nothing new, or only the base branch merged in, on a more capable lane than any part of the change was reviewed on | The whole pull request again, as the next round |
 
 - Both the built-in review and the review skill read the same range.
-- Every round takes its lane and each subject's procedure from the whole pull request's paths, as the built gate gives them, not from the range it reads. A later round that reads only a fix to a document still runs on the lane the pull request's critical code needs, because its verdicts judge findings from the whole pull request.
+- Every round takes each subject's procedure from the whole pull request's paths, not from the range it reads. Its caller states its lane, as for the first round, rated for the whole pull request, because its verdicts judge findings from all of it.
+- A more capable lane doesn't lift the [cap](#45-the-cap-and-the-handover), and a run that applies ticked boxes still runs no reviewer. TJ says the lane wasn't used.
 - In a re-review TJ's brief tells the reviewer to read only that range, whatever the procedure it follows says.
 
 ### 4.2 What's tracked
@@ -299,7 +302,7 @@ What each state looks like, and what you do:
 | The right fix is in another file than the finding | TJ waits and names the finding, and the maintainer can allow the round. 3 of 219 fixed blockers were like this ([decisions](#6-decisions)) |
 | An agent ticks, or edits TJ's record, with the maintainer's `gh` login | Accepted until `tj approve` and TJ's GitHub App, as for the status today ([#612](https://github.com/tjentic/tjentic/issues/612)). Earned rounds leave it less reason to |
 | A wrong blocker can't be argued away | The maintainer can waive it on any failing comment |
-| An older `tj` on another machine | It ignores the record and reviews the whole pull request, as today: slower, never wrong |
+| An older `tj` on another machine | It stops before the review when the record is in a later version than it reads, and asks to be updated. TJ updates itself before a review |
 
 ---
 
@@ -319,6 +322,7 @@ Earned rounds answer Tommy's request of 24 Dec 2026 ([#663](https://github.com/t
 | Small findings in the change | Tracked, with verdicts and boxes, unless the reviewer recommends filing one: then TJ files it | Untracked: small things get merged around, which the maintainer rejected | Nothing: they still don't block ([the status](#44-the-status)) |
 | "Outside this round" | By file and line, three lines either side | By file only: one changed line would let every small finding in the file through | Some findings near the change are tracked |
 | A rerun with nothing new | Set the status again, run nothing | A fresh review of the same code is the treadmill this fixes | – |
+| A rerun with nothing new on a more capable lane | Read the whole pull request once on that lane ([#982](https://github.com/tjentic/tjentic/issues/982)) | Repeating the earlier result: the lane stated would be dropped, and only a rebase would get the change read on it. A flag of its own: the lane already says it | One round for each more capable lane, at most five, within the cap. One that finds a new blocker isn't a round without progress, since nothing was pushed |
 | What the record stores | `blocks`, `exposes`, `in_change` and a label to show | Severity and kind: one publisher's words, which TJ is dropping | – |
 | An unfinished review | Posts no record | Re-posting the old record at the new head would skip unreviewed code | – |
 | A conflicted merge of the base | Read the whole pull request | Reviewing the conflict-marker tree: the reviewer would see markers the author never wrote | One full round |
@@ -369,6 +373,7 @@ TJ had stopped at the cap 22 times, on 11 pull requests, by 24 Dec 2026. Each op
 | Partial waive, then a push | Fresh boxes for the rest; a push that changes the files of the rest is reviewed, any other waits | 5, 7 |
 | An exposing finding | No "File" box, and a "File" tick forged for it is ignored | Constraint |
 | Filing fails | The finding stays open, the comment says why, and nothing else changes | 5 |
+| A more capable lane, nothing pushed | The whole pull request is read once on it, as the next round. The same lane again, or a less capable one, runs no reviewer and says so | – |
 | Only `main` merged in | The record moves to the new commit, no reviewer, no round counted | 1 |
 | An unfinished review, then a push | The next review covers everything since the last finished one | 2 |
 | Forged ticks | Reviewer output holding a ticked box and the markers adds no tick; a record from a read-only author is ignored; a tick on an older comment is ignored | 6 |
@@ -385,7 +390,7 @@ TJ had stopped at the cap 22 times, on 11 pull requests, by 24 Dec 2026. Each op
 - **Prerequisites:** none new. The record needs no setting and no store change.
 - **Rollout:** the next release of `tj` reviews this way. A pull request already in progress has no record, so its next round is treated as round 1 and reads the whole pull request.
 - **Earned rounds** need no new field in the record. A `tj` from before them waits for a tick after the 3rd failing round, as today.
-- **Rollback:** revert the pull request. An older `tj` ignores the record, which is only a hidden block in a comment, and reviews the whole pull request as today.
+- **Rollback:** revert the pull request. A `tj` from before the lane was recorded stops on a version 3 record, so keep reading version 3, or delete TJ's comments that hold one, which starts those pull requests again at round 1.
 
 ---
 
@@ -419,8 +424,8 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 
 ```json
 {
-  "version": 1, "pull": 374, "round": 2,
-  "head": "e41d07c…", "base": "main", "merge_base": "a1b2c3d…",
+  "version": 3, "pull": 374, "round": 2,
+  "head": "e41d07c…", "base": "main", "merge_base": "a1b2c3d…", "lane": "L4",
   "origin": 7437832643,
   "failing": 2, "cap": 3, "limit": 3, "handover": false,
   "skipped": 0,
@@ -435,6 +440,7 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 ```
 
 - `head` is `P`. After a carry it's the new commit, whose own changes were all reviewed.
+- `lane` is the least capable lane any part of the change was reviewed on: a round that reads the whole pull request sets it, and one that reads only what changed can only lower it. A review by a stand-in for the lane's own model counts as one lane lower, so stating the lane again runs its own model. A record from before version 3 has none, and any lane counts as more capable.
 - `origin` is the ID of the comment holding this chain's first record, so a ticked finding's item marker is unique to this record. The marker also holds the finding's place and summary, so an ID that a round reuses for another finding, after TJ falls back to an earlier record of the chain, never links the first finding's item.
 - `base` is the base branch's name. A different one at the next run means a retarget, so the whole pull request is read.
 - `failing` counts failing rounds and never resets. `limit` starts at `cap`. "Allow another round" sets it to the failing count at the tick plus one, and ticks that clear the last blocker while `handover` is set raise it to the failing count.
@@ -493,8 +499,8 @@ stateDiagram-v2
 | Crates | The existing `tj` package at the repository root. No new dependency |
 | Modules | `domain::review::record`: the record and its rules, pure. `github::pull::record`: the record's JSON and the comment's blocks. Listing comments and permissions joins the existing `Forge` adapter. `worktree::Detached::since`: the range. `Hunks`, the range's line spans, lives in `domain::review::record`, since the domain reads it and may not name an adapter. `headless`: verdicts and recommendations. `cli::review`: lock, record, next step |
 | Visibility | Domain types `pub` within the crate's domain; wire types private to their adapter module |
-| Names | `Record`: the domain's word for what TJ remembers between rounds. `Tracked`: a finding with an ID, where `Finding` stays one round's output. `FindingId`: the ID a finding gets once tracked. `Standing` (`Open`, `Fixed`, `Waived`, `Filed`), `Verdict`, `Recommendation`, `Decisions`, `Next` (`Wait`, `Again`, `Recount`, `Proceed`), `Awaited` (`Fixes`, `Decision`: what a pull request that waits is waiting for), `Cap`, `Hunks` |
-| Wiring | Every run fetches first, which is cheap, then ticks are applied. When the head moved, `worktree::Detached::since` finds what changed before `Record::next` picks the step from that, the head, the base branch and the merge base. `Wait` and `Again` go to `service::restate`: no reviewer, and no comment. `Proceed` with an empty range goes to `service::conclude` as a carry, anything else to `service::review`. Just before posting, the read comment's boxes are read again, and ticks made during the review are applied |
+| Names | `Record`: the domain's word for what TJ remembers between rounds. `Tracked`: a finding with an ID, where `Finding` stays one round's output. `FindingId`: the ID a finding gets once tracked. `Standing` (`Open`, `Fixed`, `Waived`, `Filed`), `Verdict`, `Recommendation`, `Decisions`, `Next` (`Wait`, `Again`, `Reread`, `Recount`, `Proceed`), `Awaited` (`Fixes`, `Decision`: what a pull request that waits is waiting for), `Cap`, `Hunks` |
+| Wiring | Every run fetches first, which is cheap, then ticks are applied. When the head moved, `worktree::Detached::since` finds what changed before `Record::next` picks the step from that, the head, the base branch and the merge base. `Wait` and `Again` go to `service::restate`: no reviewer, and no comment. `Reread` drops the range and goes to `service::review`. `Proceed` with an empty range goes to `service::conclude` as a carry, anything else to `service::review`. Just before posting, the read comment's boxes are read again, and ticks made during the review are applied |
 | Values | `FindingId::parse` (`R<round>-<n>`, both at least 1), `Cap::new` (at least 1; 3 until the setting arrives), `Hunks::covers(file, line)` |
 | Entities and aggregate | `Record`, keyed by the pull request, is the aggregate. `Tracked` is its entity and changes only through `Record`'s methods. `Record::restore` checks a record read from GitHub: the same pull request, unique IDs, round at least 1, `failing` at most the round |
 | Behaviour | `Record::apply` (ticks), `Record::next`, `Record::merge` (a round's answer), `Record::carry`, `Record::handover`. For earned rounds: `Record::next` takes the `Since`, if TJ could find one; `Record::awaited` says which wait it is; `Record::untouched` lists the open blockers whose file a `Since` leaves alone, through `Hunks::touches`; `Progress` keeps whether the round was earned, which `Record::merge` reads from `handover`; `Record::apply` raises `limit` |

@@ -15,11 +15,19 @@ mod development;
 #[cfg(test)]
 mod dispatch;
 #[cfg(test)]
+mod duplicates;
+#[cfg(all(test, unix))]
+mod forks;
+#[cfg(test)]
 mod github;
+#[cfg(test)]
+mod hook;
 #[cfg(all(test, unix))]
 mod install;
 #[cfg(test)]
 mod items;
+#[cfg(all(test, unix))]
+mod judgements;
 #[cfg(test)]
 mod lanes;
 #[cfg(all(test, unix))]
@@ -39,6 +47,8 @@ mod native;
 #[cfg(all(test, unix))]
 mod notes;
 #[cfg(test)]
+mod overlaps;
+#[cfg(test)]
 mod owners;
 #[cfg(test)]
 mod plugins;
@@ -48,6 +58,8 @@ mod processes;
 mod python;
 #[cfg(test)]
 mod reports;
+#[cfg(all(test, unix))]
+mod restarts;
 #[cfg(test)]
 mod review;
 #[cfg(test)]
@@ -62,14 +74,20 @@ mod selection;
 mod sessions;
 #[cfg(test)]
 mod setup;
+#[cfg(all(test, unix))]
+mod stages;
 #[cfg(test)]
 mod store;
 #[cfg(test)]
 mod stores;
+#[cfg(unix)]
+mod subagents;
 #[cfg(test)]
 mod terminals;
 #[cfg(test)]
 mod update;
+#[cfg(all(test, unix))]
+mod usage;
 #[cfg(test)]
 mod waits;
 #[cfg(all(test, unix))]

@@ -11,9 +11,9 @@ use crate::{
     development::{self, CommandExt as _},
     domain::{
         client::Client,
-        plugin::{Identity, Marketplace, replica::Place},
+        plugin::{Identity, Managed, replica::Place},
         session::{Caller, Start, Wrapper},
-        standards::Skills,
+        standards::{Skills, coverage::Listed},
     },
     escape::StrExt as _,
     folders::{Folders, PathExt as _},
@@ -23,9 +23,11 @@ use crate::{
     update::program,
     worktree::CommandExt as _,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     env,
     error::Error,
     ffi::OsStr,
@@ -50,7 +52,10 @@ pub(super) type Result<T> = std::result::Result<T, Failure>;
 // A relay must clear the previous standards record before sending a replacement.
 // The installed command reads a handoff's offer for the relay, and answers only its own parent.
 // It says whether a conversation keeps an assignment its client couldn't answer.
-const VERSION: u32 = 5;
+// It says how a chat goes on after a restart, and hears what came of one. It starts a chat's
+// subagents.
+// A relay turns off only the plugins of the marketplace the installed command says it pins.
+const VERSION: u32 = 7;
 const PROTOCOL_QUERY: &str = "--tj-relay-protocol";
 
 /// The agent side of a launch. The host can run either protocol.
@@ -66,6 +71,7 @@ pub(super) trait Protocol {
         _directory: &Path,
         _personal: &[Identity],
         _pinned: &Skills,
+        _listed: &[Listed],
     ) -> Result<bool> {
         Ok(false)
     }
@@ -73,6 +79,11 @@ pub(super) trait Protocol {
     /// turn can act on it.
     fn keeps_unanswered(&self) -> bool {
         false
+    }
+    /// Whether the saved conversation `thread` has the message that brought it the handoff
+    /// `transfer`. A client that ends early can lose one it was sent.
+    fn has_handoff(&self, _folders: &Folders, _thread: Uuid, _transfer: Uuid) -> Result<bool> {
+        Ok(true)
     }
     fn run(&self, relay: &Relay, args: Vec<String>) -> Result<ExitCode>;
     fn place(&self, folders: &Folders) -> Result<Place>;
@@ -85,20 +96,46 @@ pub(super) struct Settings {
     pub(super) standards: Option<String>,
     pub(super) arguments: Vec<String>,
     pub(super) config: Value,
+    pub(super) managed: Pinned,
+    /// Why the client won't run TJ's hook, which nobody else is told.
+    #[serde(skip)]
+    pub(super) unhooked: Option<String>,
+}
+
+/// The marketplace whose plugins TJ loads, as [`Managed`] holds it.
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Pinned {
+    marketplace: Option<String>,
+    left: BTreeSet<String>,
+}
+
+impl From<&Managed> for Pinned {
+    fn from(managed: &Managed) -> Self {
+        Self {
+            marketplace: managed.marketplace().map(str::to_owned),
+            left: managed.left().clone(),
+        }
+    }
+}
+
+impl From<&Pinned> for Managed {
+    fn from(pinned: &Pinned) -> Self {
+        Self::new(pinned.marketplace.clone(), pinned.left.clone())
+    }
 }
 
 /// The installed command chose the standards before seeing the app's settings.
-/// Remove the app's choices for those plugins before adding TJ's own.
-pub(super) fn managed(identity: &str) -> bool {
-    Marketplace::covers(identity)
+/// Remove the app's choices for those plugins, and for any TJ copy, before adding TJ's own.
+pub(super) fn managed(identity: &str, managed: &Managed) -> bool {
+    managed.covers(identity)
         || identity
             .rsplit_once('@')
             .is_some_and(|(_, market)| copies::is_copy(market))
 }
 
-pub(super) fn app_plugins(plugins: &mut Value) {
+pub(super) fn app_plugins(plugins: &mut Value, managed: &Managed) {
     if let Some(table) = plugins.as_object_mut() {
-        table.retain(|identity, _| !managed(identity));
+        table.retain(|identity, _| !self::managed(identity, managed));
     }
 }
 
@@ -109,6 +146,7 @@ enum Action {
         resume: Option<Uuid>,
         history: Option<Uuid>,
     },
+    /// The last standards in the conversation, which are uncertain without a `digest`.
     Standards {
         digest: Option<Vec<u8>>,
     },
@@ -128,9 +166,31 @@ enum Action {
         transfer: Uuid,
         new_chat: bool,
     },
+    /// Which handoff's assignment is in the conversation, once a message that carried one is
+    /// withdrawn.
+    Assignment {
+        transfer: Option<Uuid>,
+    },
     /// What to send the host for a handoff this chat offered.
     Offer {
         transfer: Uuid,
+    },
+    /// What to send the host for this chat to go on after a restart.
+    GoOn {
+        restart: Uuid,
+    },
+    /// Start a subagent this chat asked for.
+    Start {
+        subagent: Uuid,
+    },
+    /// Whether this chat is due this restart, which its relay does itself.
+    Restart {
+        restart: Uuid,
+    },
+    /// This restart was done, or the client stayed open as it was for the reason `failed` gives.
+    Restarted {
+        restart: Uuid,
+        failed: Option<String>,
     },
     Close,
 }
@@ -339,7 +399,7 @@ pub fn serve(protocol: u32, prepare: bool, folders: &Folders, api: Option<&Url>)
     if protocol != VERSION {
         return Err("TJ was updated, restart the app".into());
     }
-    let request: Request = serde_json::from_reader(io::stdin().lock())?;
+    let request: Request = serde_json::from_reader(io::stdin().lock()).map_err(RequestError)?;
     if prepare != matches!(request.action, Action::Prepare { .. }) {
         return Err("invalid relay operation".into());
     }
@@ -361,6 +421,19 @@ pub(super) struct Relay {
     ended: OnceLock<Arc<AtomicBool>>,
 }
 
+/// What the installed command printed isn't the answer the relay asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("can't read the answer {} relay gave this chat", tj.display())]
+struct AnswerError {
+    tj: PathBuf,
+    source: serde_json::Error,
+}
+
+/// What the relay sent the installed command isn't a request.
+#[derive(Debug, thiserror::Error)]
+#[error("can't read the request a chat's relay sent tj")]
+struct RequestError(#[source] serde_json::Error);
+
 /// The installed command, which alone opens the store. A chat's listener asks it from a thread
 /// of its own.
 #[derive(Clone)]
@@ -376,13 +449,15 @@ impl Installed {
         command
             .arg("relay")
             .args(["--protocol", &VERSION.to_string()]);
-        if matches!(action, Action::Prepare { .. }) {
+        let prepares = matches!(action, Action::Prepare { .. });
+        if prepares {
             command.arg("--prepare");
-            if development::is_running()?
-                && let Some(api) = env::var_os("TJ_TEST_GITHUB_API")
-            {
-                command.arg("--github-api").arg(api);
-            }
+        }
+        if (prepares || matches!(action, Action::Start { .. }))
+            && development::is_running()?
+            && let Some(api) = env::var_os("TJ_TEST_GITHUB_API")
+        {
+            command.arg("--github-api").arg(api);
         }
         let mut helper = command
             .without_repository()
@@ -405,7 +480,14 @@ impl Installed {
             return Err(why.strip_prefix("tj: ").unwrap_or(why).to_owned().into());
         }
         io::stderr().write_all(&output.stderr)?;
-        Ok(serde_json::from_slice(&output.stdout)?)
+        serde_json::from_slice(&output.stdout).map_err(|source| self.unreadable(source).into())
+    }
+
+    fn unreadable(&self, source: serde_json::Error) -> AnswerError {
+        AnswerError {
+            tj: self.tj.clone(),
+            source,
+        }
     }
 }
 
@@ -429,7 +511,7 @@ impl Relay {
     /// Record that the chat `launch` ended, or keep it for the next request to try again.
     fn close(&self, launch: Uuid) {
         if let Err(error) = self.installed.request(launch, Action::Close) {
-            eprintln!("tj: ending chat: {error}");
+            eprintln!("tj: ending chat: {}", error.display_full());
             self.unclosed().push(launch);
         }
     }

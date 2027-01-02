@@ -2,9 +2,9 @@
 //! input and output as the clients drive it.
 
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
@@ -23,8 +23,9 @@ const REPLY: Duration = Duration::from_mins(1);
 
 /// A running `tj mcp`, past MCP's handshake.
 pub(super) struct Server {
-    child: Child,
-    input: ChildStdin,
+    /// Its process, where the test started it.
+    child: Option<Child>,
+    input: Box<dyn Write>,
     replies: mpsc::Receiver<Value>,
     next: u64,
 }
@@ -39,11 +40,17 @@ impl Server {
             .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
-        let input = child.stdin.take().unwrap();
-        let output = BufReader::new(child.stdout.take().unwrap());
+        let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let mut server = Self::over(input, output);
+        server.child = Some(child);
+        server
+    }
+
+    /// The one that reads `input` and writes `output`, whoever started it.
+    pub(super) fn over(input: impl Write + 'static, output: impl Read + Send + 'static) -> Self {
         let (sender, replies) = mpsc::channel();
         thread::spawn(move || {
-            for line in output.lines() {
+            for line in BufReader::new(output).lines() {
                 let Ok(line) = line else { break };
                 if sender.send(serde_json::from_str(&line).unwrap()).is_err() {
                     break;
@@ -51,8 +58,8 @@ impl Server {
             }
         });
         let mut server = Self {
-            child,
-            input,
+            child: None,
+            input: Box::new(input),
             replies,
             next: 0,
         };
@@ -77,11 +84,17 @@ impl Server {
         self.input.flush().unwrap();
     }
 
-    /// The reply to a request.
-    fn request(&mut self, method: &str, params: &Value) -> Value {
+    /// Send a request, and its ID.
+    fn send_request(&mut self, method: &str, params: &Value) -> u64 {
         self.next += 1;
         let id = self.next;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        id
+    }
+
+    /// The reply to a request.
+    fn request(&mut self, method: &str, params: &Value) -> Value {
+        let id = self.send_request(method, params);
         loop {
             let reply = self.replies.recv_timeout(REPLY).expect("a reply in time");
             if reply["id"] == id {
@@ -111,15 +124,51 @@ impl Server {
     }
 }
 
+/// How a client leaves a call without waiting for its answer, for a server the test started.
+#[cfg(unix)]
+impl Server {
+    /// Call `tool` without waiting for its answer: the call's ID.
+    pub(super) fn begin(&mut self, tool: &str, arguments: &Value) -> u64 {
+        self.send_request("tools/call", &json!({"name": tool, "arguments": arguments}))
+    }
+
+    /// Cancel the call `id`.
+    pub(super) fn cancel(&mut self, id: u64) {
+        let params = json!({"requestId": id});
+        self.send(
+            &json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}),
+        );
+    }
+
+    /// Close its input, as a session that ends does.
+    pub(super) fn close(&mut self) {
+        self.input = Box::new(std::io::sink());
+    }
+
+    /// Whether it still runs.
+    pub(super) fn is_running(&mut self) -> bool {
+        self.child.as_mut().unwrap().try_wait().unwrap().is_none()
+    }
+
+    /// Whether a program answers a call for it.
+    pub(super) fn is_answering(&self) -> bool {
+        let pid = self.child.as_ref().unwrap().id().to_string();
+        let children = Command::new("pgrep").args(["-P", &pid]).status();
+        children.unwrap().success()
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
 /// `tj mcp` with `arguments`, from `directory`, on scratch folders under `root`.
-fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
+pub(super) fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
     let mut command = super::tj(root);
     command
         .arg("mcp")
@@ -130,7 +179,7 @@ fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
 }
 
 /// `create_item`'s arguments with every field.
-fn item() -> Value {
+pub(super) fn item() -> Value {
     json!({
         "title": "Fix the login",
         "type": "Bug",
@@ -215,12 +264,23 @@ fn both_clients_are_offered_the_same_tools() {
             .collect();
         assert_eq!(
             names,
-            ["watch_pull_request", "create_item", "write_note", "handoff"],
+            [
+                "lane",
+                "wait",
+                "stop",
+                "watch_pull_request",
+                "create_item",
+                "write_note",
+                "usage"
+            ],
             "{arguments:?}"
         );
-        assert_eq!(tools[0]["inputSchema"]["required"], json!(["issue"]));
+        for agents in [&tools[1], &tools[2]] {
+            assert_eq!(agents["inputSchema"]["required"], json!(["agent"]));
+        }
+        assert_eq!(tools[3]["inputSchema"]["required"], json!(["issue"]));
         assert_eq!(
-            tools[1]["inputSchema"]["required"],
+            tools[4]["inputSchema"]["required"],
             json!([
                 "title",
                 "type",
@@ -235,7 +295,7 @@ fn both_clients_are_offered_the_same_tools() {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         }
         // With no parts to list, each list of parts is free text, `needs` as well as `affects`.
-        let properties = &tools[1]["inputSchema"]["properties"];
+        let properties = &tools[4]["inputSchema"]["properties"];
         for list in ["affects", "needs"] {
             assert_eq!(
                 properties[list]["items"],
@@ -330,7 +390,22 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
             &["--app", "--host", "codex"],
         ));
         let listed = server.request("tools/list", &json!({}));
-        let properties = &listed["result"]["tools"][1]["inputSchema"]["properties"];
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
+        assert_eq!(
+            names,
+            [
+                "lane",
+                "wait",
+                "stop",
+                "watch_pull_request",
+                "create_item",
+                "write_note",
+                "usage"
+            ]
+        );
+        let properties = &tools[4]["inputSchema"]["properties"];
+        assert_eq!(properties["differs"]["type"], "object");
         for field in ["affects", "needs"] {
             assert_eq!(properties[field]["items"], json!({"type":"string"}));
         }
@@ -357,7 +432,7 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     );
 
     let listed = server.request("tools/list", &json!({}));
-    let properties = &listed["result"]["tools"][1]["inputSchema"]["properties"];
+    let properties = &listed["result"]["tools"][4]["inputSchema"]["properties"];
     assert_eq!(
         properties["affects"]["items"]["enum"],
         json!(["ci", "review"])
@@ -409,8 +484,22 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     assert!(text.contains("`owner` can't be `self`"), "{text}");
     let (failed, text) = server.call("create_item", &own, Some(json!({"threadId": THREAD})));
     assert!(!failed, "{text}");
-    let record: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(record["owner"], format!("codex:{THREAD}"));
+    let asked: Value = serde_json::from_str(&text).unwrap();
+    assert!(asked["judgement"].is_string(), "{asked}");
+    assert!(
+        asked["next"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was created"),
+        "{asked}"
+    );
+    let early = item_with("judgement", asked["judgement"].clone());
+    let (failed, text) = server.call("create_item", &early, None);
+    assert!(failed, "{text}");
+    assert!(
+        text.contains("only an item this session would own"),
+        "{text}"
+    );
     let mut unnamed = item();
     unnamed.as_object_mut().unwrap().remove("owner");
     let (failed, text) = server.call("create_item", &unnamed, None);

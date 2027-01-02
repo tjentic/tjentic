@@ -5,13 +5,14 @@
 use std::{
     fmt::Write as _,
     io::{BufRead, BufReader, Read, Write},
+    iter,
     net::{Ipv4Addr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -25,17 +26,16 @@ pub(super) struct Model {
 #[derive(Default)]
 struct State {
     requests: Vec<Value>,
-    call: Option<Call>,
-    /// A prompt the reply to the scripted call's result waits for, as [`Model::hold_until_asked`]
-    /// says.
-    awaited: Option<String>,
+    calls: Vec<Call>,
+    /// The call after which the next answer waits for its sender to be dropped.
+    held: Option<(String, Receiver<()>)>,
     /// The prompt of the turn to refuse, as [`Model::refuse`] says.
     refused: Option<String>,
     /// The later prompt whose requests are answered all the same.
     answered: Option<String>,
 }
 
-/// A call that the next turn asks the client to make, once.
+/// A call that a turn asks the client to make, once: the next one, unless it waits for its own.
 #[derive(Clone)]
 struct Call {
     id: String,
@@ -44,10 +44,29 @@ struct Call {
     /// The tool's name in Codex's Responses, and the namespace Codex gives it, if any.
     codex: (String, Option<String>),
     arguments: Value,
+    /// The prompt of the conversation that makes it, as [`Model::only_when_asked`] says.
+    prompt: Option<String>,
     sent: bool,
 }
 
 impl Call {
+    /// Whether `request` offers the tool, where it is TJ's: Codex takes a turn before it has loaded
+    /// those of its tool servers. It gives some models their tools in an item of the conversation.
+    fn is_offered(&self, request: &Value) -> bool {
+        let (name, Some(namespace)) = &self.codex else {
+            return true;
+        };
+        let listed = |holder: &Value, name: &str| {
+            let mut tools = holder["tools"].as_array().into_iter().flatten();
+            tools.find(|tool| tool["name"] == name).cloned()
+        };
+        let items = request["input"].as_array().into_iter().flatten();
+        iter::once(request).chain(items).any(|holder| {
+            listed(holder, &self.claude).is_some()
+                || listed(holder, namespace).is_some_and(|space| listed(&space, name).is_some())
+        })
+    }
+
     /// The call as a Responses `function_call` item, in its namespace if it has one.
     fn codex(&self, id: &str) -> Value {
         let (name, namespace) = &self.codex;
@@ -108,8 +127,21 @@ impl Model {
             .cloned()
     }
 
-    /// Makes the next turn call TJ's tool `name` once with `arguments`, then end. Returns the
-    /// call's ID, which the client's result names.
+    /// How many requests hold `prompt` as [`Self::request_with`] says.
+    pub(super) fn times_asked(&self, prompt: &str) -> usize {
+        let state = self.state();
+        let asked = state.requests.iter();
+        asked.filter(|request| asks(request, prompt)).count()
+    }
+
+    /// Whether a turn made the scripted call `call`.
+    pub(super) fn has_made(&self, call: &str) -> bool {
+        let state = self.state();
+        state.calls.iter().any(|made| made.id == call && made.sent)
+    }
+
+    /// Makes the next turn that is offered TJ's tool `name` call it once with `arguments`, then
+    /// end. Returns the call's ID, which the client's result names.
     pub(super) fn call_tj(&self, name: &str, arguments: Value) -> String {
         self.script(
             format!("mcp__tj__{name}"),
@@ -120,28 +152,40 @@ impl Model {
 
     /// Makes the next turn call Claude's own tool `name` once with `arguments`, as
     /// [`Self::call_tj`] does for TJ's.
-    #[cfg(unix)]
     pub(super) fn call_claude(&self, name: &str, arguments: Value) -> String {
         self.script(name.to_owned(), (String::new(), None), arguments)
     }
 
-    /// Makes the next turn call Codex's own tool `name`, of the tool namespace `namespace`, once
-    /// with `arguments`, as [`Self::call_tj`] does for TJ's.
-    #[cfg(unix)]
-    pub(super) fn call_codex(&self, namespace: &str, name: &str, arguments: Value) -> String {
+    /// Makes the next turn call Codex's own tool `name`, of the tool namespace `namespace` if any,
+    /// once with `arguments`, as [`Self::call_tj`] does for TJ's.
+    pub(super) fn call_codex(
+        &self,
+        namespace: Option<&str>,
+        name: &str,
+        arguments: Value,
+    ) -> String {
         self.script(
             String::new(),
-            (name.to_owned(), Some(namespace.to_owned())),
+            (name.to_owned(), namespace.map(str::to_owned)),
             arguments,
         )
     }
 
-    /// Holds the reply to the request carrying the scripted call's result until some request
-    /// asks `prompt`, for at most 30 seconds, so that a client which would end its turn first
-    /// still sends the request the call started, such as a child thread's.
-    #[cfg(unix)]
-    pub(super) fn hold_until_asked(&self, prompt: &str) {
-        self.state().awaited = Some(prompt.to_owned());
+    /// Leaves the last scripted call to the conversation that `prompt` starts, such as a
+    /// subagent's, whatever others ask meanwhile. A client's own screen also sends requests of its
+    /// own, such as a title's, which can come first.
+    pub(super) fn only_when_asked(&self, prompt: &str) {
+        let mut state = self.state();
+        let call = state.calls.last_mut().expect("a scripted call");
+        call.prompt = Some(prompt.to_owned());
+    }
+
+    /// Leaves the turn that makes the call `call` unfinished, once the client has returned what
+    /// the call gave, until what this returns is dropped.
+    pub(super) fn hold_after(&self, call: &str) -> Sender<()> {
+        let (sender, dropped) = mpsc::channel();
+        self.state().held = Some((call.to_owned(), dropped));
+        sender
     }
 
     /// Refuses each request that asks `prompt`, as the API does one it can't answer, until this
@@ -164,11 +208,12 @@ impl Model {
 
     fn script(&self, claude: String, codex: (String, Option<String>), arguments: Value) -> String {
         let call = format!("call_{}", serial());
-        self.state().call = Some(Call {
+        self.state().calls.push(Call {
             id: call.clone(),
             claude,
             codex,
             arguments,
+            prompt: None,
             sent: false,
         });
         call
@@ -221,6 +266,18 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if path.ends_with("/messages") || path.ends_with("/responses") {
+        let held = {
+            let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.requests.push(request.clone());
+            let held = &mut state.held;
+            held.take_if(|(call, _)| result(&request, call).is_some())
+        };
+        if let Some((_, dropped)) = held {
+            // Nothing is sent: it ends once the sender is dropped.
+            let _ = dropped.recv();
+        }
+    }
     let refused = {
         let state = state.lock().unwrap_or_else(PoisonError::into_inner);
         let asked =
@@ -235,14 +292,15 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
         // Only a streamed request is a turn of the conversation; one that isn't, such as a
         // title, never takes the scripted call.
         let streamed = request["stream"] == true;
-        let reply = reply(state, request, streamed);
+        let asked = request["model"].clone();
+        let reply = reply(state, &request, streamed);
         if streamed {
-            ("text/event-stream", events(&messages(&reply)))
+            ("text/event-stream", events(&messages(&reply, &asked)))
         } else {
-            ("application/json", message(&reply).to_string())
+            ("application/json", message(&reply, &asked).to_string())
         }
     } else if path.ends_with("/responses") {
-        let reply = reply(state, request, true);
+        let reply = reply(state, &request, true);
         ("text/event-stream", events(&responses(&reply)))
     } else {
         ("application/json", "{}".to_owned())
@@ -255,29 +313,16 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
     );
 }
 
-/// Records `request` and decides its reply: the scripted call, once, if `scripted` allows it,
+/// Decides the reply to `request`: the scripted call, once, if `scripted` allows it,
 /// and otherwise text.
-fn reply(state: &Mutex<State>, request: Value, scripted: bool) -> Reply {
-    let lock = || state.lock().unwrap_or_else(PoisonError::into_inner);
-    let awaited = {
-        let state = lock();
-        state.awaited.clone().filter(|_| {
-            state
-                .call
-                .as_ref()
-                .is_some_and(|call| result(&request, &call.id).is_some())
-        })
-    };
-    if let Some(prompt) = awaited {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline && !lock().requests.iter().any(|seen| asks(seen, &prompt)) {
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
-    let mut state = lock();
-    state.requests.push(request);
-    match &mut state.call {
-        Some(call) if scripted && !call.sent => {
+fn reply(state: &Mutex<State>, request: &Value, scripted: bool) -> Reply {
+    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let next = state.calls.iter_mut().find(|call| {
+        let its = call.prompt.as_ref();
+        !call.sent && its.is_none_or(|prompt| asks(request, prompt)) && call.is_offered(request)
+    });
+    match next {
+        Some(call) if scripted => {
             call.sent = true;
             Reply::Call(call.clone())
         }
@@ -295,8 +340,8 @@ fn events(events: &[Value]) -> String {
     stream
 }
 
-/// A complete Messages reply, for a request that doesn't stream.
-fn message(reply: &Reply) -> Value {
+/// A complete Messages reply from the model `asked`, for a request that doesn't stream.
+fn message(reply: &Reply, asked: &Value) -> Value {
     let (content, stop) = match reply {
         Reply::Call(call) => (
             json!([{"type": "tool_use", "id": call.id, "name": call.claude, "input": call.arguments}]),
@@ -308,15 +353,15 @@ fn message(reply: &Reply) -> Value {
         "id": format!("msg_{}", serial()),
         "type": "message",
         "role": "assistant",
-        "model": "claude-fixture",
+        "model": asked,
         "content": content,
         "stop_reason": stop,
         "usage": {"input_tokens": 1, "output_tokens": 1},
     })
 }
 
-/// A streamed Messages reply.
-fn messages(reply: &Reply) -> Vec<Value> {
+/// A streamed Messages reply from the model `asked`.
+fn messages(reply: &Reply, asked: &Value) -> Vec<Value> {
     let (block, delta, stop) = match reply {
         Reply::Call(call) => (
             json!({"type": "tool_use", "id": call.id, "name": call.claude, "input": {}}),
@@ -329,7 +374,7 @@ fn messages(reply: &Reply) -> Vec<Value> {
             "end_turn",
         ),
     };
-    let mut start = message(&Reply::Done);
+    let mut start = message(&Reply::Done, asked);
     start["content"] = json!([]);
     start["stop_reason"] = Value::Null;
     vec![
@@ -417,6 +462,16 @@ fn asks(request: &Value, prompt: &str) -> bool {
             Value::Array(blocks) => blocks.iter().any(|block| block["text"] == prompt),
             _ => false,
         })
+}
+
+/// How many times `text` occurs in the strings anywhere in `value`.
+pub(super) fn occurrences(value: &Value, text: &str) -> usize {
+    match value {
+        Value::String(string) => string.matches(text).count(),
+        Value::Array(items) => items.iter().map(|item| occurrences(item, text)).sum(),
+        Value::Object(fields) => fields.values().map(|item| occurrences(item, text)).sum(),
+        _ => 0,
+    }
 }
 
 /// A number no other reply or call in this test process has, for their IDs.

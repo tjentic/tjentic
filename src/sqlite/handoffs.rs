@@ -14,8 +14,8 @@ use uuid::Uuid;
 use super::{
     ReadError, SqliteConnectionExt as _, StorageError, Store,
     schema::{
-        items, lane_decisions, messages, offers, pr_decisions, pr_waits, receipts,
-        recipient_launches, transfer_assignments, transfers,
+        items, lane_decisions, launches, messages, offers, pr_decisions, pr_waits, receipts,
+        recipient_launches, sessions, transfer_assignments, transfers,
     },
     sessions::{LinkError, Tables},
 };
@@ -45,16 +45,17 @@ pub struct Offer<'a> {
     pub new_item: Option<NewItem<'a>>,
     /// The offer.
     pub transfer: &'a Transfer,
-    /// Its lane.
-    pub decision: &'a Decision,
-    /// Hashed from what the offer was asked with, so a rerun asking otherwise is told apart.
-    pub input_hash: &'a str,
+    /// Its lane, and a hash of what the offer was asked with, so a rerun asking otherwise is told
+    /// apart. `None` for a copy that keeps its original's model and effort.
+    pub decision: Option<(&'a Decision, &'a str)>,
     /// The tab title, which the item keeps from its first offer.
     pub title: Option<&'a str>,
     /// The recipient's first prompt.
     pub prompt: &'a str,
     /// The folder the recipient opens in: the named session's own, or the item's worktree.
     pub directory: &'a Path,
+    /// The conversation the recipient opens a copy of.
+    pub copy_of: Option<Handle>,
 }
 
 /// An offer as the recipient's launch reads it.
@@ -74,6 +75,8 @@ pub struct Handoff {
     pub prompt: Option<String>,
     /// The folder the recipient opens in.
     pub directory: Option<PathBuf>,
+    /// The conversation the recipient opens a copy of.
+    pub copy_of: Option<Handle>,
 }
 
 /// A pull request wait on an item.
@@ -405,23 +408,31 @@ fn insert_offer(tx: &mut SqliteConnection, offer: &Offer<'_>) -> Result<(), Stor
             offers::new_item.eq(offer.new_item.is_some()),
         ))
         .execute(tx)?;
-    diesel::insert_into(lane_decisions::table)
-        .values((
-            lane_decisions::id.eq(&id),
-            lane_decisions::lane.eq(offer.decision.lane.to_string()),
-            lane_decisions::model.eq(offer.decision.setting.family().to_string()),
-            lane_decisions::effort.eq(offer.decision.setting.effort().as_str()),
-            lane_decisions::reason.eq(&offer.decision.reason),
-            lane_decisions::input_hash.eq(offer.input_hash),
-        ))
-        .execute(tx)?;
+    if let Some((decision, input_hash)) = offer.decision {
+        diesel::insert_into(lane_decisions::table)
+            .values((
+                lane_decisions::id.eq(&id),
+                lane_decisions::lane.eq(decision.lane.to_string()),
+                lane_decisions::model.eq(decision.setting.family().to_string()),
+                lane_decisions::effort.eq(decision.setting.effort().as_str()),
+                lane_decisions::reason.eq(&decision.reason),
+                lane_decisions::input_hash.eq(input_hash),
+            ))
+            .execute(tx)?;
+    }
+    let client = match (offer.decision, offer.copy_of) {
+        (Some((decision, _)), _) => decision.setting.family().client(),
+        (None, Some(original)) => original.client(),
+        (None, None) => item.client(),
+    };
     diesel::insert_into(recipient_launches::table)
         .values((
             recipient_launches::transfer.eq(&id),
-            recipient_launches::host.eq(offer.decision.setting.family().client().as_str()),
+            recipient_launches::host.eq(client.as_str()),
             recipient_launches::prompt.eq(offer.prompt),
             recipient_launches::directory.eq(offer.directory.to_string_lossy()),
             recipient_launches::history.eq(""),
+            recipient_launches::copy_of.eq(offer.copy_of.map(|of| of.to_string())),
         ))
         .execute(tx)?;
     Ok(())
@@ -508,15 +519,24 @@ impl Store {
             let transfer = transfer(tx, item.client(), transfer_row)?;
             let client = recipient(tx, &id)?.unwrap_or(item.client());
             let decided = decision_of(tx, client, &id)?;
-            let launch: Option<(String, String)> = recipient_launches::table
+            let launch: Option<(String, String, Option<String>)> = recipient_launches::table
                 .find(&id)
-                .select((recipient_launches::prompt, recipient_launches::directory))
+                .select((
+                    recipient_launches::prompt,
+                    recipient_launches::directory,
+                    recipient_launches::copy_of,
+                ))
                 .first(tx)
                 .optional()
                 .map_err(StorageError::from)?;
-            let (prompt, directory) = launch.map_or((None, None), |(prompt, directory)| {
-                (Some(prompt), Some(PathBuf::from(directory)))
-            });
+            let (prompt, directory, copy_of) =
+                launch.map_or((None, None, None), |(prompt, directory, copy_of)| {
+                    (Some(prompt), Some(PathBuf::from(directory)), copy_of)
+                });
+            let copy_of = copy_of
+                .map(|original| Handle::parse(&original))
+                .transpose()
+                .map_err(|error| invalid("copy_of", error))?;
             let (decision, input_hash) = decided.map_or((None, None), |(d, h)| (Some(d), Some(h)));
             Ok(Some(Handoff {
                 transfer,
@@ -526,6 +546,7 @@ impl Store {
                 input_hash,
                 prompt,
                 directory,
+                copy_of,
             }))
         })
     }
@@ -673,6 +694,23 @@ impl Store {
                     .execute(tx)
                     .map_err(StorageError::from)?;
                 delete_assignment(tx, receiver).map_err(StorageError::from)?;
+                // An app opens a copy itself, so only what it takes tells that it is one.
+                let original: Option<Option<String>> = recipient_launches::table
+                    .find(&key)
+                    .select(recipient_launches::copy_of)
+                    .first(tx)
+                    .optional()
+                    .map_err(StorageError::from)?;
+                if let Some(Some(original)) = original {
+                    let session = sessions::table
+                        .filter(sessions::host.eq(receiver.client().as_str()))
+                        .filter(sessions::native_id.eq(receiver.native_id().to_string()))
+                        .select(sessions::id);
+                    diesel::update(launches::table.filter(launches::session.eq_any(session)))
+                        .set(launches::copy_of.eq(original))
+                        .execute(tx)
+                        .map_err(StorageError::from)?;
+                }
                 diesel::update(lane_decisions::table.find(&key))
                     .set(lane_decisions::thread.eq(receiver.native_id().to_string()))
                     .execute(tx)

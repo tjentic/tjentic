@@ -2,6 +2,8 @@
 pub mod asker;
 /// Children a session starts, each in a process group or job of its own.
 pub mod child;
+/// Processes that outlive whoever started them, such as TJ's background runtime.
+pub(crate) mod detached;
 /// Ending a session's process groups, and those of a session process that died.
 pub mod ending;
 /// The terminal's foreground, handed to the interactive client and taken back.
@@ -13,6 +15,7 @@ pub mod signals;
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
+    path::Path,
 };
 
 use chrono::{DateTime, Datelike as _, Utc};
@@ -181,6 +184,31 @@ impl Ancestor {
             next = parent;
         }
         found
+    }
+
+    /// The program that started the process `pid`, which can have done so in a shell, as Node does
+    /// on Windows.
+    pub fn starter(pid: u32) -> Option<Self> {
+        Self::past_shells(Self::of(pid).into_iter().skip(1).collect())
+    }
+
+    /// The nearest of `above` that is no shell, or the nearest when only the system is.
+    fn past_shells(above: Vec<Self>) -> Option<Self> {
+        let program = above
+            .iter()
+            .position(|process| !process.is_shell())
+            .filter(|at| above[*at].pid > 1);
+        above.into_iter().nth(program.unwrap_or(0))
+    }
+
+    fn is_shell(&self) -> bool {
+        let name = Path::new(&self.name).file_stem().unwrap_or_default();
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        // A login shell's name starts with a dash.
+        matches!(
+            name.trim_start_matches('-'),
+            "sh" | "bash" | "dash" | "zsh" | "ksh" | "fish" | "cmd" | "powershell" | "pwsh"
+        )
     }
 
     /// Every process's parent and name, by its ID, or none when they can't be read.
@@ -550,12 +578,19 @@ struct Codex {
 }
 
 impl CodexScreens {
-    /// The processes that name `session` on their command line.
+    /// The processes that name `session` on their command line. One that opened a copy of it, with
+    /// `codex fork <id>`, doesn't have it open.
     fn naming(&self, session: Uuid) -> impl Iterator<Item = &Codex> {
         let session = session.to_string();
-        self.0
-            .iter()
-            .filter(move |codex| codex.arguments.contains(&session))
+        self.0.iter().filter(move |codex| {
+            let mut before = None;
+            codex.arguments.iter().any(|argument| {
+                let copied = before
+                    .replace(argument)
+                    .is_some_and(|before| before == "fork");
+                *argument == session && !copied
+            })
+        })
     }
 
     /// Whether one names `session` on its command line, such as a plain `codex resume <id>`.
@@ -649,6 +684,24 @@ mod tests {
     use crate::domain::session::Wrapper;
 
     #[test]
+    fn a_program_that_starts_another_in_a_shell_is_the_one_that_started_it() {
+        for (above, starter) in [
+            (&["T3 Code", "launchd"][..], "T3 Code"),
+            (&["cmd.exe", "node.exe", "explorer.exe"], "node.exe"),
+            (&["-zsh", "sh", "node", "launchd"], "node"),
+            (&["bash", "launchd"], "bash"),
+        ] {
+            let last = above.len();
+            let above = above.iter().enumerate().map(|(at, name)| Ancestor {
+                pid: u32::try_from(last - at).unwrap(),
+                name: (*name).into(),
+            });
+            let found = Ancestor::past_shells(above.collect()).unwrap();
+            assert_eq!(found.name, starter);
+        }
+    }
+
+    #[test]
     fn a_codex_started_later_may_show_a_session_only_when_it_resumed_one_it_does_not_name() {
         let recorded = DateTime::from_timestamp(1_000_000_000, 0).unwrap();
         let named = "019a0000-0000-7000-8000-0000000000c7";
@@ -667,6 +720,29 @@ mod tests {
                 ours: false,
             }]);
             assert_eq!(screens.may_show(recorded), may, "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn a_codex_that_opened_a_copy_of_a_session_does_not_have_that_one_open() {
+        let id = Uuid::from_u128(0xc7);
+        let named = id.to_string();
+        for (arguments, holds) in [
+            (&["codex", "resume", "--cd", "/work", &named][..], true),
+            (
+                &["codex", "--cd", "/work", "fork", &named, "Read it"],
+                false,
+            ),
+            (&["codex", "exec", "--json", "fork", &named], false),
+            (&["codex", "resume"], false),
+        ] {
+            let screens = CodexScreens(vec![Codex {
+                pid: 1,
+                arguments: arguments.iter().map(|&a| a.to_owned()).collect(),
+                started_at: None,
+                ours: false,
+            }]);
+            assert_eq!(screens.naming(id).count() == 1, holds, "{arguments:?}");
         }
     }
 

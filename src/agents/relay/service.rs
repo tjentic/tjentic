@@ -2,6 +2,7 @@
 //! TJ process.
 
 use chrono::Utc;
+use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde_json::Value;
 use std::{
@@ -11,27 +12,35 @@ use std::{
     time::{Duration, Instant},
 };
 use url::Url;
+use uuid::Uuid;
 
 use super::{Action, Prepared, Request, Result};
 use crate::{
-    agents::{self, trust::Trust},
+    agents::{self, hook, trust::Trust},
     app,
     domain::{
         client::Client,
         item::handoff::{State, TabTitle},
-        session::{EndReason, Handle, Launch, Placement, Wrapper},
+        report::{Failure, ports::Reports as _},
+        session::{
+            Conversation, EndReason, Handle, Launch, Placement, Wrapper,
+            fork::{Destination, Fork},
+            restart::{self, Reason, Restart, ports::Restarts as _},
+        },
         tab::Items,
     },
     folders::Folders,
+    gates::pull_requests::overlap,
     ipc::runtime::{Runtime, tokio},
+    notes::session as notes,
     processes::{
-        self, Table,
+        self, Ancestor, Table,
         signals::{Endings, Work},
     },
-    project::items,
+    project::{items, lanes::Guide},
     session::{
         context::Context,
-        startup::{Preparation, RecipientClaim, report_conflicts},
+        startup::{Preparation, RecipientClaim, report_conflicts, subagents},
     },
     sqlite::{Store, handoffs::Handoff, worker::Worker},
     worktree::Worktree,
@@ -70,10 +79,19 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 api,
                 endings: &endings,
             };
-            let (start, _) = preparation
-                .project(&cwd, id, &protocol.place(folders)?)?
+            let (mut start, _) = preparation
+                .project(&cwd, id, &protocol.place(folders)?, &mut notes::aloud)?
                 .ok_or("interrupted while preparing a session")?;
+            if let (None, Some(original)) = (resume, history) {
+                start.conversation = Conversation::Fork(Handle::new(client, original));
+            }
             let settings = protocol.settings(&start, folders)?;
+            if let Some(output) = &settings.unhooked {
+                let session = resume.map(|thread| Handle::new(client, thread));
+                // The chat works on without the hook, so a report that can't be recorded changes
+                // nothing the user sees.
+                let _ = runtime.block_on(worker.record(&failure(session, output.clone())));
+            }
             let locks = start
                 .plugins
                 .iter()
@@ -97,12 +115,20 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             if let Some(helper) = Wrapper::running(std::process::id(), &Table)? {
                 store.release_holds(helper)?;
             }
-            let assigned = match resume {
-                Some(thread) => store
-                    .assigned_to(Handle::new(client, thread))?
-                    .map(TypedUuid::into_untyped_uuid),
-                None => None,
-            };
+            let mut assigned = None;
+            if let Some(thread) = resume {
+                let session = Handle::new(client, thread);
+                assigned = store
+                    .assigned_to(session)?
+                    .map(TypedUuid::into_untyped_uuid);
+                // An unreadable conversation may have it, and then only its next turn can tell.
+                if let Some(transfer) = assigned
+                    && let Ok(false) = protocol.has_handoff(folders, thread, transfer)
+                {
+                    store.forget_assignment(session)?;
+                    assigned = None;
+                }
+            }
             let seen = match history {
                 Some(thread) => store.standards_seen(Handle::new(client, thread))?,
                 None => settings.standards.as_deref().map(super::digest),
@@ -121,7 +147,7 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 .filter(|l| l.wrapper() == owner && l.state().is_open())
                 .and_then(|l| l.session())
                 .ok_or("the conversation is no longer open")?;
-            store.record_standards(session, digest.as_deref())?;
+            store.record_standards(session, &digest.unwrap_or_default())?;
         }
         Action::Bind {
             seen,
@@ -142,13 +168,14 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 title: None,
                 item: None,
                 parent: None,
+                copy_of: None,
             };
             let now = Utc::now();
             let launch = Launch::start(id, placement, owner, now);
             let handle = Handle::new(client, thread);
             store.open_launch(launch, Some(handle), &Table, now)?;
             if let Some(digest) = seen {
-                store.record_standards(handle, Some(&digest))?;
+                store.record_standards(handle, &digest)?;
             }
         }
         Action::Move {
@@ -167,6 +194,23 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 resume,
                 host.as_ref(),
             )?;
+            let launches = state.join("launches");
+            let folder = |id: Uuid| launches.join(id.to_string());
+            if let Some(prepared) = resume {
+                let (open, prepared) = (folder(request.launch), folder(prepared));
+                let hook = hook::Launch::renew(&open, &prepared);
+                let guide = Guide::renew(&open, &prepared);
+                let renewed = [
+                    hook.map_err(|error| error.display_full().to_string()),
+                    guide.map_err(|error| format!("renewing the lanes skill: {error}")),
+                ];
+                for output in renewed.into_iter().filter_map(std::result::Result::err) {
+                    let launch = store.launch(id).ok().flatten();
+                    let session = launch.and_then(|launch| launch.session());
+                    // As for a chat that opens without the hook.
+                    let _ = store.record_report(&failure(session, output));
+                }
+            }
         }
         Action::Handoff {
             transfer,
@@ -196,7 +240,8 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             let assigned = store.assigned_to(recipient)? == Some(transfer);
             let intended = match offer.transfer.requested() {
                 Some(requested) => requested == recipient,
-                None => new_chat || assigned,
+                // The app opens a copy with what was said in the chat it copies.
+                None => new_chat || assigned || offer.copy_of.is_some(),
             };
             // An earlier commit may have reached the store though its answer was lost.
             if commit && offer.transfer.receiver() == Some(recipient) {
@@ -235,6 +280,19 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 return Ok(Value::Bool(kept));
             }
         }
+        Action::Assignment { transfer } => {
+            let session = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .and_then(|l| l.session())
+                .ok_or("the conversation is no longer open")?;
+            match transfer {
+                Some(transfer) => {
+                    store.assign_transfer(TypedUuid::from_untyped_uuid(transfer), session)?;
+                }
+                None => store.forget_assignment(session)?,
+            }
+        }
         Action::Offer { transfer } => {
             let sender = store
                 .launch(id)?
@@ -246,6 +304,9 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
             if !handoff.transfer.sent_by(Some(sender)) {
                 return Err("only the chat that offered a handoff can open it".into());
             }
+            if handoff.copy_of.is_some_and(|original| original != sender) {
+                return Err("a chat can hand off only a copy of itself".into());
+            }
             if handoff.transfer.state() != State::Offered {
                 return Err(format!(
                     "transfer {transfer} is {}, not waiting for a recipient",
@@ -253,13 +314,56 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 )
                 .into());
             }
-            let offer = offer(&mut store, &handoff)?;
+            let offer = app::Step::Open(offer(&mut store, handoff)?);
             return Ok(serde_json::to_value(offer)?);
+        }
+        Action::GoOn { restart } => {
+            let launch = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .ok_or("this chat is no longer open")?;
+            let restart = due(&mut store, id, restart)?.ok_or(NOT_DUE)?;
+            let message = restart
+                .prompt()
+                .ok_or("a person goes on after this restart")?;
+            let host = launch.placement().host.as_ref();
+            let host = host.ok_or("this chat has no recorded app thread")?;
+            let go_on = app::GoOn::new(&restart, host, message)?;
+            return Ok(serde_json::to_value(app::Step::GoOn(go_on))?);
+        }
+        Action::Restart { restart } => {
+            let restart = due(&mut store, id, restart)?.ok_or(NOT_DUE)?;
+            if matches!(restart.reason(), Reason::Lane(_)) {
+                return Err("the app itself opens this chat again on another model".into());
+            }
+            return Ok(serde_json::to_value(app::Step::Done)?);
+        }
+        Action::Start { subagent } => {
+            let asker = store
+                .launch(id)?
+                .filter(|l| l.wrapper() == owner && l.state().is_open())
+                .and_then(|l| l.session())
+                .ok_or("this chat is no longer open")?;
+            let app = Ancestor::starter(owner.pid())
+                .ok_or("the app that shows this chat isn't running")?;
+            let subagent = TypedUuid::from_untyped_uuid(subagent);
+            subagents::chat::start(subagent, asker, app.pid, state, api, &mut store)?;
+            return Ok(serde_json::to_value(app::Step::Done)?);
+        }
+        Action::Restarted { restart, failed } => {
+            if let Some(due) = due(&mut store, id, restart)? {
+                let state = failed.map_or(restart::State::Done, restart::State::Failed);
+                store.end(due.id(), &state, Utc::now())?;
+            }
         }
         Action::Close => {
             if let Some(launch) = store.launch(id)? {
                 if launch.wrapper() != owner {
                     return Err("another process owns the launch".into());
+                }
+                // The app opens the chat again by itself, with everything as it is then.
+                if let Some(due) = store.due(id)? {
+                    store.end(due.id(), &restart::State::Done, Utc::now())?;
                 }
                 // An earlier close may have stopped between here and the end.
                 if launch.state().is_open() {
@@ -274,6 +378,26 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
         }
     }
     Ok(Value::Null)
+}
+
+const NOT_DUE: &str = "this chat is due no such restart";
+
+/// The restart `id`, when the chat of `launch` is due that one.
+fn due(store: &mut Store, launch: TypedUuid<Launch>, id: Uuid) -> Result<Option<Restart>> {
+    let due = store.due(launch)?;
+    Ok(due.filter(|due| due.id().into_untyped_uuid() == id))
+}
+
+/// The failure `output` of the hook of a chat in `session`, for `tj report`.
+fn failure(session: Option<Handle>, output: String) -> Failure {
+    Failure {
+        at: Utc::now(),
+        session,
+        tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+        client_version: None,
+        command: "tj relay".to_owned(),
+        output,
+    }
 }
 
 /// How long the folder of a launch the store doesn't know stays, as it may still be starting.
@@ -316,7 +440,7 @@ fn offer_folder(handoff: &Handoff) -> std::io::Result<PathBuf> {
 }
 
 /// What the host opens for `handoff`, unless a session has its item or its recipient open.
-fn offer(store: &mut Store, handoff: &Handoff) -> Result<app::Open> {
+fn offer(store: &mut Store, mut handoff: Handoff) -> Result<app::Open> {
     let item = &handoff.item;
     let tracked = items::offered(&handoff.transfer, item);
     let tracker = items::tracker(item.worktree());
@@ -347,7 +471,19 @@ fn offer(store: &mut Store, handoff: &Handoff) -> Result<app::Open> {
     let named = Items::new(&tracked, tracker.as_ref());
     let title = item.title().map_or(item.name(), TabTitle::as_str);
     let title = named.name(title, &named, &Items::default());
-    Ok(app::Open::new(handoff, title, recipient.as_ref())?)
+    let folder = handoff.directory.as_deref();
+    let folder = folder
+        .unwrap_or_else(|| handoff.item.worktree())
+        .to_path_buf();
+    if let Some(mut prompt) = handoff.prompt.take() {
+        if let Some(from) = handoff.copy_of {
+            let into = Destination::Tab;
+            prompt = Fork { from, into }.assign(&prompt);
+        }
+        overlap::tell(&mut prompt, &folder, &handoff, &tracked, None);
+        handoff.prompt = Some(prompt);
+    }
+    Ok(app::Open::new(&handoff, title, recipient.as_ref())?)
 }
 
 fn wait(store: &mut Store, thread: Handle, owner: Wrapper) -> Result<()> {

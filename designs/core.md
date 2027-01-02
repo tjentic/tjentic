@@ -27,6 +27,7 @@ Changes made while building, which Tommy accepts with the pull request that list
 | 6 Dec 2026 | **Decided by Tommy, 6 Dec 2026** ([#456](https://github.com/tjentic/tjentic/issues/456)): the personal layer takes a plugin from any marketplace but a replaced one, such as a private one, and the `tjentic`-only rule keeps applying to committed selections. TJ neither pins such a plugin nor reviews against it; the client loads it, and a Claude session gets its conventions. A marketplace only personal plugins use comes from the client's own registration, so no branch redirects it; one the project also uses follows the project's declaration. |
 | 12 Dec 2026 | **Decided by Tommy, 12 Dec 2026:** TJ and the standards are separate. TJ requires no plugin and holds no design level or stage, so step 3's gate no longer waits for [#164](https://github.com/tjentic/tjentic/issues/164)'s design, the 5 Dec 2026 row above no longer applies, and step 3's "Personal projects" case is withdrawn. Step 5's agent chooses a delegation's lane from TJ's own lane descriptions, not from tommystandards/agent's `lanes` task (§3.5 step 1, D2). |
 | 19 Dec 2026 | **Decided by Tommy, 19 Dec 2026** ([#546](https://github.com/tjentic/tjentic/issues/546)): the marketplace is renamed from `tjentic` to `tommystandards`, and `tjentic` joins the replaced marketplaces. Step 2b's replaced marketplaces and personal layer, which are marked, and the plugin identities elsewhere on this page now give the new name. On the dates the earlier rows record, the marketplace was `tjentic`: the 6 Dec row's `tjentic`-only rule is the `tommystandards`-only rule today. |
+| 31 Dec 2026 | **Decided by Tommy, 12 and 13 Dec 2026** ([#170](https://github.com/tjentic/tjentic/issues/170#issuecomment-8051742299)): the repository declares its marketplace, any owner's, and TJ names none of its own, so no marketplace is replaced and there is no `tommystandards`-only rule. Step 2b's marketplace, client-list and personal-layer rows and its acceptance cases now say so. Where this page names `tommystandards` elsewhere, it is the example of a declared one. |
 
 </details>
 
@@ -138,7 +139,7 @@ flowchart TB
 - **Codex is driven through its app-server, and its terminal is relayed.** Codex's own terminal connects through TJ, which adds TJ's tools and standards to every thread ✔.
 - **Claude is driven with stream-json, but your main conversation stays in Claude's own screen until step 9.** That screen offers no control while it runs ✔. So until then a merge reaches a running main Claude conversation only when it next starts. The 29 Nov failure stays unfixed there until step 9 replaces the screen with TJ's own view ([decision D5](#decisions-before-building)).
 - **A merge reaches running sessions.** One marketplace pins every plugin, so a publisher's merge means one pin pull request there. Once it merges, every running Codex session and every headless Claude session, in every project, reloads within 10 seconds when idle, or as soon as its current turn ends; nothing is deleted while a session still uses it. Until TJ opens that pull request itself, Renovate opens it, about every four hours ([decision D7](#decisions-before-building)).
-- **Every subagent runs on a lane through TJ.** No agent picks a model. The agent states each delegation's lane and its reason, TJ refuses a delegation that has no lane, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)). Whether to delegate at all is still the agent's choice: TJ deciding when is a goal, not yet designed, and its design comes before step 5 ([decision D6](#decisions-before-building)). Native spawning is off in both clients, and TJ's delegate tools keep everything Codex's own subagent tools offer. You can open any subagent, watch it and type to it from its own view.
+- **Every subagent runs on a lane through TJ.** No agent picks a model. The agent states each delegation's lane and its reason, TJ refuses a delegation that has no lane, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)). TJ's code decides when work is judged, and the agent judges where it runs and its lane ([lanes design](lanes/design.md)). Native spawning is off in both clients, and TJ's own tools replace it. You can open any subagent, watch it and type to it from its own view.
 
 ### Decisions before building
 
@@ -151,7 +152,7 @@ Tommy decided all seven on 30 Nov 2026, each as recommended. Open a decision's d
 | D3 | Where a repository names its plugins | **Decided:** the clients' own settings, with personal additions in `.git/tjentic/config.toml` | Done |
 | D4 | Whether the `tj watch` monitor is an allowed exception | **Decided:** allowed, for notices only, until TJ's driver delivers them | Done |
 | D5 | Whether TJ's own view for Claude (option C) is a numbered step | **Decided:** yes, step 9, inside the core | Done |
-| D6 | Whether "TJ decides when to delegate" stays a principle | **Decided:** it stays a goal, designed before step 5 | Done |
+| D6 | Whether "TJ decides when to delegate" stays a principle | **Decided:** it stays a goal, designed before step 5. The [lanes design](lanes/design.md), accepted 25 Dec 2026, is that design | Done |
 | D7 | What moves the marketplace's pins until TJ opens pin pull requests itself | **Decided:** Renovate, installed 30 Nov 2026 | Done |
 
 <details>
@@ -229,7 +230,7 @@ The principles say TJ "draws the conversation itself", and only option C fixes t
 <details>
 <summary>D6. Does "TJ decides when to delegate" stay a principle?</summary>
 
-**Decided (Tommy, 30 November 2026): it stays a goal, and its design comes before step 5.** The vision marks the "when" as not yet designed, and step 5 has a gate that says so ([step 5](#65-step-5-delegation-on-codex-and-tj-open)). Until the design exists, whether to delegate is still the agent's choice, guided by the `lanes` task. *Since 12 Dec 2026, by TJ's own lane descriptions.* The options as they were weighed:
+**Decided (Tommy, 30 November 2026): it stays a goal, and its design comes before step 5.** The vision marks the "when" as not yet designed, and step 5 has a gate that says so ([step 5](#65-step-5-delegation-on-codex-and-tj-open)). Until the design exists, whether to delegate is still the agent's choice, guided by the `lanes` task. *Since 12 Dec 2026, by TJ's own lane descriptions.* *Since 25 Dec 2026, the [lanes design](lanes/design.md) is that design, and the gate is met.* The options as they were weighed:
 
 The vision says TJ decides when work is delegated, and the plan requires the design to say how. It doesn't: nothing in steps 1 to 8 does it.
 
@@ -614,10 +615,10 @@ The [Rust design checklist](https://github.com/tommystandards/rust/blob/263f0415
 | `lane::Override` | A change to one lane on one client: a `Client`, a `Lane`, and an optional `Family`, always one of that client's, and an optional `Effort`. Private fields, so no override can name another client's family. | `Override::parse(client, lane, model, effort)`, the model and effort as written | `OverrideError { Model { client, lane, source: FamilyError }, Effort { client, lane, source: EffortError } }` |
 | `lane::Ladder` | A `Setting` for every lane on every client, held whole in an `enum_map::EnumMap` keyed by lane and then client, so equal settings make equal ladders and it derives `Hash` with no `Ord`. The built-in ones come from `client.default_setting(lane)`, one `match` over client and lane, so the compiler checks that none is missing. | `Ladder::default()`, then `ladder.with_overrides(overrides)`, which takes checked `Override` values and can't fail. Each replaces only the fields it gives. | None |
 | `config::File` | `tjentic/config.toml` in an absolute folder: the one the settings variable names, or else that folder's usual place under home | `File::locate(variable, home)` | `LocateError` |
-| `plugin::Name` | Lowercase letters, digits and `-`, not empty | `Name::parse(&str)` for the marketplace's bare names; `Name::parse_qualified("rust@tommystandards")` for settings, which also refuses text naming no marketplace or another one | `NameError { Empty, Invalid { name }, Unqualified { name }, OtherMarketplace { name, marketplace } }` |
+| `plugin::Name` | Lowercase letters, digits and `-`, not empty | `Name::parse(&str)` for the marketplace's bare names; `Identity::parse("rust@acme")` for settings, which refuses text that isn't one plugin of one marketplace | `NameError { Empty, Invalid { name } }` |
 | `plugin::Pin` | A commit of 40 hexadecimal digits. `forge::Oid` also takes SHA-256 names, which aren't marketplace pins. | `Pin::parse(&str)` | `PinError { text }` |
 | `forge::Oid` (kept) | 40 hexadecimal characters | `Oid::parse` | The listener's |
-| `plugin::Selection` | The names one checkout's sessions load, each once with the file that named it, with what was left out because its marketplace was replaced and the files that couldn't be read where the branch left the default branch ([the selection rule](#step-2b-plugin-selections-and-the-marketplace)) | `Selection::from_settings(claude, codex, personal)`, which keeps the first file for a repeated name | `SelectError { Name { location, source: NameError }, Differ { plugin, present_in, missing_from } }` |
+| `plugin::Selection` | The names one checkout's sessions load, each once with the file that named it, with the marketplace whose pins hold for it, what was left out because it comes from another marketplace or has a name TJ can't hold, and the files that couldn't be read where the branch left the default branch ([the selection rule](#step-2b-plugin-selections-and-the-marketplace)) | `Selection::of_session(claude, codex, personal)`, or `of_review` for a pull request; both keep the first file for a repeated name | `SelectError { Identity { location, source: IdentityError }, Differ { plugin, marketplace, present_in, missing_from }, Several { marketplaces } }` |
 | `plugin::Revision` (2c) | A plugin's `Name` and its `Pin`: the identity of one tree on disk, with no rule of its own | `Revision::new(plugin, pin)` | None |
 | `standards::Convention` (2c) | One convention of a revision: its plugin's `Name`, its folder's name and the text of its `SKILL.md` after the frontmatter. No rule of its own: plugin-template's check holds a skill's name. | `Convention::new(plugin, name, text)`, by the `revisions` adapter | None |
 | `standards::Conventions` | The conventions ordered by plugin and name, and no task text. The marketplace pins each plugin once, so each comes from one revision. | `Conventions::new(conventions)`, from any number of revisions' `Convention`s | None |
@@ -641,7 +642,7 @@ The [Rust design checklist](https://github.com/tommystandards/rust/blob/263f0415
 | --- | --- |
 | Aggregates | `delegation::Delegation` is the one new root. It owns its `Child` values, holds its session and each child's `Thread` by ID, and every change is a `&mut self` method returning a `Result`. Its rules: a child's ID is unique, a closed child takes no message, and a child can't delegate. `plugin::Marketplace` is read whole and never changed, so it is a value, not an aggregate. |
 | State | `child::State` is `Running { waiting: Vec<permission::Prompt> }`, `Idle`, `Closed` or `Failed { report: Id<Report> }`, with the moves in the [state diagram](#23-domain-model). `waiting` is a list because Codex can ask about two commands of one turn at once. |
-| Behaviour | Each operation has a receiver: `Lane::parse`, `Client::parse`, `Family::parse`, `Override::parse`, `client.default_setting(lane)`, `ladder.setting(lane, client)`, `ladder.with_overrides(overrides)`, `File::locate`, `file.ladder()`, `Checkout::selection`, `Selection::from_settings`, `marketplace::Folder::read`, `marketplace.resolve(&selection)`, `folder.conventions(&revision)`, `Conventions::new` and its `Display`, `delivered.is_behind(&revision)`, `group.matches(started)`, `delegation.close(child)`. No new free function for an operation in the library; `sqlite::open_connection` is a private helper that opens a connection from a URI, which is no value of TJ's. In the binary, `cli::lanes::run` is one: it starts from the process's environment, which is no value of TJ's. Two new extension traits. `StrExt::for_terminal`, in the library's `escape` module, exported and sealed for the binary, because making text safe to show is true of any text TJ prints ([crates compared](#26-design-checklist-for-steps-2-and-3)). `ErrorExt::is_absent`, private to `revisions`, because whether nothing is at a path is a question about an `io::Error`. |
+| Behaviour | Each operation has a receiver: `Lane::parse`, `Client::parse`, `Family::parse`, `Override::parse`, `client.default_setting(lane)`, `ladder.setting(lane, client)`, `ladder.with_overrides(overrides)`, `File::locate`, `file.ladder()`, `Checkout::selection`, `Selection::of_session`, `marketplace::Folder::read`, `marketplace.resolve(&selection)`, `folder.conventions(&revision)`, `Conventions::new` and its `Display`, `delivered.is_behind(&revision)`, `group.matches(started)`, `delegation.close(child)`. No new free function for an operation in the library; `sqlite::open_connection` is a private helper that opens a connection from a URI, which is no value of TJ's. In the binary, `cli::lanes::run` is one: it starts from the process's environment, which is no value of TJ's. Two new extension traits. `StrExt::for_terminal`, in the library's `escape` module, exported and sealed for the binary, because making text safe to show is true of any text TJ prints ([crates compared](#26-design-checklist-for-steps-2-and-3)). `ErrorExt::is_absent`, private to `revisions`, because whether nothing is at a path is a question about an `io::Error`. |
 | Events | `Delegation` raises `delegation::Event`: `Finished`, `Failed` or `Waiting` (a permission prompt). The parent's conversation reacts with a notice, so the store's `save` writes each event into `messages` in the same transaction. Nothing else raises one: nobody reacts when a report is recorded, a lane is assessed or a row is delivered; commands read those. |
 
 **Boundaries**
@@ -661,9 +662,9 @@ The [Rust design checklist](https://github.com/tommystandards/rust/blob/263f0415
 | Converting a `[lanes]` table | `config::TableError { Client(client::ParseError), Lane { client, source: lane::ParseError }, Override(OverrideError) }`. Each names what failed, `invalid client table`, `cannot override a <client> lane` or `invalid lane table`, and keeps the cause as its source. |
 | Building an override | `lane::OverrideError`, in the values table |
 | Reading a selection | `project::selection::ReadError { DefaultBranch(source), MergeBase { branch, source }, CommonDir(source), Committed { location, source }, File { path, source }, Linked { path }, Parse { location, source }, Select(source), SelectWithUnread { unread, source } }`. `Committed` is a commit's settings file that Git can't give as a regular file, with `worktree::FileError { Git { object, source }, NotRegular { at } }`. `File` is a settings file on disk that can't be read, with `config::ReadError { Io(source), Link { link }, NotFolder { file } }`. `Linked` is a client's settings link in the checkout. `Parse` is text that gives no plugins, with `ParseError { Encoding(source), Json(source), Toml(source) }`. A committed file that isn't UTF-8 is `Encoding`; one on disk is `File`. At the merge base, `Parse` and `NotRegular` refuse nothing: the file counts as enabling nothing there ([the selection rule](#step-2b-plugin-selections-and-the-marketplace)). |
-| Checking a selection | `plugin::SelectError { Name { location, source: NameError }, Differ { plugin, present_in, missing_from } }`. `Differ` is the "two client settings differ" refusal of [decision D3](#decisions-before-building): a plugin one client's settings enable and the other's don't, with both files. |
-| Reading the manifest | `marketplace::ReadError { Read { path, source }, Parse { path, source }, Manifest { path, source: ManifestError } }`, with `ManifestError { Marketplace { name }, Entry(source: EntryError), Duplicate(source) }` and `EntryError { Name(source), Pin { plugin, source }, Source { plugin, kind }, Dependency { plugin, source } }` |
-| Resolving a selection | `plugin::ResolveError { Unknown { plugin, named_in }, UnknownDependency { plugin, dependency } }` |
+| Checking a selection | `plugin::SelectError { Identity { location, source: IdentityError }, Differ { plugin, marketplace, present_in, missing_from }, Several { marketplaces } }`. `Several` is two marketplaces that would both be pinned. `Differ` is the "two client settings differ" refusal of [decision D3](#decisions-before-building): a plugin one client's settings enable and the other's don't, with both files. |
+| Reading the manifest | `marketplace::ReadError { Read { path, source }, Parse { path, source }, Manifest { path, source: ManifestError } }`, with `ManifestError { Marketplace { name, declared }, Duplicate(source) }`. A malformed entry, `EntryError { Form(source), Pin(source), Folder(source) }`, refuses only a project that selects that plugin. |
+| Resolving a selection | `plugin::ResolveError { Unknown { plugin, named_in }, UnknownDependency { plugin, dependency }, Refused { plugin, reason } }`. `Refused` is a selected plugin, or one it needs, whose entry is malformed. |
 | Reading a revision's conventions (2c) | `revisions::ReadError { Missing { revision, path }, Read { path, source }, NotUtf8 { path } }`. `Missing` is a revision with no tree at its folder, naming both. `Read` is a folder or `SKILL.md` in the tree that can't be read. `NotUtf8` is a `SKILL.md`, or the name of a convention's folder, that isn't UTF-8. `Conventions::new` itself can't fail. |
 | Recording a report | `report::RecordError { Unavailable(source) }` |
 | Sending a message | `message::SendError { Conflict { id }, Unavailable(source) }` |
@@ -1051,7 +1052,7 @@ A pin moved by hand is a defect. On 29 Nov 2026 the lane rules merged in tommyst
 
 The agent can't skip the lane, and never picks a model. The agent states the lane and its reason, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)):
 
-1. A delegate call carries the task, a lane and the reason for it, and no model. The agent assesses the lane from the lanes TJ itself describes, as `tj handoff` and its hint do, not from a standards task.
+1. A delegate call carries the task, a lane and the reason for it, and no model. The agent assesses the lane from the skill the repository names, or from TJ's own description of the lanes when it names none ([lanes design](lanes/design.md)).
 2. TJ refuses a call with no lane, no reason or an unknown lane, naming the lanes. It records the `Assessment`: the lane and the reason.
 3. TJ starts the subagent on the lane's model and effort from the `Ladder`.
 4. TJ shows the lane, model, effort and reason wherever the subagent appears, for example `L3 · Opus, high · open choice of how to split skills`: in the delegate call's result in your conversation, in `list_agents`, in `tj status` and in the title of the `tj open` view.
@@ -1074,7 +1075,7 @@ Native spawning is off in both clients, and TJ's delegate tools replace it. They
 
 A subagent gets TJ's tools except the delegate set, so delegation is one level deep until a need for more appears.
 
-**Not yet designed: when to delegate.** Everything above governs a delegation that has been made. Whether to delegate at all is still the agent's choice. TJ deciding when work is delegated is a goal, and its design comes before step 5 starts ([decision D6](#decisions-before-building)).
+**When to delegate.** The [lanes design](lanes/design.md) decides it, and is the current plan for this section: TJ's `lane` tool takes the place of `delegate`, `wait` and `stop` those of `wait_agent` and `close_agent`, and the other companion tools wait for a need.
 
 The terminal's own `codex_tui` tools pass through the relay. If one of them can start work on another thread, the relay leaves it out so every subagent stays on a lane ([Codex driver step](#63-step-3-codex-driver-and-relay)).
 
@@ -1155,7 +1156,7 @@ A subagent asks permission the way its client always does, and with no screen of
 | Claude, headless | A `can_use_tool` control request on stdout, because TJ starts it with `--permission-prompt-tool stdio`. It came for a command that writes (`touch`), not for `echo` ✔. |
 | Codex | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` or `item/permissions/requestApproval`, sent to the connection that started the thread, which is TJ's driver ✔ |
 
-Someone must answer, including when no `tj open` view is attached. The options:
+Until `tj open` is built there is nowhere to show the question, so a call that needs a person's yes is refused and the subagent's result names it ([lanes design](lanes/design.md#12-decisions), accepted by Tommy, 25 Dec 2026). From then on, someone must answer, including when no `tj open` view is attached. The options:
 
 | Who answers | Chosen | Rejected because |
 | --- | --- | --- |
@@ -1166,7 +1167,7 @@ Someone must answer, including when no `tj open` view is attached. The options:
 
 The default policy, in order:
 
-1. **The client's own rules decide first.** A subagent starts with the permission mode, approval policy and sandbox TJ launched its parent with, and the repository's and your client settings apply as usual. Only what they leave to a person reaches TJ, so a subagent never gets more than its parent.
+1. **The client's own rules decide first.** A subagent starts with the permission mode, approval policy and sandbox its parent has at that moment ([lanes design](lanes/design.md#34-the-launcher)), and the repository's and your client settings apply as usual. Only what they leave to a person reaches TJ, so a subagent never gets more than its parent.
 2. **TJ's fixed answers.** TJ allows calls to its own tools. Commands TJ disallows at launch, such as `gh pr merge` and pattern kills, are refused by the client before they would ever ask.
 3. **Everything else waits for you.** TJ never answers "allow" itself, and no tool lets an agent answer.
    - With a `tj open` view attached, the view shows the prompt and you answer there.
@@ -1386,9 +1387,9 @@ The installed check is `tj-listener selection`, which prints the repository's re
 | Partial clones | TJ never fetches while it selects. A commit's settings file that the clone hasn't fetched is refused, with the `git show` command that fetches it. |
 | A bad file in the past | Where the branch left the default branch, a settings file that doesn't parse or isn't a regular file counts as enabling nothing, and TJ says so. Bad files on the default branch or in the checkout are refused. |
 | What a file enables | Claude: a plugin set to `true`. Codex: a listed plugin unless `enabled = false`, or `[plugins._default]` turns off the ones that don't say, as Codex 0.172.0 reads it. |
-| Replaced marketplaces | `tjentic`, `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning` are left out and named. Any other marketplace than `tommystandards` is refused. *The [Rust-only design](rust-only/design.md) leaves such a plugin out and names it instead (R16).* *Renamed on 19 Dec 2026 (Tommy, [#546](https://github.com/tjentic/tjentic/issues/546)): until then the marketplace was `tjentic`, so this row named `tjentic` where it now names `tommystandards`, and `tjentic` was not replaced; see the change log.* |
-| The two clients | Their lists must be the same |
-| Your personal layer | `plugins = ["work@tommystandards"]` in `tjentic/config.toml` in the clone's Git folder (usually `.git/`), which every worktree shares and Git never commits. It adds to both clients' lists. It takes a plugin from any marketplace but a replaced one; one from another marketplace than `tommystandards` is named, not pinned, and the client loads it (Tommy, 6 Dec 2026). *Renamed on 19 Dec 2026 (Tommy, [#546](https://github.com/tjentic/tjentic/issues/546)): until then the marketplace was `tjentic`, so this row named `tjentic` where it now names `tommystandards`, and `tjentic` was not replaced; see the change log.* |
+| The marketplace | The one `.claude/settings.json` declares on GitHub, any owner's, and whose plugins the settings enable, read as the lists are: the default branch's, with what the branch changed. Another marketplace's plugin is left out and named. Two that would both be pinned are refused, naming both. A review takes the base branch's alone. |
+| The two clients | Their lists must be the same, unless Codex's enables no plugin of the marketplace: then Claude's serves both |
+| Your personal layer | `plugins = ["work@acme"]`, and `acme = "acme/marketplace"` under `[marketplaces]`, in `tjentic/config.toml` in the clone's Git folder (usually `.git/`), which every worktree shares and Git never commits. Its plugins add to both clients' lists, and one from another marketplace than the pinned one is named, not pinned, and the client loads it (Tommy, 6 Dec 2026). A marketplace it declares replaces the repository's of that name in this clone's sessions, never in a review. |
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
@@ -1397,11 +1398,12 @@ The installed check is `tj-listener selection`, which prints the repository's re
 | Two client lists differ | `.claude/settings.json` and `.codex/config.toml` naming different plugins are refused, naming the plugin and both files | Unit, and integration for the files |
 | Dependencies | Selecting `diesel` also brings `rust` | Unit |
 | Unknown plugin | A name the marketplace doesn't list is refused with the name and the file that named it | Unit, and integration for the file |
-| An old identity | `rust@tjentic-rust` is refused as a name, naming it, rather than read as `rust` | Unit |
 | A short pin | A manifest whose `sha` isn't 40 hexadecimal characters is refused | Unit |
 | Awkward repositories | A remote `HEAD` that dangles, a remote name with a `/`, a partial clone missing a settings file, linked settings, a broken file where the branch left, and Git variables that point elsewhere each give what the rule above says | Integration, real Git |
 | An old branch | A branch cut before the default branch changed its selection loads the default branch's, plus its own additions, and its removals wait for the merge | Unit, and integration with real Git worktrees |
-| A replaced marketplace | Its plugin, on the default branch or added by a branch, is left out and named; in the personal layer it is refused | Unit and integration |
+| Another marketplace | Its plugin, on the default branch, added by a branch or in the personal layer, is left out and named | Unit and integration |
+| Two marketplaces | Settings that need two pinned are refused, naming both | Unit |
+| A review's marketplace | A pull request or a clone that points the marketplace elsewhere changes nothing its review applies | Unit and integration |
 | The default branch | Each row of the rule above that picks it | Integration, real remotes |
 | What each client enables | Claude's `false` and version lists select nothing; so do Codex's `enabled = false` and `_default`; a Codex table without `enabled` selects | Unit |
 
@@ -1577,7 +1579,9 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 
 ### 6.5 Step 5: delegation on Codex and `tj open`
 
-**Gate: design first** ([decision D6](#decisions-before-building)). Step 5 doesn't start until a design for how TJ decides when work is delegated is written and Tommy has approved it. The design weighs the control points TJ has: the driver sees every tool call and how full the context is, and TJ chooses which tools the main thread gets. Its acceptance case is the failure of 29 Nov 2026, a main conversation reading files across several repositories itself and filling its context. Until then, whether to delegate stays the agent's choice.
+**Gate met:** the [lanes design](lanes/design.md), accepted by Tommy on 25 Dec 2026, says when work is judged ([decision D6](#decisions-before-building)) and what this step and step 7 build first. The failure of 29 Nov 2026, a main conversation reading files across several repositories itself, is counted and shown, not stopped.
+
+The lanes design's [tests](lanes/design.md#5-tests) replace the rows below on `delegate`, its companion tools and showing a lane. The rows on opening a subagent and on waiting prompts stand, for when `tj open` is built.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
@@ -1612,6 +1616,8 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Merge tool ([D1](#decisions-before-building)) | The step 3 merge tool and "Reviewed before ready" cases, for headless Claude | Integration against a fake `gh`, then native |
 
 ### 6.7 Step 7: Claude's own screen, Claude delegation and the ACP subagent view
+
+The lanes design's [tests](lanes/design.md#5-tests) replace the rows below on offering `delegate`, stray spawning and TJ's lane.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
@@ -1704,7 +1710,7 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 | JSON-RPC | A way for two programs to send each other requests and replies as JSON messages |
 | Lane | A capability rung that sets a subagent's model and effort: L1 for consequential design, down to L6 for clerical work |
 | Loopback model | A small local web server standing in for the AI model in tests, which logs every request |
-| Marketplace | A list of plugins and where to get them. TJentic has one, `tommystandards/marketplace`, named `tommystandards` in both clients' manifests, which lists every plugin with its source, dependencies, selection rules and pinned commit |
+| Marketplace | A list of plugins and where to get them. A repository declares the one it uses. Tommy's is `tommystandards/marketplace`, named `tommystandards` in both clients' manifests, which lists every plugin with its source, dependencies, selection rules and pinned commit |
 | MCP | Model Context Protocol, through which a client calls tools a separate server provides |
 | Model family | A client's line of models, such as `opus` or `sol`, of which TJ runs the newest release |
 | Pin | The exact publisher commit the marketplace holds for a plugin; every project uses it |

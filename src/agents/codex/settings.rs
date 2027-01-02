@@ -1,16 +1,24 @@
 //! Builds Codex settings for command-line overrides and app requests, including project
 //! plugins and TJ's tools.
 
-use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
+use easy_ext::ext;
 use toml::{Table, Value};
 
 use super::wire::{HooksAnswer, PluginSetting};
 use crate::{
-    agents::mcp::Host,
+    agents::{
+        hook::{self, Carrier},
+        mcp::Host,
+    },
     domain::{
         client::Client,
-        plugin::{Marketplace, replica::Replica},
+        plugin::{Managed, replica::Replica},
     },
     folders::{Folders, NotUnicodeError, PathExt as _},
 };
@@ -26,21 +34,105 @@ pub struct Loading {
     pub plugins: BTreeMap<String, bool>,
     /// The hooks TJ trusts, by their key in `hooks.state`, with the hash Codex trusts them by.
     pub hooks: BTreeMap<String, String>,
+    /// TJ's own hook, for a session with skills that cover some of its steps.
+    pub hook: Option<Hook>,
+}
+
+/// TJ's hook, as the command line Codex gives a shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hook(String);
+
+impl Hook {
+    /// The events it runs on, as Codex's settings name them.
+    const EVENTS: [&str; 3] = ["PreToolUse", "PostCompact", "SessionStart"];
+
+    /// `tj` as the hook of the launch whose folder is `scratch`.
+    pub fn new(tj: &Path, scratch: &Path) -> Result<Self, NotUnicodeError> {
+        let mut words = vec![tj.text()?.to_owned()];
+        for argument in hook::arguments(Carrier::Context, scratch) {
+            words.push(Path::new(&argument).text()?.to_owned());
+        }
+        Ok(Self(words.join_for_shell()))
+    }
+
+    /// Whether `listed` is this one, which no other hook of the user's is taken for.
+    fn is(&self, listed: &super::wire::Hook) -> bool {
+        listed.source.as_deref() == Some("sessionFlags") && listed.command.as_ref() == Some(&self.0)
+    }
+
+    /// Its table for each event.
+    fn settings(&self) -> impl Iterator<Item = (String, Value)> {
+        Self::EVENTS.into_iter().map(|event| {
+            let mut run = Table::new();
+            run.insert("type".to_owned(), "command".into());
+            run.insert("command".to_owned(), self.0.as_str().into());
+            run.insert("timeout".to_owned(), hook::TIMEOUT.into());
+            let mut group = Table::new();
+            if event != "PostCompact" {
+                // The skills' text goes in the context, whole however long it is.
+                run.insert("additionalContextLimit".to_owned(), 0.into());
+            }
+            if event == "SessionStart" {
+                group.insert("matcher".to_owned(), "^(compact|fork)$".into());
+            }
+            if event == "PreToolUse" {
+                let own = hook::TOOLS.iter().map(|(tool, _)| *tool);
+                let tools: Vec<&str> = ["Bash", "apply_patch"].into_iter().chain(own).collect();
+                group.insert(
+                    "matcher".to_owned(),
+                    format!("^({})$", tools.join("|")).into(),
+                );
+            }
+            group.insert("hooks".to_owned(), Value::Array(vec![Value::Table(run)]));
+            (event.to_owned(), Value::Array(vec![Value::Table(group)]))
+        })
+    }
+}
+
+/// The words of a command.
+#[ext(SliceExt)]
+impl [String] {
+    /// It as one line for the shell Codex runs a hook's command in: the
+    /// [environment's own](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/session/mod.rs#L6357),
+    /// which on Windows is
+    /// [PowerShell](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/shell-command/src/shell_detect.rs#L363).
+    fn join_for_shell(&self) -> String {
+        if cfg!(windows) {
+            // PowerShell ends a quoted word at a curly quote too, and takes two of any as one.
+            let quote = |word: &String| {
+                let doubled = word.chars().flat_map(|char| {
+                    let times = if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(char) {
+                        2
+                    } else {
+                        1
+                    };
+                    std::iter::repeat_n(char, times)
+                });
+                format!("'{}'", doubled.collect::<String>())
+            };
+            // `&` runs the first word, which quotes alone would make a value.
+            let words: Vec<String> = self.iter().map(quote).collect();
+            format!("& {}", words.join(" "))
+        } else {
+            shlex::try_join(self.iter().map(String::as_str)).expect("a path has no NUL byte")
+        }
+    }
 }
 
 impl Loading {
-    /// What a start in `folder` loads: TJ's `copies` on, as Codex knows them, and every other copy of a `@tommystandards`
-    /// plugin, and every plugin of a marketplace it replaced, that `configured` turns on, off. Plugins of
-    /// other marketplaces stay as Codex's settings have them.
+    /// What a start in `folder` loads: TJ's `copies` on, as Codex knows
+    /// them, and every plugin `managed` covers that `configured` turns on, off. Every other plugin
+    /// stays as Codex's settings have it.
     pub fn new(
         folder: PathBuf,
         copies: &[Replica],
+        managed: &Managed,
         configured: &BTreeMap<String, PluginSetting>,
     ) -> Self {
         let mut plugins: BTreeMap<String, bool> = configured
             .iter()
             .filter(|(identity, setting)| {
-                setting.enabled != Some(false) && Marketplace::covers(identity)
+                setting.enabled != Some(false) && managed.covers(identity)
             })
             .map(|(identity, _)| (identity.clone(), false))
             .collect();
@@ -53,22 +145,34 @@ impl Loading {
             folder,
             plugins,
             hooks: BTreeMap::new(),
+            hook: None,
         }
     }
 
-    /// Trust each of `hooks` that one of TJ's copies brings, by the hash Codex reports for it:
-    /// the part of its `currentHash` before the `/`. Codex then runs them without asking, and
-    /// hooks from anywhere else stay Codex's choice.
-    pub fn trust_hooks(&mut self, hooks: &HooksAnswer) {
+    /// Trust TJ's own hook among `hooks`, and where `vouched` each that one of TJ's copies brings,
+    /// by the hash Codex reports for it: the part of its `currentHash` before any `/`. Codex then
+    /// runs them without asking, and every other hook stays Codex's choice. A yes to the folder
+    /// accepts what its default branch accepted, so it doesn't vouch for a marketplace that only
+    /// the checked-out branch names.
+    pub fn trust_hooks(&mut self, hooks: &HooksAnswer, vouched: bool) {
         for hook in hooks.data.iter().flat_map(|entry| &entry.hooks) {
-            let ours = hook
+            let copys = hook
                 .plugin_id
                 .as_ref()
                 .is_some_and(|plugin| self.plugins.get(plugin) == Some(&true));
-            if let (true, Some((hash, _))) = (ours, hook.current_hash.split_once('/')) {
+            let ours = (vouched && copys) || self.hook.as_ref().is_some_and(|own| own.is(hook));
+            if let (true, Some(hash)) = (ours, hook.current_hash.split('/').next()) {
                 self.hooks.insert(hook.key.clone(), hash.to_owned());
             }
         }
+    }
+
+    /// Whether Codex lists TJ's hook among `hooks` for each of its events, or needs none.
+    pub fn runs_hook(&self, hooks: &HooksAnswer) -> bool {
+        self.hook.as_ref().is_none_or(|own| {
+            let hooks = hooks.data.iter().flat_map(|entry| &entry.hooks);
+            hooks.filter(|hook| own.is(hook)).count() == Hook::EVENTS.len()
+        })
     }
 
     /// The `-c` settings, in order.
@@ -99,6 +203,8 @@ impl Loading {
                 .collect();
             settings.push(("plugins".to_owned(), Value::Table(plugins)));
         }
+        // One table, since a later `-c hooks` would replace an earlier one.
+        let mut hooks = Table::new();
         if !self.hooks.is_empty() {
             let state = self
                 .hooks
@@ -109,8 +215,10 @@ impl Loading {
                     (key.clone(), Value::Table(trusted))
                 })
                 .collect();
-            let mut hooks = Table::new();
             hooks.insert("state".to_owned(), Value::Table(state));
+        }
+        hooks.extend(self.hook.iter().flat_map(Hook::settings));
+        if !hooks.is_empty() {
             settings.push(("hooks".to_owned(), Value::Table(hooks)));
         }
         Ok(settings)
@@ -166,6 +274,15 @@ impl Screen {
     pub fn settings(&self) -> Result<Vec<(String, Value)>, NotUnicodeError> {
         let mut settings = tools(&self.tj, Host::Terminal)?;
         settings.extend([
+            // WORKAROUND(codex 0.172.0,
+            // https://learn.chatgpt.com/docs/config-file/config-reference): Codex's screen serves
+            // a tool that starts threads on a model of the agent's choice, which no setting turns
+            // off, but only while no other server has this name. Remove when a setting does.
+            (
+                "mcp_servers.codex_tui.command".to_owned(),
+                "/usr/bin/true".into(),
+            ),
+            ("mcp_servers.codex_tui.enabled".to_owned(), false.into()),
             // The tab keeps the title TJ gave it.
             ("tui.terminal_title".to_owned(), Value::Array(Vec::new())),
             (
@@ -200,8 +317,21 @@ pub(super) fn tools(
             "mcp_servers.tj.env_vars".to_owned(),
             Value::Array(variables),
         ),
-        // Creating an item can wait for another caller's create, then for each tracker.
-        ("mcp_servers.tj.tool_timeout_sec".to_owned(), 300.into()),
+        (
+            "mcp_servers.tj.tool_timeout_sec".to_owned(),
+            // `wait`'s, for a subagent. A tool may also first build a new `tj`.
+            3600.into(),
+        ),
+        // A subagent starts only through TJ's `lane`, which has the work judged first and sets its
+        // model. Both settings are needed: either alone leaves some models Codex's own subagent
+        // tools (0.172.0).
+        ("agents.enabled".to_owned(), false.into()),
+        ("features.multi_agent_v2".to_owned(), false.into()),
+        // Called by themselves, TJ's tools can wait and show who calls them.
+        (
+            "features.code_mode.direct_only_tool_namespaces".to_owned(),
+            Value::Array(vec!["mcp__tj".into()]),
+        ),
         // Codex alone knows when its turns run, and holds off idle sleep for each.
         ("features.prevent_idle_sleep".to_owned(), true.into()),
     ])
@@ -236,6 +366,10 @@ mod tests {
         )
     }
 
+    fn managed() -> Managed {
+        Managed::new(Some("acme".to_owned()), std::collections::BTreeSet::new())
+    }
+
     fn folder() -> PathBuf {
         PathBuf::from("/home/me/.cache/work")
     }
@@ -258,31 +392,39 @@ mod tests {
     }
 
     #[test]
-    fn tj_s_copies_are_on_and_every_other_copy_of_a_marketplace_or_replaced_plugin_is_off() {
+    fn tj_s_copies_are_on_and_every_other_plugin_of_the_marketplace_is_off() {
         let configured = BTreeMap::from([
-            ("example@tommystandards".to_owned(), setting(Some(true))),
-            ("omega@tommystandards".to_owned(), setting(None)),
-            ("alpha@tommystandards".to_owned(), setting(Some(false))),
-            ("example@tjentic-rust".to_owned(), setting(Some(true))),
+            ("example@acme".to_owned(), setting(Some(true))),
+            ("omega@acme".to_owned(), setting(None)),
+            ("alpha@acme".to_owned(), setting(Some(false))),
             ("tool@elsewhere".to_owned(), setting(Some(true))),
         ]);
 
-        let loading = Loading::new(folder(), &[copy("example", "tj-k-7")], &configured);
+        let loading = Loading::new(
+            folder(),
+            &[copy("example", "tj-k-7")],
+            &managed(),
+            &configured,
+        );
 
         assert_eq!(
             loading.plugins,
             BTreeMap::from([
-                ("omega@tommystandards".to_owned(), false),
+                ("omega@acme".to_owned(), false),
                 ("example@tj-k-7".to_owned(), true),
-                ("example@tommystandards".to_owned(), false),
-                ("example@tjentic-rust".to_owned(), false),
+                ("example@acme".to_owned(), false),
             ])
         );
     }
 
     #[test]
     fn only_the_hooks_of_tj_s_copies_are_trusted_by_the_hash_before_the_slash() {
-        let mut loading = Loading::new(folder(), &[copy("example", "tj-k-7")], &BTreeMap::new());
+        let mut loading = Loading::new(
+            folder(),
+            &[copy("example", "tj-k-7")],
+            &managed(),
+            &BTreeMap::new(),
+        );
         let hooks: HooksAnswer = serde_json::from_value(serde_json::json!({"data": [{"hooks": [
             {"key": "example@tj-k-7:hooks/hooks.json:session_start:0:0",
              "currentHash": "sha256:ab/cd", "pluginId": "example@tj-k-7"},
@@ -292,8 +434,10 @@ mod tests {
         ]}]}))
         .unwrap();
 
-        loading.trust_hooks(&hooks);
+        loading.trust_hooks(&hooks, false);
+        assert_eq!(loading.hooks, BTreeMap::new(), "nobody vouches for them");
 
+        loading.trust_hooks(&hooks, true);
         assert_eq!(
             loading.hooks,
             BTreeMap::from([(
@@ -301,6 +445,59 @@ mod tests {
                 "sha256:ab".to_owned()
             )])
         );
+    }
+
+    #[test]
+    fn only_tj_s_own_hook_is_trusted_beside_its_copies_and_settings_give_it_with_its_hashes() {
+        let mut loading = Loading::new(folder(), &[], &Managed::default(), &BTreeMap::new());
+        loading.hook = Some(Hook::new(Path::new("/bin/tj"), Path::new("/a b")).unwrap());
+        let command =
+            parsed(&loading.settings().unwrap())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let listed = |source: &str, command: &str, key: &str| {
+            serde_json::json!({"key": key, "currentHash": "sha256:ab", "source": source,
+                               "command": command})
+        };
+        let ours = [
+            listed("sessionFlags", &command, "pre"),
+            listed("sessionFlags", &command, "post"),
+            listed("sessionFlags", &command, "start"),
+        ];
+        let theirs = [
+            listed("user", &command, "copied"),
+            listed("sessionFlags", "rm x", "other"),
+        ];
+        let answer = |hooks: &[serde_json::Value]| -> HooksAnswer {
+            serde_json::from_value(serde_json::json!({"data": [{"hooks": hooks}]})).unwrap()
+        };
+
+        assert!(!loading.runs_hook(&answer(&theirs)));
+        let all = answer(&[&ours[..], &theirs[..]].concat());
+        assert!(loading.runs_hook(&all));
+        // TJ's own needs nobody to vouch for a marketplace.
+        loading.trust_hooks(&all, false);
+
+        let settings = parsed(&loading.settings().unwrap());
+        let hooks = settings["hooks"].as_table().unwrap();
+        assert_eq!(
+            hooks.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["PostCompact", "PreToolUse", "SessionStart", "state"]
+        );
+        let trusted = hooks["state"].as_table().unwrap();
+        assert_eq!(
+            trusted.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["post", "pre", "start"]
+        );
+        for event in ["PreToolUse", "SessionStart"] {
+            let run = &hooks[event][0]["hooks"][0];
+            assert_eq!(
+                run["additionalContextLimit"].as_integer(),
+                Some(0),
+                "{event}"
+            );
+        }
     }
 
     #[test]
@@ -312,6 +509,7 @@ mod tests {
                 "example.v2@tj-k-7:hooks/hooks.json:session_start:0:0".to_owned(),
                 "sha256:ab".to_owned(),
             )]),
+            hook: None,
         };
 
         let settings = parsed(&loading.settings().unwrap());
@@ -367,7 +565,7 @@ mod tests {
         assert!(variables.contains(&Value::from("GH_TOKEN")));
         assert_eq!(
             settings["mcp_servers.tj.tool_timeout_sec"].as_integer(),
-            Some(300)
+            Some(3600)
         );
         assert_eq!(
             settings["developer_instructions"].as_str(),

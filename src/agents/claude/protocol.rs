@@ -15,11 +15,12 @@ use crate::{
     },
     app,
     domain::{
-        plugin::{Identity, replica::Place},
+        plugin::{Identity, Managed, replica::Place},
         session::Start,
-        standards::Skills,
+        standards::{Skills, coverage::Listed},
     },
     folders::Folders,
+    history::{Profiles, Query},
     update::program,
 };
 use display_full_error::DisplayFullErrorExt as _;
@@ -43,6 +44,8 @@ enum Refusal {
     Arguments,
     #[error("Claude needs a conversation UUID")]
     Id(#[from] uuid::Error),
+    #[error("can't read the settings the app gave Claude in --settings")]
+    Settings(#[source] serde_json::Error),
 }
 
 /// What each use of the option `key` gives it.
@@ -127,6 +130,11 @@ impl Protocol for StreamJson {
         true
     }
 
+    fn has_handoff(&self, folders: &Folders, thread: Uuid, transfer: Uuid) -> Result<bool> {
+        let named = Query::parse(&transfer.to_string()).expect("an ID has text");
+        Ok(Profiles::new(folders).claude()?.says(thread, &named)?)
+    }
+
     fn login(&self) -> &'static str {
         "claude auth login"
     }
@@ -137,8 +145,15 @@ impl Protocol for StreamJson {
         directory: &Path,
         personal: &[Identity],
         pinned: &Skills,
+        listed: &[Listed],
     ) -> Result<bool> {
-        Driver::add_personal(folders.claude()?, directory, personal, &mut pinned.clone())?;
+        Driver::add_personal(
+            folders.claude()?,
+            directory,
+            personal,
+            &mut pinned.clone(),
+            &mut listed.to_vec(),
+        )?;
         Ok(true)
     }
 
@@ -147,7 +162,7 @@ impl Protocol for StreamJson {
     }
     fn settings(&self, start: &Start, folders: &Folders) -> Result<Settings> {
         let driver = Driver::locate(&program::installed()?, folders.claude()?, folders.cache()?)?;
-        let (body, listing) = driver.skills(start)?;
+        let (body, listed, listing) = driver.skills(start)?;
         let mut arguments = vec!["--system-prompt-snapshot".into(), "off".into()];
         arguments.extend(DISALLOWED.map(String::from));
         if !body.is_empty() {
@@ -166,11 +181,14 @@ impl Protocol for StreamJson {
         }
         let tools = driver.tools(Host::App);
         arguments.extend(["--mcp-config".into(), tools.to_string()]);
+        let mut config = driver.settings(start, listing)?;
+        driver.add_hook(start, listed, &mut config)?;
         Ok(Settings {
-            standards: None,
-            instructions: Driver::instructions(start, &body),
+            instructions: Driver::instructions(&Driver::hints(), start, &body),
             arguments,
-            config: driver.settings(start, listing)?,
+            config,
+            managed: (&start.managed).into(),
+            ..Settings::default()
         })
     }
 
@@ -182,7 +200,6 @@ impl Protocol for StreamJson {
         {
             args.remove(0);
         }
-        let mut command = Command::new(which::which("claude")?);
         let Some((id, resume)) = conversation(&args)? else {
             for flag in LOADS {
                 for path in values(&args, flag) {
@@ -190,6 +207,7 @@ impl Protocol for StreamJson {
                 }
             }
             let empty = relay.one_off(&relay.folder)?;
+            let mut command = Command::new(which::which("claude")?);
             command.args(args);
             return Relay::pass(
                 command,
@@ -198,20 +216,73 @@ impl Protocol for StreamJson {
                     .map_or(&relay.folder, tempfile::TempDir::path),
             );
         };
-        let origin = if resume {
-            Origin::Resume(id)
-        } else {
-            Origin::New
+        let trust = &relay.trust;
+        let open = move |point: Point| -> Result<_> {
+            let origin = if resume || point == Point::LastTurn {
+                Origin::Resume(id)
+            } else {
+                Origin::New
+            };
+            let opening = Opening::prepare(relay, &relay.folder, origin)?;
+            let client = Client::new(trust, &args, point, &opening)?;
+            Ok((opening, client))
         };
-        let opening = match Opening::prepare(relay, &relay.folder, origin) {
-            Ok(opening) => opening,
-            Err(error) => return refused_start(id, &error.to_string()),
+        let (opening, client) = match open(Point::Asked) {
+            Ok(opened) => opened,
+            Err(error) => return refused_start(id, &error.display_full().to_string()),
         };
+        let mut threads = Threads::default();
+        threads.opened(opening, Ok((id, relay.folder.clone())), None, client.access)?;
+        let conversation = Conversation::new(
+            id,
+            trust,
+            Box::new(open),
+            threads,
+            client.managed,
+            client.instructions,
+        );
+        stream::run(relay, client.command, conversation)
+    }
+}
+
+/// Where a Claude takes up a chat's conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Point {
+    /// Where the app's arguments say, which may be its start.
+    Asked,
+    /// After the last turn that ran, whatever they say.
+    LastTurn,
+}
+
+/// The options that name a turn of the conversation to go on from, each with a value.
+const PLACES: [&str; 2] = ["--resume-session-at", "--resume-drops-turn"];
+
+/// Has a Claude that resumes run the last turn again where that failed or was cut off.
+const RUNS_AGAIN: &str = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN";
+
+/// A Claude for an app's chat, ready to start.
+struct Client {
+    command: Command,
+    /// What the app's arguments add to the system prompt, and what TJ does.
+    instructions: (Vec<String>, String),
+    managed: Managed,
+    access: Option<app::Access>,
+}
+
+impl Client {
+    /// The one that the app's `args` ask for, with the settings of `opening`, which takes up the
+    /// conversation they name at `point`.
+    fn new(trust: &Trust, args: &[String], point: Point, opening: &Opening<'_>) -> Result<Self> {
+        let mut command = Command::new(which::which("claude")?);
+        let goes_on = point == Point::LastTurn;
+        if goes_on {
+            command.env_remove(RUNS_AGAIN);
+        }
         let mut init = vec![];
         let mut settings = json!({});
         let mut access = None;
         let mut roots = vec![];
-        let mut iter = args.into_iter();
+        let mut iter = args.iter().cloned();
         while let Some(arg) = iter.next() {
             let (flag, inline) = arg
                 .split_once('=')
@@ -223,11 +294,15 @@ impl Protocol for StreamJson {
                     .ok_or_else(|| format!("{flag} needs a value"))
             };
             match flag {
+                "--session-id" if goes_on => {
+                    command.args(["--resume", &take()?]);
+                }
+                _ if goes_on && PLACES.contains(&flag) => {
+                    take()?;
+                }
                 _ if LOADS.contains(&flag) => {
                     let path = take()?;
-                    if let Err(error) = require(&relay.trust, flag, &path) {
-                        return refused_start(id, &error.to_string());
-                    }
+                    require(trust, flag, &path)?;
                     command.args([flag, &path]);
                     if flag == CONFIG_ROOT {
                         let root = std::path::absolute(path)?;
@@ -248,7 +323,8 @@ impl Protocol for StreamJson {
                     } else {
                         fs::read_to_string(raw)?
                     };
-                    merge(&mut settings, &serde_json::from_str(&raw)?);
+                    let given = serde_json::from_str(&raw).map_err(Refusal::Settings)?;
+                    merge(&mut settings, &given);
                 }
                 "--mcp-config" => {
                     let config = take()?;
@@ -264,18 +340,12 @@ impl Protocol for StreamJson {
                 }
             }
         }
-        let selected = match opening.settings() {
-            Ok(settings) => settings,
-            Err(error) => return refused_start(id, &error.to_string()),
-        };
-        overlay(&mut settings, &selected.config);
+        let selected = opening.settings()?;
+        let managed = Managed::from(&selected.managed);
+        overlay(&mut settings, &selected.config, &managed);
         for root in roots {
             for file in SettingsFile::of_project(&root) {
-                let theirs = match file.read() {
-                    Ok(theirs) => theirs,
-                    Err(error) => return refused_start(id, &error.display_full().to_string()),
-                };
-                for identity in ours(&theirs) {
+                for identity in ours(&file.read()?, &managed) {
                     settings["enabledPlugins"][identity] = json!(false);
                 }
             }
@@ -286,14 +356,12 @@ impl Protocol for StreamJson {
             .arg("--settings")
             .arg(opening.keep("settings.json", &settings.to_string())?);
         command.args(denied_tools());
-        let instructions = selected.instructions.clone();
-        let mut threads = Threads::default();
-        threads.opened(opening, Ok((id, relay.folder.clone())), None, access)?;
-        stream::run(
-            relay,
+        Ok(Self {
             command,
-            Conversation::new(id, &relay.trust, threads, init, instructions),
-        )
+            instructions: (init, selected.instructions.clone()),
+            managed,
+            access,
+        })
     }
 }
 
@@ -333,9 +401,9 @@ fn denied_tools() -> impl Iterator<Item = String> {
     })
 }
 
-fn overlay(settings: &mut Value, selected: &Value) {
+fn overlay(settings: &mut Value, selected: &Value, managed: &Managed) {
     if let Some(plugins) = settings.get_mut("enabledPlugins") {
-        relay::app_plugins(plugins);
+        relay::app_plugins(plugins, managed);
     }
     merge(settings, selected);
 }
@@ -365,6 +433,9 @@ enum Input {
         request_id: String,
         request: Control,
     },
+    ControlCancelRequest {
+        request_id: String,
+    },
     User,
     #[serde(other)]
     Other,
@@ -381,6 +452,9 @@ enum Control {
         servers: Value,
     },
     ApplyFlagSettings {},
+    SetModel {},
+    SetPermissionMode {},
+    SetMaxThinkingTokens {},
     // These give a running process another folder, whose files TJ hasn't checked and whose
     // project can select other standards.
     SetCwd {},
@@ -393,8 +467,27 @@ enum Control {
     CancelAsyncMessage {
         message_uuid: String,
     },
+    Interrupt {
+        #[serde(default)]
+        cancel_queued: Value,
+    },
     #[serde(other)]
     Other,
+}
+
+impl Control {
+    /// Whether it changes the running process, which another one knows nothing of.
+    fn changes_process(&self) -> bool {
+        matches!(
+            self,
+            Self::Initialize { .. }
+                | Self::McpSetServers { .. }
+                | Self::ApplyFlagSettings {}
+                | Self::SetModel {}
+                | Self::SetPermissionMode {}
+                | Self::SetMaxThinkingTokens {}
+        )
+    }
 }
 
 impl Input {
@@ -440,7 +533,7 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
         };
         let (request_id, request) = match message {
             Input::User => break,
-            Input::Other => continue,
+            Input::ControlCancelRequest { .. } | Input::Other => continue,
             Input::ControlRequest {
                 request_id,
                 request,
@@ -453,11 +546,15 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
             }),
             Control::McpSetServers { .. } => json!({"added":[],"removed":[],"errors":{}}),
             Control::ApplyFlagSettings {}
+            | Control::SetModel {}
+            | Control::SetPermissionMode {}
+            | Control::SetMaxThinkingTokens {}
             | Control::SetCwd {}
             | Control::ClaimSession {}
             | Control::RegisterRepoRoot {}
             | Control::ReloadPlugins { .. }
             | Control::CancelAsyncMessage { .. }
+            | Control::Interrupt { .. }
             | Control::Other => json!({}),
         };
         relay::reply(&granted_control(&request_id, &response))?;
@@ -467,6 +564,8 @@ fn refused_start(id: Uuid, why: &str) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -486,14 +585,16 @@ mod tests {
 
     #[test]
     fn app_settings_cannot_add_an_unselected_standard() {
-        let mut settings = json!({"enabledPlugins":{"extra@other":true, "old@tjentic":true, "other@tommystandards":true}, "theme":"dark"});
+        let mut settings =
+            json!({"enabledPlugins":{"extra@other":true, "other@acme":true}, "theme":"dark"});
         overlay(
             &mut settings,
-            &json!({"enabledPlugins":{"selected@tommystandards":false}}),
+            &json!({"enabledPlugins":{"selected@acme":false}}),
+            &Managed::new(Some("acme".to_owned()), BTreeSet::default()),
         );
         assert_eq!(
             settings,
-            json!({"enabledPlugins":{"extra@other":true,"selected@tommystandards":false}, "theme":"dark"})
+            json!({"enabledPlugins":{"extra@other":true,"selected@acme":false}, "theme":"dark"})
         );
     }
 }

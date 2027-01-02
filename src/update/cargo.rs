@@ -114,7 +114,9 @@ impl Build<'_> {
                 .env("CARGO_TARGET_DIR", &target)
                 .env("TMPDIR", &temporary)
                 .env("TJ_EXPECTED_COMMIT", self.commit.as_str())
-                .stdin(Stdio::null());
+                .stdin(Stdio::null())
+                // The command's own output may be an answer another program reads.
+                .stdout(io::stderr());
             // A `tj` started from a Git hook would otherwise have `build.rs` read the hooked
             // repository's commit.
             command.without_repository();

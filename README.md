@@ -43,7 +43,7 @@ flowchart TB
 | 1 | You can choose plugins for any repository, or use none |
 | 2 | Start in your project directory |
 | 3 | TJ reads the project's selection from .claude/settings.json and .codex/config.toml. You can add personal choices for one clone |
-| 4 | TJ looks up pinned commits for plugins from the supported marketplace only. The client decides whether to load plugins from other marketplaces according to its own settings |
+| 4 | TJ looks up pinned commits in the marketplace the repository declares. The client decides whether to load plugins from other marketplaces according to its own settings |
 | 5 | The runtime prepares a checked copy of each pinned plugin |
 | 6 | TJ records the launch in your state folder once the selected plugins are ready |
 | 7 | TJ starts the unmodified client with workflow tools and the selected plugins, including their skills and hooks. Codex needs a trusted folder to load the project selection |
@@ -71,7 +71,7 @@ moves = [
     { source = "you", target = "repo", what = "choose plugins", detail = "You can choose plugins for any repository, or use none" },
     { source = "you", target = "tj", what = "run tj claude or tj codex", detail = "Start in your project directory" },
     { source = "tj", target = "repo", what = "reads plugin choices", detail = "TJ reads the project's selection from .claude/settings.json and .codex/config.toml. You can add personal choices for one clone" },
-    { source = "tj", target = "market", what = "looks up pins", detail = "TJ looks up pinned commits for plugins from the supported marketplace only. The client decides whether to load plugins from other marketplaces according to its own settings" },
+    { source = "tj", target = "market", what = "looks up pins", detail = "TJ looks up pinned commits in the marketplace the repository declares. The client decides whether to load plugins from other marketplaces according to its own settings" },
     { source = "tj", target = "runtime", what = "requests copies", detail = "The runtime prepares a checked copy of each pinned plugin" },
     { source = "tj", target = "store", what = "records launch", detail = "TJ records the launch in your state folder once the selected plugins are ready" },
     { source = "tj", target = "client", what = "loads plugins and skills", detail = "TJ starts the unmodified client with workflow tools and the selected plugins, including their skills and hooks. Codex needs a trusted folder to load the project selection" },
@@ -105,12 +105,13 @@ TJentic works in any codebase. Publishers write the skills. Your repository [sel
 
 The [standards for developing TJentic](https://github.com/tjentic/standards) work in the native clients on their own, and TJ runs without them.
 
-The goal is for any publisher to supply your standards. Today TJ manages pinned versions from [one marketplace](docs/project-standards/README.md#project-selection). Run `tj selection` to see which plugins and commits your project uses.
+Any publisher can supply your standards: TJ loads them at the versions pinned by [the marketplace your repository declares](docs/project-standards/README.md#project-selection). Run `tj selection` to see which plugins and commits your project uses.
 
 ## Follow work across sessions
 
 - [Create a tracker item once](docs/items/README.md) and [keep it with its owner](docs/items/README.md#keep-an-item-with-its-owner). Your repository can tell TJ to refuse a second session's attempt to take work another session has open.
-- [Hand off a task](docs/workflows/README.md). Choose the capability the work needs, called a lane, and explain why. TJ selects the model and effort.
+- [Run each piece of work on the right model](docs/lanes/README.md). The agent judges the capability it needs, called a lane, before it starts. TJ then runs it in the same tab, a subagent or a new tab, on the model and effort of that lane.
+- [Hand off a task](docs/workflows/README.md) to a new tab or chat yourself.
 - [Wait for a linked pull request](docs/workflows/README.md#wait-for-a-linked-pull-request) even after you close the tab. TJ tracks the commit you registered for the wait. If it changes, TJ leaves the item open and notifies the owner. Run `tj item status ITEM` in the item's worktree to see its owner, handoffs and pull request waits.
 - [Find and resume a past conversation](docs/sessions/README.md#find-a-past-conversation) in its original directory.
 

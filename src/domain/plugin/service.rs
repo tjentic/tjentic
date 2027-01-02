@@ -1,9 +1,11 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
 use super::{
-    Identity, Name, Plugin, ResolveError, Revision, Selection,
+    Identity, Managed, Name, Plugin, ResolveError, Revision, Selection, Unpinned,
     ports::{FetchError, HoldError, Pins, PinsError, Revisions, Shelf},
     replica::{Place, Replica},
 };
@@ -81,11 +83,18 @@ pub struct Prepared {
     pub replicas: Vec<Replica>,
     /// The marketplace as read before, when GitHub couldn't be asked.
     pub stale: Option<Stale>,
+    /// Each selected plugin, or one they need, that TJ can't pin and leaves to the client, and
+    /// why.
+    pub unpinned: BTreeMap<Name, Unpinned>,
+    /// Which of the client's own plugins the session turns off for these.
+    pub managed: Managed,
 }
 
 /// The marketplace as TJ last read it, used because GitHub couldn't be asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stale {
+    /// The marketplace's name.
+    pub marketplace: String,
     /// The marketplace commit whose pins were used.
     pub commit: Oid,
     /// Why GitHub couldn't be asked.
@@ -117,7 +126,7 @@ pub struct Ports<'a, P, R, S> {
 }
 
 /// The plugins a session loads at `place`: `selection` and everything each needs, held at the
-/// pins of the marketplace's default branch. A selection of nothing needs no pin, so the
+/// pins of its marketplace. A selection of nothing needs no pin, so the
 /// marketplace isn't read. A marketplace read as before, because GitHub couldn't be asked, and
 /// a refusal are each recorded as a report, at `now`, by this `tj_version`; a read stopped by
 /// the process's ending is not.
@@ -140,10 +149,12 @@ pub async fn prepare(
         // The start goes on, or is refused, either way; the terminal still says why.
         let _ = ports.reports.record(&failure).await;
     };
-    let (plugins, stale) = if selection.is_empty() {
-        (Vec::new(), None)
-    } else {
-        let reading = match ports.pins.read().await {
+    let mut plugins: Vec<Plugin> = Vec::new();
+    let mut unpinned = BTreeMap::new();
+    let mut left = BTreeSet::new();
+    let mut stale = None;
+    if let Some(origin) = selection.marketplace() {
+        let reading = match ports.pins.read(origin).await {
             Ok(reading) => reading,
             // A stop is no failure, so it has nothing to record.
             Err(error @ PinsError::Stopped) => return Err(PrepareError::Pins(error)),
@@ -152,30 +163,50 @@ pub async fn prepare(
                 return Err(PrepareError::Pins(error));
             }
         };
-        let stale = reading.stale.clone().map(|reason| Stale {
+        stale = reading.stale.clone().map(|reason| Stale {
+            marketplace: origin.name().to_owned(),
             commit: reading.commit.clone(),
             reason,
         });
         if let Some(stale) = &stale {
             report(format!(
-                "used the tommystandards marketplace at {}, as last read: {}",
+                "used the {} marketplace at {}, as last read: {}",
+                stale.marketplace,
                 stale.commit.as_str(),
                 stale.reason
             ))
             .await;
         }
-        let plugins: Vec<Plugin> = match reading.marketplace.resolve(&selection) {
-            Ok(plugins) => plugins.into_iter().cloned().collect(),
+        left = reading
+            .marketplace
+            .unpinned()
+            .map(ToString::to_string)
+            .collect();
+        match reading.marketplace.resolve(&selection) {
+            Ok(resolved) => {
+                plugins = resolved.plugins.into_iter().cloned().collect();
+                unpinned = resolved.unpinned;
+            }
             Err(error) => {
                 report(error.display_full().to_string()).await;
                 return Err(PrepareError::Resolve(error));
             }
-        };
-        (plugins, stale)
-    };
+        }
+    }
+    let managed = Managed::new(
+        selection
+            .marketplace()
+            .map(|origin| origin.name().to_owned()),
+        left,
+    );
     // Held even when empty, so the copies no session needs are cleared as usual.
     match ports.revisions.hold(place, &plugins).await {
-        Ok(replicas) => Ok(Prepared { replicas, stale }),
+        Ok(replicas) => Ok(Prepared {
+            replicas,
+            stale,
+            unpinned,
+            managed,
+        }),
         Err(error) => {
             report(error.display_full().to_string()).await;
             Err(PrepareError::Hold(error))
@@ -186,18 +217,16 @@ pub async fn prepare(
 /// Why a plugin's task can't be read from the plugins TJ applies.
 #[derive(Debug, Error)]
 pub enum ApplyError {
-    /// The plugin comes from another marketplace, whose pins TJ doesn't hold.
-    #[error(
-        "the {0} plugin comes from another marketplace, and TJ applies only the tommystandards marketplace's plugins"
-    )]
-    OtherMarketplace(Name),
+    /// The repository selects the plugin, and TJ doesn't pin it.
+    #[error("TJ doesn't pin the {0} plugin, and it applies only the plugins it pins")]
+    Unpinned(Name),
     /// The repository doesn't select the plugin.
     #[error("this repository doesn't select the {0} plugin")]
     NotSelected(Name),
 }
 
 /// Which of the `applied` revisions is `plugin`'s, whose task TJ reads from its copy. Refused
-/// for a plugin of the other marketplaces the selection enables, `others`, or one not selected.
+/// for one of `others`, the plugins the selection enables that TJ doesn't pin, or one not selected.
 pub fn applied<'a>(
     applied: impl IntoIterator<Item = &'a Revision>,
     others: &[Identity],
@@ -210,7 +239,7 @@ pub fn applied<'a>(
         return Ok(revision);
     }
     if others.iter().any(|identity| identity.is(plugin)) {
-        Err(ApplyError::OtherMarketplace(plugin.clone()))
+        Err(ApplyError::Unpinned(plugin.clone()))
     } else {
         Err(ApplyError::NotSelected(plugin.clone()))
     }
@@ -230,7 +259,7 @@ mod tests {
         forge::Repository,
         id::Id,
         plugin::{
-            Marketplace, Name, Pin, Revision, Source,
+            Entry, Marketplace, Name, Origin, Pin, Revision, Source,
             ports::Reading,
             replica::{Difference, Generation},
         },
@@ -366,13 +395,41 @@ mod tests {
         assert_eq!(held[0].place(), &codex);
     }
 
+    /// What a repository that selects `example` loads.
+    fn example() -> Selection {
+        let origin = Origin::new(
+            "acme".to_owned(),
+            Repository::parse("acme/marketplace").unwrap(),
+            None,
+        );
+        Selection {
+            marketplace: Some(origin),
+            ..Selection::new([(
+                Name::parse("example").unwrap(),
+                crate::domain::plugin::Location::new("settings".into()),
+            )])
+        }
+    }
+
     struct Marketplaced(Option<String>, Vec<Plugin>);
 
     impl Pins for Marketplaced {
-        fn read(&self) -> impl Future<Output = Result<Reading, PinsError>> {
+        fn read(&self, _: &Origin) -> impl Future<Output = Result<Reading, PinsError>> {
             std::future::ready(Ok(Reading {
                 commit: crate::domain::forge::Oid::parse(&"b".repeat(40)).unwrap(),
-                marketplace: Marketplace::new(self.1.clone()).unwrap(),
+                marketplace: Marketplace::new(
+                    self.1
+                        .iter()
+                        .map(|plugin| (plugin.name().clone(), Entry::Pinned(plugin.clone())))
+                        .chain([(
+                            Name::parse("loose").unwrap(),
+                            Entry::Unpinned {
+                                reason: Unpinned::Commit,
+                                dependencies: BTreeSet::new(),
+                            },
+                        )]),
+                )
+                .unwrap(),
                 stale: self.0.clone(),
             }))
         }
@@ -453,16 +510,7 @@ mod tests {
             revisions: &revisions,
             reports: &reports,
         };
-        let outcome = run(prepare(
-            Selection::new([(
-                Name::parse("example").unwrap(),
-                crate::domain::plugin::Location::new("settings".into()),
-            )]),
-            &Place::Own,
-            ports,
-            Utc::now,
-            "0.1.0",
-        ));
+        let outcome = run(prepare(example(), &Place::Own, ports, Utc::now, "0.1.0"));
         (
             outcome,
             revisions.asked.into_inner(),
@@ -474,9 +522,13 @@ mod tests {
     fn a_session_holds_only_what_the_repository_selects() {
         let (prepared, asked, reports) = prepared(None, false);
 
+        let prepared = prepared.unwrap();
         assert_eq!(asked, ["example"]);
-        assert_eq!(prepared.unwrap().replicas.len(), 1);
+        assert_eq!(prepared.replicas.len(), 1);
         assert_eq!(reports, []);
+        // One without a pin stays as the client's own settings have it, selected or not.
+        assert!(prepared.managed.covers("other@acme"));
+        assert!(!prepared.managed.covers("loose@acme"));
     }
 
     #[test]
@@ -500,8 +552,11 @@ mod tests {
     struct Offline;
 
     impl Pins for Offline {
-        fn read(&self) -> impl Future<Output = Result<Reading, PinsError>> {
-            std::future::ready(Err(PinsError::Unavailable("GitHub answered 503".into())))
+        fn read(&self, _: &Origin) -> impl Future<Output = Result<Reading, PinsError>> {
+            std::future::ready(Err(PinsError::Unavailable {
+                marketplace: "acme".to_owned(),
+                source: "GitHub answered 503".into(),
+            }))
         }
     }
 
@@ -517,23 +572,14 @@ mod tests {
             revisions: &revisions,
             reports: &reports,
         };
-        let outcome = run(prepare(
-            Selection::new([(
-                Name::parse("example").unwrap(),
-                crate::domain::plugin::Location::new("settings".into()),
-            )]),
-            &Place::Own,
-            ports,
-            Utc::now,
-            "0.1.0",
-        ));
+        let outcome = run(prepare(example(), &Place::Own, ports, Utc::now, "0.1.0"));
         (outcome, reports.0.into_inner())
     }
 
     struct Stopped;
 
     impl Pins for Stopped {
-        fn read(&self) -> impl Future<Output = Result<Reading, PinsError>> {
+        fn read(&self, _: &Origin) -> impl Future<Output = Result<Reading, PinsError>> {
             std::future::ready(Err(PinsError::Stopped))
         }
     }

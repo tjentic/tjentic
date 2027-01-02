@@ -473,7 +473,12 @@ fn run(
         return Ok((native, findings, None));
     }
     let progress = record
-        .merge(candidate, &mut findings, &checkout.folder())
+        .merge(
+            candidate,
+            passes.reviewer().counted_lane(),
+            &mut findings,
+            &checkout.folder(),
+        )
         .map_err(Unfinished::Round)?;
     findings.file(
         |finding| backlog.subject(finding),
@@ -496,7 +501,7 @@ mod tests {
     use crate::domain::{
         client::Effort,
         forge::Oid,
-        lane::Lane,
+        lane::{Lane, Reason, Stated},
         review::{
             Base, Filed, Finding, Findings, Kind, Location, Model, Reviewer, Scope, Severity,
             record::{
@@ -641,7 +646,10 @@ mod tests {
                 unread: Vec::new(),
                 reviewer: Reviewer::new(
                     Slug::parse("claude").unwrap(),
-                    Lane::L4,
+                    Stated {
+                        lane: Lane::L4,
+                        reason: Reason::new("Ordinary review").unwrap(),
+                    },
                     Model::new("sonnet".to_owned(), Effort::new("high".to_owned()).unwrap())
                         .unwrap(),
                 ),
@@ -837,7 +845,9 @@ mod tests {
         let candidate = Candidate::new("main".to_owned(), oid('a'), oid('b'));
         let mut record = Record::new(NonZeroU32::new(7).unwrap(), Cap::default(), &candidate);
         let mut findings = Findings::new(vec![defect()], Vec::new(), Vec::new());
-        record.merge(&candidate, &mut findings, &[]).unwrap();
+        record
+            .merge(&candidate, Lane::L4, &mut findings, &[])
+            .unwrap();
         Posted::new(
             record,
             decisions,
@@ -1071,7 +1081,9 @@ mod tests {
         let candidate = Candidate::new("main".to_owned(), oid('a'), oid('b'));
         let mut passing = Record::new(NonZeroU32::new(7).unwrap(), Cap::default(), &candidate);
         let mut findings = Findings::new(Vec::new(), Vec::new(), Vec::new());
-        passing.merge(&candidate, &mut findings, &[]).unwrap();
+        passing
+            .merge(&candidate, Lane::L4, &mut findings, &[])
+            .unwrap();
         let ledger = Ledger::kept(Posted::new(
             passing,
             Decisions::default(),
@@ -1131,6 +1143,7 @@ mod tests {
         record
             .merge(
                 &Candidate::new("main".to_owned(), oid('a'), oid('c')),
+                Lane::L4,
                 &mut findings,
                 &[],
             )
@@ -1147,7 +1160,11 @@ mod tests {
         );
         let mut ledger = decide(&backlog, ticked);
         assert_eq!(
-            ledger.next(&Candidate::new("main".to_owned(), oid('a'), oid('c')), None),
+            ledger.next(
+                &Candidate::new("main".to_owned(), oid('a'), oid('c')),
+                None,
+                Lane::L4
+            ),
             Next::Recount
         );
         assert_eq!(*backlog.filed.borrow(), ["R2-1"]);

@@ -1,13 +1,19 @@
 //! Skills' texts put in front of the model, each tagged with its name: a review's skills,
-//! the rules in each selected plugin's `skills/conventions/`, and a session's always-on skills.
+//! the rules in each selected plugin's `skills/conventions/`, and a session's always-on skills. And what an agent's step may touch only with a skill's text in front of it.
+
+/// What a skill covers.
+pub mod coverage;
+/// The files a tool call writes and the commands it runs.
+pub mod step;
 
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, HashSet, btree_map::Entry},
     fmt,
 };
 
 use thiserror::Error;
 
+use self::coverage::Listed;
 use super::plugin::Name;
 
 /// One skill of a plugin revision, such as a convention: the text of its `SKILL.md` after the
@@ -44,7 +50,7 @@ impl TagName {
     }
 }
 
-/// Every plugin name of the tommystandards marketplace can go in a tag.
+/// Every plugin name of the marketplace TJ pins can go in a tag.
 impl From<Name> for TagName {
     fn from(name: Name) -> Self {
         Self(name.as_str().to_owned())
@@ -120,6 +126,42 @@ impl Skills {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Adds a plugin of another marketplace: its `always_on` skills here, and its `others` to
+    /// `listed`, those of the session. Refuses one that is always on or covers a step and whose
+    /// plugin and skill names such a skill already has, since an agent couldn't tell the two
+    /// apart. Of two with one name, one that is neither gives way.
+    pub(crate) fn join(
+        &mut self,
+        listed: &mut Vec<Listed>,
+        always_on: Vec<Skill>,
+        others: Vec<Listed>,
+    ) -> Result<(), TwiceError> {
+        let (covering, plain): (Vec<_>, Vec<_>) = others
+            .into_iter()
+            .partition(|skill| !skill.coverage().is_empty());
+        let covers = |plugin: &TagName, name: &str| {
+            listed
+                .iter()
+                .filter(|skill| !skill.coverage().is_empty())
+                .any(|skill| (skill.plugin(), skill.name()) == (plugin, name))
+        };
+        let new = always_on.iter().map(|skill| (&skill.plugin, &*skill.name));
+        for (plugin, name) in new.chain(covering.iter().map(|new| (new.plugin(), new.name()))) {
+            let key = (plugin.clone(), name.to_owned());
+            if covers(plugin, name) || self.texts.contains_key(&key) {
+                let (plugin, name) = key;
+                return Err(TwiceError { plugin, name });
+            }
+        }
+        self.add(always_on)?;
+        listed.extend(covering);
+        listed.extend(plain);
+        listed.sort_by_key(|skill| skill.coverage().is_empty());
+        let mut named: HashSet<String> = self.names().collect();
+        listed.retain(|skill| named.insert(skill.to_string()));
         Ok(())
     }
 

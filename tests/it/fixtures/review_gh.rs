@@ -462,8 +462,8 @@ fn main() {
     }
     // Your open issues with their bodies, oldest first, 100 to a page, each page starting after
     // the issue the cursor names.
-    if path == "graphql" && fields.iter().any(|field| field.contains("issues(states:OPEN")) {
-        for sent in ["you=you", "bodies=true"] {
+    if path == "graphql" && fields.iter().any(|field| field.contains("page:issues(")) {
+        for sent in ["states[]=OPEN", "you=you", "bodies=true"] {
             assert!(fields.iter().any(|field| field == sent), "{fields:?}");
         }
         let listing = folder.join("open-issues");
@@ -497,7 +497,7 @@ fn main() {
         reply(
             "200 OK",
             &format!(
-                r#"{{"data":{{"repository":{{"issues":{{"nodes":[{}],"pageInfo":{{"hasNextPage":{},"endCursor":{}}}}}}}}}}}"#,
+                r#"{{"data":{{"repository":{{"page":{{"nodes":[{}],"pageInfo":{{"hasNextPage":{},"endCursor":{}}}}}}}}}}}"#,
                 nodes.join(","),
                 start + page.len() < issues.len(),
                 page.last().map_or("null".to_owned(), |issue| quote(&number(issue))),

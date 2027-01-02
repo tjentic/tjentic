@@ -4,24 +4,22 @@ mod parameters;
 mod requests;
 
 use self::requests::Requests;
-use super::{
-    Program,
-    driver::Driver,
-    server::Server,
-    settings::{self, Loading},
-};
+use super::{Program, driver::Driver, server::Server, settings};
 use crate::{
     agents::{
         mcp::Host,
         relay::{Protocol, Relay, Result, Settings},
     },
-    domain::{plugin::replica::Place, session::Start},
+    domain::{
+        item::handoff,
+        plugin::replica::Place,
+        session::{Start, restart},
+    },
     folders::Folders,
     update::program,
 };
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -62,22 +60,26 @@ impl Protocol for AppServer {
     }
     fn settings(&self, start: &Start, _: &Folders) -> Result<Settings> {
         let mut command = Program::find()?.command();
-        let initial = Loading::new(start.folder.clone(), &start.plugins, &BTreeMap::new());
+        let tj = program::installed()?;
+        let first = Driver::first(&tj, start)?;
         command
             .current_dir(&start.scratch)
-            .args(settings::arguments(&initial.settings()?));
+            .args(settings::arguments(&first.settings()?));
         let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
-        let (loading, instructions, skills) = Driver::project(start, &mut server)?;
+        let hints = format!("{}\n\n{}", handoff::hint(), restart::HINT);
+        let project = Driver::project(start, &hints, &mut server, first)?;
         server.close();
-        let tools = settings::tools(&program::installed()?, Host::App)?;
+        let tools = settings::tools(&tj, Host::App)?;
         let mut config = json!({});
-        for (key, value) in loading.settings()?.into_iter().chain(tools) {
+        for (key, value) in project.loading.settings()?.into_iter().chain(tools) {
             config[key] = serde_json::to_value(value)?;
         }
         Ok(Settings {
-            instructions,
-            standards: Some(skills.to_string()),
+            instructions: project.instructions,
+            standards: Some(project.skills.to_string()),
             config,
+            managed: (&start.managed).into(),
+            unhooked: project.unhooked.map(|unhooked| unhooked.to_string()),
             ..Settings::default()
         })
     }
@@ -141,11 +143,11 @@ impl Protocol for AppServer {
             return Err(Refusal::Arguments.into());
         }
         let empty = relay.empty()?;
-        let mut args = parameters::arguments(args);
+        let (mut args, chosen) = parameters::arguments(args);
         let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
         replace_cd(&mut args[..end], empty.path());
         command.args(args).current_dir(empty.path());
-        Requests::run(command, relay, folder, empty.path())
+        Requests::run(command, relay, folder, empty.path(), chosen)
     }
 }
 

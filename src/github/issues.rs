@@ -13,7 +13,10 @@ use serde::{
 };
 use thiserror::Error;
 
-use super::api::{self, Failure, Rejection, RequestError};
+use super::{
+    api::{self, Failure, Rejection, RequestError},
+    pages,
+};
 use crate::domain::{
     forge::Repository,
     item::{
@@ -82,44 +85,6 @@ impl Issues {
     /// Run the GitHub API request `args` and parse its successful reply.
     fn read<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T, RequestError> {
         api::read(args, self.stop.as_deref().into())
-    }
-
-    /// Every open issue, oldest first, or with `creator` only those they created, each with its
-    /// body.
-    fn open_issues(&self, creator: Option<&User>) -> Result<Vec<OpenIssue>, OpenError> {
-        let (query, owner) = (
-            format!("query={OPEN}"),
-            format!("owner={}", self.repository.owner()),
-        );
-        let name = format!("repo={}", self.repository.name());
-        let you = creator.map(|user| format!("you={}", user.login));
-        let mut open = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let mut args = vec!["graphql", "-f", &query, "-f", &owner, "-f", &name];
-            if let Some(you) = &you {
-                args.extend(["-f", you, "-F", "bodies=true"]);
-            }
-            if let Some(after) = &after {
-                args.extend(["-f", after]);
-            }
-            let page = self
-                .read::<OpenReply>(&args)
-                .map_err(OpenError::Request)?
-                .page()?;
-            open.extend(page.nodes);
-            match page.page_info {
-                PageInfo {
-                    has_next_page: true,
-                    end_cursor: Some(cursor),
-                } => after = Some(format!("after={cursor}")),
-                PageInfo {
-                    has_next_page: true,
-                    end_cursor: None,
-                } => return Err(OpenError::Unfinished),
-                PageInfo { .. } => return Ok(open),
-            }
-        }
     }
 
     /// Whether the repository has Issues turned on.
@@ -408,6 +373,43 @@ impl Issues {
         }
         Ok(())
     }
+
+    /// The issues the variables `which` select, each variable with its flag as `gh api graphql`
+    /// takes it.
+    fn selected(&self, which: &[&str]) -> Result<Vec<ListedIssue>, Cause> {
+        let owner = format!("owner={}", self.repository.owner());
+        let name = format!("repo={}", self.repository.name());
+        let mut variables = vec!["-f", &owner, "-f", &name];
+        variables.extend(which);
+        pages::all(LISTED, &variables, |args| {
+            self.read(args).map_err(Into::into)
+        })
+    }
+
+    /// The issues `which` selects, as [`Self::selected`] takes it, and `keep` keeps.
+    fn listed(
+        &self,
+        which: &[&str],
+        keep: impl Fn(&ListedIssue) -> bool,
+    ) -> Result<Vec<Listed>, ListError> {
+        let failed = |source| ListError {
+            tracker: TRACKER,
+            source,
+        };
+        self.selected(which)
+            .map_err(failed)?
+            .into_iter()
+            .filter(&keep)
+            .map(|issue| {
+                Ok(Listed {
+                    item: issue
+                        .item(self.destination.tracker())
+                        .map_err(|error| failed(error.into()))?,
+                    title: issue.title,
+                })
+            })
+            .collect()
+    }
 }
 
 impl Tracker for Issues {
@@ -540,9 +542,10 @@ impl Tracker for Issues {
         };
         // Only your own, so nobody else can plant the marker.
         let you: User = self.read(&["user"]).map_err(|error| failed(error.into()))?;
+        let yours = format!("you={}", you.login);
         // Every open issue is read, since search is indexed late and may miss a new one.
-        self.open_issues(Some(&you))
-            .map_err(|error| failed(error.into()))?
+        self.selected(&["-f", "states[]=OPEN", "-f", &yours, "-F", "bodies=true"])
+            .map_err(failed)?
             .into_iter()
             .filter(|issue| {
                 issue
@@ -559,22 +562,15 @@ impl Tracker for Issues {
     }
 
     fn open(&self) -> Result<Vec<Listed>, ListError> {
-        let failed = |source| ListError {
-            tracker: TRACKER,
-            source,
-        };
-        self.open_issues(None)
-            .map_err(|error| failed(error.into()))?
-            .into_iter()
-            .map(|issue| {
-                Ok(Listed {
-                    item: issue
-                        .item(self.destination.tracker())
-                        .map_err(|error| failed(error.into()))?,
-                    title: issue.title,
-                })
-            })
-            .collect()
+        self.listed(&["-f", "states[]=OPEN"], |_| true)
+    }
+
+    fn closed_since(&self, since: DateTime<Utc>) -> Result<Vec<Listed>, ListError> {
+        // GitHub filters by when an issue changed, which is no earlier than when it closed.
+        let changed = format!("since={}", since.to_rfc3339_opts(SecondsFormat::Secs, true));
+        self.listed(&["-f", "states[]=CLOSED", "-f", &changed], |issue| {
+            issue.closed_at.is_some_and(|closed| closed >= since)
+        })
     }
 
     fn read(&self, item: &Reference) -> Result<Saved, ReadError> {
@@ -872,50 +868,24 @@ struct User {
     login: String,
 }
 
-/// A page of a repository's open issues, oldest first. It starts after an issue, not at a page
-/// number, so an issue closed while the pages are read moves no other one off them. `you` keeps
-/// only the issues that user created, and `bodies` adds each one's body.
-const OPEN: &str = "query($owner:String!,$repo:String!,$you:String,$bodies:Boolean=false,$after:String){repository(owner:$owner,name:$repo){issues(states:OPEN,first:100,after:$after,filterBy:{createdBy:$you},orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url body @include(if:$bodies)}pageInfo{hasNextPage endCursor}}}}";
-
-/// GitHub's reply to [`OPEN`].
-#[derive(Deserialize)]
-struct OpenReply {
-    #[serde(default)]
-    errors: Vec<Refusal>,
-    data: Option<OpenData>,
-}
-
-#[derive(Deserialize)]
-struct Refusal {
-    message: String,
-}
-
-#[derive(Deserialize)]
-struct OpenData {
-    repository: Option<OpenRepository>,
-}
-
-#[derive(Deserialize)]
-struct OpenRepository {
-    issues: OpenIssues,
-}
+/// A page of a repository's issues in `$states`, changed at or after `$since` and created by `$you`
+/// where they are given, oldest first, each with its body when `$bodies`. It starts after an issue,
+/// not at a page number, so an issue closed while the pages are read moves no other one off them.
+const LISTED: &str = "query($owner:String!,$repo:String!,$states:[IssueState!]!,$since:DateTime,$you:String,$bodies:Boolean=false,$after:String){repository(owner:$owner,name:$repo){page:issues(states:$states,filterBy:{since:$since,createdBy:$you},first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url closedAt body @include(if:$bodies)}pageInfo{hasNextPage endCursor}}}}";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OpenIssues {
-    nodes: Vec<OpenIssue>,
-    page_info: PageInfo,
-}
-
-#[derive(Deserialize)]
-struct OpenIssue {
+struct ListedIssue {
     number: u64,
     title: String,
     url: String,
+    /// When it closed, or nothing while it is open.
+    closed_at: Option<DateTime<Utc>>,
+    /// Its body, when asked for.
     body: Option<String>,
 }
 
-impl OpenIssue {
+impl ListedIssue {
     /// The issue, when it is in `tracker`.
     fn item(&self, tracker: &Selection) -> Result<Created, ItemError> {
         Address {
@@ -923,44 +893,6 @@ impl OpenIssue {
             url: &self.url,
         }
         .item(tracker)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
-}
-
-/// The open issues couldn't all be read.
-#[derive(Debug, Error)]
-enum OpenError {
-    /// A page of them could not be read.
-    #[error("could not read a page of the open issues")]
-    Request(#[source] RequestError),
-    /// It refused the query, or part of it.
-    #[error("GitHub refused to list the open issues: {0}")]
-    Refused(String),
-    /// The repository isn't there, or this sign-in can't see it.
-    #[error("GitHub shows no such repository")]
-    Missing,
-    /// It has more pages and doesn't say where the next starts.
-    #[error("GitHub didn't say where its next page of open issues starts")]
-    Unfinished,
-}
-
-impl OpenReply {
-    /// The page, when all of it came back.
-    fn page(self) -> Result<OpenIssues, OpenError> {
-        if !self.errors.is_empty() {
-            let said: Vec<String> = self.errors.into_iter().map(|e| e.message).collect();
-            return Err(OpenError::Refused(said.join("; ")));
-        }
-        self.data
-            .and_then(|data| data.repository)
-            .map(|repository| repository.issues)
-            .ok_or(OpenError::Missing)
     }
 }
 

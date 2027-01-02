@@ -26,6 +26,7 @@ use tj::{
     domain::{
         forge::{Oid, Repository},
         item::PriorityPlace,
+        lane::{Lane, Reason, Stated},
         part::Parts,
         plugin::{self, Identity, Selection},
         review::{
@@ -33,7 +34,7 @@ use tj::{
             ports::Keep as _,
             record::{Cap, Ledger, Next, Record, Settled, Since},
             service::{self, Concluded, Ports, ReviewError},
-            subject::{Subject, Subjects},
+            subject::{Paths, Subject, Subjects},
         },
         standards,
     },
@@ -48,6 +49,7 @@ use tj::{
         },
     },
     ipc::runtime::Runtime,
+    lessons::{Offer, Offered},
     plugins::{
         revisions::Tree,
         upstream::{self, Upstream},
@@ -70,6 +72,12 @@ pub(super) struct Review {
     /// The registered review agent. Required in a plain shell.
     #[arg(long)]
     host: Option<String>,
+    /// The review's lane, from L1, the most capable, to L6; TJ sets the model and effort.
+    #[arg(long, value_parser = Lane::parse, long_help = super::handoff::lane_help())]
+    lane: Lane,
+    /// Why the review has that lane: the judgement the change needs. The comment shows it.
+    #[arg(long, value_parser = Reason::new)]
+    reason: Reason,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
@@ -297,6 +305,18 @@ impl Review {
             pull.reference(),
             pull.base_head().as_str()
         );
+        // Before the change is rendered, which takes it.
+        let teaches = change
+            .subjects(&Paths::default())
+            .iter()
+            .any(|(subject, _)| subject != Subject::Documents);
+        let reviewed = candidate.head().clone();
+        let offering = |code| {
+            if teaches && code == ExitCode::SUCCESS && pull.moved_on(&reviewed).is_none() {
+                offer_lesson(checkout.repository(), &pull, state);
+            }
+            code
+        };
         // The parts the base branch lists, one of which each finding names, so a work item
         // filed for it affects one.
         let parts = project::parts::Settings::read_at(
@@ -342,9 +362,16 @@ impl Review {
             Ok(Some(unposted)) if unposted.fits(candidate.head(), pull.base(), posted.as_ref()) => {
                 // Settings a new review would refuse refuse a kept one too.
                 let settings = project::review::settings(checkout.repository(), pull.base_head())?;
-                return Ok(service::deliver(&pull, &keep, &unposted)
-                    .transpose()
-                    .map(|concluded| conclude(concluded, &backlog, &pull, &candidate, &settings)));
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "tj review: posting the review an earlier run finished, on the lane stated for \
+                     it, not the one stated now. Run it again to use a more capable one"
+                );
+                return Ok(service::deliver(&pull, &keep, &unposted).transpose().map(
+                    |concluded| {
+                        offering(conclude(concluded, &backlog, &pull, &candidate, &settings))
+                    },
+                ));
             }
             Ok(Some(_)) => keep.discard(),
             Ok(None) => {}
@@ -384,47 +411,61 @@ impl Review {
         } else {
             None
         };
-        let settled = match ledger.next(&candidate, since.as_ref()) {
+        let next = ledger.next(&candidate, since.as_ref(), self.lane);
+        let settled = match next {
             Next::Wait => Some(Settled::Wait),
             Next::Again => Some(Settled::Again),
             Next::Recount => Some(Settled::Recount),
-            Next::Proceed => None,
+            Next::Reread | Next::Proceed => None,
         };
         let candidate = match since {
-            Some(since) => candidate.with_since(since),
-            None => candidate,
+            Some(since) if next != Next::Reread => candidate.with_since(since),
+            _ => candidate,
         };
+        if next == Next::Reread {
+            // Whatever was merged in, the author changed nothing since.
+            ledger.carry(&candidate);
+            let before = ledger.record().reviewed_on().map_or_else(
+                || "before TJ recorded a review's lane".to_owned(),
+                |lanes| format!("on {lanes}"),
+            );
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tj review: this change was reviewed {before}, so lane {} reviews the whole pull \
+                 request again",
+                self.lane
+            );
+        }
         if let Some(settled) = settled {
+            self.say_unused(settled, ledger.record());
             let concluded = if settled == Settled::Recount {
                 service::conclude(&pull, &backlog, settled, &mut ledger, &candidate)
             } else {
                 service::restate(&pull, settled, &ledger, &candidate)
             };
-            return Ok(Some(report(
+            return Ok(Some(offering(report(
                 concluded,
                 Some(&backlog),
                 &pull,
                 candidate.head(),
-            )));
+            ))));
         }
         if candidate.since().is_some_and(Since::is_empty) {
+            self.say_unused(Settled::Carry, ledger.record());
             ledger.carry(&candidate);
             let concluded =
                 service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
-            return Ok(Some(report(
+            return Ok(Some(offering(report(
                 concluded,
                 Some(&backlog),
                 &pull,
                 candidate.head(),
-            )));
+            ))));
         }
         let change = checkout.render(&candidate, change)?;
         // The base's, so the pull request can't choose its own review.
         let settings = project::review::settings(checkout.repository(), pull.base_head())?;
         let subjects = change.subjects(&settings.paths);
-        let lead = subjects
-            .lead()
-            .context("the pull request's change has no paths to review")?;
         let selection = Checkout::new(clone.clone())
             .proposed(
                 checkout.repository(),
@@ -436,8 +477,6 @@ impl Review {
         let upstream = Upstream::new(self.api.url(), &selection, &interrupted)?;
         let plugins = Plugins::hold(selection, state, &upstream, &interrupted)?;
         let standards = plugins.standards(&subjects, &settings.procedures)?;
-        // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
-        let lane = lead.lane();
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
@@ -450,16 +489,21 @@ impl Review {
             &change,
         )
         .listing(listed);
+        let stated = Stated {
+            lane: self.lane,
+            reason: self.reason.clone(),
+        };
         let passes = request
-            .prepare(lane, &ladder, &pass)
+            .prepare(stated, &ladder, &pass)
             .map_err(anyhow::Error::from_boxed)?;
         if let Some(reason) = passes.reason() {
             let reviewer = passes.reviewer();
             let notice = format!(
-                "tj review: {} {} at {} ({lane}), {reason}",
+                "tj review: {} {} at {} ({}), {reason}",
                 reviewer.agent(),
                 reviewer.model(),
-                reviewer.effort().as_str()
+                reviewer.effort().as_str(),
+                reviewer.lane()
             );
             let _ = writeln!(std::io::stderr().lock(), "{}", notice.for_terminal());
         }
@@ -476,12 +520,47 @@ impl Review {
             &standards,
             ledger,
         );
-        let code = conclude(concluded, &backlog, &pull, &candidate, &settings);
+        let code = offering(conclude(concluded, &backlog, &pull, &candidate, &settings));
         // A confined process may still hold files in the checkout.
         drop(passes);
         drop(checkout);
         drop(scratch);
         Ok(Some(code))
+    }
+
+    /// Say on the terminal that a run which `settled` on `record` used no reviewer, when its
+    /// result only repeats an earlier review's or it leaves a more capable lane unused.
+    fn say_unused(&self, settled: Settled, record: &Record) {
+        let lane = self.lane;
+        let why = match settled {
+            Settled::Again => {
+                let on = record.reviewed_on().map_or_else(String::new, |lanes| {
+                    format!(", and all of it was read on {lanes}")
+                });
+                let more = match record.lane() {
+                    None | Some(Lane::L1) => String::new(),
+                    Some(lane) => format!(
+                        ". State a lane more capable than {lane} to have the whole pull request \
+                         reviewed again"
+                    ),
+                };
+                format!(
+                    "nothing has changed since round {}{on}, so this repeats that result{more}",
+                    record.round()
+                )
+            }
+            _ if !record.is_outranked_by(lane) => return,
+            _ if record.handover() => format!(
+                "the pull request waits for fixes or a decision, which lane {lane} doesn't change"
+            ),
+            Settled::Wait | Settled::Recount | Settled::Carry => {
+                format!("this run only applied the boxes ticked. Run it again to use lane {lane}")
+            }
+        };
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "tj review: no reviewer ran, because {why}"
+        );
     }
 
     /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or
@@ -607,12 +686,11 @@ impl fmt::Display for Recheck<'_> {
     }
 }
 
-/// The plugins the review applies, each as TJ's own copy at its pin, and the selected plugins
-/// of other and replaced marketplaces, which the review names as not reviewed against.
+/// The plugins the review applies, each as TJ's own copy at its pin, and the selected plugins TJ
+/// doesn't pin, which the review names as not reviewed against.
 struct Plugins {
     trees: Vec<Tree>,
     others: Vec<Identity>,
-    replaced: Vec<String>,
     /// Whether the personal layer selects a plugin of another marketplace.
     private: bool,
 }
@@ -630,13 +708,8 @@ impl Plugins {
     ) -> Result<Self> {
         let mut others: Vec<Identity> = selection
             .others()
+            .chain(selection.unnamed())
             .map(|(identity, _)| identity.clone())
-            .collect();
-        others.sort();
-        others.dedup();
-        let mut replaced: Vec<String> = selection
-            .replaced()
-            .map(|(identity, _)| identity.to_owned())
             .collect();
         let private = selection.personal().next().is_some();
         let prepared = upstream::prepare(selection, state, upstream, interrupted)
@@ -646,7 +719,8 @@ impl Plugins {
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "tj review used the tommystandards marketplace at {}, as TJ last read it: {}",
+                    "tj review used the {} marketplace at {}, as TJ last read it: {}",
+                    stale.marketplace,
                     stale.commit.as_str(),
                     stale.reason
                 )
@@ -658,17 +732,19 @@ impl Plugins {
             .iter()
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()))
             .collect();
-        replaced.retain(|identity| {
-            !prepared.replicas.iter().any(|replica| {
-                identity
-                    .split_once('@')
-                    .is_some_and(|(name, _)| replica.revision().plugin().to_string() == name)
-            })
-        });
+        if let Some(marketplace) = prepared.managed.marketplace() {
+            others.extend(
+                prepared
+                    .unpinned
+                    .keys()
+                    .map(|plugin| Identity::new(plugin, marketplace)),
+            );
+        }
+        others.sort();
+        others.dedup();
         Ok(Self {
             trees,
             others,
-            replaced,
             private,
         })
     }
@@ -679,7 +755,6 @@ impl Plugins {
         let Self {
             trees,
             others,
-            replaced,
             private,
         } = self;
         let mut conventions = Vec::new();
@@ -690,7 +765,7 @@ impl Plugins {
         for (subject, paths) in subjects.iter() {
             let procedure = procedures
                 .of(subject)
-                .map(|skill| Self::procedure(&trees, &others, &replaced, skill))
+                .map(|skill| Self::procedure(&trees, &others, skill))
                 .transpose()
                 .with_context(|| {
                     format!(
@@ -706,27 +781,11 @@ impl Plugins {
             parts,
         )
         .with_skipped(others)
-        .with_replaced(replaced)
         .with_private(private))
     }
 
     /// The task `skill` names, from its plugin's copy, which the review must apply.
-    fn procedure(
-        trees: &[Tree],
-        others: &[Identity],
-        replaced: &[String],
-        skill: &Skill,
-    ) -> Result<Procedure> {
-        if let Some(identity) = replaced.iter().find(|identity| {
-            identity
-                .split_once('@')
-                .is_some_and(|(name, _)| skill.plugin().to_string() == name)
-        }) {
-            bail!(
-                "TJ can't apply {skill}: this repository selects {identity}, whose marketplace \
-                 tommystandards replaced, so select the plugin from tommystandards instead"
-            );
-        }
+    fn procedure(trees: &[Tree], others: &[Identity], skill: &Skill) -> Result<Procedure> {
         let revision =
             plugin::service::applied(trees.iter().map(Tree::revision), others, skill.plugin())
                 .with_context(|| format!("TJ can't apply {skill}"))?;
@@ -1030,6 +1089,35 @@ fn report<R: tj::domain::item::ports::Requests>(
         );
     }
     ExitCode::from(concluded.status.exit_code())
+}
+
+/// Offer the lesson on `pull`, whose review passed, once on this computer, where `repository`
+/// names a skill that teaches it at the base branch. What goes wrong is said and leaves the
+/// review's result alone.
+fn offer_lesson(repository: &Worktree, pull: &Pull, state: &Path) {
+    let offer = || -> Result<()> {
+        let Some(skill) = project::lessons::skill(repository, pull.base_head())? else {
+            return Ok(());
+        };
+        let reference = pull.reference();
+        let offered = Offered::new(state, reference);
+        if offered.is_set().context("cannot read whether it was")? {
+            return Ok(());
+        }
+        let offer = Offer {
+            skill: &skill,
+            pull: reference,
+        };
+        writeln!(std::io::stdout(), "\n{}", offer.to_string().for_terminal())?;
+        offered.set().context("cannot keep that it was")
+    };
+    if let Err(error) = offer() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            format!("tj review couldn't offer a lesson once: {error:#}").for_terminal()
+        );
+    }
 }
 
 /// This machine's turn to review `pull`: a lock on a file of its own in TJ's state, held until

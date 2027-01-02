@@ -5,11 +5,13 @@ use super::{Action, Failure, Prepared, Relay, Result, Settings, digest};
 use crate::{
     app, folders::PathExt as _, plugins::revisions::copies, session::startup::RecipientClaim,
 };
+use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use uuid::Uuid;
 
@@ -20,13 +22,30 @@ pub(super) struct Chat<'a> {
     pub(super) settings: Settings,
     /// A shared lock for each plugin copy the client may still read, by the copy's folder.
     locks: BTreeMap<PathBuf, File>,
+    /// The fingerprint of the last TJ standards in the client's history. It is empty while they are
+    /// uncertain, and `None` where TJ has given it none.
     seen: Option<Vec<u8>>,
     listener: Option<app::socket::Listener>,
     /// The host's own ID for this chat, whose access the listener holds.
     host: Option<String>,
     /// A handoff whose assignment is in the conversation, though the client hasn't worked on it.
     assigned: Option<Uuid>,
+    /// The assignment the store has for this conversation, which a failed write leaves behind
+    /// `assigned`.
+    recorded: Option<Uuid>,
     progress: Progress,
+    /// The restart it is due, which its sessions ask for from the listener's thread.
+    due: Arc<Mutex<Option<Due>>>,
+}
+
+/// A restart a chat is due, by its ID, and who opens its client again.
+enum Due {
+    /// The app, on another model, with the message it then sends.
+    ByApp(Uuid),
+    /// Its relay, behind the same chat, once no turn runs.
+    ByRelay(Uuid),
+    /// Nobody: it was done, or not for the reason given, and the store has yet to record that.
+    Over(Uuid, Option<String>),
 }
 
 enum Progress {
@@ -55,11 +74,13 @@ impl<'a> Chat<'a> {
             listener: None,
             host: None,
             assigned: None,
+            recorded: None,
             progress: if resume.is_some() || history.is_some() {
                 Progress::WithHistory
             } else {
                 Progress::New
             },
+            due: Arc::default(),
         };
         let reply = relay.request(
             id,
@@ -75,11 +96,12 @@ impl<'a> Chat<'a> {
             locks,
             cwd,
             assigned,
-        } = serde_json::from_value(reply)?;
+        } = serde_json::from_value(reply).map_err(|source| relay.installed.unreadable(source))?;
         chat.seen = seen;
         chat.settings = settings;
         chat.cwd = cwd;
         chat.assigned = assigned;
+        chat.recorded = assigned;
         for path in locks {
             let file = copies::lease(&relay.installed.state, &path)?;
             file.lock_shared()?;
@@ -124,29 +146,109 @@ impl<'a> Chat<'a> {
         Ok(file)
     }
 
+    /// Take what this chat's sessions ask, with the `access` its app gives now.
     pub(super) fn listen(&mut self, access: Option<app::Access>) -> Result<()> {
         if let Some(listener) = &self.listener {
             listener.replace(access);
-        } else if let Some(access) = access {
+        } else {
             let (installed, id) = (self.relay.installed.clone(), self.id);
-            let listener = app::socket::Listener::start(
-                &installed.state.clone(),
-                id,
-                access,
-                move |transfer| {
-                    let offer = installed.request(id, Action::Offer { transfer })?;
-                    Ok(serde_json::from_value(offer)?)
-                },
-            )?;
+            let due = Arc::clone(&self.due);
+            let listener =
+                app::socket::Listener::start(&installed.state.clone(), id, access, move |ask| {
+                    let action = match ask {
+                        app::Ask::Access => return Err("nothing to read".into()),
+                        app::Ask::Open(transfer) => Action::Offer { transfer },
+                        app::Ask::GoOn(restart) => Action::GoOn { restart },
+                        app::Ask::Restart(restart) => Action::Restart { restart },
+                        app::Ask::Start(subagent) => Action::Start { subagent },
+                    };
+                    let step = serde_json::from_value(installed.request(id, action)?)?;
+                    let asked = match (ask, &step) {
+                        (app::Ask::GoOn(restart), app::Step::GoOn(go_on))
+                            if go_on.changes_model() =>
+                        {
+                            Some(Due::ByApp(restart))
+                        }
+                        (app::Ask::Restart(restart), _) => Some(Due::ByRelay(restart)),
+                        _ => None,
+                    };
+                    if asked.is_some() {
+                        *due.lock().unwrap_or_else(PoisonError::into_inner) = asked;
+                    }
+                    Ok(step)
+                })?;
             self.listener = Some(listener);
         }
         Ok(())
     }
 
-    /// The standards selected for this chat, when the client hasn't confirmed them.
+    fn due(&self) -> MutexGuard<'_, Option<Due>> {
+        self.due.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether its relay is to open its client again.
+    pub(super) fn is_due(&self) -> bool {
+        matches!(*self.due(), Some(Due::ByRelay(_)))
+    }
+
+    /// Whether the app is to open its client again.
+    pub(super) fn is_due_by_app(&self) -> bool {
+        matches!(*self.due(), Some(Due::ByApp(_)))
+    }
+
+    /// Record what the user's message says of its restart: one that `is_next` runs after the app
+    /// restarted the chat, and one that joins the turn before that doesn't.
+    pub(super) fn went_on(&self, is_next: bool) {
+        self.record_restart(|due| match due {
+            Due::ByApp(restart) if is_next => Some((*restart, None)),
+            Due::Over(restart, failed) => Some((*restart, failed.clone())),
+            Due::ByApp(_) | Due::ByRelay(_) => None,
+        });
+    }
+
+    /// Record that the restart it is due was done, or that its client stayed open as it was for
+    /// the reason `failed` gives.
+    pub(super) fn restarted(&self, failed: Option<String>) {
+        self.record_restart(|due| match due {
+            Due::ByApp(restart) | Due::ByRelay(restart) => Some((*restart, failed)),
+            Due::Over(..) => None,
+        });
+    }
+
+    /// Record the restart it is due where that is `over`, which gives its ID and why it failed, if
+    /// it did. The chat works on without the record, which its next message tries again.
+    fn record_restart(&self, over: impl FnOnce(&Due) -> Option<(Uuid, Option<String>)>) {
+        let mut due = self.due();
+        let Some((restart, failed)) = due.as_ref().and_then(over) else {
+            return;
+        };
+        *due = Some(Due::Over(restart, failed.clone()));
+        drop(due);
+        if let Err(error) = self
+            .relay
+            .request(self.id, Action::Restarted { restart, failed })
+        {
+            return eprintln!(
+                "tj: recording this chat's restart: {}",
+                error.display_full()
+            );
+        }
+        // Once it is recorded, another may be due.
+        let mut due = self.due();
+        if matches!(&*due, Some(Due::Over(over, _)) if *over == restart) {
+            *due = None;
+        }
+    }
+
+    /// The standards selected for this chat, empty where none are, when the client hasn't confirmed
+    /// them.
     pub(super) fn undelivered(&self) -> Option<&str> {
-        let text = self.settings.standards.as_deref()?;
-        (self.seen.as_ref() != Some(&digest(text))).then_some(text)
+        let text = self.settings.standards.as_deref().unwrap_or_default();
+        let has_them = match &self.seen {
+            Some(seen) => *seen == digest(text),
+            None => text.is_empty(),
+        };
+        (!has_them).then_some(text)
     }
 
     pub(super) fn begin_delivery(&mut self) -> Result<Option<String>> {
@@ -155,7 +257,7 @@ impl<'a> Chat<'a> {
         };
         // The client may write the new instructions to history even if its reply
         // never arrives. A later resume must then send whichever selection is current.
-        if self.seen.is_some() {
+        if self.seen.as_ref().is_none_or(|seen| !seen.is_empty()) {
             self.record(None)?;
         }
         Ok(Some(replacement))
@@ -165,6 +267,18 @@ impl<'a> Chat<'a> {
         self.record(Some(digest(text)))
     }
 
+    /// A compaction left `standards` as the only ones in the client's history, which holds even
+    /// when the store can't record it.
+    pub(super) fn compacted(&mut self, standards: Option<&str>) -> Result<()> {
+        let left = Some(digest(standards.unwrap_or_default()));
+        if self.seen == left {
+            return Ok(());
+        }
+        let recorded = self.record(left.clone());
+        self.seen = left;
+        recorded
+    }
+
     fn record(&mut self, digest: Option<Vec<u8>>) -> Result<()> {
         self.relay.request(
             self.id,
@@ -172,7 +286,7 @@ impl<'a> Chat<'a> {
                 digest: digest.clone(),
             },
         )?;
-        self.seen = digest;
+        self.seen = Some(digest.unwrap_or_default());
         Ok(())
     }
 
@@ -236,8 +350,14 @@ impl<'a> Chat<'a> {
         if !self.is_first() {
             return Ok(None);
         }
+        // A withdrawal the store has yet to hear of would have it refuse this turn's handoff.
+        self.record_assignment();
+        let assigned_before = self.assigned;
         let reservation = self.reserve(text)?;
-        Ok(Some(FirstTurn { reservation }))
+        Ok(Some(FirstTurn {
+            reservation,
+            assigned_before,
+        }))
     }
 
     fn reserve(&mut self, text: Option<&str>) -> Result<Option<Reservation>> {
@@ -260,8 +380,35 @@ impl<'a> Chat<'a> {
         let kept = self.relay.request(self.id, reservation.action(false))?;
         if serde_json::from_value(kept)? {
             self.assigned = Some(transfer);
+            self.recorded = self.assigned;
         }
         Ok(Some(reservation))
+    }
+
+    /// Take back a first turn whose message never reached the conversation, which then has only
+    /// the assignment it had before.
+    pub(super) fn withdraw(&mut self, turn: &FirstTurn) {
+        self.assigned = turn.assigned_before;
+        self.record_assignment();
+    }
+
+    /// Bring the store's assignment up to the conversation's. After a failed write, the store
+    /// refuses the handoff the conversation does have, and a chat reopened from there would take
+    /// the withdrawn one, so the next turn writes it again, and at the latest the chat's end.
+    fn record_assignment(&mut self) {
+        if self.recorded == self.assigned {
+            return;
+        }
+        let transfer = self.assigned;
+        match self.relay.request(self.id, Action::Assignment { transfer }) {
+            Ok(_) => self.recorded = transfer,
+            Err(error) => {
+                eprintln!(
+                    "tj: recording a withdrawn handoff: {}",
+                    error.display_full()
+                );
+            }
+        }
     }
 
     /// Record that the client took the first turn. The client works on a handoff from then on, so
@@ -299,6 +446,8 @@ pub(super) fn handoff(text: &str) -> Option<Uuid> {
 
 pub(super) struct FirstTurn {
     reservation: Option<Reservation>,
+    /// The assignment the conversation already had.
+    assigned_before: Option<Uuid>,
 }
 
 impl FirstTurn {
@@ -333,6 +482,8 @@ impl Drop for Chat<'_> {
         if let Some(listener) = self.listener.take() {
             self.relay.finish_later(listener.stop());
         }
+        // Only an open launch can change its conversation's assignment.
+        self.record_assignment();
         self.relay.close(self.id);
     }
 }

@@ -6,8 +6,8 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Created, Field, Found, Gap, Item, Mark, Mismatch, Placement, Progress, Request, ScopeError,
-    Step, TransitionError,
+    Created, Field, Found, Gap, Item, Mark, Mismatch, Placement, Request, ScopeError, Step,
+    TransitionError,
     ports::{
         CheckError, EditError, FindError, LinkError, NotCreated, ReadError, Requests, SendError,
         StoreError, Tracker,
@@ -274,7 +274,7 @@ impl Item {
         let sent = requests
             .request(id)
             .map_err(read)?
-            .is_some_and(|request| !matches!(request.progress(), Progress::Requested { .. }));
+            .is_some_and(|request| request.is_sent());
         if !sent {
             tracker.check(&self, &placement)?;
         }

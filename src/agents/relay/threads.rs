@@ -4,7 +4,10 @@ use super::{
     Failure, Relay, Result, Settings,
     chat::{self, Chat, FirstTurn, Reservation},
 };
-use crate::{agents::trust::ResolvedFolder, app};
+use crate::{agents::trust::ResolvedFolder, app, domain::session::restart};
+use display_full_error::DisplayFullErrorExt as _;
+use easy_ext::ext;
+use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -26,7 +29,7 @@ impl Origin {
         }
     }
 
-    fn resume(self) -> Option<Uuid> {
+    pub(in crate::agents) fn resume(self) -> Option<Uuid> {
         match self {
             Self::Resume(id) => Some(id),
             Self::New | Self::Fork(_) => None,
@@ -43,7 +46,8 @@ enum Refusal {
     #[error("the client opened another folder")]
     OtherFolder,
     #[error(
-        "Codex or Claude has started this handoff but TJ couldn't record who took it: {why}. Reopen this chat in {} to try again",
+        "Codex or Claude has started this handoff but TJ couldn't record who took it: {}. Reopen this chat in {} to try again",
+        .why.display_full(),
         .folder.display()
     )]
     Unrecorded { folder: PathBuf, why: Failure },
@@ -105,6 +109,24 @@ pub(in crate::agents) struct Threads<'a> {
 struct Running<'a> {
     chat: Chat<'a>,
     admitted: ResolvedFolder,
+    /// Why its last restart failed, where that did.
+    failed: Option<String>,
+}
+
+#[ext(ValueExt)]
+impl Value {
+    /// Put `to` in place of `from` in the first text it holds that has it: whether one did.
+    fn reword(&mut self, from: &str, to: &str) -> bool {
+        match self {
+            Self::String(text) if text.contains(from) => {
+                *text = text.replace(from, to);
+                true
+            }
+            Self::Array(values) => values.iter_mut().any(|value| value.reword(from, to)),
+            Self::Object(fields) => fields.values_mut().any(|value| value.reword(from, to)),
+            _ => false,
+        }
+    }
 }
 
 /// Keep the exact standards sent and the handoff claim with the request until its reply.
@@ -167,7 +189,11 @@ impl<'a> Threads<'a> {
                 return Err("the client returned an existing conversation".into());
             }
             chat.bind(id, host, access)?;
-            Running { chat, admitted }
+            Running {
+                chat,
+                admitted,
+                failed: None,
+            }
         };
         if let Some(reservation) = self.unrecorded.get(&id) {
             running
@@ -185,6 +211,17 @@ impl<'a> Threads<'a> {
 
     pub(in crate::agents) fn folder(&self, id: Uuid) -> Option<&Path> {
         self.live.get(&id).map(|running| running.chat.cwd.as_path())
+    }
+
+    /// The standards the project of `id` selects now.
+    pub(in crate::agents) fn standards(&self, id: Uuid) -> Option<&str> {
+        self.live.get(&id)?.chat.settings.standards.as_deref()
+    }
+
+    /// Record that a compaction left `standards` as the only ones in the history of `id`.
+    pub(in crate::agents) fn compacted(&mut self, id: Uuid, standards: Option<&str>) -> Result<()> {
+        let running = self.live.get_mut(&id);
+        running.map_or(Ok(()), |running| running.chat.compacted(standards))
     }
 
     /// Whether the next turn of `id` has to bring standards that changed since the last one.
@@ -220,11 +257,14 @@ impl<'a> Threads<'a> {
         }))
     }
 
+    /// Take a message of `texts` for the chat `id`, which is its next turn, or joins or follows the
+    /// one that runs.
     pub(in crate::agents) fn turn<'t>(
         &mut self,
         id: Uuid,
         cwd: Option<&Path>,
         mut texts: impl Iterator<Item = &'t str>,
+        is_next: bool,
     ) -> Result<Option<Update>> {
         let running = self.live.get_mut(&id).ok_or(Refusal::Unbound)?;
         let folder = running.changed_folder(cwd)?;
@@ -236,6 +276,7 @@ impl<'a> Threads<'a> {
         {
             return Err("open the handoff in its intended folder".into());
         }
+        chat.went_on(is_next);
         let first = chat.first_turn(text)?;
         let standards = chat.begin_delivery()?;
         if first.is_none() && standards.is_none() && folder.is_none() {
@@ -246,6 +287,19 @@ impl<'a> Threads<'a> {
             folder,
             first,
             standards,
+        }))
+    }
+
+    /// The changed standards of `id` to bring outside a turn of the app's, if any.
+    pub(in crate::agents) fn deliver(&mut self, id: Uuid) -> Result<Option<Update>> {
+        let Some(running) = self.live.get_mut(&id) else {
+            return Ok(None);
+        };
+        Ok(running.chat.begin_delivery()?.map(|standards| Update {
+            thread: id,
+            folder: None,
+            first: None,
+            standards: Some(standards),
         }))
     }
 
@@ -285,9 +339,50 @@ impl<'a> Threads<'a> {
         if let Some(text) = standards
             && let Err(error) = running.chat.delivered(&text)
         {
-            eprintln!("tj: recording this chat's standards: {error}");
+            eprintln!(
+                "tj: recording this chat's standards: {}",
+                error.display_full()
+            );
         }
         Ok(())
+    }
+
+    /// Take `update` back, whose message the client dropped before any turn ran it.
+    pub(in crate::agents) fn withdraw(&mut self, update: &Update) {
+        if let Some(running) = self.live.get_mut(&update.thread)
+            && let Some(first) = &update.first
+        {
+            running.chat.withdraw(first);
+        }
+    }
+
+    /// The conversations whose client the relay is to open again, once no turn of theirs runs.
+    pub(in crate::agents) fn due(&self) -> impl Iterator<Item = Uuid> {
+        let live = self.live.iter();
+        live.filter_map(|(id, running)| running.chat.is_due().then_some(*id))
+    }
+
+    /// Record that the restart of `id` was done, or why its client stayed open as it was.
+    pub(in crate::agents) fn restarted(&mut self, id: Uuid, reply: Result<()>) {
+        if let Some(running) = self.live.get_mut(&id) {
+            let failed = reply.err().map(|error| error.display_full().to_string());
+            running.failed.clone_from(&failed);
+            running.chat.restarted(failed);
+        }
+    }
+
+    /// Have `content`, the app's message for `id`, say that the chat's restart failed, where the app
+    /// took the message that it was done before TJ tried it: whether that changed it.
+    pub(in crate::agents) fn correct(&mut self, id: Uuid, content: &mut Value) -> bool {
+        let Some(running) = self.live.get_mut(&id) else {
+            return false;
+        };
+        // One the app does itself is done once its message comes.
+        if running.chat.is_due_by_app() {
+            running.failed = None;
+        }
+        let failed = running.failed.as_ref();
+        failed.is_some_and(|why| content.reword(restart::CONTINUE, &restart::undone(why)))
     }
 
     pub(in crate::agents) fn close(&mut self, id: Uuid) {

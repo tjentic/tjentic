@@ -3,16 +3,23 @@
 
 pub mod claude;
 pub mod codex;
-mod mcp;
+pub mod hook;
+pub mod mcp;
 /// Giving a session its review notices and messages, through whichever client runs it.
 pub mod notices;
+/// What the clients saved of their conversations.
+pub mod records;
 pub mod relay;
 /// Whether you trust the folder an agent starts in.
 pub mod trust;
 pub mod usage;
 
 use crate::{
-    domain::{client::Client, plugin::Identity, standards::Skills},
+    domain::{
+        client::Client,
+        plugin::Identity,
+        standards::{Skills, coverage::Listed},
+    },
     folders::Folders,
 };
 
@@ -33,8 +40,9 @@ pub(crate) fn check_personal(
     directory: &std::path::Path,
     personal: &[Identity],
     pinned: &Skills,
+    listed: &[Listed],
 ) -> relay::Result<bool> {
-    protocol(client).check_personal(folders, directory, personal, pinned)
+    protocol(client).check_personal(folders, directory, personal, pinned, listed)
 }
 
 fn protocol(client: Client) -> &'static dyn relay::Protocol {

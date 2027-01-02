@@ -1,7 +1,7 @@
 //! Each plugin revision's tree on disk, in a copy TJ wrote or wherever a client installed it, and
 //! the skills read from it: its conventions and task skills, which a review applies, and its
-//! always-on skills, whose text every session starts with, and how much of Claude's skill list
-//! they take.
+//! always-on skills, whose text every session starts with, the skills that cover some of its
+//! steps, and how much of Claude's skill list they all take.
 
 /// The copies of pinned revisions the runtime writes, and what each holds.
 pub mod copies;
@@ -21,7 +21,10 @@ use crate::{
     config::ErrorExt as _,
     domain::{
         plugin::Revision,
-        standards::{self, SkillNameError, TagName},
+        standards::{
+            self, SkillNameError, TagName,
+            coverage::{self, Coverage, Listed},
+        },
     },
 };
 
@@ -97,13 +100,13 @@ pub enum SkillsError {
         /// Where the client recorded it.
         path: PathBuf,
     },
-    /// An always-on skill's file, or its folder's name, is not UTF-8.
+    /// The file, or its folder's name, of a skill whose text a session is given is not UTF-8.
     #[error("{} is not UTF-8", .path.display())]
     NotUtf8 {
         /// The file, or the folder when its name is at fault.
         path: PathBuf,
     },
-    /// An always-on skill's folder has a name its tag can't hold.
+    /// The folder of a skill whose text a session is given has a name its tag can't hold.
     #[error("cannot name a skill after {}", .path.display())]
     Name {
         /// The skill's folder.
@@ -112,7 +115,7 @@ pub enum SkillsError {
         #[source]
         source: SkillNameError,
     },
-    /// A skill's frontmatter has an `always-on` key and is not YAML a mapping can be read from.
+    /// A skill's frontmatter has a key TJ reads and is not YAML a mapping can be read from.
     #[error("cannot read the frontmatter of {}", .path.display())]
     Frontmatter {
         /// The skill's file.
@@ -128,11 +131,29 @@ pub enum SkillsError {
         /// The skill's file.
         path: PathBuf,
     },
-    /// Two always-on skills of one plugin are in folders of one name, which would name both
-    /// alike.
+    /// A skill's frontmatter gives a coverage key something other than patterns, or at its top
+    /// level instead of under `metadata`.
+    #[error("{}: {key} takes a pattern or a list of them, under metadata", .path.display())]
+    Covers {
+        /// The skill's file.
+        path: PathBuf,
+        /// The key.
+        key: &'static str,
+    },
+    /// A skill's coverage has a pattern that could cover nothing.
+    #[error("cannot use what {} covers", .path.display())]
+    Coverage {
+        /// The skill's file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: Box<coverage::ParseError>,
+    },
+    /// Two skills of one plugin whose text a session is given are in folders of one name, which
+    /// would name both alike.
     #[error(
-        "{} and {} are both always-on skills named {name}: the plugin's publisher must rename one \
-of them",
+        "{} and {} are both skills named {name} that are always on or cover something: the \
+         plugin's publisher must rename one of them",
         .first.display(),
         .second.display()
     )]
@@ -146,12 +167,14 @@ of them",
     },
 }
 
-/// A plugin's skills as a session takes them: the text of the always-on ones, and how much of
-/// Claude's skill list all of them take.
+/// A plugin's skills as a session takes them: the text of the always-on ones, the others, and how
+/// much of Claude's skill list all of them take.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Skills {
     /// The always-on skills, each named by its folder, in no order.
     pub always_on: Vec<standards::Skill>,
+    /// The other skills, in no order, each with what it says it covers, if anything.
+    pub listed: Vec<Listed>,
     /// At most how many characters Claude's skill list spends on the skills: an entry each, of
     /// the skill's name and its frontmatter, the most of a description Claude lists.
     pub listing: usize,
@@ -173,16 +196,60 @@ struct Frontmatter {
     /// author meant a mark.
     #[serde(rename = "always-on", default)]
     misplaced: Flag,
+    /// The coverage keys at the top level, which TJ refuses alike.
+    #[serde(flatten)]
+    misplaced_covers: Covers,
 }
 
 /// The key, under a skill's `metadata`, that makes every session start with its text.
 const ALWAYS_ON: &str = "always-on";
+/// The key, under a skill's `metadata`, for the files it covers.
+const COVERS_FILES: &str = "covers-files";
+/// The key, under a skill's `metadata`, for the commands it covers.
+const COVERS_COMMANDS: &str = "covers-commands";
 
 /// The frontmatter's `metadata` map, which both clients leave to its authors.
 #[derive(Deserialize)]
 struct Metadata {
     #[serde(rename = "always-on", default)]
     always_on: Flag,
+    #[serde(flatten)]
+    covers: Covers,
+}
+
+/// What a skill covers, as its keys give it.
+#[derive(Default, Deserialize)]
+struct Covers {
+    #[serde(rename = "covers-files", default)]
+    files: Patterns,
+    #[serde(rename = "covers-commands", default)]
+    commands: Patterns,
+}
+
+/// One pattern or a list of them. Anything else, such as a key written without a value, is
+/// `Other`, which TJ refuses.
+#[derive(Default, Deserialize)]
+#[serde(untagged)]
+enum Patterns {
+    /// The key isn't there.
+    #[default]
+    #[serde(skip)]
+    Absent,
+    One(String),
+    Several(Vec<String>),
+    Other(IgnoredAny),
+}
+
+impl Patterns {
+    /// The patterns, none where the key isn't there; `None` when it holds something else.
+    fn read(&self) -> Option<&[String]> {
+        match self {
+            Self::Absent => Some(&[]),
+            Self::One(pattern) => Some(std::slice::from_ref(pattern)),
+            Self::Several(patterns) if !patterns.is_empty() => Some(patterns),
+            Self::Several(_) | Self::Other(_) => None,
+        }
+    }
 }
 
 /// A yes or no as YAML may write it: a boolean, or the string the Agent Skills specification
@@ -223,6 +290,44 @@ impl Frontmatter {
             Flag::Other(_) => Err(refused()),
         }
     }
+
+    /// What its `metadata` says it covers, `None` when it says nothing. `file` names it in an
+    /// error.
+    fn coverage(&self, file: &Path) -> Result<Option<Coverage>, SkillsError> {
+        let refused = |key| SkillsError::Covers {
+            path: file.to_owned(),
+            key,
+        };
+        let misplaced = &self.misplaced_covers;
+        for (key, patterns) in [
+            (COVERS_FILES, &misplaced.files),
+            (COVERS_COMMANDS, &misplaced.commands),
+        ] {
+            if !matches!(patterns, Patterns::Absent) {
+                return Err(refused(key));
+            }
+        }
+        let Some(Metadata { covers, .. }) = &self.metadata else {
+            return Ok(None);
+        };
+        let files = covers.files.read().ok_or_else(|| refused(COVERS_FILES))?;
+        let commands = covers
+            .commands
+            .read()
+            .ok_or_else(|| refused(COVERS_COMMANDS))?;
+        if files.is_empty() && commands.is_empty() {
+            return Ok(None);
+        }
+        Coverage::parse(
+            files.iter().map(String::as_str),
+            commands.iter().map(String::as_str),
+        )
+        .map(Some)
+        .map_err(|source| SkillsError::Coverage {
+            path: file.to_owned(),
+            source: Box::new(source),
+        })
+    }
 }
 
 impl Skill {
@@ -249,15 +354,15 @@ impl Skill {
 
     /// Its frontmatter, read as YAML; `None` when it has none. Frontmatter that isn't YAML, as a
     /// description with an unquoted `: ` makes, which the clients read anyway, is `None` too,
-    /// unless a line of it opens with an `always-on` key: then it is refused, naming `file`,
-    /// since it may mean a mark TJ can't read. The word in a description marks nothing.
+    /// unless a line of it opens with a key TJ reads: then it is refused, naming `file`, since it
+    /// may mean a mark TJ can't read. The word in a description marks nothing.
     fn frontmatter(&self, file: &Path) -> Result<Option<Frontmatter>, SkillsError> {
         let Some(yaml) = self.parts().0 else {
             return Ok(None);
         };
         match serde_saphyr::from_str(yaml) {
             Ok(frontmatter) => Ok(Some(frontmatter)),
-            Err(_) if !Self::has_always_on_key(yaml) => Ok(None),
+            Err(_) if !Self::has_own_key(yaml) => Ok(None),
             Err(source) => Err(SkillsError::Frontmatter {
                 path: file.to_owned(),
                 source: Box::new(source),
@@ -265,16 +370,19 @@ impl Skill {
         }
     }
 
-    /// Whether a line of `yaml` opens, after any indentation, with the key `always-on`, bare or
-    /// in quotes, and a colon.
-    fn has_always_on_key(yaml: &str) -> bool {
+    /// Whether a line of `yaml` opens, after any indentation, with a key TJ reads, bare or in
+    /// quotes, and a colon.
+    fn has_own_key(yaml: &str) -> bool {
         yaml.lines().any(|line| {
             let key = line.trim_start_matches([' ', '\t']);
             let key = key.strip_prefix(['"', '\'']).unwrap_or(key);
-            key.strip_prefix(ALWAYS_ON).is_some_and(|rest| {
-                rest.trim_start_matches(['"', '\'', ' ', '\t'])
-                    .starts_with(':')
-            })
+            [ALWAYS_ON, COVERS_FILES, COVERS_COMMANDS]
+                .iter()
+                .filter_map(|own| key.strip_prefix(own))
+                .any(|rest| {
+                    rest.trim_start_matches(['"', '\'', ' ', '\t'])
+                        .starts_with(':')
+                })
         })
     }
 
@@ -518,16 +626,18 @@ impl Skills {
     }
 
     /// The skills of `plugin` in `folders`, each a skill's folder as a client lists it: the text
-    /// of those whose frontmatter sets `metadata.always-on`, each named by its folder, and the
-    /// most Claude's skill list spends on them all. A folder without a `SKILL.md` TJ can read
-    /// holds no skill, as no client can list one there either. A skill that doesn't mark itself
-    /// is read only for its size, so its file needn't be UTF-8.
+    /// of those whose frontmatter sets `metadata.always-on`, what the others say they cover, each
+    /// named by its folder, and the most Claude's skill list spends on them all. A folder without
+    /// a `SKILL.md` TJ can read holds no skill, as no client can list one there either. A skill
+    /// that says neither is left out where TJ can't name it or its file isn't UTF-8, and counts
+    /// only for its size.
     pub fn read(
         plugin: &TagName,
         folders: impl IntoIterator<Item = PathBuf>,
     ) -> Result<Self, SkillsError> {
         let mut skills = Self::default();
         let mut named = HashMap::new();
+        let mut plain = Vec::new();
         for folder in folders {
             let file = folder.join("SKILL.md");
             let Ok(bytes) = fs::read(&file) else {
@@ -537,11 +647,12 @@ impl Skills {
             let frontmatter = skill.frontmatter(&file)?;
             let name = folder.file_name().unwrap_or_default().to_string_lossy();
             skills.listing += skill.listed(plugin, &name, frontmatter.as_ref());
-            let always_on = match &frontmatter {
-                Some(read) => read.always_on(&file)?,
-                None => false,
+            let (always_on, coverage) = match &frontmatter {
+                Some(read) => (read.always_on(&file)?, read.coverage(&file)?),
+                None => (false, None),
             };
-            if !always_on {
+            if !always_on && coverage.is_none() {
+                plain.push((folder, file, bytes));
                 continue;
             }
             if std::str::from_utf8(&bytes).is_err() {
@@ -557,16 +668,60 @@ impl Skills {
                     second: folder,
                 });
             }
-            let convention =
-                standards::Skill::new(plugin.clone(), name.to_owned(), skill.text().to_owned())
-                    .map_err(|source| SkillsError::Name {
-                        path: folder.clone(),
-                        source,
-                    })?;
-            skills.always_on.push(convention);
+            let unnamed = |source| SkillsError::Name {
+                path: folder.clone(),
+                source,
+            };
+            let name = name.to_owned();
+            if always_on {
+                let text = skill.text().to_owned();
+                let skill = standards::Skill::new(plugin.clone(), name, text).map_err(unnamed)?;
+                skills.always_on.push(skill);
+            } else if let Some(coverage) = coverage {
+                let skill = Listed::new(plugin.clone(), name, file, coverage).map_err(unnamed)?;
+                skills.listed.push(skill);
+            }
+        }
+        for (folder, file, bytes) in plain {
+            if let Some(name) = folder.file_name().and_then(OsStr::to_str)
+                && std::str::from_utf8(&bytes).is_ok()
+                && !named.contains_key(name)
+                && let Ok(skill) =
+                    Listed::new(plugin.clone(), name.to_owned(), file, Coverage::default())
+            {
+                named.insert(name.to_owned(), folder.clone());
+                skills.listed.push(skill);
+            }
         }
         Ok(skills)
     }
+}
+
+/// Why the text of a skill that covers a step can't be given.
+#[derive(Debug, Error)]
+pub enum TextError {
+    /// Its file can't be read.
+    #[error(transparent)]
+    File(SkillFileError),
+    /// Its file is gone since the session started.
+    #[error("{} is gone", .0.display())]
+    Gone(PathBuf),
+    /// Its name can't go in a tag.
+    #[error(transparent)]
+    Name(SkillNameError),
+}
+
+/// The text of `skill`, read from its file, as an always-on skill's is given.
+pub fn text(skill: &Listed) -> Result<standards::Skill, TextError> {
+    let read = Skill::read(skill.file())
+        .map_err(TextError::File)?
+        .ok_or_else(|| TextError::Gone(skill.file().to_owned()))?;
+    standards::Skill::new(
+        skill.plugin().clone(),
+        skill.name().to_owned(),
+        read.text().to_owned(),
+    )
+    .map_err(TextError::Name)
 }
 
 impl Skill {
@@ -841,10 +996,13 @@ mod tests {
     }
 
     #[test]
-    fn two_always_on_skills_in_folders_of_one_name_are_refused() {
+    fn two_skills_a_session_is_given_in_folders_of_one_name_are_refused() {
         let (_folder, install) = installed(&[
             ("conventions/review/SKILL.md", ON),
-            ("tasks/review/SKILL.md", ON),
+            (
+                "tasks/review/SKILL.md",
+                b"---\nmetadata:\n  covers-files: \"**\"\n---\nR",
+            ),
         ]);
 
         let refused = install.skills().unwrap_err();
@@ -884,6 +1042,68 @@ mod tests {
                 let skills = read.unwrap_or_else(|error| panic!("{frontmatter:?}: {error:?}"));
                 assert!(skills.always_on.is_empty(), "{frontmatter:?}");
             }
+        }
+    }
+
+    #[test]
+    fn every_skill_but_the_always_on_ones_is_listed_with_what_it_says_it_covers() {
+        let (folder, install) = installed(&[
+            (
+                "pages/SKILL.md",
+                b"---\nmetadata:\n  covers-files: [\"docs/**/*.md\", AGENTS.md]\n---\nP",
+            ),
+            (
+                "commits/SKILL.md",
+                b"---\nmetadata:\n  covers-commands: git commit\n---\nC",
+            ),
+            (
+                "voice/SKILL.md",
+                b"---\nmetadata:\n  always-on: true\n  covers-files: \"**\"\n---\nV",
+            ),
+            ("plain/SKILL.md", b"---\nname: plain\n---\nN"),
+        ]);
+
+        let mut listed = install.skills().unwrap().listed;
+
+        listed.sort_by_key(ToString::to_string);
+        let skill = |name: &str, files: &[&str], commands: &[&str]| {
+            let coverage = Coverage::parse(files.iter().copied(), commands.iter().copied());
+            let file = folder.path().join("skills").join(name).join("SKILL.md");
+            let plugin = TagName::parse("notes").unwrap();
+            Listed::new(plugin, name.to_owned(), file, coverage.unwrap()).unwrap()
+        };
+        assert_eq!(
+            listed,
+            [
+                skill("commits", &[], &["git commit"]),
+                skill("pages", &["docs/**/*.md", "AGENTS.md"], &[]),
+                skill("plain", &[], &[]),
+            ]
+        );
+        assert_eq!(text(&listed[0]).unwrap(), convention("commits", "C"));
+    }
+
+    #[test]
+    fn a_coverage_tj_can_t_use_is_refused_naming_the_file() {
+        for frontmatter in [
+            "metadata:\n  covers-files:",
+            "metadata:\n  covers-files: []",
+            "metadata:\n  covers-files: \"\"",
+            "metadata:\n  covers-files: \"src/{a,b}.rs\"",
+            "metadata:\n  covers-files: [\"docs/**\", {a: b}]",
+            "metadata:\n  covers-commands: true",
+            "metadata:\n  covers-commands: [\"--force\"]",
+            "metadata:\n  always-on: true\n  covers-commands: \"\"",
+            "covers-files: \"docs/**\"",
+            "name: [pace\nmetadata:\n  covers-files: \"docs/**\"",
+        ] {
+            let file = format!("---\n{frontmatter}\n---\nP");
+            let (_folder, install) = installed(&[("pace/SKILL.md", file.as_bytes())]);
+            let refused = install.skills().expect_err(frontmatter);
+            assert!(
+                refused.to_string().contains("SKILL.md"),
+                "{frontmatter:?}: {refused}"
+            );
         }
     }
 

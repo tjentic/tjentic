@@ -34,7 +34,7 @@ pub struct Loading {
     pub plugins: BTreeMap<String, bool>,
     /// The hooks TJ trusts, by their key in `hooks.state`, with the hash Codex trusts them by.
     pub hooks: BTreeMap<String, String>,
-    /// TJ's own hook, for a session with skills that cover some of its steps.
+    /// TJ's own hook, for a session with skills.
     pub hook: Option<Hook>,
 }
 

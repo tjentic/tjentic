@@ -1,7 +1,7 @@
 //! The skills one agent has had, and the calls it was stopped for once.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
@@ -31,6 +31,18 @@ pub struct Agent<'a> {
     pub conversation: &'a str,
     /// The subagent, `None` for the main agent.
     pub subagent: Option<&'a str>,
+}
+
+impl Agent<'_> {
+    /// A name for it that a file can have, since clients choose its own names.
+    pub(crate) fn id(&self) -> Uuid {
+        let Self {
+            conversation,
+            subagent,
+        } = self;
+        let name = format!("{conversation}\n{}", subagent.unwrap_or_default());
+        Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes())
+    }
 }
 
 /// What a skill's text goes to the agent with.
@@ -108,12 +120,18 @@ struct Lines {
     given: HashMap<String, (SystemTime, Uuid)>,
     /// When each skill was given with a message, and which.
     heard: HashMap<String, (SystemTime, Uuid)>,
+    /// The skills whose text couldn't be given when the agent was last to get it.
+    missed: HashSet<String>,
+    /// What warnings named to the agent.
+    told: HashSet<String>,
     /// The calls stopped once.
     stopped: HashSet<Uuid>,
 }
 
 const GIVEN: &str = "given";
 const WITH_MESSAGE: &str = "message";
+const MISSED: &str = "missed";
+const TOLD: &str = "told";
 const STOPPED: &str = "stopped";
 
 impl Held {
@@ -130,9 +148,7 @@ impl Held {
             conversation,
             subagent,
         } = agent;
-        // Clients choose these names, so the files' are made from them.
-        let own = format!("{conversation}\n{}", subagent.unwrap_or_default());
-        let own = Uuid::new_v5(&Uuid::NAMESPACE_OID, own.as_bytes());
+        let own = agent.id();
         // No client says that a subagent goes on after a compaction.
         let state = state.filter(|_| subagent.is_none());
         Self {
@@ -194,10 +210,38 @@ impl Held {
         })
     }
 
-    /// The agent counts as having `skills` from now on, such as those it was only told to open.
-    pub fn had(&self, skills: &[&Listed]) -> Result<(), AccessError> {
-        let names = skills.iter().map(ToString::to_string);
-        self.locked()?.add(names)
+    /// The text of each of `skills` couldn't be given after all. The agent isn't to be given them
+    /// again for the same call, though it never read them.
+    pub fn miss(&self, skills: impl IntoIterator<Item = String>) -> Result<(), AccessError> {
+        let skills = skills.into_iter();
+        self.locked()?
+            .add(skills.map(|skill| format!("{MISSED}\t{skill}")))
+    }
+
+    /// Those of `skills` whose text the agent read, where it lacks those in `lacking`.
+    pub fn read(
+        &self,
+        skills: &Selected,
+        lacking: &Selected,
+    ) -> Result<BTreeSet<String>, AccessError> {
+        let missed = self.locked()?.lines()?.missed;
+        let lacks = |skill: &Listed| lacking.iter().any(|lacked| lacked == skill);
+        let read = skills.iter().filter(|skill| !lacks(skill));
+        let read = read.map(ToString::to_string);
+        Ok(read.filter(|skill| !missed.contains(skill)).collect())
+    }
+
+    /// What a warning named to the agent, such as a skill to open. It lacks a skill until it reads
+    /// its text.
+    pub fn told(&self) -> Result<HashSet<String>, AccessError> {
+        Ok(self.locked()?.lines()?.told)
+    }
+
+    /// A warning names each of `names` to the agent.
+    pub fn tell(&self, names: impl IntoIterator<Item = String>) -> Result<(), AccessError> {
+        let names = names.into_iter();
+        self.locked()?
+            .add(names.map(|name| format!("{TOLD}\t{name}")))
     }
 
     /// Every step of a reply is answered, so the agent reads what it was given before its next.
@@ -379,17 +423,26 @@ impl Lines {
         for line in text.lines() {
             match *line.split('\t').collect::<Vec<_>>() {
                 [had] => {
+                    read.missed.remove(had);
                     read.had.insert(had.to_owned());
+                }
+                [MISSED, skill] => {
+                    read.missed.insert(skill.to_owned());
                 }
                 [GIVEN, millis, call, skill] => {
                     if let (Some(at), Ok(call)) = (at(millis), call.parse()) {
+                        read.missed.remove(skill);
                         read.given.insert(skill.to_owned(), (at, call));
                     }
                 }
                 [WITH_MESSAGE, millis, message, skill] => {
                     if let (Some(at), Ok(message)) = (at(millis), message.parse()) {
+                        read.missed.remove(skill);
                         read.heard.insert(skill.to_owned(), (at, message));
                     }
+                }
+                [TOLD, name] => {
+                    read.told.insert(name.to_owned());
                 }
                 [STOPPED, call] => read.stopped.extend(call.parse::<Uuid>()),
                 _ => {}

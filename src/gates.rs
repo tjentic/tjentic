@@ -13,6 +13,9 @@
 //!
 //! [gates.skills.unread]
 //! mode = "warn"     # or "refuse", its default, or "off"
+//!
+//! [gates.skills.unchecked]
+//! mode = "refuse"
 //! ```
 //!
 //! They are read from the main branch, so a branch can't loosen what it is held to. A new gate is
@@ -30,6 +33,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
+    domain::forge::Oid,
     project::{
         review::FILE,
         settings::{self, File},
@@ -51,6 +55,16 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// The one of the two that lets less through.
+    #[must_use]
+    pub fn stricter(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Refuse, _) | (_, Self::Refuse) => Self::Refuse,
+            (Self::Warn, _) | (_, Self::Warn) => Self::Warn,
+            (Self::Off, Self::Off) => Self::Off,
+        }
+    }
+
     /// Hold a session to the rule it broke: `broken` is the error that stops it, or else the
     /// warning to show it, if any.
     pub fn hold<T>(self, broken: T) -> Result<Option<T>, T> {
@@ -142,6 +156,12 @@ impl Settings {
         Self::parse(file.text(), file.place())
     }
 
+    /// The gates `commit` sets, which messages name `name`.
+    pub fn read_at(worktree: &Worktree, commit: &Oid, name: &str) -> Result<Self, ReadError> {
+        let file = File::at(worktree, commit, name).map_err(ReadError::File)?;
+        Self::parse(file.text(), file.place())
+    }
+
     /// Whether this `tj` knows every gate and mode the repository of `folder` sets. A repository
     /// or file that can't be read says nothing of that: the gate that reads it says why.
     pub(crate) fn known(folder: &Path) -> bool {
@@ -180,6 +200,11 @@ impl Settings {
     /// whether it is stacked on it.
     pub fn pull_request_overlap(self) -> Mode {
         self.pull_requests.overlap.mode
+    }
+
+    /// Whether a file may ship that no agent is recorded as having checked against its skills.
+    pub fn unchecked_skills(self) -> Mode {
+        self.skills.unchecked.mode
     }
 
     /// Whether an agent may take a step before it has the skills that cover it.

@@ -1,7 +1,11 @@
 //! TJ's hook as Codex runs it on each platform, with `tj` and the launch in folders whose names a
 //! shell would split: through PowerShell on Windows and the user's own shell elsewhere.
 
-use std::{collections::BTreeMap, env, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::Path,
+};
 
 use serde_json::json;
 use tj::{
@@ -49,6 +53,7 @@ fn codex_runs_the_hook_from_a_folder_whose_name_a_shell_would_split() {
     let launch = Launch {
         client: Agent::Codex,
         folder: project.clone(),
+        always_on: BTreeSet::new(),
         skills: Selected::new(vec![covers_items(&skill)]),
         answers: Answers::Untold,
         copy_of: None,

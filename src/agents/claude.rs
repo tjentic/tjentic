@@ -18,7 +18,7 @@ pub mod usage;
 pub mod watch;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     convert::Infallible,
     ffi::OsString,
     fs, io,
@@ -303,7 +303,7 @@ impl Driver {
     /// each personal plugin from another marketplace read from Claude's own install of it, and how
     /// many characters Claude's skill list spends on every skill, theirs included. Every skill but
     /// the always-on ones reaches the session, and its subagents, in that list.
-    fn skills(&self, start: &Start) -> Result<(String, Vec<Listed>, usize), StartError> {
+    fn skills(&self, start: &Start) -> Result<(Skills, Vec<Listed>, usize), StartError> {
         let mut always_on = start.always_on.clone();
         let mut listed = start.listed.clone();
         let listing = start.listing
@@ -314,27 +314,30 @@ impl Driver {
                 &mut always_on,
                 &mut listed,
             )?;
-        Ok((always_on.to_string(), listed, listing))
+        Ok((always_on, listed, listing))
     }
 
-    /// Give `settings`, those of `--settings`, TJ's hook when `listed`, the skills that aren't
-    /// always on, holds any or the repository refuses code nobody judged. Claude runs it beside
-    /// the user's own on each tool in [`HOOKED`] and each that stands for a command, once the calls
-    /// of a reply are answered, after a compaction, as a copy of a conversation starts and, where a
-    /// person types them, with each of the `messages`.
+    /// Give `settings`, those of `--settings`, TJ's hook when the session has any skill, one of
+    /// `always_on` or of `listed`, those that aren't, or the repository refuses code nobody judged.
+    /// Claude runs it beside the user's own on each tool in [`HOOKED`] and each that stands for a
+    /// command, once the calls of a reply are answered, after a compaction, as a copy of a
+    /// conversation starts and, where a person types them, with each of the `messages`.
     fn add_hook(
         &self,
         start: &Start,
+        always_on: &Skills,
         listed: Vec<Listed>,
         messages: Messages,
         settings: &mut Value,
     ) -> Result<(), StartError> {
-        if listed.is_empty() && !start.judges_code {
+        let always_on: BTreeSet<String> = always_on.names().collect();
+        if listed.is_empty() && always_on.is_empty() && !start.judges_code {
             return Ok(());
         }
         let launch = Launch {
             client: Client::Claude,
             folder: start.folder.clone(),
+            always_on,
             skills: Selected::new(listed),
             answers: Answers::Told,
             copy_of: start.conversation.original(),
@@ -360,11 +363,11 @@ impl Driver {
                 .collect::<Result<Vec<_>, _>>()
         };
         let one = [run(hook::arguments(Carrier::Reason, &start.scratch).into())?];
-        let mut starts = vec![json!({ "matcher": "fork", "hooks": one })];
         let back = parts(launch.back_parts())?;
-        if !back.is_empty() {
-            starts.push(json!({ "matcher": "compact", "hooks": back }));
-        }
+        let starts = [
+            json!({ "matcher": "fork", "hooks": one }),
+            json!({ "matcher": "compact", "hooks": if back.is_empty() { &one[..] } else { &back } }),
+        ];
         settings["hooks"] = json!({
             "PreToolUse": [{ "matcher": hook::tools(&HOOKED, &launch.skills), "hooks": one }],
             "PostToolBatch": [{ "hooks": one }],
@@ -607,7 +610,8 @@ impl Driver {
             })?;
             Ok::<_, StartError>(file.into_os_string())
         };
-        let (always_on, listed, listing) = self.skills(start)?;
+        let (skills, listed, listing) = self.skills(start)?;
+        let always_on = skills.to_string();
         let instructions = Self::instructions(&hints, start, &always_on);
         arguments.push("--append-system-prompt-file".into());
         arguments.push(write("instructions.md", &instructions)?);
@@ -631,7 +635,7 @@ impl Driver {
             Seen::Screen => Messages::Typed,
             Seen::Headless { .. } => Messages::Given,
         };
-        self.add_hook(start, listed, messages, &mut settings)?;
+        self.add_hook(start, &skills, listed, messages, &mut settings)?;
         arguments.push("--settings".into());
         arguments.push(settings.to_string().into());
         arguments.push("--mcp-config".into());
@@ -736,7 +740,6 @@ impl SettingsFile {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
 
     use newtype_uuid::TypedUuid;
 
@@ -751,7 +754,7 @@ mod tests {
         },
         session::Title,
         standards::{
-            Skills,
+            Skill, Skills,
             coverage::{Coverage, Keys},
         },
     };
@@ -934,7 +937,7 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_that_covers_something_adds_tj_s_hook_which_no_skill_leaves_out() {
+    fn a_session_with_a_skill_of_either_kind_gets_tj_s_hook_and_one_with_none_does_not() {
         let rig = Rig::new("");
         let mut start = rig.start(Conversation::New);
         let hooks = |start: &Start| {
@@ -943,12 +946,17 @@ mod tests {
             settings.get("hooks").cloned()
         };
         assert_eq!(hooks(&start), None);
+        let notes = TagName::parse("notes").unwrap();
+        let house = Skill::new(notes.clone(), "house".to_owned(), "x".to_owned());
+        start.always_on = Skills::new([house.unwrap()]);
+        let with_always_on = hooks(&start).expect("a hook");
+        start.always_on = Skills::new([]);
         let page = rig.path("pages/SKILL.md");
         fs::create_dir_all(page.parent().unwrap()).unwrap();
         fs::write(&page, "The text of pages.").unwrap();
         start.listed = vec![
             Listed::new(
-                TagName::parse("notes").unwrap(),
+                notes,
                 "pages".to_owned(),
                 page,
                 Coverage::parse(Keys {
@@ -964,6 +972,7 @@ mod tests {
 
         let hooks = hooks(&start).unwrap();
 
+        assert_eq!(with_always_on["PostCompact"], hooks["PostCompact"]);
         let file = rig.path("scratch").join("skills.json");
         let run = |part: Option<&str>| {
             let mut arguments = vec![json!("hook"), json!("reason"), json!(file)];

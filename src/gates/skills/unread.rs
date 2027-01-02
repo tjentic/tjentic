@@ -39,6 +39,13 @@ impl<'a> Unread<'a> {
     pub fn skills(&self) -> impl Iterator<Item = &'a Listed> {
         self.0.iter().map(|need| need.skill)
     }
+
+    /// Only those that `keep`s, `None` when it keeps none.
+    pub fn only(self, mut keep: impl FnMut(&'a Listed) -> bool) -> Option<Self> {
+        let mut needs = self.0;
+        needs.retain(|need| keep(need.skill));
+        Self::new(needs)
+    }
 }
 
 impl fmt::Display for Unread<'_> {
@@ -79,25 +86,30 @@ pub enum Text {
     Elsewhere,
 }
 
-impl fmt::Display for Refusal<'_> {
+impl fmt::Display for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self.text {
-            Text::Here => "Their full text comes with this message.",
-            Text::Partly => {
+        f.write_str(match self {
+            Self::Here => "Their full text comes with this message.",
+            Self::Partly => {
                 "Their full text comes with this message, or with that of another call you sent \
                  beside this one."
             }
-            Text::Elsewhere => {
+            Self::Elsewhere => {
                 "Their full text comes with the message of another call you sent beside this one."
             }
-        };
+        })
+    }
+}
+
+impl fmt::Display for Refusal<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { unread, text } = self;
         write!(
             f,
-            "TJ stopped this call before it ran, because skills you haven't read cover it:{}\n\n\
+            "TJ stopped this call before it ran, because skills you haven't read cover it:{unread}\n\n\
              {text} Read it, then make the same call again with any changes the text asks for, \
              and it goes through. Not every skill says what it covers, so also open any other \
-             skill you have listed that matches this work.",
-            self.unread
+             skill you have listed that matches this work."
         )
     }
 }

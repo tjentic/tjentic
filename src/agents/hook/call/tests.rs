@@ -10,11 +10,11 @@ fn call(tool: &str, input: &Value) -> Call {
 }
 
 fn step(tool: &str, input: &Value) -> Step {
-    let (step, failures) = call(tool, input)
-        .doing(None)
+    let Taken { step, unclear, .. } = call(tool, input)
+        .doing(None, &|_| None)
         .unwrap()
         .step(&Selected::default());
-    assert!(failures.is_empty(), "{failures:?}");
+    assert!(unclear.is_empty(), "{unclear:?}");
     step
 }
 
@@ -47,7 +47,7 @@ fn a_patch_adds_to_each_file_only_what_it_writes_there() {
                  b.rs\n+two\n+three\n*** End Patch";
 
     let doing = call("apply_patch", &json!({ "command": patch }))
-        .doing(None)
+        .doing(None, &|_| None)
         .unwrap();
 
     let added = |file: &str| {

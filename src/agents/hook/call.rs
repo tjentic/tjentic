@@ -121,13 +121,22 @@ pub(super) struct Doing {
     command: String,
 }
 
+/// A step a call makes, as far as that can be told.
+pub(super) struct Taken {
+    pub(super) step: Step,
+    /// The files it writes, or commits, in any repository.
+    pub(super) files: Vec<PathBuf>,
+    /// What can't be told, beside which the rest still counts.
+    pub(super) unclear: Vec<StepError>,
+}
+
 /// Some of what a step does can't be told.
 #[derive(Debug, Error)]
 pub(super) enum StepError {
     /// The command isn't in the message, since a user files it and it may hold anything.
     #[error("the command isn't Bash that TJ can read")]
     Unread,
-    #[error("the commit's --git-dir or --work-tree names no repository TJ can find")]
+    #[error("the --git-dir or --work-tree of a commit or push names no repository TJ can find")]
     Unplaced,
     #[error("TJ can't tell which repository {} commits to", .folder.display())]
     Repository {
@@ -246,8 +255,13 @@ impl Call {
         Stands { commands, moment }
     }
 
-    /// What the call writes, runs and uses, for the user whose home is `home`.
-    pub(super) fn doing(&self, home: Option<&Path>) -> Result<Doing, serde_json::Error> {
+    /// What the call writes, runs and uses, for the user whose home is `home`. A script it runs by
+    /// name is read too, where `scripts` gives its text.
+    pub(super) fn doing(
+        &self,
+        home: Option<&Path>,
+        scripts: &dyn Fn(&Path) -> Option<String>,
+    ) -> Result<Doing, serde_json::Error> {
         let server_tool = self.server_tool();
         // A server's tools take other arguments, which may go by the same names.
         let input = match server_tool {
@@ -259,7 +273,7 @@ impl Call {
         let mut reading = if patches {
             Reading::of_patch(&command, &self.cwd)
         } else if input.command.is_some() {
-            Reading::of(&command, &self.cwd, home)
+            Reading::of(&command, &self.cwd, home, scripts)
         } else {
             let file = input.file_path.iter().chain(&input.notebook_path);
             Reading {
@@ -298,7 +312,7 @@ impl Call {
         if tj_s || self.tool_name.as_deref() == Some("Skill") {
             return true;
         }
-        let Ok(Doing { reading, .. }) = self.doing(None) else {
+        let Ok(Doing { reading, .. }) = self.doing(None, &|_| None) else {
             return false;
         };
         let runs: Vec<Command> = reading
@@ -394,6 +408,11 @@ impl Doing {
         &self.reading.writes
     }
 
+    /// The folder of each branch it pushes or has reviewed.
+    pub(super) fn ships(&self) -> &[PathBuf] {
+        &self.reading.ships
+    }
+
     /// Whether its command names `file`, however it spells it.
     pub(super) fn names(&self, file: &Path) -> bool {
         file.to_str()
@@ -406,9 +425,8 @@ impl Doing {
 
     /// The step it makes, telling whether a file is new and what it gains only where one of
     /// `skills` asks. A commit writes every file its repository has changed, so that nothing is
-    /// committed before its skills were read, whatever wrote it. With it, what can't be told,
-    /// beside which the rest still counts.
-    pub(super) fn step(self, skills: &Selected) -> (Step, Vec<StepError>) {
+    /// committed before its skills were read, whatever wrote it.
+    pub(super) fn step(self, skills: &Selected) -> Taken {
         let mut failures = Vec::new();
         if self.reading.unread {
             failures.push(StepError::Unread);
@@ -438,6 +456,7 @@ impl Doing {
                 Err(error) => failures.push(error),
             }
         }
+        let files = changes.files();
         let written = changes.written(skills, &mut failures);
         let commands = self.reading.runs.into_iter();
         let mut step = Step::new(written, commands.map(|run| Command::new(run.words)));
@@ -447,7 +466,11 @@ impl Doing {
         if let Some(moment) = self.moment {
             step = step.with_moment(moment);
         }
-        (step, failures)
+        Taken {
+            step,
+            files,
+            unclear: failures,
+        }
     }
 }
 
@@ -471,6 +494,13 @@ impl Changes {
             known.push('\n');
             known.push_str(added);
         }
+    }
+
+    /// Where each file is.
+    fn files(&self) -> Vec<PathBuf> {
+        let checkouts = self.0.iter();
+        let files = checkouts.flat_map(|(root, files)| files.keys().map(|file| root.join(file)));
+        files.collect()
     }
 
     /// They, each told new or not where one of `skills` asks.
@@ -558,19 +588,23 @@ pub(super) impl Path {
             .new_files(files)
     }
 
-    /// The files its repository has changed since the last commit, with what each gained where one
-    /// of `skills` asks. None for a folder outside any, or one that doesn't exist, such as one the
-    /// command makes itself.
-    fn uncommitted(&self, skills: &Selected) -> Result<Vec<(Place, String)>, StepError> {
+    /// The worktree that holds it. `None` for a folder outside any, or one that doesn't exist, such
+    /// as one the command makes itself.
+    fn worktree(&self) -> Result<Option<Worktree>, DiscoverError> {
         if matches!(self.try_exists(), Ok(false)) {
-            return Ok(Vec::new());
+            return Ok(None);
         }
+        Worktree::discover_if_in_git(self)
+    }
+
+    /// The files its repository has changed since the last commit, with what each gained where one
+    /// of `skills` asks. None for a folder that no worktree holds.
+    fn uncommitted(&self, skills: &Selected) -> Result<Vec<(Place, String)>, StepError> {
         let folder = || self.to_path_buf();
-        let worktree =
-            Worktree::discover_if_in_git(self).map_err(|source| StepError::Repository {
-                folder: folder(),
-                source,
-            })?;
+        let worktree = self.worktree().map_err(|source| StepError::Repository {
+            folder: folder(),
+            source,
+        })?;
         let Some(worktree) = worktree else {
             return Ok(Vec::new());
         };

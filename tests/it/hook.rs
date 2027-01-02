@@ -2,8 +2,10 @@
 
 mod code;
 mod message;
+mod shipping;
 
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     fs,
     io::{BufRead as _, BufReader, Write as _},
@@ -40,16 +42,18 @@ struct Session {
 
 impl Session {
     fn new(gate: &str) -> Self {
+        Self::with(&format!("[gates.skills.unread]\nmode = \"{gate}\"\n"))
+    }
+
+    /// One whose repository's main branch holds the settings `config`.
+    fn with(config: &str) -> Self {
         let session = Self {
             root: tempfile::tempdir().unwrap(),
         };
         fs::create_dir_all(session.repository().join(".tjentic")).unwrap();
         fs::create_dir_all(session.repository().join("docs")).unwrap();
         fs::create_dir_all(session.scratch()).unwrap();
-        session.write(
-            ".tjentic/config.toml",
-            &format!("[gates.skills.unread]\nmode = \"{gate}\"\n"),
-        );
+        session.write(".tjentic/config.toml", config);
         session.git(&["init", "--quiet", "--initial-branch=main"]);
         session.git(&["add", "."]);
         session.git(&["commit", "--quiet", "--message=Start"]);
@@ -68,6 +72,7 @@ impl Session {
         let launch = Launch {
             client: Client::Claude,
             folder: self.repository(),
+            always_on: BTreeSet::from(["notes:house".to_owned()]),
             skills: Selected::new(skills),
             answers,
             copy_of,
@@ -349,6 +354,36 @@ fn a_skill_read_in_the_call_that_needs_it_or_in_one_that_is_stopped_is_still_unr
     assert_eq!(stopped, ["commits"]);
     let stopped = session.stopped_for(Some("a1"), "Write", &session.page());
     assert_eq!(stopped, ["pages"]);
+}
+
+#[test]
+fn a_script_an_agent_saved_is_stopped_for_what_it_writes_when_it_is_run_by_name() {
+    let session = Session::new("refuse");
+    let tools = session.root.path().join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    let writes = "open('docs/page.md', 'w').write('x')\n";
+    let run = |name: &str| {
+        let file = tools.join(name).to_str().unwrap().replace('\\', "/");
+        json!({ "command": format!("python3 '{file}' --all") })
+    };
+    let saves = json!({ "file_path": tools.join("saved.py"), "content": writes });
+
+    assert_eq!(session.stopped_for(Some("a1"), "Write", &saves), [""; 0]);
+    for name in ["saved.py", "other.py"] {
+        fs::write(tools.join(name), writes).unwrap();
+    }
+
+    // Whichever agent saved it, the one that runs it is the one that needs the skill.
+    assert_eq!(session.stopped("Bash", &run("saved.py")), ["pages"]);
+    assert_eq!(session.stopped("Bash", &run("saved.py")), [""; 0]);
+    assert_eq!(
+        session.stopped_for(Some("a2"), "Bash", &run("other.py")),
+        [""; 0],
+        "no agent saved it"
+    );
+    let at_once = format!("cat > edit.py <<'EOF'\n{writes}EOF\npython3 edit.py");
+    let at_once = json!({ "command": at_once });
+    assert_eq!(session.stopped_for(Some("a3"), "Bash", &at_once), ["pages"]);
 }
 
 #[cfg(unix)]
@@ -676,7 +711,7 @@ fn a_commit_to_another_repository_is_checked_there_or_reported() {
     );
     let report = session.report();
     assert!(
-        report.contains("names no repository TJ can find"),
+        report.contains("of a commit or push names no repository"),
         "{report}"
     );
 }

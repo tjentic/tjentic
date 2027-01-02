@@ -3,7 +3,7 @@
 
 use easy_ext::ext;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
@@ -341,7 +341,7 @@ impl Driver {
     }
 
     /// What Codex loads for `start` before it says what else it has, from `tj`. TJ's hook is in it
-    /// wherever a skill may cover something, as any of a personal plugin's may, and where the
+    /// wherever the session may have a skill, as any personal plugin may give it one, and where the
     /// repository refuses code nobody judged, and takes the `messages` that come from a person.
     pub(super) fn first(
         tj: &Path,
@@ -354,7 +354,8 @@ impl Driver {
             &start.managed,
             &BTreeMap::new(),
         );
-        if start.judges_code || !(start.listed.is_empty() && start.personal.is_empty()) {
+        let none = start.always_on.names().next().is_none() && start.listed.is_empty();
+        if start.judges_code || !(none && start.personal.is_empty()) {
             first.hook = Some(Hook::new(tj, &start.scratch, messages)?);
         }
         Ok(first)
@@ -395,10 +396,12 @@ impl Driver {
             &config.config.plugins,
         );
         let (skills, all) = Self::skills(start, &listed)?;
-        if start.judges_code || !all.is_empty() {
+        let always_on: BTreeSet<String> = skills.names().collect();
+        if start.judges_code || !(all.is_empty() && always_on.is_empty()) {
             let launch = Launch {
                 client: Client::Codex,
                 folder: start.folder.clone(),
+                always_on,
                 skills: Selected::new(all),
                 answers,
                 copy_of: start.conversation.original(),

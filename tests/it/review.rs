@@ -3,6 +3,7 @@
 
 mod adapter;
 mod codex;
+mod unchecked;
 
 use std::{
     cell::{Cell, RefCell},

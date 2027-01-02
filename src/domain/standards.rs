@@ -2,6 +2,8 @@
 //! the rules in each selected plugin's `skills/conventions/`, and a session's always-on skills. And what work an agent does only with a
 //! skill's text in front of it.
 
+/// One file of a commit.
+pub mod content;
 /// What a skill covers.
 pub mod coverage;
 /// What an agent does that no one file, command or tool shows.
@@ -171,7 +173,7 @@ impl Skills {
     }
 
     /// Each skill's name, `<plugin>:<name>`, as its tag gives it.
-    pub(crate) fn names(&self) -> impl Iterator<Item = String> {
+    pub fn names(&self) -> impl Iterator<Item = String> {
         self.texts
             .keys()
             .map(|(plugin, name)| format!("{plugin}:{name}"))

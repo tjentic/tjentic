@@ -163,7 +163,8 @@ impl Protocol for StreamJson {
     }
     fn settings(&self, start: &Start, folders: &Folders) -> Result<Settings> {
         let driver = Driver::locate(&program::installed()?, folders.claude()?, folders.cache()?)?;
-        let (body, listed, listing) = driver.skills(start)?;
+        let (always_on, listed, listing) = driver.skills(start)?;
+        let body = always_on.to_string();
         let mut arguments = vec!["--system-prompt-snapshot".into(), "off".into()];
         arguments.extend(DISALLOWED.map(String::from));
         if !body.is_empty() {
@@ -183,7 +184,7 @@ impl Protocol for StreamJson {
         let tools = driver.tools(Host::App);
         arguments.extend(["--mcp-config".into(), tools.to_string()]);
         let mut config = driver.settings(start, listing)?;
-        driver.add_hook(start, listed, Messages::Typed, &mut config)?;
+        driver.add_hook(start, &always_on, listed, Messages::Typed, &mut config)?;
         Ok(Settings {
             instructions: Driver::instructions(&Driver::hints(), start, &body),
             arguments,

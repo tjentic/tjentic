@@ -2,11 +2,12 @@
 //! a command or stand for one, with each message of its user, and after it compacts a
 //! conversation. It puts the text of the selected skills an agent needs in front of it before that
 //! work, as the `[gates.skills.unread]` gate says, and has a session's agent judge the lane of code
-//! before it writes any, as the `[gates.lanes.code]` gate says. [`skills`](crate::skills) says
-//! which skills those are and which of them the agent has.
+//! before it writes any, as the `[gates.lanes.code]` gate says. Before a step that ships files, it
+//! asks the `[gates.skills.unchecked]` gate what the agent lacks, and then records what it held.
+//! [`skills`](crate::skills) says which skills those are and which of them the agent has.
 //!
 //! Each client's driver writes the [`Launch`] file and gives its client the hook at launch, only
-//! where a skill is listed or the repository refuses code nobody judged.
+//! where the session has a skill or the repository refuses code nobody judged.
 //!
 //! WORKAROUND(Claude Code 2.1.358, <https://code.claude.com/docs/en/hooks>, and Codex 0.172.0,
 //! <https://learn.chatgpt.com/docs/hooks>): only a hook is shown a call before it runs and can
@@ -24,13 +25,15 @@
 
 mod call;
 mod code;
+mod kept;
+mod ship;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashSet},
     error::Error as StdError,
     ffi::OsString,
     fs::{self, File},
-    io, iter,
+    io,
     path::{Path, PathBuf},
     sync::mpsc::{self, RecvTimeoutError},
     thread,
@@ -47,8 +50,10 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use self::{
-    call::{Call, Event, StepError},
+    call::{Call, Event, StepError, Taken},
     code::Told,
+    kept::{Answered, KeptError, Saved},
+    ship::{ShipError, Shipment},
 };
 use crate::{
     domain::{
@@ -65,7 +70,14 @@ use crate::{
     folders::Folders,
     gates::{
         Mode, ModeError,
-        skills::unread::{self, Heard, Refusal, Text, Unread, Warning},
+        skills::{
+            unchecked::{
+                Applied,
+                records::Records,
+                shipping::{self, Unready},
+            },
+            unread::{self, Heard, Refusal, Text, Unread, Warning},
+        },
     },
     ipc::runtime::{Runtime, tokio},
     plugins::revisions::{self, TextError},
@@ -132,6 +144,8 @@ pub struct Launch {
     pub client: Client,
     /// The folder the session was launched in, whose repository sets the gate.
     pub folder: PathBuf,
+    /// The names of the skills that are always on.
+    pub always_on: BTreeSet<String>,
     /// The selected skills that aren't always on.
     pub skills: Selected,
     /// Whether the hook, or TJ's relay, is told when the steps of a reply are answered.
@@ -145,6 +159,8 @@ pub struct Launch {
 struct SavedLaunch {
     client: String,
     folder: PathBuf,
+    #[serde(default)]
+    always_on: BTreeSet<String>,
     skills: Vec<SavedSkill>,
     #[serde(default)]
     told_answered: bool,
@@ -247,6 +263,7 @@ impl Launch {
         let saved = SavedLaunch {
             client: self.client.to_string(),
             folder: self.folder.clone(),
+            always_on: self.always_on.clone(),
             skills: self.skills.iter().map(SavedSkill::of).collect(),
             told_answered: self.answers == Answers::Told,
             copy_of: self.copy_of.map(Handle::native_id),
@@ -257,6 +274,14 @@ impl Launch {
             .map_err(io::Error::from)
             .and_then(|bytes| fs::write(&path, bytes))
             .map_err(|source| WriteError { path, source })
+    }
+
+    /// What each of its skills applies to.
+    fn applied(&self) -> Applied<'_> {
+        Applied {
+            always_on: &self.always_on,
+            selected: &self.skills,
+        }
     }
 
     /// How many answers it takes, of [`PART`] each, to give back every skill a compaction may drop
@@ -286,6 +311,7 @@ impl Launch {
             (true, false) => {
                 let mut none = Self::read(&own).map_err(RenewError::Read)?;
                 none.skills = Selected::default();
+                none.always_on.clear();
                 none.write(prepared).map_err(RenewError::Write)?;
             }
         }
@@ -309,6 +335,7 @@ impl Launch {
         Ok(Self {
             client,
             folder: saved.folder,
+            always_on: saved.always_on,
             skills: Selected::new(skills.collect::<Result<_, _>>()?),
             answers: if saved.told_answered {
                 Answers::Told
@@ -394,6 +421,10 @@ enum HookError {
     #[error(transparent)]
     Step(#[from] StepError),
     #[error(transparent)]
+    Kept(#[from] KeptError),
+    #[error(transparent)]
+    Ship(#[from] ShipError),
+    #[error(transparent)]
     Gate(ModeError),
     #[error("TJ can't tell whether this session is to write code")]
     Code(#[source] code::CodeError),
@@ -428,6 +459,8 @@ impl HookError {
             }
             Self::Call(_)
             | Self::Step(_)
+            | Self::Kept(_)
+            | Self::Ship(_)
             | Self::Gate(_)
             | Self::Code(_)
             | Self::Slow(_)
@@ -453,6 +486,25 @@ struct Answer {
     printed: Option<Value>,
     failures: Vec<HookError>,
 }
+
+impl Answer {
+    /// It, where `failures` went wrong too.
+    fn with(mut self, failures: Vec<HookError>) -> Self {
+        self.failures.extend(failures);
+        self
+    }
+}
+
+/// Why a step is stopped: once, for everything its agent lacks.
+struct Stop<'a> {
+    /// The skills the step itself needs.
+    unread: Option<Unread<'a>>,
+    /// What is lacking to ship each checkout.
+    unready: Vec<Unready<'a>>,
+}
+
+/// What an agent lacks to ship a checkout, with that.
+type Lacked<'a> = (&'a Shipment, Unready<'a>);
 
 /// A chat open in an app, for TJ's relay, which sees each message before its client does and is told
 /// when the steps of a reply are answered. Both are as if its client had told the hook.
@@ -526,6 +578,12 @@ struct Looked {
     mode: Mode,
     /// The skills it opens or reads itself, which its agent has only if it goes ahead.
     opens: Selected,
+    /// The files it writes itself, which its agents have saved once it goes ahead.
+    saves: Vec<PathBuf>,
+    /// Those and the ones it commits, which its agent answers for once it goes ahead.
+    answers_for: Vec<PathBuf>,
+    /// What it ships that no record covers.
+    shipments: Vec<Shipment>,
     code: Option<Told>,
     failures: Vec<HookError>,
 }
@@ -746,6 +804,7 @@ impl<'a> Run<'a> {
             .ok_or(HookError::Arguments)?;
         let scratch = self.path.and_then(Path::parent).map(Path::to_path_buf);
         let (call, home, folders) = (self.call.clone(), self.home.clone(), self.folders.clone());
+        let records = self.records();
         in_time(PATIENCE, move || {
             launch.look(
                 &held,
@@ -753,6 +812,7 @@ impl<'a> Run<'a> {
                 home.as_deref(),
                 folders.as_ref(),
                 scratch.as_deref(),
+                records.as_ref(),
             )
         })?
     }
@@ -766,11 +826,22 @@ impl<'a> Run<'a> {
             unclear,
             mode,
             opens,
+            saves,
+            answers_for,
+            mut shipments,
             code,
             mut failures,
         } = looked;
-        let held = self.held_by(self.call.agent());
-        let with = With::Step(self.call.name());
+        let (Some(held), Some(launch), Some(scratch)) = (
+            self.held_by(self.call.agent()),
+            self.launch(),
+            self.path.and_then(Path::parent),
+        ) else {
+            return Answer {
+                printed: None,
+                failures,
+            };
+        };
         let mut said = Vec::new();
         match code {
             Some(Told::Stopped { reason, skill }) => {
@@ -779,75 +850,108 @@ impl<'a> Run<'a> {
                     failures,
                 };
             }
-            Some(Told::Warned(warning)) => {
-                let before = held.as_ref().map(|held| held.marked(WARNED));
-                if !matches!(before, Some(Ok(true))) {
-                    said.push(warning);
-                }
+            Some(Told::Warned(warning)) if !matches!(held.marked(WARNED), Ok(true)) => {
+                said.push(warning);
             }
-            None => {}
+            Some(Told::Warned(_)) | None => {}
         }
-        let unread = Unread::new(lacking.needed(&Work::Step(&step)));
+        let mut unread = Unread::new(lacking.needed(&Work::Step(&step)));
         let unclear = unclear.into_iter().map(HookError::from).collect::<Vec<_>>();
-        match (mode, unread) {
-            (Mode::Refuse, Some(unread)) => {
-                let stopped = match (unheld, &held) {
-                    (None, Some(held)) => self.give(held, unread, with, &unclear),
-                    (Some(unheld), _) => Err(unheld),
-                    (None, None) => {
-                        return Answer {
-                            printed: None,
-                            failures,
-                        };
-                    }
-                };
-                return match stopped {
-                    Ok((printed, more)) => {
-                        failures.extend(more);
-                        failures.extend(unclear);
-                        Answer {
-                            printed: Some(printed),
-                            failures,
-                        }
-                    }
-                    Err(unheld) => {
-                        let mut answer = self.faulted(HookError::Held(unheld));
-                        answer.failures.extend(failures);
-                        answer
-                    }
-                };
+        if let Some(unheld) = unheld {
+            if mode == Mode::Refuse && unread.is_some() {
+                return self.faulted(HookError::Held(unheld)).with(failures);
             }
-            (Mode::Refuse, None) => {
-                // The next same call tells no more of it, and goes through.
-                if let Some(first) = unclear.first()
-                    && self.is_first(held.as_ref())
-                {
-                    let printed = Some(self.stops(&stopped_for(first), None));
-                    failures.extend(unclear);
-                    return Answer { printed, failures };
-                }
-                failures.extend(unclear);
-            }
-            (Mode::Warn, unread) => {
-                if let Some(unread) = unread {
-                    let named: Vec<&Listed> = unread.skills().collect();
-                    let recorded = held.as_ref().map(|held| held.had(&named));
-                    failures.extend(recorded.and_then(Result::err).map(HookError::Held));
-                    said.push(Warning(unread).to_string());
-                }
-                for fault in unclear {
-                    said.extend(Self::warns(&fault, held.as_ref()));
-                    failures.push(fault);
-                }
-            }
-            (Mode::Off, _) => failures.extend(unclear),
+            failures.push(HookError::Held(unheld));
+            // What the agent held can't be told, so no record says that it did.
+            shipments.clear();
         }
-        if let (Some(held), false) = (held, opens.is_empty()) {
+        let answered = Answered::read(scratch, self.call.agent());
+        let answered = answered.map_err(|error| failures.push(error.into())).ok();
+        let (stop, warned) = match &answered {
+            Some(answered) => launch.unready(&shipments, &lacking, answered),
+            None => (Vec::new(), Vec::new()),
+        };
+        let asked: Vec<PathBuf> = stop
+            .iter()
+            .flat_map(|(shipment, unready)| unready.named().map(|file| shipment.path(file)))
+            .collect();
+        // First, since an agent asked about a file that isn't recorded as its own is asked for ever.
+        let asked = match &answered {
+            Some(answered) => answered.add(&asked),
+            None => Ok(()),
+        };
+        let asks = asked.map_err(|error| failures.push(error.into())).is_ok();
+        let stop = Stop {
+            unread: unread.take_if(|_| mode == Mode::Refuse),
+            unready: stop
+                .into_iter()
+                .filter(|_| asks)
+                .map(|(_, unready)| unready)
+                .collect(),
+        };
+        if stop.unread.is_some() || !stop.unready.is_empty() {
+            // Where the gate before a step doesn't stop it, what is unclear is said once it runs.
+            let besides = if mode == Mode::Refuse {
+                &unclear[..]
+            } else {
+                &[]
+            };
+            return match self.give(&held, stop, besides) {
+                Ok((printed, more)) => {
+                    failures.extend(more);
+                    failures.extend(unclear);
+                    Answer {
+                        printed: Some(printed),
+                        failures,
+                    }
+                }
+                Err(unheld) => self.faulted(HookError::Held(unheld)).with(failures),
+            };
+        }
+        if mode == Mode::Refuse
+            && let Some(first) = unclear.first()
+            && self.is_first(Some(&held))
+        {
+            // The next same call tells no more of it, and goes through.
+            let printed = Some(self.stops(&stopped_for(first), None));
+            failures.extend(unclear);
+            return Answer { printed, failures };
+        }
+        if mode == Mode::Warn {
+            said.extend(
+                unclear
+                    .iter()
+                    .filter_map(|fault| Self::warns(fault, Some(&held))),
+            );
+        } else {
+            unread = None;
+        }
+        failures.extend(unclear);
+        said.extend(warnings(&held, unread, warned, &mut failures));
+        if !opens.is_empty() {
             let opens: Vec<&Listed> = opens.iter().collect();
-            match held.give(&opens, with) {
+            match held.give(&opens, With::Step(self.call.name())) {
                 Ok(given) => failures.extend(given.unremembered.map(HookError::Held)),
                 Err(error) => failures.push(HookError::Held(error)),
             }
+        }
+        if let (Some(answered), Some(records), true) = (&answered, self.records(), asks) {
+            if !shipments.is_empty() {
+                match held.read(&launch.skills, &lacking) {
+                    Ok(read) => failures.extend(shipments.iter().filter_map(|shipment| {
+                        let applied = launch.applied();
+                        let recorded = shipment.record(applied, &read, answered, &records);
+                        recorded.err().map(HookError::from)
+                    })),
+                    Err(error) => failures.push(HookError::Held(error)),
+                }
+            }
+            // After those, since a file the same call writes again is the agent's to answer for.
+            failures.extend(answered.add(&answers_for).err().map(HookError::from));
+        }
+        if !saves.is_empty() {
+            let saved = Saved::read(scratch).and_then(|saved| saved.add(&saves));
+            failures.extend(saved.err().map(HookError::from));
         }
         let said = (!said.is_empty()).then(|| said.join("\n\n"));
         Answer {
@@ -856,17 +960,28 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Stop the step for the skills in `unread`, whose text goes to the agent `with` it, and for
-    /// what is `unclear` of it, if anything. Gives what to print and what went wrong.
+    /// The records of what agents held, where there is a place for them.
+    fn records(&self) -> Option<Records> {
+        self.state.as_deref().map(Records::of)
+    }
+
+    /// Stop the step for what `stop` says, giving the agent the text of each skill in it and the
+    /// list of files to check, and for what is `unclear` of it, if anything. Gives what to print
+    /// and what went wrong.
     fn give(
         &self,
         held: &Held,
-        unread: Unread<'_>,
-        with: With,
+        stop: Stop<'_>,
         unclear: &[HookError],
     ) -> Result<(Value, Vec<HookError>), AccessError> {
-        let skills: Vec<&Listed> = unread.skills().collect();
-        let given = held.give(&skills, with)?;
+        let Stop { unread, unready } = stop;
+        let mut skills: Vec<&Listed> = unread.iter().flat_map(Unread::skills).collect();
+        for skill in unready.iter().flat_map(Unready::skills) {
+            if !skills.contains(&skill) {
+                skills.push(skill);
+            }
+        }
+        let given = held.give(&skills, With::Step(self.call.name()))?;
         let mut failures: Vec<HookError> = given
             .unremembered
             .map(HookError::Held)
@@ -874,30 +989,43 @@ impl<'a> Run<'a> {
             .collect();
         let mut texts = Vec::new();
         let mut untold = Vec::new();
+        let mut missed = Vec::new();
         for skill in &given.fresh {
             match skill.tagged() {
                 Ok(text) => texts.push(text),
-                Err(error) => untold.push(error),
+                Err(error) => {
+                    untold.push(error);
+                    missed.push(skill.to_string());
+                }
             }
+        }
+        if !missed.is_empty() {
+            held.miss(missed)?;
         }
         let text = match (given.fresh.len(), skills.len() - given.fresh.len()) {
             (_, 0) => Text::Here,
             (0, _) => Text::Elsewhere,
             _ => Text::Partly,
         };
+        let lists = unready.iter().filter_map(Unready::listed);
+        let texts = (!texts.is_empty()).then(|| texts.join("\n"));
+        let texts: Vec<String> = lists.chain(texts).collect();
         let besides = untold.iter().chain(unclear);
         let besides = besides.map(|fault| format!("Besides, {}. {}", fault.told(), fault.way_on()));
-        let refusal = Refusal { unread, text }.to_string();
-        let reason: Vec<String> = iter::once(refusal).chain(besides).collect();
-        let reason = reason.join("\n\n");
+        let unread = unread.map(|unread| Refusal { unread, text }.to_string());
+        let unready = unready
+            .into_iter()
+            .map(|unready| shipping::Refusal { unready, text }.to_string());
+        let reasons: Vec<String> = unread.into_iter().chain(unready).chain(besides).collect();
         if !unclear.is_empty() {
             // It is told with this, so the same call isn't stopped for it again. One that can't be
             // recorded is told once more.
             let _ = held.stopped(self.call.name());
         }
         failures.extend(untold);
-        let texts = (!texts.is_empty()).then(|| texts.join("\n"));
-        Ok((self.stops(&reason, texts.as_deref()), failures))
+        let texts = (!texts.is_empty()).then(|| texts.join("\n\n"));
+        let printed = self.stops(&reasons.join("\n\n"), texts.as_deref());
+        Ok((printed, failures))
     }
 
     /// The answer to a step of which TJ can't tell what it needs, because of `fault`.
@@ -988,8 +1116,12 @@ impl<'a> Run<'a> {
             }
             // The first of the runs that give the parts says it for all.
             Mode::Warn if self.part.is_none_or(|part| part == 0) => {
-                held.had(&skills)?;
-                Some(Heard(unread).to_string())
+                let told = held.told()?;
+                let unread = unread.only(|skill| !told.contains(&skill.to_string()));
+                if let Some(unread) = &unread {
+                    held.tell(unread.skills().map(ToString::to_string))?;
+                }
+                unread.map(|unread| Heard(unread).to_string())
             }
             Mode::Warn | Mode::Off => None,
         };
@@ -1043,6 +1175,45 @@ fn stopped_for(fault: &HookError) -> String {
     )
 }
 
+/// What the agent is told of what it lacks where the gates only warn: the skills in `unread`, and
+/// what each of `warned` lacks to ship. Each skill and file is named once.
+fn warnings(
+    held: &Held,
+    unread: Option<Unread<'_>>,
+    warned: Vec<Lacked<'_>>,
+    failures: &mut Vec<HookError>,
+) -> Vec<String> {
+    if unread.is_none() && warned.is_empty() {
+        return Vec::new();
+    }
+    let mut told = held.told().unwrap_or_else(|error| {
+        failures.push(HookError::Held(error));
+        HashSet::new()
+    });
+    let mut said = Vec::new();
+    let mut tells = Vec::new();
+    if let Some(unread) =
+        unread.and_then(|unread| unread.only(|skill| !told.contains(&skill.to_string())))
+    {
+        tells.extend(unread.skills().map(ToString::to_string));
+        said.push(Warning(unread).to_string());
+    }
+    for (shipment, unready) in warned {
+        told.extend(tells.iter().cloned());
+        let unready = unready.only(
+            |skill| !told.contains(&skill.to_string()),
+            |file| !told.contains(&shipment.mark(file)),
+        );
+        if let Some(unready) = unready {
+            tells.extend(unready.skills().map(ToString::to_string));
+            tells.extend(unready.named().map(|file| shipment.mark(file)));
+            said.push(shipping::Warning(unready).to_string());
+        }
+    }
+    failures.extend(held.tell(tells).err().map(HookError::Held));
+    said
+}
+
 /// The text of each of `skills`, adding those that can't be read to `failures`.
 fn tagged<'a>(
     skills: impl IntoIterator<Item = &'a Listed>,
@@ -1069,8 +1240,15 @@ impl Launch {
         home: Option<&Path>,
         folders: Option<&Folders>,
         scratch: Option<&Path>,
+        records: Option<&Records>,
     ) -> Result<Looked, HookError> {
-        let doing = call.doing(home).map_err(HookError::Call)?;
+        let mut failures = Vec::new();
+        let saved = scratch.and_then(|scratch| {
+            let saved = Saved::read(scratch);
+            saved.map_err(|error| failures.push(error.into())).ok()
+        });
+        let script = |file: &Path| saved.as_ref()?.text(file);
+        let doing = call.doing(home, &script).map_err(HookError::Call)?;
         let opened =
             |skill: &Listed| doing.opens() == Some(&skill.to_string()) || doing.names(skill.file());
         let opens = self.skills.only(opened);
@@ -1079,8 +1257,16 @@ impl Launch {
             Err(error) => (self.skills.clone(), Some(error)),
         };
         let writes = doing.writes().to_vec();
-        let (step, unclear) = doing.step(&lacking);
-        let mut failures = Vec::new();
+        let mut unshipped = Vec::new();
+        let shipments = records.map_or(Vec::new(), |records| {
+            Shipment::of(doing.ships(), self, records, &mut unshipped)
+        });
+        failures.extend(unshipped.into_iter().map(HookError::Ship));
+        let Taken {
+            step,
+            files,
+            unclear,
+        } = doing.step(&lacking);
         let writing = code::Writing {
             client: self.client,
             conversation: &call.session_id,
@@ -1115,9 +1301,31 @@ impl Launch {
             unclear,
             mode,
             opens,
+            saves: writes,
+            answers_for: files,
+            shipments,
             code,
             failures,
         })
+    }
+
+    /// What its agent, which hasn't read the skills in `lacking`, lacks to ship each of `shipments`
+    /// but for the files it `answered` for: what stops the step, and what it is only warned of.
+    fn unready<'a>(
+        &self,
+        shipments: &'a [Shipment],
+        lacking: &'a Selected,
+        answered: &Answered,
+    ) -> (Vec<Lacked<'a>>, Vec<Lacked<'a>>) {
+        let (mut stops, mut warned) = (Vec::new(), Vec::new());
+        for shipment in shipments {
+            let unready = shipment.unready(self.applied(), lacking, answered);
+            match unready.map_or(Ok(None), |unready| unready.hold(shipment.mode())) {
+                Ok(warning) => warned.extend(warning.map(|warning| (shipment, warning.0))),
+                Err(unready) => stops.push((shipment, unready)),
+            }
+        }
+        (stops, warned)
     }
 }
 

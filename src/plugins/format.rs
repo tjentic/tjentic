@@ -132,7 +132,7 @@ struct Manifest {
 /// An agent runs `command`, apart from the files it writes, which an example gives with `write`.
 /// `None` where it isn't Bash that TJ can read.
 pub fn running(command: &str) -> Option<Example> {
-    let reading = Reading::of(command, Path::new("/"), None);
+    let reading = Reading::of(command, Path::new("/"), None, &|_| None);
     let runs = reading.runs.into_iter().map(|run| Command::new(run.words));
     (!reading.unread).then(|| Example::running(command, runs))
 }

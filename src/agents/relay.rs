@@ -146,6 +146,7 @@ enum Action {
         resume: Option<Uuid>,
         history: Option<Uuid>,
     },
+    /// The last standards in the conversation, which are uncertain without a `digest`.
     Standards {
         digest: Option<Vec<u8>>,
     },

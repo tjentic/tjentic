@@ -87,6 +87,7 @@ src/
 ├── app/t3code/standing.rs        # new: which command each of the app's own tools stands for
 ├── gates/skills.rs               # changed: this gate alone is `refuse` by default, also when its settings can't be read
 └── gates/skills/unread.rs        # changed: takes what `skills` says a step lacks, and decides nothing itself
+.github/actions/check-skills/     # new: `tj skills check` in a publisher's GitHub Actions
 docs/skill-format/README.md       # new: the format, for anyone who publishes skills
 docs/project-standards/README.md  # changed: links to it, and says what the new default and a fault do
 docs/architecture/README.md       # changed: when the hook runs, and the new module
@@ -375,7 +376,7 @@ Each step is one pull request to `main` in its own repository, and needs the one
 | # | Step | Passes | State |
 | --- | --- | --- | --- |
 | 1 | **TJ:** first, prove that text a hook adds to a message reaches the model in Codex in a terminal. Then the `skills` module with the hook and the merge lock on it, the format, its page and its check, the moments, the app's tools and the default. [#703](https://github.com/tjentic/tjentic/issues/703) and [#1056](https://github.com/tjentic/tjentic/issues/1056) change the same files | 1, 3 to 8, 10 to 13 | In review |
-| 2 | **`plugin-template`:** `template:new-skill` starts from a starter file holding the keys and the proof, empty. Its own check leaves these keys to `tj skills check`, which its CI workflow for publishers can run | 9 | Needs 1 |
+| 2 | **`plugin-template`:** `template:new-skill` starts from a starter file holding the keys and the proof, empty. Its own check leaves these keys to `tj skills check`, which its own action, in each publisher's CI, runs through TJ's | 9 | Needs 1 |
 | 3 | **Each publisher:** every skill gets its keys and proof, and CI runs `tj skills check` from that pull request on | 2, but the count | Needs 2 |
 | 4 | **Each publisher:** `dev:review` first says to open the skills of what you review. Then the 10 always-on marks go, with `agent:skills` | 2 | Needs 3 |
 

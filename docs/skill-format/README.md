@@ -81,9 +81,15 @@ plugins/acme/skills/tasks/forecast/SKILL.md: not-on: writing prices.csv brings t
 ```
 
 - It reads every plugin under the current folder, or under the one you name, with the code a session reads them with. It needs no account and no network.
-- It exits with 1 when a skill doesn't pass, so run it in your publisher's CI.
+- It exits with 1 when a skill doesn't pass.
 - Run it on the folder of a plugin you only installed for yourself too, since a session doesn't name that plugin's wrong keys.
 - Commit what it accepts, then publish the plugin as before.
+
+In your publisher's GitHub Actions, run it after the checkout, pinned at a commit of TJ's `main`. It builds that commit's `tj` once, then keeps it in your repository's cache:
+
+```yaml
+- uses: tjentic/tjentic/.github/actions/check-skills@<commit>
+```
 
 In a project that selects the plugin, `tj skills for` says which skills a step brings, and what in each:
 

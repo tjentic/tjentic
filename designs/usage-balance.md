@@ -109,10 +109,10 @@ tj: opening on codex terra (L4), because claude opus is running low: 80% of its 
 
 - **Running low compares use with time.** 80% used is low on day 3 of a week and fine on day 7. Under half used is never low.
 - **A window counts only for the models it covers.** Claude's week for Fable alone moves L1 work, and its week for every model moves all of Claude's.
-- **The other client is asked only when yours runs low,** so most handoffs take no longer than today. It is passed over as it is at a limit today, such as when it can't say what is left.
+- **The other client is asked only when yours runs low,** so most handoffs take no longer than today. It is passed over as it is at a limit today, such as when it can't say what is left. TJ says nothing of that when the tab opens on its lane's own model, so a person with one client sees no new message.
 - **A tab gets the permissions you set for the client it opens on,** as one that moves at a limit does today.
 - **`--own-model` keeps work on its lane's own model,** as now.
-- **Use you pay for beyond a plan still counts as room,** as today. So while both plans run low, work can stay on paid use.
+- **A plan you pay beyond still runs low by its windows.** Paid use only keeps it from being at its limit, as today. So while both plans run low, work can stay on paid use.
 
 ## 4. Decisions
 
@@ -127,10 +127,10 @@ tj: opening on codex terra (L4), because claude opus is running low: 80% of its 
 
 ## 5. Tests and risks
 
-- **Tests.** Each "done when" line, with stand-in clients whose usage the test sets, and a table of windows for running low, with and without a length and a reset time.
+- **Tests.** Each "done when" line, with stand-in clients whose usage the test sets, and a table of windows for running low, with and without a length and a reset time. Also a plan with paid use on, and a person with one client.
 - **Codex's L4 is Terra by default,** and a person may have raised only Claude's L4. Builds that move then run on a smaller model until they raise Codex's too. TJ's notice names the model.
 - **Several tabs opened together** can read the same usage and all move. Each later one reads it again.
 - **A session already running** still stops at its limit. That stays the open part of #744, which uses this same order on its own client.
-- **Rust checklist.** `domain::usage` owns the rule and the setting's type. Each client's adapter says which model family a window covers. The port that reads limits gives the windows too. `config` reads the table, and its two strict readers, for `[claude]` and `[terminal]`, learn to pass over it. `now` is read at the entry point. One new error, for the setting. No new crate or stored data.
+- **Rust checklist.** `domain::usage` owns the rule and the setting's type. Each client's adapter says which model family a window covers. The port that reads limits gives the windows too. `config` reads the table, and its two strict readers, for `[claude]` and `[terminal]`, learn to pass over it. The clone's reader refuses it, as it refuses those two. `now` is read at the entry point. One new error, for the setting. No new crate or stored data.
 
 Code read at `97deef26`, the head of #1096, 2 Jan 2027.

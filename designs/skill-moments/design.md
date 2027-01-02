@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted 2 Jan 2027 |
+| Status | Built 2 Jan 2027, as accepted that day, in [#1133](https://github.com/tjentic/tjentic/pull/1133), [#1143](https://github.com/tjentic/tjentic/pull/1143), [the template's #129](https://github.com/tommystandards/plugin-template/pull/129) and one pull request for each publisher |
 | Requirements | [The requirements](requirements.md) |
 | Item | [#1058](https://github.com/tjentic/tjentic/issues/1058) |
 | Builds on | The gate before a step ([#815](https://github.com/tjentic/tjentic/pull/815)), and skills given back after a compaction ([#1063](https://github.com/tjentic/tjentic/pull/1063)) |
@@ -24,9 +24,9 @@ sequenceDiagram
     participant S as Sam, who<br/>develops TJentic
     participant C as The client, Claude or Codex,<br/>running Sam's agent
     participant H as TJ's hook
-    S->>C: Writes "Why did exports lose rows?"
+    S->>C: Writes "Why did you make exports lose rows?"
     C->>H: Shows the message before the agent reads it
-    H-->>C: Adds the text of tjentic:mistakes, which names the phrase "why did"
+    H-->>C: Adds the text of tjentic:mistakes, which names the phrase "why did you"
     C->>H: Asks before the agent writes src/export.rs, its first file
     H-->>C: Stops the write once, with design:levels, which names plan, and rust:naming, which names **/*.rs
     C->>H: Asks again, and the write goes through
@@ -207,7 +207,7 @@ All were accepted on 2 Jan 2027.
 
 ## 2. Worked example
 
-1. **Sam writes "Why did exports lose rows?"** The agent reads `tjentic:mistakes` with it.
+1. **Sam writes "Why did you make exports lose rows?"** The agent reads `tjentic:mistakes` with it.
 2. **The agent finds the cause and writes `src/export.rs`.**
    - It is the first file, so the write is `plan`, and it is Rust. Both sets of skills come in one stop.
    - No Python or workflow skill comes, since no such file is written.
@@ -243,9 +243,10 @@ We wrote a proof for each skill here from what it is about, and ran them through
 | `design:write`, `rust:design-checklist` | New files: `designs/**/*.md` |
 | `agent:naming`, `documentation:document-kinds` | New files: any, and any Markdown |
 | `template:new-plugin`, `template:naming`, `template:new-skill` | New files: a plugin's manifest, and a skill for the other two |
-| `dev:testing`, `rust:unit-tests`, `dev:logging`, `documentation:diagram`, `diesel:persistence`, `rust:persistence` | Text, such as `#[test]`, `tracing::` and `diesel::` in Rust files, and a `mermaid` block in Markdown |
-| `tjentic:mistakes`, `tjentic:legacy`, `learning:explain`, `learning:quiz`, `dev:adopting-conventions` | Phrases, such as "why did", "TJ Agents", "teach me", "quiz me" and "from now on" |
-| `dev:refactors`, `agent:lanes` | `tj item create`; `tj lane`, `tj handoff` and `tj fork` |
+| `dev:testing`, `rust:unit-tests`, `dev:logging`, `documentation:diagram`, `diesel:persistence`, `rust:persistence` | Text, such as `#[test]`, `tracing::` and `diesel::` in Rust files, and a `mermaid` block in Markdown. The storage skills also take storage folders, where an edit often names no library |
+| `tjentic:mistakes`, `tjentic:legacy`, `learning:explain`, `learning:quiz`, `dev:adopting-conventions` | Phrases, such as "why did you", "TJ Agents", "teach me", "quiz me" and "from now on" |
+| `dev:refactors` | The commands that create or edit a work item |
+| `agent:lanes` | `plan`, `review`, and `tj lane`, `tj handoff` and `tj fork` |
 | `github:authority` | The commands that write to GitHub |
 | `dev:modelling`, `dev:workarounds`, and `code-style`, `naming`, `domain-design` and `error-handling` of `rust` | Code files |
 
@@ -256,7 +257,7 @@ We wrote a proof for each skill here from what it is about, and ran them through
 | `personal:approval`, `personal:defects`, `tjentic:overview`, `tjentic:concepts` | They shape what an agent decides or says before any step | Always on |
 | `agent:mistakes` | A complaint can be worded in any way | Always on |
 | The five skills that name phrases | The same, but missing one costs less | They load on the usual words |
-| Any skill that names text, such as the testing skills or `documentation:diagram`, when an agent changes a line inside a test, diagram or query that is already there | The change doesn't add `#[test]`, `mermaid` or anything else that says what it is in | Missed there. They load when one is added, and the testing skills anywhere in `tests/` |
+| Any skill that names text, such as the testing skills or `documentation:diagram`, when an agent changes a line inside a test, diagram or query that is already there | The change doesn't add `#[test]`, `mermaid` or anything else that says what it is in | Missed there. They load when one is added, the testing skills anywhere in `tests/`, and the storage skills anywhere in a storage folder |
 | `rust:code-excerpts`, when a push holds no Rust | A moment shows no language | It comes anyway: 102 words, once |
 | `rust:code-excerpts`, when an answer quotes Rust and nothing is pushed | Nothing shows an answer before you see it | Missed |
 | A subject's skills, when an agent reviews by reading | Reading shows no intent, and a large change would bring most skills | `tj review` gives its reviewer the conventions. An agent reviewing by itself gets the review skills, and `dev:review` tells it to open the subject's |
@@ -320,7 +321,7 @@ A session's start isn't a moment, since `always-on` already is one.
 
 | Question | Answer |
 | --- | --- |
-| How much does an agent read? | One that changes nothing: 2,984 words at the start, not 7,109. One that writes a Rust file: 12,310 in all, not 10,528, because planning rules it had to open itself now arrive. Each subagent that writes pays for its own |
+| How much does an agent read? | One that changes nothing: 2,984 words at the start, not 7,109. One that writes a Rust file: about 13,400 in all, not 10,528, because planning rules it had to open itself now arrive. Each subagent that writes pays for its own |
 | An agent sends several steps in one reply | Each that needs a skill is stopped until the model has read it. The first stop brings the text. The others only name the skill, so it's read once |
 | How does TJ know the model has read it? | Claude's `PostToolBatch` event says when a reply's steps are all answered, and so does Codex to TJ's relay in an app, as `thread/tokenUsage/updated`. The same call made again says so too, since an agent repeats a call only once it has read why it was stopped. Codex in a terminal says nothing, so there only the first is stopped, as today |
 | The client never says it, as in a session an older `tj` opened | Five minutes after the text was given count as read, so no step is stopped for ever. A reply that runs longer than that can write a later file before the agent has read its skill |
@@ -378,14 +379,14 @@ This is at `refuse`. At `warn` the step goes on with a warning, and at `off` wit
 
 ## 7. Delivery
 
-Each step is one pull request to `main` in its own repository, and needs the one before it.
+Each step needs the one before it, and goes to `main` in its own repository.
 
 | # | Step | Passes | State |
 | --- | --- | --- | --- |
-| 1 | **TJ:** first, prove that text a hook adds to a message reaches the model in Codex in a terminal. Then the `skills` module with the hook and the merge lock on it, the format, its page and its check, the moments, the app's tools and the default. [#703](https://github.com/tjentic/tjentic/issues/703) and [#1056](https://github.com/tjentic/tjentic/issues/1056) change the same files | 1, 3 to 8, 10 to 13 | In review |
-| 2 | **`plugin-template`:** `template:new-skill` starts from a starter file holding the keys and the proof, empty. Its own check leaves these keys to `tj skills check`, which its own action, in each publisher's CI, runs through TJ's | 9 | Needs 1 |
-| 3 | **Each publisher:** every skill gets its keys and proof, and CI runs `tj skills check` from that pull request on | 2, but the count | Needs 2 |
-| 4 | **Each publisher:** `dev:review` first says to open the skills of what you review. Then the 10 always-on marks go, with `agent:skills` | 2 | Needs 3 |
+| 1 | **TJ:** first, prove that text a hook adds to a message reaches the model in Codex in a terminal. Then the `skills` module with the hook and the merge lock on it, the format, its page and its check, the moments, the app's tools and the default. [#703](https://github.com/tjentic/tjentic/issues/703) and [#1056](https://github.com/tjentic/tjentic/issues/1056) change the same files | 1, 3 to 8, 10 to 13 | Built |
+| 2 | **`plugin-template`:** `template:new-skill` starts from a starter file holding the keys and the proof, empty. Its own check leaves these keys to `tj skills check`, which its own action, in each publisher's CI, runs through TJ's | 9 | Built |
+| 3 | **Each publisher:** every skill gets its keys and proof, and CI runs `tj skills check` from that pull request on | 2, but the count | Built, with step 4 in the same pull request |
+| 4 | **Each publisher:** `dev:review` first says to open the skills of what you review. Then the 10 always-on marks go, with `agent:skills` | 2 | Built, `dev` first |
 
 - The template comes before the publishers because its check refuses the new keys today: a scratch skill made from it failed with them, and passed with no key at all.
 - To go back, revert the newest step first. An older `tj` ignores the new keys, so `design:preflight` needs its always-on mark back before step 1 goes.
@@ -413,14 +414,16 @@ Each step is one pull request to `main` in its own repository, and needs the one
 
 ## 8. Open questions
 
-- [ ] Whether Codex's plan mode shows a plan to a hook. Until it's known, a Codex plan shows at the first file (owner: whoever builds step 1)
+None. A plan in Codex shows at the first file, since nothing shows that its plan mode gives a hook the plan.
 
 Not verified:
 
-- That text Codex's own hook adds to a message reaches the model. It is read from Codex's documentation.
 - That a hook sees a built-in review its user typed, and the app's own tools in Codex.
-- That Claude sends `PostToolBatch` when every step of a reply was stopped. Step 1 tests it, and the five minutes hold if it doesn't.
-- The new keys in TJ itself. The 85 proofs ran in a trial outside it, and were written by the same agent that chose the keys.
+- That Claude sends `PostToolBatch` when every step of a reply was stopped. No test shows it, and the five minutes hold if it doesn't.
+- A skill that names only commands, and Claude's plan tool, in a client. Only tests without one cover them.
+- The publishers' own keys in a live session. Their proofs run in each publisher's checks, and the agent that chose the keys wrote them.
+
+Tested with both clients' own screens and a stand-in model: a skill that names a file, a new file, text, a tool or something the agent is about to do, such as a review, brings its text before the step. One that names a phrase brings it with the message.
 
 Tested by the work on [#884](https://github.com/tjentic/tjentic/issues/884), with a stand-in model, on macOS only: text added to a message reaches the model in Claude, and in Codex through TJ's relay. Claude asks about a server's tool and its plan tool before each runs. With today's rule, the second of two writes sent together goes through.
 

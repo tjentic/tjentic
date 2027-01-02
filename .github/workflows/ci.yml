@@ -217,19 +217,23 @@ jobs:
       - name: Restore the crates tj depends on
         id: cargo
         uses: ./.github/actions/cargo-cache
+      - name: Build the tests
+        id: build
+        run: cargo test --locked --all-features --no-run
       - name: Test the Rust crate
         env:
           FILTER: ${{ matrix.filter }}
         run: |
           set -euo pipefail
-          # The cases write many small repositories, which takes a quarter less time on the
-          # workspace's drive than on Windows' own.
-          if [[ $RUNNER_OS == Windows ]]; then export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"; fi
+          # The review cases write many small repositories, which takes a quarter less time on the
+          # workspace's drive. The other tests keep Windows' own temporary folder, since its short
+          # name, RUNNER~1, and its other drive are paths `tj` must handle.
+          if [[ $FILTER == "review::" ]]; then export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"; fi
           read -ra filter <<< "$FILTER"
           cargo test --locked --all-features -- "${filter[@]}"
-      # One job on each system saves them for every job that restores them.
+      # One job on each system saves them for every job that restores them, also when a test fails.
       - name: Save the crates tj depends on
-        if: matrix.saves && steps.cargo.outputs.save == 'true'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.saves && steps.cargo.outputs.save == 'true' }}
         uses: ./.github/actions/cargo-cache/save
         with:
           key: ${{ steps.cargo.outputs.key }}
@@ -316,6 +320,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.install != 'false'
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}

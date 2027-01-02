@@ -72,7 +72,7 @@ pub(in crate::native) fn project(profile: &Profile) -> PathBuf {
     let settings = json!({
         "extraKnownMarketplaces": {"acme": {"source": {"source": "github", "repo": "acme/marketplace"}}},
         "enabledPlugins": {"notes@acme": true},
-        "permissions": {"allow": ["Write", "Edit"]},
+        "permissions": {"allow": ["Write", "Edit", "Bash(git push:*)"]},
         "hooks": {"PreToolUse": [{"matcher": "Write", "hooks": [
             {"type": "command", "command": "echo call >> \"$CLAUDE_PROJECT_DIR/seen\""},
         ]}]},
@@ -87,7 +87,8 @@ pub(in crate::native) fn project(profile: &Profile) -> PathBuf {
             ),
             (
                 ".tjentic/config.toml",
-                "[gates.skills.unread]\nmode = \"refuse\"\n",
+                "[gates.skills.unread]\nmode = \"refuse\"\n\
+                 [gates.skills.unchecked]\nmode = \"refuse\"\n",
             ),
             ("docs/first.md", "x\n"),
         ],
@@ -275,4 +276,75 @@ fn claude_s_screen_stops_a_covered_step_once_with_the_whole_skill_until_a_compac
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
 fn codex_s_screen_stops_a_covered_step_once_with_the_whole_skill_until_a_compaction() {
     stops_a_covered_step_once_with_the_whole_skill_until_a_compaction(Client::Codex);
+}
+
+fn stops_a_push_once_until_its_files_are_checked(client: Client) {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = github();
+    let project = project(&profile);
+    let git = |arguments: &[&str]| {
+        let mut git = Command::new("git");
+        git.args(["-c", "user.name=T", "-c", "user.email=t@example.com"]);
+        git.args(arguments).current_dir(&project).output().unwrap()
+    };
+    let origin = profile.folder("origin.git");
+    let origin = origin.to_str().unwrap();
+    fs::write(project.join("docs/page.md"), "x\n").unwrap();
+    for arguments in [
+        &["add", ".", ":!docs/page.md"][..],
+        &["commit", "--message=Start"],
+        &["branch", "--move", "main"],
+        &["clone", "--bare", ".", origin],
+        &["remote", "add", "origin", origin],
+        &["fetch", "origin"],
+        &["remote", "set-head", "origin", "main"],
+        &["checkout", "-b", "work"],
+        &["add", "docs/page.md"],
+        &["commit", "--message=Add the page"],
+    ] {
+        let output = git(arguments);
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+    }
+    let pushed = || {
+        let found = git(&["ls-remote", "origin", "refs/heads/work"]);
+        !found.stdout.is_empty()
+    };
+    let push = || match client {
+        Client::Claude => model.call_claude("Bash", json!({"command": "git push origin work"})),
+        Client::Codex => {
+            model.call_codex(None, "exec_command", json!({"cmd": "git push origin work"}))
+        }
+    };
+    let screen = Screen::open(client, &profile, &github, &project);
+
+    let answer = screen.ask(&model, "Push the branch.", &push());
+
+    for needed in ["- docs/page.md: notes:pages", LAST] {
+        let mut requests = model.requests().into_iter();
+        let given = requests.any(|request| occurrences(&request, needed) > 0);
+        assert!(given, "no request has {needed:?}: {answer}");
+    }
+    assert!(!pushed());
+
+    let answer = screen.ask(&model, "Push it again.", &push());
+
+    assert!(pushed(), "{answer}");
+    assert!(
+        crate::state(&profile.folder(""))
+            .join("skills-checked")
+            .exists()
+    );
+}
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn claude_s_screen_stops_a_push_once_until_its_files_are_checked() {
+    stops_a_push_once_until_its_files_are_checked(Client::Claude);
+}
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn codex_s_screen_stops_a_push_once_until_its_files_are_checked() {
+    stops_a_push_once_until_its_files_are_checked(Client::Codex);
 }

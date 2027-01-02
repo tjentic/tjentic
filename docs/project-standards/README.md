@@ -191,16 +191,54 @@ mode = "refuse"
 - **A repository the same command starts:** one it clones, adds as a worktree or makes with `git init` in a new folder counts as having no changes. After `git init` in a folder that is already there, a commit is checked as if `git init` hadn't run.
 - **A commit with `--git-dir` or `--work-tree`:** it is checked where the two name one checkout. With `--git-dir` alone, that is where the command runs in the checkout's root, since Git takes that folder as the work tree.
 - **A repository apart from its files:** a commit to one, such as a home folder kept in `~/.dotfiles`, isn't checked, and `tj report` says so. TJ doesn't see a repository named by a variable such as `GIT_DIR`.
-- **What an agent has had:** a skill TJ gave or named to it, one it opened with Claude's `Skill` tool, and one whose `SKILL.md` a command of its named, once that command wasn't stopped. Each subagent has its own record, compacting a conversation clears that agent's, and each launch starts empty.
+- **What an agent has had:** a skill whose text TJ gave it, one it opened with Claude's `Skill` tool, and one whose `SKILL.md` a command of its named, once that command wasn't stopped. One a warning only named isn't, though TJ warns of it once. Each subagent has its own record, compacting a conversation clears that agent's, and each launch starts empty.
 - **When TJ can't tell:** what it can't read stops nothing, the rest of the step is still checked, and `tj report` lists the first reason in each launch, once a call goes ahead. When only the `[gates]` table can't be read, TJ warns.
 - **What it can't stop:** it catches mistakes. Of several calls an agent makes at once, only the first to be covered by a skill is stopped. Turning off every hook in Claude's settings turns this one off too.
 
 TJ asks through a hook that each client runs before such a call:
 
-- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session whose skills are all always on gets no hook, unless the repository [refuses code nobody judged](../lanes/README.md#stop-code-on-a-designs-model).
-- **When it fails:** a hook that fails, or takes longer than 20 seconds, lets the call through.
+- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session with no skill gets none, unless the repository [refuses code nobody judged](../lanes/README.md#stop-code-on-a-designs-model).
+- **When it fails:** a hook that fails, or takes longer than 20 seconds, lets the call through. What the call then ships has no record, so [the merge is refused](#skills-before-a-merge).
 - **An app's own Codex hooks:** those it gives one chat run beside TJ's. Those it gives Codex's app-server as `-c` arguments don't run in a chat that gets TJ's.
 - **What you see:** Claude notes in its screen that the hook ran after a compaction.
+
+### Skills before a merge
+
+The gate above asks only in a session TJ started, and only while its hook works. So TJ also keeps what each agent had when it shipped a file, and `tj review` asks for that record before a pull request can merge:
+
+```toml
+[gates.skills.unchecked]
+mode = "refuse"
+```
+
+| Value | `git push` and `tj review` in a session | `tj review`, for a file with no such record |
+| --- | --- | --- |
+| `refuse` | Stopped, with the text of each skill the agent lacks and the files it has to check | Stops before any status, so GitHub refuses the merge |
+| `warn`, the default | Go ahead, naming both | Lists the files, and reviews |
+| `off` | Go ahead | Reviews |
+
+1. **An agent ships a file when it runs `git push` or `tj review`** on a branch that changes it, against the default branch as the remote last had it. TJ asks only about content that has no record yet.
+2. **The agent lacks** each skill that covers such a file and whose text it hasn't had, and each such file it hasn't written or committed since the file was last recorded. TJ tells it to check those files. The same call, made again, goes through, or is stopped for the next 100 where there are more.
+3. **TJ records what the agent held:** the session's always-on skills and every skill it has had, for each of those files as the last commit holds it.
+4. **`tj review` looks up each file the pull request adds or changes.** It passes when one agent held every always-on skill and every skill that covers the file, of the plugins the review applies. Two agents that each held half don't make up for each other.
+
+```text
+$ tj review 12 --lane L4 --reason "a small fix"
+tj: pull request https://github.com/acme/shop/pull/12 can't be reviewed yet: no agent holding their skills wrote or checked these files as they are now
+- src/report.rs: nothing records this content
+- docs/report/README.md: shipped without documentation:topic-page
+In a session TJ started in this repository, fetch, check out 3f2a9c1 and run tj review there: TJ first gives that agent each skill it lacks and names the files to check. If that session is refused again, run tj restart to take the base branch's pins, and tj report if its hook keeps failing.
+```
+
+- **What keeps a record valid:** the file's path and content. Merging the base branch in leaves it, and any edit to the file voids it. Content the base branch already holds needs none.
+- **Whose work needs a session:** a pull request made outside a session TJ started, such as on GitHub, waits until an agent in one checks its head out and runs `tj review`.
+- **Where the mode comes from:** the base branch, for `tj review`. For a pull request into another branch than the default one, the stricter of the two counts.
+- **Turning the gate down is never held to it.** A pull request into the default branch that changes only this table is pushed and reviewed whatever is wrong with the gate, and its review comment says it wasn't held.
+- **What refuses:** only a record that is missing, short of a skill or unreadable. Where TJ can't read the setting, a plugin or a skill, `tj review` says so and doesn't hold the pull request to that part.
+- **What the records show:** that the text of each skill reached the agent, by the skill's name and not its version. Whether the agent followed it is for the review. They catch mistakes, not an agent that writes a record itself.
+- **Where they are:** in `skills-checked/` in TJ's state folder, on the machine that shipped the file. One nobody uses is removed after 90 days.
+- **What it can't see:** a compaction that neither of a client's two events reports leaves the agent's skills as had. A command that commits and pushes at once records the files from before its commit, and the `tj review` after it records them as committed.
+- **Why a failed hook doesn't stop the call:** a `tj` that is missing or hangs would stop every edit and command, those that repair it too. Claude could be told to do that, and Codex couldn't.
 
 ### Skills after a compaction
 
@@ -209,7 +247,7 @@ Compacting a conversation drops the text of the skills its agent had. Each comes
 | Skill | When the agent has its text again |
 | --- | --- |
 | Always on | At once, in the instructions |
-| [Covers a step](#skills-before-a-step) | Before the next step it covers |
+| [Covers a step](#skills-before-a-step) | Before the next step it covers, or the next file it covers [is shipped](#skills-before-a-merge) |
 | Any other that the agent had opened | At once: TJ's hook gives it with the next request to the model |
 
 - **What counts as opened:** with Claude's `Skill` tool, or by a command that names its `SKILL.md`. A skill nobody opened isn't given.
@@ -230,7 +268,7 @@ Codex keeps the instructions it opened a thread with in the thread's history. Wh
 A Codex thread that an app resumes while it is still open also gets the current [skills that cover a step](#skills-before-a-step):
 
 - **From then on:** its steps are held to those skills. A new text of one the agent has had comes only after a compaction.
-- **Without a hook:** a thread that opened when every skill was always on gets none of them until the app closes and reopens it, and `tj report` says so.
+- **Without a hook:** a thread that opened when the session had no skill gets none of them until the app closes and reopens it, and `tj report` says so.
 
 ## Personal standards
 

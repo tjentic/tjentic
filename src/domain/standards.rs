@@ -1,6 +1,8 @@
 //! Skills' texts put in front of the model, each tagged with its name: a review's skills,
 //! the rules in each selected plugin's `skills/conventions/`, and a session's always-on skills. And what an agent's step may touch only with a skill's text in front of it.
 
+/// One file of a commit.
+pub mod content;
 /// What a skill covers.
 pub mod coverage;
 /// The files a tool call writes and the commands it runs.
@@ -166,7 +168,7 @@ impl Skills {
     }
 
     /// Each skill's name, `<plugin>:<name>`, as its tag gives it.
-    pub(crate) fn names(&self) -> impl Iterator<Item = String> {
+    pub fn names(&self) -> impl Iterator<Item = String> {
         self.texts
             .keys()
             .map(|(plugin, name)| format!("{plugin}:{name}"))

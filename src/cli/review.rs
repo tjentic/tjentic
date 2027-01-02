@@ -40,6 +40,10 @@ use tj::{
     },
     escape::StrExt,
     folders::{self, PathExt as _},
+    gates::{
+        Mode,
+        skills::unchecked::{self, Unchecked, merging, records::Records},
+    },
     github::{
         issues::Issues,
         pull::{
@@ -305,6 +309,62 @@ impl Review {
             pull.reference(),
             pull.base_head().as_str()
         );
+        let hold = |candidate: &Candidate| {
+            let selection = Checkout::new(clone.clone())
+                .proposed(
+                    checkout.repository(),
+                    pull.base_head(),
+                    candidate.merge_base(),
+                    candidate.head(),
+                )
+                .context("can't read which plugins this review applies")?;
+            let upstream = Upstream::new(self.api.url(), &selection, &interrupted)?;
+            Plugins::hold(selection, state, &upstream, &interrupted)
+        };
+        // Before a kept review, a ticked box or any status, each of which a merge could rest on.
+        let unheld = pull.targets_default()
+            && unchecked::only_sets_itself(
+                checkout.repository(),
+                change.paths(),
+                candidate.merge_base(),
+                candidate.head(),
+            );
+        let candidate = candidate.with_unheld(unheld);
+        let plugins = if unheld {
+            say("this pull request only sets [gates.skills.unchecked], so it isn't held to it");
+            None
+        } else {
+            let main = (!pull.targets_default()).then_some(&clone);
+            let (mode, failures) = merging::mode(checkout.repository(), pull.base_head(), main);
+            for error in failures {
+                say(&format!(
+                    "can't hold this pull request to [gates.skills.unchecked]: {}",
+                    error.display_full()
+                ));
+            }
+            (mode != Mode::Off).then(|| (mode, hold(&candidate)))
+        };
+        if interrupted.load(Ordering::SeqCst) {
+            bail!("the review was interrupted before it started");
+        }
+        let plugins = match plugins {
+            None => None,
+            Some((mode, Ok(plugins))) => {
+                plugins
+                    .check(mode, &checkout, &candidate, pull.base_head(), state)
+                    .with_context(|| {
+                        format!("pull request {} can't be reviewed yet", pull.reference())
+                    })?;
+                Some(Ok(plugins))
+            }
+            Some((_, Err(error))) => {
+                say(&format!(
+                    "can't tell whether this pull request's files were checked against their \
+                     skills: {error:#}"
+                ));
+                Some(Err(error))
+            }
+        };
         // Before the change is rendered, which takes it.
         let teaches = change
             .subjects(&Paths::default())
@@ -466,16 +526,7 @@ impl Review {
         // The base's, so the pull request can't choose its own review.
         let settings = project::review::settings(checkout.repository(), pull.base_head())?;
         let subjects = change.subjects(&settings.paths);
-        let selection = Checkout::new(clone.clone())
-            .proposed(
-                checkout.repository(),
-                pull.base_head(),
-                candidate.merge_base(),
-                candidate.head(),
-            )
-            .context("can't read which plugins this review applies")?;
-        let upstream = Upstream::new(self.api.url(), &selection, &interrupted)?;
-        let plugins = Plugins::hold(selection, state, &upstream, &interrupted)?;
+        let plugins = plugins.unwrap_or_else(|| hold(&candidate))?;
         let standards = plugins.standards(&subjects, &settings.procedures)?;
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
         if interrupted.load(Ordering::SeqCst) {
@@ -686,6 +737,15 @@ impl fmt::Display for Recheck<'_> {
     }
 }
 
+/// Say `text` on the terminal.
+fn say(text: &str) {
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "{}",
+        format!("tj review: {text}").for_terminal()
+    );
+}
+
 /// The plugins the review applies, each as TJ's own copy at its pin, and the selected plugins TJ
 /// doesn't pin, which the review names as not reviewed against.
 struct Plugins {
@@ -747,6 +807,50 @@ impl Plugins {
             others,
             private,
         })
+    }
+
+    /// Hold `candidate`, whose base branch is at `tip`, to the gate at `mode`: refused while it
+    /// holds a file that no agent recorded in TJ's `state` shipped with the plugins' skills that
+    /// apply to it. What can't be read refuses nothing, and is said.
+    fn check(
+        &self,
+        mode: Mode,
+        checkout: &Detached,
+        candidate: &Candidate,
+        tip: &Oid,
+        state: &Path,
+    ) -> Result<()> {
+        let skills = merging::Skills::of(&self.trees);
+        for error in skills.failures() {
+            say(&format!(
+                "can't ask whether files were checked against a skill: {}",
+                error.display_full()
+            ));
+        }
+        let change = match checkout.contents(candidate, tip) {
+            Ok(change) => change,
+            Err(error) => {
+                say(&format!(
+                    "can't tell whether this pull request's files were checked against their \
+                     skills: {}",
+                    error.display_full()
+                ));
+                return Ok(());
+            }
+        };
+        let records = Records::of(state);
+        let unchecked = Unchecked::find(skills.applied(), &change, |file| records.shipments(file));
+        let Some(unchecked) = unchecked else {
+            return Ok(());
+        };
+        match unchecked.hold(mode, candidate.head()) {
+            Ok(None) => Ok(()),
+            Ok(Some(warning)) => {
+                say(&warning.to_string());
+                Ok(())
+            }
+            Err(refusal) => bail!("{refusal}"),
+        }
     }
 
     /// The plugins' conventions, and each of `subjects` with the procedure `procedures` gives

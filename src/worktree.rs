@@ -7,6 +7,7 @@ use crate::{
             ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS, Stage},
             record::{Hunks, Record, Since},
         },
+        standards::content::Content,
     },
     excerpt::StrExt as _,
 };
@@ -195,6 +196,124 @@ pub enum DefaultBranchError {
         /// The ref its `HEAD` names.
         target: String,
     },
+}
+
+/// What the checked-out branch adds to the default branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Ahead {
+    /// Where it left the default branch and the commit it is at, unless it adds nothing.
+    pub(crate) range: Option<(Oid, Oid)>,
+    /// Every path it touches, those it deletes too.
+    pub(crate) paths: Vec<String>,
+    /// Each file it adds or changes, as its last commit holds it.
+    pub(crate) contents: Vec<Content>,
+}
+
+/// What the checked-out branch adds to the default branch can't be told.
+#[derive(Debug, Error)]
+pub(crate) enum AheadError {
+    /// The repository can't be asked.
+    #[error("cannot ask the repository what its branch adds")]
+    Query(#[source] QueryError),
+    /// The clone doesn't say which branch is the remote's default.
+    #[error(
+        "no remote of this clone names its default branch: run `git remote set-head origin --auto`"
+    )]
+    NoDefault,
+    /// The two share no commit, as in a clone cut short.
+    #[error("the branch and {default} share no commit in this clone")]
+    Unrelated {
+        /// The ref of the default branch.
+        default: String,
+    },
+    /// The change can't be listed.
+    #[error("cannot list the files the branch changes")]
+    Files(#[source] ContentsError),
+}
+
+/// The files a change adds or changes can't be listed.
+#[derive(Debug, Error)]
+pub enum ContentsError {
+    /// Git couldn't compare the commits.
+    #[error(transparent)]
+    Git(GitError),
+    /// Git listed a changed file in an unknown form.
+    #[error(transparent)]
+    Record(UnknownFileError),
+}
+
+/// Git listed a changed file in a form TJ doesn't know, so what it is can't be told.
+#[derive(Debug, Error)]
+#[error("git listed a changed file as {record:?}, not as its modes, objects and status")]
+pub struct UnknownFileError {
+    /// What Git printed for the file.
+    record: String,
+}
+
+/// A changed file, as Git lists it with `--raw --no-renames -z`.
+struct RawFile {
+    path: String,
+    mode: String,
+    object: String,
+    status: String,
+}
+
+impl RawFile {
+    /// The Git command that lists every file which differs between two commits. No setting
+    /// changes what it prints, as one does for `git diff`.
+    fn listing<'a>(from: &'a Oid, to: &'a Oid) -> [&'a str; 8] {
+        [
+            "diff-tree",
+            "-r",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "-z",
+            from.as_str(),
+            to.as_str(),
+        ]
+    }
+
+    /// The files of such a list, each `:<old mode> <new mode> <old object> <new object> <status>`
+    /// and its path, as two NUL-ended fields.
+    fn parse(listed: &[u8]) -> Result<Vec<Self>, UnknownFileError> {
+        let mut files = Vec::new();
+        let mut fields = listed.split(|&byte| byte == 0);
+        while let Some(record) = fields.next().filter(|record| !record.is_empty()) {
+            let record = String::from_utf8_lossy(record);
+            let unknown = || UnknownFileError {
+                record: record.clone().into_owned(),
+            };
+            let path = fields.next().ok_or_else(unknown)?;
+            let [_, mode, _, object, status] = record.split(' ').collect::<Vec<_>>()[..] else {
+                return Err(unknown());
+            };
+            files.push(Self {
+                path: String::from_utf8_lossy(path).into_owned(),
+                mode: mode.to_owned(),
+                object: object.to_owned(),
+                status: status.to_owned(),
+            });
+        }
+        Ok(files)
+    }
+
+    /// What the change leaves of each of `files` that it leaves.
+    fn contents(files: &[Self]) -> Result<Vec<Content>, UnknownFileError> {
+        let left = files.iter().filter(|file| file.is_file());
+        let content = |file: &Self| {
+            let blob = Oid::parse(&file.object).map_err(|_| UnknownFileError {
+                record: format!("{} {}", file.object, file.path),
+            })?;
+            Ok(Content::new(file.path.clone(), blob))
+        };
+        left.map(content).collect()
+    }
+
+    /// Whether the change leaves a file there, and not nothing or a submodule.
+    fn is_file(&self) -> bool {
+        self.status != "D" && self.mode != "160000"
+    }
 }
 
 /// A remote's `HEAD`: the remote and the ref that its `HEAD` names.
@@ -585,6 +704,43 @@ impl Worktree {
             .collect()
     }
 
+    /// What the checked-out branch adds to the default branch as the remote last had it. A local
+    /// default branch never stands for the remote's, so what was committed on it counts too. A
+    /// repository with no remote ships nothing.
+    pub(crate) fn ahead(&self) -> Result<Ahead, AheadError> {
+        let remotes = self.remote_names().map_err(AheadError::Query)?;
+        let Some(head) = self.commit("HEAD").map_err(AheadError::Query)? else {
+            return Ok(Ahead::default());
+        };
+        if remotes.is_empty() {
+            return Ok(Ahead::default());
+        }
+        let default = self
+            .remote_head(&remotes)
+            .map_err(AheadError::Query)?
+            .ok_or(AheadError::NoDefault)?
+            .target;
+        let tip = self
+            .commit(&default)
+            .map_err(AheadError::Query)?
+            .ok_or(AheadError::NoDefault)?;
+        let bases = self.merge_bases(&tip).map_err(AheadError::Query)?;
+        let Some(base) = bases.into_iter().next() else {
+            return Err(AheadError::Unrelated { default });
+        };
+        let listed = self
+            .git(&RawFile::listing(&base, &head))
+            .and_then(Answer::printed)
+            .map_err(|error| AheadError::Files(ContentsError::Git(error)))?;
+        let unknown = |error| AheadError::Files(ContentsError::Record(error));
+        let files = RawFile::parse(&listed).map_err(unknown)?;
+        Ok(Ahead {
+            paths: files.iter().map(|file| file.path.clone()).collect(),
+            contents: RawFile::contents(&files).map_err(unknown)?,
+            range: Some((base, head)),
+        })
+    }
+
     /// The bytes of a regular file as `commit` holds it, or `None` where it holds nothing.
     /// `file` is relative to the root, with `/` between its parts.
     pub(crate) fn file_at(&self, commit: &Oid, file: &str) -> Result<Option<Vec<u8>>, FileError> {
@@ -864,11 +1020,8 @@ pub enum RenderError {
         source: GitError,
     },
     /// Git listed a changed file in an unknown form, so it can't be told whether to render it.
-    #[error("git listed a changed file as {record:?}, not as its modes, objects and status")]
-    Record {
-        /// What Git printed for the file.
-        record: String,
-    },
+    #[error(transparent)]
+    Record(UnknownFileError),
     /// Git gave something other than a number for a file's size.
     #[error("what git gave for the size of {object} isn't a size")]
     Size {
@@ -1336,6 +1489,29 @@ impl Detached {
         Ok(Change::new(paths).with_binary(binary))
     }
 
+    /// Each file `candidate` adds or changes, as its head holds it, but for content that the base
+    /// branch's `tip` already holds there.
+    pub fn contents(
+        &self,
+        candidate: &Candidate,
+        tip: &Oid,
+    ) -> Result<Vec<Content>, ContentsError> {
+        let from = |base: &Oid| {
+            let listed = self
+                .git
+                .run(&RawFile::listing(base, candidate.head()), &self.interrupted)
+                .and_then(Answer::printed)
+                .map_err(ContentsError::Git)?;
+            RawFile::parse(&listed)
+                .and_then(|files| RawFile::contents(&files))
+                .map_err(ContentsError::Record)
+        };
+        let new: HashSet<Content> = from(tip)?.into_iter().collect();
+        let mut contents = from(candidate.merge_base())?;
+        contents.retain(|content| new.contains(content));
+        Ok(contents)
+    }
+
     /// `change`, with each of its binary files the head holds written out as escaped text
     /// under [`RENDERINGS`], so the reviewer can read what the diff can't show: a text file
     /// with a NUL byte reads as text. One over [`RENDERING_LIMIT`] goes unrendered, and one
@@ -1409,21 +1585,11 @@ impl Detached {
             .and_then(Answer::printed)
             .map_err(failed)?;
         let binary: HashSet<&str> = change.binary().iter().map(String::as_str).collect();
-        // Each record is `:<old mode> <new mode> <old object> <new object> <status>` and its
-        // path, as two NUL-ended fields.
-        let mut fields = raw.split(|&byte| byte == 0);
-        while let Some(record) = fields.next().filter(|record| !record.is_empty()) {
-            let record = String::from_utf8_lossy(record);
-            let unknown = || RenderError::Record {
-                record: record.clone().into_owned(),
-            };
-            let path = fields.next().ok_or_else(unknown)?;
-            let path = String::from_utf8_lossy(path).into_owned();
-            let [_, mode, _, object, status] = record.split(' ').collect::<Vec<_>>()[..] else {
-                return Err(unknown());
-            };
-            // A deleted file shows as it goes, and a submodule is no file.
-            if !binary.contains(path.as_str()) || status == "D" || mode == "160000" {
+        let files = RawFile::parse(&raw).map_err(RenderError::Record)?;
+        // A deleted file shows as it goes, and a submodule is no file.
+        for file in files.into_iter().filter(RawFile::is_file) {
+            let RawFile { path, object, .. } = file;
+            if !binary.contains(path.as_str()) {
                 continue;
             }
             if let Some(from) = holders.get(object.as_bytes()) {
@@ -1432,11 +1598,11 @@ impl Detached {
             }
             let size = self
                 .git
-                .run(&["cat-file", "-s", object], &self.interrupted)
+                .run(&["cat-file", "-s", &object], &self.interrupted)
                 .and_then(Answer::line)
                 .map_err(failed)?;
             let size: u64 = size.parse().map_err(|source| RenderError::Size {
-                object: object.to_owned(),
+                object: object.clone(),
                 source,
             })?;
             if size > RENDERING_LIMIT {
@@ -1445,7 +1611,7 @@ impl Detached {
             }
             let bytes = self
                 .git
-                .run(&["cat-file", "blob", object], &self.interrupted)
+                .run(&["cat-file", "blob", &object], &self.interrupted)
                 .and_then(Answer::printed)
                 .map_err(failed)?;
             let file = format!("{RENDERINGS}/{}.txt", renderings.len());

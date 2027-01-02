@@ -449,8 +449,7 @@ pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
 /// selects is always on any more.
 pub(super) fn replacing(text: &str) -> String {
     if text.is_empty() {
-        return "The standards TJ gave in full earlier in this conversation no longer apply. The \
-                skills you have listed still do."
+        return "Any standards TJ gave in full earlier in this conversation no longer apply."
             .to_owned();
     }
     format!("These project standards replace the previous TJ standards.\n{text}")

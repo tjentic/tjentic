@@ -934,27 +934,60 @@ fn a_chat_whose_project_selects_no_standards_any_more_is_told_so() {
     app.initialize();
     let id = app.call("thread/start", &json!({"cwd":folder}))["thread"]["id"].clone();
     app.turn(&id, "Finish the first turn");
-    std::fs::write(folder.join(".claude/settings.json"), settings(&[])).unwrap();
-    std::fs::write(folder.join(".codex/config.toml"), "").unwrap();
+    select_nothing(&folder);
     app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
 
-    let withdrawn = |prompt| {
-        let request = model.request_with(prompt).unwrap().to_string();
-        let told = request.match_indices("no longer apply").map(|(at, _)| at);
-        let told: Vec<_> = told.collect();
-        let given = request.rfind(&format!("notes: {}", super::ALWAYS));
-        assert!(given < told.last().copied(), "{prompt}");
-        told.len()
-    };
     for prompt in ["Go on", "Keep going"] {
         app.turn(&id, prompt);
-        assert_eq!(withdrawn(prompt), 1, "{prompt}");
+        assert_eq!(times_withdrawn(&model, prompt), 1, "{prompt}");
     }
     // Codex puts back the standards it loaded the thread with.
     app.call("thread/compact/start", &json!({"threadId":id}));
     app.until(|m| m["method"] == "turn/completed");
     app.turn(&id, "After a compaction");
-    withdrawn("After a compaction");
+    assert_eq!(times_withdrawn(&model, "After a compaction"), 1);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_begun_in_a_terminal_is_told_when_its_project_selects_no_standards_any_more() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    let folder = project(&profile, "notes");
+    launch::launch_codex(&profile, &github, &folder);
+    let sessions = Store::open(&crate::state(&profile.folder("")))
+        .unwrap()
+        .sessions()
+        .unwrap();
+    let id = json!(sessions[0].id().native_id());
+    select_nothing(&folder);
+    let mut app = App::start(&profile, &github, "codex", &folder, &["app-server"]);
+    app.initialize();
+    app.call("thread/resume", &json!({"threadId":id,"cwd":folder}));
+
+    for prompt in ["Go on", "Keep going"] {
+        app.turn(&id, prompt);
+        assert_eq!(times_withdrawn(&model, prompt), 1, "{prompt}");
+    }
+}
+
+/// Have the project `folder` select no plugin.
+fn select_nothing(folder: &std::path::Path) {
+    std::fs::write(folder.join(".claude/settings.json"), settings(&[])).unwrap();
+    std::fs::write(folder.join(".codex/config.toml"), "").unwrap();
+}
+
+/// How often the request of `prompt` says that the standards of `notes` no longer apply, the last
+/// time after them.
+fn times_withdrawn(model: &Model, prompt: &str) -> usize {
+    let request = model.request_with(prompt).unwrap().to_string();
+    let told = request.match_indices("no longer apply").map(|(at, _)| at);
+    let told: Vec<_> = told.collect();
+    let given = request.rfind(&format!("notes: {}", super::ALWAYS));
+    assert!(given.is_some() && given < told.last().copied(), "{prompt}");
+    told.len()
 }
 
 #[test]

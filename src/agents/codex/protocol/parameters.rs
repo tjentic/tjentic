@@ -445,12 +445,12 @@ pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// What a thread reads when its standards change to `text`, which is empty where its project selects
-/// none any more.
+/// What a thread reads when its standards change to `text`, which is empty where no skill its project
+/// selects is always on any more.
 pub(super) fn replacing(text: &str) -> String {
     if text.is_empty() {
-        return "The TJ standards earlier in this conversation no longer apply, because this project \
-                selects none now."
+        return "The standards TJ gave in full earlier in this conversation no longer apply. The \
+                skills you have listed still do."
             .to_owned();
     }
     format!("These project standards replace the previous TJ standards.\n{text}")

@@ -3,7 +3,7 @@
 //!
 //! ```toml
 //! [gates.items.ownership]
-//! mode = "refuse"   # or "warn", the default, or "off"
+//! mode = "refuse"   # or "warn", the default of every gate but the last, or "off"
 //!
 //! [gates.lanes.code]
 //! mode = "refuse"
@@ -12,7 +12,7 @@
 //! mode = "refuse"
 //!
 //! [gates.skills.unread]
-//! mode = "refuse"
+//! mode = "warn"     # or "refuse", its default, or "off"
 //! ```
 //!
 //! They are read from the main branch, so a branch can't loosen what it is held to. A new gate is
@@ -208,11 +208,25 @@ mod tests {
             Mode::Refuse
         );
         assert_eq!(mode("[gates.items.ownership]\nmode = \"off\"\n"), Mode::Off);
-        let one = Settings::parse("[gates.skills.unread]\nmode = \"refuse\"\n", "main").unwrap();
-        assert_eq!(
-            (one.unread_skills(), one.item_ownership()),
-            (Mode::Refuse, Mode::Warn)
-        );
+    }
+
+    #[test]
+    fn only_the_gate_on_unread_skills_refuses_until_the_repository_sets_it() {
+        let modes = |text| {
+            let gates = Settings::parse(text, "main").unwrap();
+            (gates.unread_skills(), gates.item_ownership())
+        };
+        for unset in [
+            "",
+            "[gates]\n",
+            "[gates.skills]\n",
+            "[gates.skills.unread]\n",
+        ] {
+            assert_eq!(modes(unset), (Mode::Refuse, Mode::Warn), "{unset}");
+        }
+        let warns = "[gates.skills.unread]\nmode = \"warn\"\n";
+        assert_eq!(modes(warns), (Mode::Warn, Mode::Warn));
+        assert_eq!(Settings::default().unread_skills(), Mode::Refuse);
     }
 
     #[test]

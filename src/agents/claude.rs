@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::hook::{self, Carrier, Launch};
+use super::hook::{self, Carrier, Launch, Messages};
 use crate::{
     agents::mcp::Host,
     config::ErrorExt as _,
@@ -52,6 +52,7 @@ use crate::{
         claude::{self as installs, Installs},
         revisions::{self, Install},
     },
+    skills::{Selected, held::Answers},
 };
 use model::Variables;
 use monitor::Monitor;
@@ -81,9 +82,16 @@ const DISALLOWED: [&str; 14] = [
     "--disallowedTools=Bash(codex * review *)",
 ];
 
-/// The tools whose calls TJ's hook is given, besides TJ's own: those that write a file or run a
-/// command, and the one that opens a skill.
-const HOOKED: [&str; 5] = ["Edit", "Write", "NotebookEdit", "Bash", "Skill"];
+/// Claude's own tools whose calls TJ's hook is given: those that write a file or run a command, the
+/// one that opens a skill and the one that puts a plan to its user.
+const HOOKED: [&str; 6] = [
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "Bash",
+    "Skill",
+    "ExitPlanMode",
+];
 
 /// The settings files whose `enabledPlugins` Claude reads in a folder, under `.claude/`.
 const PROJECT_SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
@@ -311,12 +319,14 @@ impl Driver {
 
     /// Give `settings`, those of `--settings`, TJ's hook when `listed`, the skills that aren't
     /// always on, holds any or the repository refuses code nobody judged. Claude runs it beside
-    /// the user's own on each tool in [`HOOKED`] and of TJ's own that [`hook::TOOLS`] names, after
-    /// a compaction, and as a copy of a conversation starts.
+    /// the user's own on each tool in [`HOOKED`] and each that stands for a command, once the calls
+    /// of a reply are answered, after a compaction, as a copy of a conversation starts and, where a
+    /// person types them, with each of the `messages`.
     fn add_hook(
         &self,
         start: &Start,
         listed: Vec<Listed>,
+        messages: Messages,
         settings: &mut Value,
     ) -> Result<(), StartError> {
         if listed.is_empty() && !start.judges_code {
@@ -325,7 +335,8 @@ impl Driver {
         let launch = Launch {
             client: Client::Claude,
             folder: start.folder.clone(),
-            skills: listed,
+            skills: Selected::new(listed),
+            answers: Answers::Told,
             copy_of: start.conversation.original(),
         };
         launch.write(&start.scratch)?;
@@ -343,21 +354,27 @@ impl Driver {
             }))
         };
         // Claude takes too little from one hook to hold every skill, so each gives a part.
-        let parts = (0..launch.parts())
-            .map(|part| run(hook::part_arguments(Carrier::Reason, &start.scratch, part)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let run = [run(hook::arguments(Carrier::Reason, &start.scratch).into())?];
-        let mut starts = vec![json!({ "matcher": "fork", "hooks": run })];
-        if !parts.is_empty() {
-            starts.push(json!({ "matcher": "compact", "hooks": parts }));
+        let parts = |count| {
+            (0..count)
+                .map(|part| run(hook::part_arguments(Carrier::Reason, &start.scratch, part)))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let one = [run(hook::arguments(Carrier::Reason, &start.scratch).into())?];
+        let mut starts = vec![json!({ "matcher": "fork", "hooks": one })];
+        let back = parts(launch.back_parts())?;
+        if !back.is_empty() {
+            starts.push(json!({ "matcher": "compact", "hooks": back }));
         }
-        let own = hook::TOOLS.iter().map(|(tool, _)| *tool);
-        let tools: Vec<&str> = HOOKED.into_iter().chain(own).collect();
         settings["hooks"] = json!({
-            "PreToolUse": [{ "matcher": tools.join("|"), "hooks": run }],
-            "PostCompact": [{ "hooks": run }],
+            "PreToolUse": [{ "matcher": hook::tools(&HOOKED, &launch.skills), "hooks": one }],
+            "PostToolBatch": [{ "hooks": one }],
+            "PostCompact": [{ "hooks": one }],
             "SessionStart": starts,
         });
+        let heard = parts(launch.message_parts())?;
+        if messages == Messages::Typed && !heard.is_empty() {
+            settings["hooks"]["UserPromptSubmit"] = json!([{ "hooks": heard }]);
+        }
         Ok(())
     }
 
@@ -610,7 +627,11 @@ impl Driver {
             arguments.push(monitor.into_os_string());
         }
         let mut settings = self.settings(start, listing)?;
-        self.add_hook(start, listed, &mut settings)?;
+        let messages = match seen {
+            Seen::Screen => Messages::Typed,
+            Seen::Headless { .. } => Messages::Given,
+        };
+        self.add_hook(start, listed, messages, &mut settings)?;
         arguments.push("--settings".into());
         arguments.push(settings.to_string().into());
         arguments.push("--mcp-config".into());

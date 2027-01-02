@@ -3,7 +3,8 @@
 
 use super::{Action, Failure, Prepared, Relay, Result, Settings, digest};
 use crate::{
-    app, folders::PathExt as _, plugins::revisions::copies, session::startup::RecipientClaim,
+    agents::hook, app, folders::PathExt as _, plugins::revisions::copies,
+    session::startup::RecipientClaim,
 };
 use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
@@ -130,14 +131,24 @@ impl<'a> Chat<'a> {
         self.listen(access)
     }
 
+    /// What `ask` gives of what TJ's hook knows of this chat, whose conversation is `thread`.
+    pub(super) fn hook<T>(&self, thread: Uuid, ask: impl FnOnce(hook::Chat<'_>) -> T) -> T {
+        ask(hook::Chat {
+            scratch: &self.scratch(),
+            state: &self.relay.installed.state,
+            conversation: thread,
+        })
+    }
+
+    /// The folder of its launch, which it keeps when its client opens again.
+    fn scratch(&self) -> PathBuf {
+        let launches = self.relay.installed.state.join("launches");
+        launches.join(self.id.to_string())
+    }
+
     /// Save `contents` as `name` where only this user can read it, until the chat closes.
     pub(super) fn keep(&self, name: &str, contents: &str) -> Result<PathBuf> {
-        let folder = self
-            .relay
-            .installed
-            .state
-            .join("launches")
-            .join(self.id.to_string());
+        let folder = self.scratch();
         folder.create_private()?;
         let file = folder.join(name);
         fs::write(&file, contents)?;

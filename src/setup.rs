@@ -203,6 +203,9 @@ impl Report {
                 copy.revision(),
                 skills.always_on.len()
             ));
+            for skill in &skills.unusable {
+                self.note(skill.to_string());
+            }
             pinned.add(skills.always_on)?;
             listed.extend(skills.listed);
         }

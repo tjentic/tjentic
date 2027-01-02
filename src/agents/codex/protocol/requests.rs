@@ -116,6 +116,9 @@ impl Handler for Requests<'_> {
                     self.closed(on.thread_id);
                 } else if method == "turn/started" {
                     self.deliver(on.thread_id);
+                } else if method == "thread/tokenUsage/updated" {
+                    // Codex sends it once every call of a reply is answered.
+                    self.threads.answered(on.thread_id);
                 } else if method == "item/completed"
                     && let Ok(Item::ContextCompaction) = result_object(&msg["params"]["item"])
                 {
@@ -260,9 +263,9 @@ enum Pending<'a> {
         update: Update,
         change: Change,
     },
-    /// TJ's own request, which brings a thread its changed standards.
+    /// TJ's own request, which brings a thread its changed standards or a queued message's skills.
     Delivery {
-        /// Nothing once that thread has closed.
+        /// Nothing once that thread has closed, or for the skills of a queued message.
         update: Option<Update>,
         /// What the app sent for the thread meanwhile, from the first message that starts a turn.
         held: Vec<Value>,
@@ -465,7 +468,18 @@ impl<'a> Requests<'a> {
                     return Err("Codex doesn't have this chat's current project standards yet. Send a message without queueing it first, so that Codex gets them".into());
                 }
                 parameters::check_paths(params, &self.relay.trust)?;
-                Ok(Delivery::Pass)
+                let thread = queued.thread_id;
+                let texts = queued.input.iter().filter_map(Input::text);
+                let Some(text) = self.threads.hear(thread, texts) else {
+                    return Ok(Delivery::Pass);
+                };
+                let request = Uuid::new_v4().to_string();
+                let skills = parameters::inject(&request, thread, &text);
+                self.deliveries.extend([skills, msg]);
+                let (update, held) = (None, Vec::new());
+                let pending = Pending::Delivery { update, held };
+                self.pending.insert(RequestId::Text(request), pending);
+                Ok(Delivery::Consumed)
             }
             Request::Unsubscribe {
                 params: subscription,
@@ -581,13 +595,17 @@ impl<'a> Requests<'a> {
         let id = target.thread_id;
         self.check_folders(&message["params"])?;
         let cwd = target.cwd.as_deref();
-        let mut is_corrected = false;
+        let mut is_changed = false;
         let (update, change) = if let Some(input) = input {
             self.available(id, Operation::Transition)?;
-            is_corrected = self.threads.correct(id, &mut message["params"]["input"]);
+            is_changed = self.threads.correct(id, &mut message["params"]["input"]);
             let is_next = !self.is_running(id);
-            let texts = input.iter().filter_map(Input::text);
-            let turn = self.threads.turn(id, cwd, texts, is_next)?;
+            let texts = || input.iter().filter_map(Input::text);
+            let turn = self.threads.turn(id, cwd, texts(), is_next)?;
+            if let Some(text) = self.threads.hear(id, texts()) {
+                parameters::add_context(&mut message["params"], "tj-skills", &text)?;
+                is_changed = true;
+            }
             (turn, Change::Turn)
         } else {
             let relocation = self.threads.relocate(id, cwd)?;
@@ -599,27 +617,21 @@ impl<'a> Requests<'a> {
             self.available(id, operation)?;
             (relocation, Change::Settings)
         };
-        let Some(update) = update else {
-            if matches!(change, Change::Turn) {
-                self.pending.insert(request, Pending::Turn(id));
-            }
-            return Ok(if is_corrected {
-                Delivery::Replace(message)
-            } else {
-                Delivery::Pass
-            });
-        };
-        let delivery = if let Some(text) = update.standards() {
+        if let Some(text) = update.as_ref().and_then(Update::standards) {
             parameters::standards(&mut message["params"], text)?;
-            Delivery::Replace(message)
-        } else if is_corrected {
+            is_changed = true;
+        }
+        if let Some(update) = update {
+            self.pending
+                .insert(request, Pending::Update { update, change });
+        } else if matches!(change, Change::Turn) {
+            self.pending.insert(request, Pending::Turn(id));
+        }
+        Ok(if is_changed {
             Delivery::Replace(message)
         } else {
             Delivery::Pass
-        };
-        self.pending
-            .insert(request, Pending::Update { update, change });
-        Ok(delivery)
+        })
     }
 
     /// Whether TJ's own request is bringing the thread `id` its changed standards.
@@ -693,11 +705,8 @@ impl<'a> Requests<'a> {
         };
         let request = Uuid::new_v4().to_string();
         let text = parameters::replacing(update.standards().unwrap_or_default());
-        self.deliveries.push_back(json!({
-            "id":request, "method":"thread/inject_items", "params":{"threadId":id, "items":[
-                {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":text}]}
-            ]}
-        }));
+        self.deliveries
+            .push_back(parameters::inject(&request, id, &text));
         self.pending.insert(
             RequestId::Text(request),
             Pending::Delivery {

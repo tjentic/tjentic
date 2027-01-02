@@ -7,16 +7,17 @@ use serde_json::json;
 use tj::{
     agents::{
         codex::settings::{Hook, Loading},
-        hook::Launch,
+        hook::{Launch, Messages},
     },
     domain::{
         client::Client as Agent,
         plugin::Managed,
         standards::{
             TagName,
-            coverage::{Coverage, Listed},
+            coverage::{Coverage, Keys, Listed},
         },
     },
+    skills::{Selected, held::Answers},
 };
 
 use super::{
@@ -48,12 +49,13 @@ fn codex_runs_the_hook_from_a_folder_whose_name_a_shell_would_split() {
     let launch = Launch {
         client: Agent::Codex,
         folder: project.clone(),
-        skills: vec![covers_items(&skill)],
+        skills: Selected::new(vec![covers_items(&skill)]),
+        answers: Answers::Untold,
         copy_of: None,
     };
     launch.write(&folder).unwrap();
     let mut loading = Loading::new(project.clone(), &[], &Managed::default(), &BTreeMap::new());
-    loading.hook = Some(Hook::new(&tj, &folder).unwrap());
+    loading.hook = Some(Hook::new(&tj, &folder, Messages::Typed).unwrap());
     let mut options = vec![
         "--dangerously-bypass-hook-trust".to_owned(),
         // Codex otherwise starts the turn without a server that is still starting.
@@ -85,7 +87,11 @@ fn covers_items(file: &Path) -> Listed {
         TagName::parse("notes").unwrap(),
         "items".to_owned(),
         file.to_path_buf(),
-        Coverage::parse([], ["tj item create"]).unwrap(),
+        Coverage::parse(Keys {
+            commands: vec!["tj item create".to_owned()],
+            ..Keys::default()
+        })
+        .unwrap(),
     )
     .unwrap()
 }

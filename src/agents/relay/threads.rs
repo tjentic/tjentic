@@ -290,6 +290,23 @@ impl<'a> Threads<'a> {
         }))
     }
 
+    /// The text of the skills that a message of `texts` needs and the agent of `id` hasn't had.
+    pub(in crate::agents) fn hear<'t>(
+        &self,
+        id: Uuid,
+        texts: impl Iterator<Item = &'t str>,
+    ) -> Option<String> {
+        let chat = &self.live.get(&id)?.chat;
+        chat.hook(id, |hook| hook.hear(&texts.collect::<Vec<_>>().join("\n")))
+    }
+
+    /// Every step of a reply of `id` is answered.
+    pub(in crate::agents) fn answered(&self, id: Uuid) {
+        if let Some(running) = self.live.get(&id) {
+            running.chat.hook(id, |hook| hook.answered());
+        }
+    }
+
     /// The changed standards of `id` to bring outside a turn of the app's, if any.
     pub(in crate::agents) fn deliver(&mut self, id: Uuid) -> Result<Option<Update>> {
         let Some(running) = self.live.get_mut(&id) else {

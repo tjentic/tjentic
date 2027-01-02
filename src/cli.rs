@@ -16,6 +16,7 @@ mod review;
 mod runtime;
 mod selection;
 mod sessions;
+mod skills;
 mod subagent;
 #[cfg(unix)]
 mod terminal;
@@ -295,6 +296,9 @@ enum Action {
     /// marketplace too. The pins are the marketplace's on GitHub now, or as TJ last read them when
     /// GitHub can't be asked.
     Selection(arguments::GitHubApi),
+    /// Check when a publisher's skills load, or ask which skills a step brings.
+    #[command(subcommand)]
+    Skills(skills::Command),
     /// Print every error TJ recorded, by number, with its session, the tj and client versions,
     /// the command and its output.
     Report,
@@ -1220,6 +1224,7 @@ impl Cli {
             Action::Restart(restart) => restart.run(invocation),
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
+            Action::Skills(command) => command.run(invocation),
             Action::Report => report::run(state()?).map(done),
             Action::Trust(trusting) => trusting.run(invocation).map(done),
             Action::Recover(recover) => recover::run(&recover, invocation),

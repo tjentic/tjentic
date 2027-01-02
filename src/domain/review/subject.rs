@@ -207,10 +207,18 @@ impl PathPatterns {
 
     /// Whether a pattern matches `path`.
     pub fn matches(&self, path: &str) -> bool {
-        self.0
-            .iter()
-            .flat_map(|pattern| iter::once(&pattern.written).chain(&pattern.under))
-            .any(|pattern| pattern.matches_with(path, Self::OPTIONS))
+        self.matching(path).is_some()
+    }
+
+    /// The first pattern that matches `path`, as it was written.
+    pub fn matching(&self, path: &str) -> Option<&str> {
+        let mut patterns = self.0.iter();
+        let found = patterns.find(|pattern| {
+            iter::once(&pattern.written)
+                .chain(&pattern.under)
+                .any(|pattern| pattern.matches_with(path, Self::OPTIONS))
+        })?;
+        Some(found.written.as_str())
     }
 }
 

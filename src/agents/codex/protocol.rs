@@ -7,6 +7,7 @@ use self::requests::Requests;
 use super::{Program, driver::Driver, server::Server, settings};
 use crate::{
     agents::{
+        hook::Messages,
         mcp::Host,
         relay::{Protocol, Relay, Result, Settings},
     },
@@ -16,6 +17,7 @@ use crate::{
         session::{Start, restart},
     },
     folders::Folders,
+    skills::held::Answers,
     update::program,
 };
 use serde_json::json;
@@ -61,13 +63,13 @@ impl Protocol for AppServer {
     fn settings(&self, start: &Start, _: &Folders) -> Result<Settings> {
         let mut command = Program::find()?.command();
         let tj = program::installed()?;
-        let first = Driver::first(&tj, start)?;
+        let first = Driver::first(&tj, start, Messages::Given)?;
         command
             .current_dir(&start.scratch)
             .args(settings::arguments(&first.settings()?));
         let mut server = Server::start(command, env!("CARGO_PKG_VERSION"))?;
         let hints = format!("{}\n\n{}", handoff::hint(), restart::HINT);
-        let project = Driver::project(start, &hints, &mut server, first)?;
+        let project = Driver::project(start, &hints, Answers::Told, &mut server, first)?;
         server.close();
         let tools = settings::tools(&tj, Host::App)?;
         let mut config = json!({});

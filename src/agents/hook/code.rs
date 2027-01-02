@@ -7,7 +7,7 @@ use chrono::Utc;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::PathExt as _;
+use super::call::PathExt as _;
 use crate::{
     domain::{
         client::Client,
@@ -197,13 +197,16 @@ impl Writing<'_> {
     fn ignored(&self) -> Result<Vec<String>, CodeError> {
         let mut ignored = Vec::new();
         for file in self.writes {
-            let (Some(name), Some(folder)) = (file.in_repository(), file.existing()) else {
+            let place = file.in_repository();
+            let (Some(name), Some(folder)) = (place.map(|place| place.path), file.existing())
+            else {
                 continue;
             };
             if let Some(worktree) = Worktree::discover_if_in_git(&folder)?
                 && worktree.ignores(&name)?
             {
-                ignored.extend([Some(name), file.as_named()].into_iter().flatten());
+                let named = file.as_named().map(|place| place.path);
+                ignored.extend([Some(name), named].into_iter().flatten());
             }
         }
         Ok(ignored)

@@ -6,6 +6,7 @@ use self::conversation::Conversation;
 use super::{DISALLOWED, Driver, SettingsFile, ours};
 use crate::{
     agents::{
+        hook::Messages,
         mcp::Host,
         relay::{
             self, Protocol, Relay, Result, Settings, stream,
@@ -182,7 +183,7 @@ impl Protocol for StreamJson {
         let tools = driver.tools(Host::App);
         arguments.extend(["--mcp-config".into(), tools.to_string()]);
         let mut config = driver.settings(start, listing)?;
-        driver.add_hook(start, listed, &mut config)?;
+        driver.add_hook(start, listed, Messages::Typed, &mut config)?;
         Ok(Settings {
             instructions: Driver::instructions(&Driver::hints(), start, &body),
             arguments,

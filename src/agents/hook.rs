@@ -1,9 +1,9 @@
-//! TJ's hook, `tj hook`, which a client runs before each call of a tool that may write a file or
-//! run a command, and after it compacts a conversation. It puts the text of the selected skills
-//! that cover a step in front of the agent before that step, as the `[gates.skills.unread]` gate
-//! says, and has a session's agent judge the lane of code before it writes any, as the
-//! `[gates.lanes.code]` gate says. After a compaction it gives back the text of the skills the
-//! agent opened that cover no step.
+//! TJ's hook, `tj hook`, which a client runs before each call of a tool that may write a file, run
+//! a command or stand for one, with each message of its user, and after it compacts a
+//! conversation. It puts the text of the selected skills an agent needs in front of it before that
+//! work, as the `[gates.skills.unread]` gate says, and has a session's agent judge the lane of code
+//! before it writes any, as the `[gates.lanes.code]` gate says. [`skills`](crate::skills) says
+//! which skills those are and which of them the agent has.
 //!
 //! Each client's driver writes the [`Launch`] file and gives its client the hook at launch, only
 //! where a skill is listed or the repository refuses code nobody judged.
@@ -12,15 +12,25 @@
 //! <https://learn.chatgpt.com/docs/hooks>): only a hook is shown a call before it runs and can
 //! stop it, so TJ runs inside the clients. Remove when both ask the program that started them
 //! about each call, in their own screens and whatever the permission mode.
+//!
+//! WORKAROUND(Claude Code 2.1.358, <https://code.claude.com/docs/en/hooks#userpromptsubmit>, and
+//! Codex 0.172.0, <https://learn.chatgpt.com/docs/hooks>): in their own screens only a hook is
+//! shown a message before the agent reads it and can add to it. Remove that event when both show
+//! the program that started them each message first.
+//!
+//! WORKAROUND(Claude Code 2.1.358, <https://code.claude.com/docs/en/hooks#posttoolbatch>): only a
+//! hook is told that every call of a reply is answered. Remove that event when Claude tells the
+//! program that started it.
 
+mod call;
 mod code;
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::BTreeMap,
     error::Error as StdError,
     ffi::OsString,
-    fs::{self, File, OpenOptions},
-    io::{self, Write as _},
+    fs::{self, File},
+    io, iter,
     path::{Path, PathBuf},
     sync::mpsc::{self, RecvTimeoutError},
     thread,
@@ -36,42 +46,46 @@ use strum::{Display, EnumString};
 use thiserror::Error;
 use uuid::Uuid;
 
-use self::code::Told;
+use self::{
+    call::{Call, Event, StepError},
+    code::Told,
+};
 use crate::{
     domain::{
         client::{Client, ParseError},
         report::{Failure, ports::Reports as _},
         session::Handle,
         standards::{
-            SkillNameError, Skills, TagName, TwiceError,
-            coverage::{self, Coverage, Listed},
-            step::{Command, Step},
+            SkillNameError, Skills, TagName,
+            coverage::{self, Coverage, Keys, Listed, Work},
+            step::Step,
         },
     },
+    escape::StrExt as _,
     folders::Folders,
     gates::{
-        ModeError,
-        skills::unread::{Refusal, Unread},
+        Mode, ModeError,
+        skills::unread::{self, Heard, Refusal, Text, Unread, Warning},
     },
     ipc::runtime::{Runtime, tokio},
     plugins::revisions::{self, TextError},
-    shell::{Reading, Run},
+    skills::{
+        Need, Selected,
+        held::{AccessError, Agent, Answers, Held, With},
+    },
     sqlite::worker::Worker,
-    worktree::{DiscoverError, GitError, PathExt as _, Worktree},
 };
-
-/// TJ's own tools that stand for a command, as both clients name them, with that command.
-pub const TOOLS: [(&str, &[&str]); 2] = [
-    ("mcp__tj__create_item", &["tj", "item", "create"]),
-    ("mcp__tj__watch_pull_request", &["tj", "register"]),
-];
 
 /// How long the client waits for the hook, in seconds, before it lets the call through itself.
 pub const TIMEOUT: u32 = 60;
 
-/// How long the hook works on an answer before it lets the call through, and then on recording a
-/// failure. Both fit in [`TIMEOUT`], since a client that stops the hook drops what it printed.
+/// How long the hook works on an answer, and then on recording its failures. Both, with
+/// [`FAULT_PATIENCE`], fit in [`TIMEOUT`], since a client that stops the hook drops what it
+/// printed.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// How long the hook works on what to say of a failure.
+const FAULT_PATIENCE: Duration = Duration::from_secs(10);
 
 /// What marks, among the skills an agent has had, that it was warned of code nobody judged.
 const WARNED: &str = "[gates.lanes.code]";
@@ -79,17 +93,26 @@ const WARNED: &str = "[gates.lanes.code]";
 /// The stack an answer gets, since a command nested thousands deep is read recursively.
 const STACK: usize = 64 * 1024 * 1024;
 
-/// How much of the skills an agent opened goes in one answer after a compaction, in UTF-16 units.
-/// Claude [cuts](https://code.claude.com/docs/en/hooks#json-output) what a hook adds at 10,000, and
-/// [`GIVEN_BACK`] goes with it.
+/// How much of skills' text goes in one answer that isn't about a call, in UTF-16 units. Claude
+/// [cuts](https://code.claude.com/docs/en/hooks#json-output) what a hook adds at 10,000, and
+/// [`GIVEN_BACK`] or [`HEARD`] goes with it.
 const PART: usize = 9_500;
 
 /// What the agent is told with the skills it gets back.
 const GIVEN_BACK: &str = "This conversation was compacted, which dropped the text of skills you had \
-                          opened. They still apply, and here is their text again";
+                          read. They still apply, and here is their text again";
 
-/// How long a conversation's skills are remembered once it opens no more.
-const REMEMBERED: Duration = Duration::from_hours(90 * 24);
+/// What the agent is told with the skills that come with a message.
+const HEARD: &str = "These skills cover this message, so apply them to what you do about it";
+
+/// Who writes the messages a client would give its hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Messages {
+    /// A person, in a client only its hook sees them in first.
+    Typed,
+    /// An app, whose messages TJ's relay sees first, or another agent, as it does a subagent's.
+    Given,
+}
 
 /// Which field of the hook's answer carries the skills' text whole to the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString)]
@@ -110,17 +133,21 @@ pub struct Launch {
     /// The folder the session was launched in, whose repository sets the gate.
     pub folder: PathBuf,
     /// The selected skills that aren't always on.
-    pub skills: Vec<Listed>,
+    pub skills: Selected,
+    /// Whether the hook, or TJ's relay, is told when the steps of a reply are answered.
+    pub answers: Answers,
     /// The conversation it opens a copy of.
     pub copy_of: Option<Handle>,
 }
 
-/// [`Launch`] as its file holds it.
+/// [`Launch`] as its file holds it. A file an older `tj` wrote lacks the fields with a default.
 #[derive(Serialize, Deserialize)]
 struct SavedLaunch {
     client: String,
     folder: PathBuf,
     skills: Vec<SavedSkill>,
+    #[serde(default)]
+    told_answered: bool,
     copy_of: Option<Uuid>,
 }
 
@@ -132,6 +159,16 @@ struct SavedSkill {
     file: PathBuf,
     files: Vec<String>,
     commands: Vec<String>,
+    #[serde(default)]
+    new_files: Vec<String>,
+    #[serde(default)]
+    text: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    tools: Vec<String>,
+    #[serde(default)]
+    moments: Vec<String>,
+    #[serde(default)]
+    phrases: Vec<String>,
 }
 
 /// A launch's file can't be written.
@@ -210,17 +247,8 @@ impl Launch {
         let saved = SavedLaunch {
             client: self.client.to_string(),
             folder: self.folder.clone(),
-            skills: self
-                .skills
-                .iter()
-                .map(|skill| SavedSkill {
-                    plugin: skill.plugin().to_string(),
-                    name: skill.name().to_owned(),
-                    file: skill.file().to_path_buf(),
-                    files: skill.coverage().files().map(str::to_owned).collect(),
-                    commands: skill.coverage().commands().map(str::to_owned).collect(),
-                })
-                .collect(),
+            skills: self.skills.iter().map(SavedSkill::of).collect(),
+            told_answered: self.answers == Answers::Told,
             copy_of: self.copy_of.map(Handle::native_id),
         };
         let path = scratch.join(Self::FILE);
@@ -231,12 +259,19 @@ impl Launch {
             .map_err(|source| WriteError { path, source })
     }
 
-    /// How many answers it takes, of [`PART`] each, to give back every skill that covers no step.
-    pub fn parts(&self) -> usize {
-        let skills = self.skills.iter();
-        let texts = skills
-            .filter(|skill| skill.coverage().is_empty())
-            .filter_map(|skill| skill.tagged().ok());
+    /// How many answers it takes, of [`PART`] each, to give back every skill a compaction may drop
+    /// for good.
+    pub fn back_parts(&self) -> usize {
+        Self::most_parts(self.skills.lost())
+    }
+
+    /// How many it takes to give every skill a message can bring.
+    pub fn message_parts(&self) -> usize {
+        Self::most_parts(self.skills.heard())
+    }
+
+    fn most_parts<'a>(skills: impl Iterator<Item = &'a Listed>) -> usize {
+        let texts = skills.filter_map(|skill| skill.tagged().ok());
         texts.collect::<Vec<_>>().parts().len()
     }
 
@@ -250,7 +285,7 @@ impl Launch {
             (true, true) => {}
             (true, false) => {
                 let mut none = Self::read(&own).map_err(RenewError::Read)?;
-                none.skills.clear();
+                none.skills = Selected::default();
                 none.write(prepared).map_err(RenewError::Write)?;
             }
         }
@@ -269,26 +304,58 @@ impl Launch {
                 path: path.to_path_buf(),
                 source,
             })?;
-        let skill = |skill: SavedSkill| -> Result<Listed, LaunchError> {
-            let coverage = Coverage::parse(
-                skill.files.iter().map(String::as_str),
-                skill.commands.iter().map(String::as_str),
-            )?;
-            let plugin = TagName::parse(&skill.plugin)?;
-            Ok(Listed::new(plugin, skill.name, skill.file, coverage)?)
-        };
         let client = Client::parse(&saved.client).map_err(LaunchError::Client)?;
+        let skills = saved.skills.into_iter().map(SavedSkill::listed);
         Ok(Self {
             client,
             folder: saved.folder,
-            skills: saved
-                .skills
-                .into_iter()
-                .map(skill)
-                .collect::<Result<_, _>>()?,
+            skills: Selected::new(skills.collect::<Result<_, _>>()?),
+            answers: if saved.told_answered {
+                Answers::Told
+            } else {
+                Answers::Untold
+            },
             copy_of: saved.copy_of.map(|original| Handle::new(client, original)),
         })
     }
+}
+
+impl SavedSkill {
+    fn of(skill: &Listed) -> Self {
+        let keys = skill.coverage().keys().clone();
+        Self {
+            plugin: skill.plugin().to_string(),
+            name: skill.name().to_owned(),
+            file: skill.file().to_path_buf(),
+            files: keys.files,
+            commands: keys.commands,
+            new_files: keys.new_files,
+            text: keys.text,
+            tools: keys.tools,
+            moments: keys.moments,
+            phrases: keys.phrases,
+        }
+    }
+
+    fn listed(self) -> Result<Listed, LaunchError> {
+        let coverage = Coverage::parse(Keys {
+            files: self.files,
+            new_files: self.new_files,
+            text: self.text,
+            commands: self.commands,
+            tools: self.tools,
+            moments: self.moments,
+            phrases: self.phrases,
+        })?;
+        let plugin = TagName::parse(&self.plugin)?;
+        Ok(Listed::new(plugin, self.name, self.file, coverage)?)
+    }
+}
+
+/// The tools whose calls a client gives its hook, as the pattern both clients take: its `own`,
+/// those that stand for a command, and every server's where one of `skills` covers some.
+pub(super) fn tools(own: &[&str], skills: &Selected) -> String {
+    call::tools(own, skills)
 }
 
 /// The arguments that run `tj` as the hook of the launch whose scratch folder is `scratch`.
@@ -297,165 +364,228 @@ pub fn arguments(carrier: Carrier, scratch: &Path) -> [OsString; 3] {
     ["hook".into(), carrier.to_string().into(), launch.into()]
 }
 
-/// As [`arguments`], for the answer that gives back part `part`, from 0, of the skills an agent
-/// opened, for a client that takes them only in parts.
+/// As [`arguments`], for the answer that gives part `part`, from 0, of the skills that come after a
+/// compaction or with a message, for a client that takes them only in parts.
 pub fn part_arguments(carrier: Carrier, scratch: &Path, part: usize) -> Vec<OsString> {
     let mut words = arguments(carrier, scratch).to_vec();
     words.push(part.to_string().into());
     words
 }
 
-/// What the client tells its hook, as far as TJ reads it. Both clients name these alike.
-#[derive(Deserialize)]
-struct Call {
-    session_id: String,
-    /// The subagent that makes the call, absent for the main conversation.
-    agent_id: Option<String>,
-    cwd: PathBuf,
-    hook_event_name: String,
-    /// How the conversation started, on `SessionStart`.
-    source: Option<Source>,
-    tool_name: Option<String>,
-    #[serde(default)]
-    tool_input: Value,
-}
-
-/// How a conversation started, of the ways the hook is given.
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Source {
-    /// It goes on after a compaction.
-    Compact,
-    /// It is a copy of another.
-    Fork,
-    #[serde(other)]
-    Other,
-}
-
-/// The arguments of the tools whose calls the hook is given, each of which has some of them.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Input {
-    /// `Edit` and `Write`.
-    file_path: Option<PathBuf>,
-    /// `NotebookEdit`.
-    notebook_path: Option<PathBuf>,
-    /// `Bash`, Claude's `Monitor`, which its `Bash` hooks also get, and the patch of
-    /// `apply_patch`.
-    command: Option<String>,
-    /// `Skill`.
-    skill: Option<String>,
-}
-
-/// TJ couldn't tell what to answer, so the call goes ahead.
+/// What the hook can't tell or do.
 #[derive(Debug, Error)]
 enum HookError {
-    /// What the client sent isn't what it says it sends.
-    #[error("cannot read what the client told the hook")]
-    Call(#[source] serde_json::Error),
-    #[error("cannot tell which skills cover what")]
+    /// An older or newer `tj` gave the client others.
+    #[error("TJ can't read the arguments its hook was given")]
+    Arguments,
+    #[error("TJ can't read which skills this session has")]
     Launch(#[source] LaunchError),
-    #[error("cannot read which skills the agent has had")]
-    Had(#[source] io::Error),
-    #[error("cannot record which skills the agent has had")]
-    Record(#[source] io::Error),
-    #[error("cannot give the text of {skill}")]
+    /// What the client sent isn't what it says it sends.
+    #[error("TJ can't read what the client told its hook")]
+    Call(#[source] serde_json::Error),
+    #[error(transparent)]
+    Held(#[from] AccessError),
+    #[error("TJ can't give the text of {skill}")]
     Text {
         skill: String,
         #[source]
         source: Box<TextError>,
     },
     #[error(transparent)]
-    Twice(#[from] TwiceError),
+    Step(#[from] StepError),
     #[error(transparent)]
     Gate(ModeError),
-    #[error("cannot tell whether this session is to write code")]
+    #[error("TJ can't tell whether this session is to write code")]
     Code(#[source] code::CodeError),
-    /// The command isn't in the message, since a user files it and it may hold anything.
-    #[error("a command isn't Bash that TJ can read, so what it does wasn't checked")]
-    Unread,
-    #[error("cannot tell which repository a commit's --git-dir or --work-tree names")]
-    Unplaced,
-    #[error("cannot tell which repository {} commits to", .folder.display())]
-    Repository {
-        folder: PathBuf,
-        #[source]
-        source: DiscoverError,
-    },
-    #[error("cannot tell what the commit in {} may hold", .folder.display())]
-    Changed {
-        folder: PathBuf,
-        #[source]
-        source: GitError,
-    },
-    #[error("the hook wasn't done in {} seconds", PATIENCE.as_secs())]
-    Slow,
-    #[error("the hook panicked")]
+    #[error("TJ's hook wasn't done in {} seconds", .0.as_secs())]
+    Slow(Duration),
+    #[error("TJ's hook panicked")]
     Panicked,
-    #[error("cannot start the hook's thread")]
+    #[error("TJ can't start its hook's thread")]
     Thread(#[source] io::Error),
 }
 
-/// What the hook says to its client, and what goes with that.
+impl HookError {
+    /// How an agent goes on after a step stopped for this.
+    fn way_on(&self) -> &'static str {
+        match self {
+            Self::Arguments | Self::Launch(_) => {
+                "Run `tj restart`, which opens this conversation again with its skills. Until then \
+                 TJ stops every step but a `tj` command, a tool of TJ's and opening a skill. A \
+                 person can also open `claude` or `codex` itself, where TJ's hook doesn't run."
+            }
+            Self::Held(_) => {
+                "Make room on that disk, or make the file one TJ can write, then make the same call \
+                 again. Until then TJ stops each step that needs a skill."
+            }
+            Self::Step(StepError::Unread) => {
+                "Write it as plain Bash, so that TJ can check it. Made again as it is, the same \
+                 call goes through."
+            }
+            Self::Text { .. } => {
+                "Make the same call again, and it goes through without that text. `tj restart` \
+                 brings the file back."
+            }
+            Self::Call(_)
+            | Self::Step(_)
+            | Self::Gate(_)
+            | Self::Code(_)
+            | Self::Slow(_)
+            | Self::Panicked
+            | Self::Thread(_) => "Make the same call again, and it goes through.",
+        }
+    }
+
+    /// Whether the same step fails for it each time until someone repairs it.
+    fn lasts(&self) -> bool {
+        matches!(self, Self::Arguments | Self::Launch(_) | Self::Held(_))
+    }
+
+    /// It and its causes, in one line, since it may name a file or folder anyone named.
+    fn told(&self) -> String {
+        self.display_full().to_string().visible()
+    }
+}
+
+/// What the hook says to its client, and what went wrong, for `tj report`.
 #[derive(Default)]
 struct Answer {
     printed: Option<Value>,
-    /// The skills the agent has had once it gets this, by name, with their record.
-    given: Option<(Had, Vec<String>)>,
-    /// Those of them that only a compaction gives back, with the conversation's own record.
-    opened: Option<(Had, Vec<String>)>,
-    /// The first thing that went wrong, for `tj report`.
-    failure: Option<Box<dyn StdError + Send + Sync>>,
+    failures: Vec<HookError>,
 }
 
-/// Answer the call `input`, as the client gave it to the hook of the launch whose file is
-/// `launch`, by giving `say` what to print, if anything. `part` is the one of [`part_arguments`].
-/// `home` is the user's home. `folders` hold TJ's state, which remembers the skills each
-/// conversation opened, and its store, which is opened only for a call that writes code and to
-/// record a failure. Whatever fails, the call goes ahead.
-pub fn answer(
+/// A chat open in an app, for TJ's relay, which sees each message before its client does and is told
+/// when the steps of a reply are answered. Both are as if its client had told the hook.
+pub(super) struct Chat<'a> {
+    /// The folder of the launch it opened with.
+    pub(super) scratch: &'a Path,
+    /// TJ's state.
+    pub(super) state: &'a Path,
+    /// The conversation.
+    pub(super) conversation: Uuid,
+}
+
+impl Chat<'_> {
+    /// The text of the skills that `message` needs and its agent hasn't had, to go with it.
+    pub(super) fn hear(&self, message: &str) -> Option<String> {
+        let printed = self.tell(Call::message(self.conversation, message))?;
+        let added = &printed["hookSpecificOutput"]["additionalContext"];
+        added.as_str().map(str::to_owned)
+    }
+
+    /// Every step of a reply is answered.
+    pub(super) fn answered(&self) {
+        self.tell(Call::answered(self.conversation));
+    }
+
+    fn tell(&self, call: Call) -> Option<Value> {
+        let path = self.scratch.join(Launch::FILE);
+        if !path.exists() {
+            // It opened without the hook, as one does that has no skills.
+            return None;
+        }
+        let state = Some(self.state.to_path_buf());
+        let run = Run::new(Carrier::Context, Some(&path), None, call, state);
+        let client = run.launch().map(|launch| launch.client);
+        let Answer { printed, failures } = run.answer(None);
+        if !failures.is_empty() {
+            let session = client.map(|client| Handle::new(client, self.conversation));
+            let state = self.state.to_path_buf();
+            // The chat's messages don't wait for it, and nothing is left to tell of one that can't
+            // be recorded.
+            let _ = thread::Builder::new().spawn(move || record(&path, &state, session, &failures));
+        }
+        printed
+    }
+}
+
+/// One run of the hook.
+struct Run<'a> {
     carrier: Carrier,
-    launch: &Path,
+    /// The launch's file, where the client named one.
+    path: Option<&'a Path>,
+    launch: Result<Launch, HookError>,
+    /// Which part of an answer given in parts this run gives.
     part: Option<usize>,
-    input: Vec<u8>,
+    call: Call,
+    home: Option<PathBuf>,
+    /// TJ's state, where there is one.
+    state: Option<PathBuf>,
+    folders: Option<Folders>,
+}
+
+/// What a step needs, as far as it was worked out in time.
+struct Looked {
+    /// The skills its agent hasn't had.
+    lacking: Selected,
+    /// Why that can't be told, where every skill counts as lacking.
+    unheld: Option<AccessError>,
+    step: Step,
+    unclear: Vec<StepError>,
+    /// How the gate on skills is set, where the step needs one or is unclear.
+    mode: Mode,
+    /// The skills it opens or reads itself, which its agent has only if it goes ahead.
+    opens: Selected,
+    code: Option<Told>,
+    failures: Vec<HookError>,
+}
+
+/// Answer what the client put on the hook's standard input, `input`, by giving `say` what to
+/// print, if anything. `arguments` are those of [`arguments`] or [`part_arguments`]. `home` is the
+/// user's home. `folders` hold TJ's state, which remembers the skills each conversation had, and
+/// its store, which is opened only for a call that writes code and to record a failure.
+pub fn answer(
+    arguments: &[OsString],
+    input: &[u8],
     home: Option<PathBuf>,
     folders: Option<&Folders>,
     say: impl FnOnce(&Value),
 ) {
-    let conversation = serde_json::from_slice(&input)
-        .ok()
-        .and_then(|call: Call| Uuid::parse_str(&call.session_id).ok());
-    let (path, own) = (launch.to_path_buf(), folders.cloned());
-    let answer =
-        in_time(move || decide(carrier, &path, part, &input, home.as_deref(), own.as_ref()))
-            .flatten()
-            .and_then(|answer| {
-                // Only now that it is in time, and before the call is stopped: one that couldn't be
-                // recorded would be stopped for ever.
-                if let Some((had, skills)) = &answer.given {
-                    had.add(skills).map_err(HookError::Record)?;
-                }
-                if let Some((opened, skills)) = &answer.opened {
-                    opened.remember(skills).map_err(HookError::Record)?;
-                }
-                Ok(answer)
-            })
-            .unwrap_or_else(|error| Answer {
-                failure: Some(Box::new(error)),
-                ..Answer::default()
-            });
+    let (carrier, path, part) = match arguments {
+        [carrier, path, part @ ..] => (
+            carrier.to_str().and_then(|carrier| carrier.parse().ok()),
+            Some(Path::new(path)),
+            part.first().and_then(|part| part.to_str()?.parse().ok()),
+        ),
+        _ => (None, None, None),
+    };
+    let path = path.filter(|_| carrier.is_some());
+    let read = Call::read(input);
+    let call = match &read {
+        Ok(call) => call.clone(),
+        Err(_) => Call::guess(input),
+    };
+    let conversation = Uuid::parse_str(&call.session_id).ok();
+    let state = folders.and_then(|folders| folders.state().ok());
+    let run = Run {
+        home,
+        folders: folders.cloned(),
+        ..Run::new(
+            carrier.unwrap_or(Carrier::Reason),
+            path,
+            part,
+            call,
+            state.map(Path::to_path_buf),
+        )
+    };
+    let client = run.launch.as_ref().ok().map(|launch| launch.client);
+    let answer = run.answer(read.err().map(HookError::Call));
     if let Some(printed) = &answer.printed {
         say(printed);
     }
-    let state = folders.and_then(|folders| folders.state().ok());
-    if let (Some(failure), Some(state)) = (answer.failure, state) {
+    if let (Some(path), Some(state)) = (path, state) {
+        let session = client.zip(conversation);
+        let session = session.map(|(client, conversation)| Handle::new(client, conversation));
         // Nothing is left to tell of a failure that can't be recorded.
-        let _ = record(launch, state, conversation, &*failure);
+        let _ = record(path, state, session, &answer.failures);
     }
 }
 
-/// What `work` gives, in a thread of its own, unless it takes longer than [`PATIENCE`].
-fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, HookError> {
+/// What `work` gives, in a thread of its own, unless it takes longer than `patience`.
+fn in_time<T: Send + 'static>(
+    patience: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, HookError> {
     let (sender, given) = mpsc::channel();
     thread::Builder::new()
         .stack_size(STACK)
@@ -464,253 +594,565 @@ fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Resu
             let _ = sender.send(work());
         })
         .map_err(HookError::Thread)?;
-    given.recv_timeout(PATIENCE).map_err(|error| match error {
-        RecvTimeoutError::Timeout => HookError::Slow,
+    given.recv_timeout(patience).map_err(|error| match error {
+        RecvTimeoutError::Timeout => HookError::Slow(patience),
         RecvTimeoutError::Disconnected => HookError::Panicked,
     })
 }
 
-/// Record `failure` for `tj report`, unless this launch's hook recorded one before.
+/// Record each of `failures` for `tj report` that the hook of the launch whose file is `launch`
+/// hasn't recorded before.
 fn record(
     launch: &Path,
     state: &Path,
-    conversation: Option<Uuid>,
-    failure: &(dyn StdError + Send + Sync),
+    session: Option<Handle>,
+    failures: &[HookError],
 ) -> Result<(), Box<dyn StdError + Send + Sync>> {
-    let marker = launch.with_extension("failed");
-    // One already there, or no folder since the launch ended: nothing more to record.
-    File::create_new(&marker)?;
-    let client = Launch::read(launch).ok().map(|launch| launch.client);
-    let failure = Failure {
-        at: Utc::now(),
-        session: client
-            .zip(conversation)
-            .map(|(client, conversation)| Handle::new(client, conversation)),
-        tj_version: env!("CARGO_PKG_VERSION").to_owned(),
-        client_version: None,
-        command: "tj hook".to_owned(),
-        output: failure.display_full().to_string(),
-    };
+    let mut markers = Vec::new();
+    let mut new = Vec::new();
+    for failure in failures {
+        let output = failure.display_full().to_string();
+        let name = Uuid::new_v5(&Uuid::NAMESPACE_OID, output.as_bytes());
+        let marker = launch.with_file_name(format!("failed-{name}"));
+        // One already there, or no folder since the launch ended: nothing more to record.
+        if File::create_new(&marker).is_ok() {
+            markers.push(marker);
+            new.push(Failure {
+                at: Utc::now(),
+                session,
+                tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+                client_version: None,
+                command: "tj hook".to_owned(),
+                output,
+            });
+        }
+    }
+    if new.is_empty() {
+        return Ok(());
+    }
     let runtime = Runtime::of(state);
-    let recorded = in_time(move || {
+    let recorded = in_time(PATIENCE, move || {
         let worker = Worker::spawn(runtime.store()?)?;
-        tokio()?.block_on(worker.record(&failure))?;
+        let tokio = tokio()?;
+        for failure in &new {
+            tokio.block_on(worker.record(failure))?;
+        }
         Ok(())
     })
     .unwrap_or_else(|late| Err(late.into()));
     if recorded.is_err() {
-        // The next failure tries again.
-        let _ = fs::remove_file(marker);
+        // The next run tries again.
+        for marker in markers {
+            let _ = fs::remove_file(marker);
+        }
     }
     recorded
 }
 
-fn decide(
-    carrier: Carrier,
-    launch: &Path,
-    part: Option<usize>,
-    input: &[u8],
-    home: Option<&Path>,
-    folders: Option<&Folders>,
-) -> Result<Answer, HookError> {
-    let call: Call = serde_json::from_slice(input).map_err(HookError::Call)?;
-    let (had, scratch) = (Had::of(launch, &call), launch.parent());
-    if call.hook_event_name == "PostCompact" {
-        had.forget().map_err(HookError::Record)?;
-        return Ok(Answer::default());
+impl<'a> Run<'a> {
+    fn new(
+        carrier: Carrier,
+        path: Option<&'a Path>,
+        part: Option<usize>,
+        call: Call,
+        state: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            carrier,
+            path,
+            launch: path
+                .ok_or(HookError::Arguments)
+                .and_then(|path| Launch::read(path).map_err(HookError::Launch)),
+            part,
+            call,
+            home: None,
+            state,
+            folders: None,
+        }
     }
-    let launch = Launch::read(launch).map_err(HookError::Launch)?;
-    let state = folders.and_then(|folders| folders.state().ok());
-    // No client tells its hook that a subagent goes on after a compaction.
-    let opened = state
-        .filter(|_| call.agent_id.is_none())
-        .map(|state| Had::of_conversation(state, &call.session_id));
-    if call.hook_event_name == "SessionStart" {
-        return match (call.source, opened, state) {
-            (Some(Source::Compact), Some(opened), _) => launch.give_back(&opened, part),
-            (Some(Source::Fork), Some(opened), Some(state)) => launch.take_over(opened, state),
-            _ => Ok(Answer::default()),
+
+    /// The answer, where `unread` is why the client's input can't be read, if it can't.
+    fn answer(self, unread: Option<HookError>) -> Answer {
+        let event = self.call.event();
+        if event == Event::Step {
+            return match self.look(unread) {
+                Ok(looked) => self.step(looked),
+                Err(fault) => self.faulted(fault),
+            };
+        }
+        // Nothing but a step can be stopped, so the next one tells the agent of a failure that
+        // lasts.
+        let answer = match unread {
+            Some(unread) => Err(unread),
+            None => match event {
+                Event::Message => self.message(),
+                Event::GoesOn => self.give_back(),
+                Event::Copied => self.take_over(),
+                Event::Answered => self.held(Held::answered),
+                Event::Compacted => {
+                    self.held(|held| held.compacted(&Selected::default()).map(drop))
+                }
+                Event::Step | Event::Other => Ok(Answer::default()),
+            },
         };
+        answer.unwrap_or_else(|failure| Answer {
+            printed: None,
+            failures: vec![failure],
+        })
     }
-    let remembered = |given: &[String]| {
-        let lost = launch
-            .skills
-            .iter()
-            .filter(|skill| skill.coverage().is_empty())
-            .map(ToString::to_string)
-            .filter(|skill| given.contains(skill))
-            .collect();
-        opened.map(|opened| (opened, lost))
-    };
-    let arguments: Input = match call.tool_name.as_deref() {
-        // TJ's own tools take other arguments, which may go by the same names.
-        Some(tool) if !tool.starts_with("mcp__") => {
-            serde_json::from_value(call.tool_input.clone()).map_err(HookError::Call)?
+
+    /// What `agent` has had, or `None` where the client didn't say which launch this is.
+    fn held_by(&self, agent: Agent<'_>) -> Option<Held> {
+        let launch = self.launch.as_ref().ok();
+        Some(Held::new(
+            self.path?.parent()?,
+            self.state.as_deref(),
+            agent,
+            launch.map_or(Answers::Untold, |launch| launch.answers),
+            SystemTime::now(),
+        ))
+    }
+
+    /// The answer, which is none, once `then` is done with what the agent has had.
+    fn held(
+        &self,
+        then: impl FnOnce(&Held) -> Result<(), AccessError>,
+    ) -> Result<Answer, HookError> {
+        let held = self.held_by(self.call.agent());
+        held.map_or(Ok(()), |held| then(&held))?;
+        Ok(Answer::default())
+    }
+
+    /// The launch, whose error is told by the steps it stops.
+    fn launch(&self) -> Option<&Launch> {
+        self.launch.as_ref().ok()
+    }
+
+    /// What the step needs. `unread` is why the client's input can't be read, if it can't.
+    fn look(&self, unread: Option<HookError>) -> Result<Looked, HookError> {
+        if let Some(unread) = unread {
+            return Err(unread);
         }
-        _ => Input::default(),
-    };
-    if let Some(named) = &arguments.skill {
-        let named: Vec<String> = launch
-            .skills
-            .iter()
-            .map(ToString::to_string)
-            .filter(|skill| skill == named)
-            .collect();
-        return Ok(Answer {
-            opened: remembered(&named),
-            given: Some((had, named)),
-            ..Answer::default()
-        });
+        let Some(launch) = self.launch().cloned() else {
+            // Read again, since an error can't be copied.
+            let path = self.path.ok_or(HookError::Arguments)?;
+            return Err(match Launch::read(path) {
+                Err(error) => HookError::Launch(error),
+                Ok(_) => HookError::Panicked,
+            });
+        };
+        let held = self
+            .held_by(self.call.agent())
+            .ok_or(HookError::Arguments)?;
+        let scratch = self.path.and_then(Path::parent).map(Path::to_path_buf);
+        let (call, home, folders) = (self.call.clone(), self.home.clone(), self.folders.clone());
+        in_time(PATIENCE, move || {
+            launch.look(
+                &held,
+                &call,
+                home.as_deref(),
+                folders.as_ref(),
+                scratch.as_deref(),
+            )
+        })?
     }
-    let command = arguments.command.as_deref().unwrap_or_default();
-    let reading = call.reading(&arguments, home);
-    // Those it reads itself, which the agent has had only if it runs.
-    let mut given: Vec<String> = launch
-        .skills
-        .iter()
-        .filter(|skill| reading.names(command, skill.file()))
-        .map(ToString::to_string)
-        .collect();
-    let mut failures = Vec::new();
-    let writes = reading.writes.clone();
-    let step = step(reading, &mut failures);
-    let known = had.read().map_err(HookError::Had)?;
-    let mut warnings = Vec::new();
-    let mut stopped = None;
-    let writing = code::Writing {
-        client: launch.client,
-        conversation: &call.session_id,
-        launched: &launch.folder,
-        scratch,
-        writes: &writes,
-        step: &step,
-    };
-    // Before the skills, whose text the restart this leads to would have the agent read again.
-    match folders.map(|folders| writing.hold(folders)).transpose() {
-        Ok(None) => {}
-        Ok(Some((told, failure))) => {
-            failures.extend(failure.map(HookError::Gate));
-            match told {
-                Some(Told::Stopped { reason, skill }) => {
-                    return Ok(Answer {
-                        printed: Some(printed(carrier.refuse(&reason, skill.as_deref()))),
-                        ..Answer::default()
-                    });
-                }
-                Some(Told::Warned(warning)) if !known.contains(WARNED) => {
-                    given.push(WARNED.to_owned());
-                    warnings.push(warning);
-                }
-                Some(Told::Warned(_)) | None => {}
+
+    /// The answer to a step that needs what `looked` says.
+    fn step(&self, looked: Looked) -> Answer {
+        let Looked {
+            lacking,
+            unheld,
+            step,
+            unclear,
+            mode,
+            opens,
+            code,
+            mut failures,
+        } = looked;
+        let held = self.held_by(self.call.agent());
+        let with = With::Step(self.call.name());
+        let mut said = Vec::new();
+        match code {
+            Some(Told::Stopped { reason, skill }) => {
+                return Answer {
+                    printed: Some(self.stops(&reason, skill.as_deref())),
+                    failures,
+                };
             }
+            Some(Told::Warned(warning)) => {
+                let before = held.as_ref().map(|held| held.marked(WARNED));
+                if !matches!(before, Some(Ok(true))) {
+                    said.push(warning);
+                }
+            }
+            None => {}
         }
-        Err(error) => failures.push(HookError::Code(error)),
-    }
-    if let Some(unread) = Unread::find(&launch.skills, &step, |skill| {
-        known.contains(&skill.to_string())
-    }) {
-        let (held, failure) = unread.hold(&launch.folder);
-        failures.extend(failure.map(HookError::Gate));
-        match held {
-            Ok(None) => {}
-            Ok(Some(warning)) => {
-                given.extend(warning.0.skills().map(ToString::to_string));
-                warnings.push(warning.to_string());
+        let unread = Unread::new(lacking.needed(&Work::Step(&step)));
+        let unclear = unclear.into_iter().map(HookError::from).collect::<Vec<_>>();
+        match (mode, unread) {
+            (Mode::Refuse, Some(unread)) => {
+                let stopped = match (unheld, &held) {
+                    (None, Some(held)) => self.give(held, unread, with, &unclear),
+                    (Some(unheld), _) => Err(unheld),
+                    (None, None) => {
+                        return Answer {
+                            printed: None,
+                            failures,
+                        };
+                    }
+                };
+                return match stopped {
+                    Ok((printed, more)) => {
+                        failures.extend(more);
+                        failures.extend(unclear);
+                        Answer {
+                            printed: Some(printed),
+                            failures,
+                        }
+                    }
+                    Err(unheld) => {
+                        let mut answer = self.faulted(HookError::Held(unheld));
+                        answer.failures.extend(failures);
+                        answer
+                    }
+                };
             }
-            Err(Refusal(unread)) => {
-                let mut texts = Skills::new([]);
-                // One whose text can't be given would stop the call for nothing.
-                let unread = unread.only(|skill| {
-                    let text = texts.give(skill);
-                    text.map_err(|error| failures.push(error)).is_ok()
-                });
+            (Mode::Refuse, None) => {
+                // The next same call tells no more of it, and goes through.
+                if let Some(first) = unclear.first()
+                    && self.is_first(held.as_ref())
+                {
+                    let printed = Some(self.stops(&stopped_for(first), None));
+                    failures.extend(unclear);
+                    return Answer { printed, failures };
+                }
+                failures.extend(unclear);
+            }
+            (Mode::Warn, unread) => {
                 if let Some(unread) = unread {
-                    given = unread.skills().map(ToString::to_string).collect();
-                    let (refusal, texts) = (Refusal(unread).to_string(), texts.to_string());
-                    stopped = Some(carrier.refuse(&refusal, Some(&texts)));
-                    // The same call comes again and tells of these then, so this one needn't keep
-                    // the client waiting on TJ's store.
-                    failures.clear();
+                    let named: Vec<&Listed> = unread.skills().collect();
+                    let recorded = held.as_ref().map(|held| held.had(&named));
+                    failures.extend(recorded.and_then(Result::err).map(HookError::Held));
+                    said.push(Warning(unread).to_string());
+                }
+                for fault in unclear {
+                    said.extend(Self::warns(&fault, held.as_ref()));
+                    failures.push(fault);
+                }
+            }
+            (Mode::Off, _) => failures.extend(unclear),
+        }
+        if let (Some(held), false) = (held, opens.is_empty()) {
+            let opens: Vec<&Listed> = opens.iter().collect();
+            match held.give(&opens, with) {
+                Ok(given) => failures.extend(given.unremembered.map(HookError::Held)),
+                Err(error) => failures.push(HookError::Held(error)),
+            }
+        }
+        let said = (!said.is_empty()).then(|| said.join("\n\n"));
+        Answer {
+            printed: said.map(|said| printed("PreToolUse", json!({ "additionalContext": said }))),
+            failures,
+        }
+    }
+
+    /// Stop the step for the skills in `unread`, whose text goes to the agent `with` it, and for
+    /// what is `unclear` of it, if anything. Gives what to print and what went wrong.
+    fn give(
+        &self,
+        held: &Held,
+        unread: Unread<'_>,
+        with: With,
+        unclear: &[HookError],
+    ) -> Result<(Value, Vec<HookError>), AccessError> {
+        let skills: Vec<&Listed> = unread.skills().collect();
+        let given = held.give(&skills, with)?;
+        let mut failures: Vec<HookError> = given
+            .unremembered
+            .map(HookError::Held)
+            .into_iter()
+            .collect();
+        let mut texts = Vec::new();
+        let mut untold = Vec::new();
+        for skill in &given.fresh {
+            match skill.tagged() {
+                Ok(text) => texts.push(text),
+                Err(error) => untold.push(error),
+            }
+        }
+        let text = match (given.fresh.len(), skills.len() - given.fresh.len()) {
+            (_, 0) => Text::Here,
+            (0, _) => Text::Elsewhere,
+            _ => Text::Partly,
+        };
+        let besides = untold.iter().chain(unclear);
+        let besides = besides.map(|fault| format!("Besides, {}. {}", fault.told(), fault.way_on()));
+        let refusal = Refusal { unread, text }.to_string();
+        let reason: Vec<String> = iter::once(refusal).chain(besides).collect();
+        let reason = reason.join("\n\n");
+        if !unclear.is_empty() {
+            // It is told with this, so the same call isn't stopped for it again. One that can't be
+            // recorded is told once more.
+            let _ = held.stopped(self.call.name());
+        }
+        failures.extend(untold);
+        let texts = (!texts.is_empty()).then(|| texts.join("\n"));
+        Ok((self.stops(&reason, texts.as_deref()), failures))
+    }
+
+    /// The answer to a step of which TJ can't tell what it needs, because of `fault`.
+    fn faulted(&self, fault: HookError) -> Answer {
+        let launched = self.launch().map(|launch| launch.folder.clone());
+        let folder = launched.unwrap_or_else(|| self.call.cwd.clone());
+        let (call, lasts) = (self.call.clone(), fault.lasts());
+        let told = in_time(FAULT_PATIENCE, move || {
+            // It may be the way to repair what fails.
+            let goes_on = lasts && call.helps_go_on();
+            (goes_on, unread::mode(&folder).0)
+        });
+        let (goes_on, mode) = told.unwrap_or((false, Mode::Refuse));
+        let held = self.held_by(self.call.agent());
+        let printed = match mode {
+            _ if goes_on => None,
+            Mode::Refuse => (lasts || self.is_first(held.as_ref()))
+                .then(|| self.stops(&stopped_for(&fault), None)),
+            Mode::Warn => {
+                let said = Self::warns(&fault, held.as_ref());
+                said.map(|said| printed("PreToolUse", json!({ "additionalContext": said })))
+            }
+            Mode::Off => None,
+        };
+        Answer {
+            printed,
+            failures: vec![fault],
+        }
+    }
+
+    /// Whether this call is stopped for the first time, which from now on it isn't. One whose stop
+    /// can't be recorded goes ahead, since it would be stopped for ever.
+    fn is_first(&self, held: Option<&Held>) -> bool {
+        held.is_some_and(|held| matches!(held.stopped(self.call.name()), Ok(false)))
+    }
+
+    /// What the agent is told of `fault`, once, where the gate only warns.
+    fn warns(fault: &HookError, held: Option<&Held>) -> Option<String> {
+        let told = fault.told();
+        let mark = Uuid::new_v5(&Uuid::NAMESPACE_OID, told.as_bytes());
+        let before = held.map(|held| held.marked(&format!("[{mark}]")));
+        (!matches!(before, Some(Ok(true)))).then(|| {
+            format!(
+                "TJ let this call through, but can't tell which skills it needs: {told}. Open any \
+                 skill you have listed that covers it."
+            )
+        })
+    }
+
+    /// What stops a call as `refusal` says, with the `text` the agent needs for it.
+    fn stops(&self, refusal: &str, text: Option<&str>) -> Value {
+        printed("PreToolUse", self.carrier.refuse(refusal, text))
+    }
+
+    /// The answer to a message: the text of the skills it needs, or its part of that.
+    fn message(&self) -> Result<Answer, HookError> {
+        let (Some(launch), Some(held)) = (self.launch(), self.held_by(self.call.agent())) else {
+            return Ok(Answer::default());
+        };
+        // Whatever reply came before it is over.
+        held.answered()?;
+        let with = With::Message(self.call.name());
+        let (typed, asked) = (self.call.typed(), self.call.asked());
+        let lacking = held.lacks(&launch.skills, with)?;
+        let mut needs: Vec<Need> = typed
+            .as_deref()
+            .map_or(Vec::new(), |typed| lacking.needed(&Work::Message(typed)));
+        if let Some(asked) = &asked {
+            for need in lacking.needed(&Work::Step(asked)) {
+                if !needs.iter().any(|known| known.skill == need.skill) {
+                    needs.push(need);
                 }
             }
         }
+        let Some(unread) = Unread::new(needs) else {
+            return Ok(Answer::default());
+        };
+        let folder = launch.folder.clone();
+        let (mode, failure) = in_time(FAULT_PATIENCE, move || unread::mode(&folder))?;
+        let mut failures: Vec<HookError> = failure.map(HookError::Gate).into_iter().collect();
+        let skills: Vec<&Listed> = unread.skills().collect();
+        let said = match mode {
+            Mode::Refuse => {
+                let given = held.give(&skills, with)?;
+                failures.extend(given.unremembered.map(HookError::Held));
+                let texts = tagged(skills, &mut failures);
+                texts.part(HEARD, self.part)
+            }
+            // The first of the runs that give the parts says it for all.
+            Mode::Warn if self.part.is_none_or(|part| part == 0) => {
+                held.had(&skills)?;
+                Some(Heard(unread).to_string())
+            }
+            Mode::Warn | Mode::Off => None,
+        };
+        Ok(Answer {
+            printed: said
+                .map(|said| printed("UserPromptSubmit", json!({ "additionalContext": said }))),
+            failures,
+        })
     }
-    let warned =
-        (!warnings.is_empty()).then(|| json!({ "additionalContext": warnings.join("\n\n") }));
-    Ok(Answer {
-        printed: stopped.or(warned).map(printed),
-        opened: remembered(&given),
-        given: Some((had, given)),
-        failure: failures.into_iter().next().map(Into::into),
-    })
+
+    /// The answer after a compaction: the text of the skills the agent had that no later step is
+    /// sure to bring, or its part of that.
+    fn give_back(&self) -> Result<Answer, HookError> {
+        let (Some(launch), Some(held)) = (self.launch(), self.held_by(self.call.agent())) else {
+            return Ok(Answer::default());
+        };
+        let mut failures = Vec::new();
+        let texts = tagged(held.compacted(&launch.skills)?, &mut failures);
+        let given = texts.part(GIVEN_BACK, self.part);
+        Ok(Answer {
+            printed: given
+                .map(|given| printed("SessionStart", json!({ "additionalContext": given }))),
+            failures,
+        })
+    }
+
+    /// The answer as a copy of a conversation starts, which has the text of what the original had.
+    fn take_over(&self) -> Result<Answer, HookError> {
+        let original = self.launch().and_then(|launch| launch.copy_of);
+        let original = original.map(|original| original.native_id().to_string());
+        let original = original.and_then(|original| {
+            self.held_by(Agent {
+                conversation: &original,
+                subagent: None,
+            })
+        });
+        match original {
+            Some(original) => self.held(|held| held.copy(&original)),
+            None => Ok(Answer::default()),
+        }
+    }
 }
 
-/// What the hook prints to say `said` of a call.
-fn printed(mut said: Value) -> Value {
-    said["hookEventName"] = json!("PreToolUse");
+/// What the agent is told of a call stopped for `fault`.
+fn stopped_for(fault: &HookError) -> String {
+    format!(
+        "TJ stopped this call before it ran, because it can't tell which skills the call needs: \
+         {}. {}",
+        fault.told(),
+        fault.way_on()
+    )
+}
+
+/// The text of each of `skills`, adding those that can't be read to `failures`.
+fn tagged<'a>(
+    skills: impl IntoIterator<Item = &'a Listed>,
+    failures: &mut Vec<HookError>,
+) -> Vec<String> {
+    let texts = skills.into_iter().map(Listed::tagged);
+    texts
+        .filter_map(|text| text.map_err(|error| failures.push(error)).ok())
+        .collect()
+}
+
+/// What the hook prints to say `said` of `event`.
+fn printed(event: &str, mut said: Value) -> Value {
+    said["hookEventName"] = json!(event);
     json!({ "hookSpecificOutput": said })
 }
 
 impl Launch {
-    /// The answer after a compaction: the text of its skills that cover no step and are in
-    /// `opened`, or only its part `part`.
-    fn give_back(&self, opened: &Had, part: Option<usize>) -> Result<Answer, HookError> {
-        let opened = opened.read().map_err(HookError::Had)?;
+    /// What `call` needs of the skills its agent hasn't had, as `held` says.
+    fn look(
+        &self,
+        held: &Held,
+        call: &Call,
+        home: Option<&Path>,
+        folders: Option<&Folders>,
+        scratch: Option<&Path>,
+    ) -> Result<Looked, HookError> {
+        let doing = call.doing(home).map_err(HookError::Call)?;
+        let opened =
+            |skill: &Listed| doing.opens() == Some(&skill.to_string()) || doing.names(skill.file());
+        let opens = self.skills.only(opened);
+        let (lacking, unheld) = match held.lacks(&self.skills, With::Step(call.name())) {
+            Ok(lacking) => (lacking, None),
+            Err(error) => (self.skills.clone(), Some(error)),
+        };
+        let writes = doing.writes().to_vec();
+        let (step, unclear) = doing.step(&lacking);
         let mut failures = Vec::new();
-        let texts: Vec<String> = self
-            .skills
-            .iter()
-            .filter(|skill| skill.coverage().is_empty() && opened.contains(&skill.to_string()))
-            .filter_map(|skill| skill.tagged().map_err(|error| failures.push(error)).ok())
-            .collect();
-        let given = match part {
-            None => (!texts.is_empty()).then(|| format!("{GIVEN_BACK}:\n\n{}", texts.join("\n"))),
-            Some(part) => {
-                let parts = texts.parts();
-                let (number, all) = (part + 1, parts.len());
-                let text = parts.get(part);
-                text.map(|text| format!("{GIVEN_BACK}, part {number} of {all}:\n\n{text}"))
+        let writing = code::Writing {
+            client: self.client,
+            conversation: &call.session_id,
+            launched: &self.folder,
+            scratch,
+            writes: &writes,
+            step: &step,
+        };
+        // Before the skills, whose text the restart this leads to would have the agent read again.
+        let code = match folders.map(|folders| writing.hold(folders)).transpose() {
+            Ok(told) => told.and_then(|(told, failure)| {
+                failures.extend(failure.map(HookError::Gate));
+                told
+            }),
+            Err(error) => {
+                failures.push(HookError::Code(error));
+                None
             }
         };
-        Ok(Answer {
-            printed: given.map(|text| {
-                json!({ "hookSpecificOutput": {
-                    "hookEventName": "SessionStart",
-                    "additionalContext": text,
-                } })
-            }),
-            failure: failures.into_iter().next().map(Into::into),
-            ..Answer::default()
-        })
-    }
-
-    /// The answer as a copy of a conversation starts, which has the text of what the original
-    /// opened: `opened`, the copy's own record in `state`, takes the original's in.
-    fn take_over(&self, opened: Had, state: &Path) -> Result<Answer, HookError> {
-        let Some(original) = self.copy_of else {
-            return Ok(Answer::default());
+        let needs = !lacking.needed(&Work::Step(&step)).is_empty();
+        let mode = if needs || !unclear.is_empty() {
+            let (mode, failure) = unread::mode(&self.folder);
+            failures.extend(failure.map(HookError::Gate));
+            mode
+        } else {
+            Mode::Off
         };
-        let original = Had::of_conversation(state, &original.native_id().to_string());
-        let skills = original.read().map_err(HookError::Had)?;
-        Ok(Answer {
-            opened: Some((opened, skills.into_iter().collect())),
-            ..Answer::default()
+        Ok(Looked {
+            lacking,
+            unheld,
+            step,
+            unclear,
+            mode,
+            opens,
+            code,
+            failures,
         })
     }
 }
 
-impl Listed {
-    /// Its text in its tag, read from its file.
-    fn tagged(&self) -> Result<String, HookError> {
-        let mut text = Skills::new([]);
-        text.give(self)?;
-        Ok(text.to_string())
+impl Carrier {
+    /// The answer that stops a call as `refusal` says, with the `text` the agent needs for it.
+    fn refuse(self, refusal: &str, text: Option<&str>) -> Value {
+        let mut said = json!({
+            "permissionDecision": "deny",
+            "permissionDecisionReason": refusal,
+        });
+        match (self, text) {
+            (_, None) => {}
+            (Self::Reason, Some(text)) => {
+                said["permissionDecisionReason"] = json!(format!("{refusal}\n\n{text}"));
+            }
+            (Self::Context, Some(text)) => said["additionalContext"] = json!(text),
+        }
+        said
     }
 }
-
 /// Skills' texts, each in its tag.
 #[ext(SliceExt)]
 impl [String] {
+    /// They after `intro`, or only their part `part`, which says so. `None` where there are none,
+    /// or no such part.
+    fn part(&self, intro: &str, part: Option<usize>) -> Option<String> {
+        let Some(part) = part else {
+            return (!self.is_empty()).then(|| format!("{intro}:\n\n{}", self.join("\n")));
+        };
+        let parts = self.parts();
+        let (number, all) = (part + 1, parts.len());
+        let text = parts.get(part)?;
+        Some(format!("{intro}, part {number} of {all}:\n\n{text}"))
+    }
+
     /// They in order, in as few parts of at most [`PART`] as keep each whole where it fits one.
     fn parts(&self) -> Vec<String> {
         let mut parts: Vec<(usize, String)> = Vec::new();
@@ -752,228 +1194,13 @@ impl str {
     }
 }
 
-impl Carrier {
-    /// The answer that stops a call as `refusal` says, with the `text` the agent needs for it.
-    fn refuse(self, refusal: &str, text: Option<&str>) -> Value {
-        let mut said = json!({
-            "permissionDecision": "deny",
-            "permissionDecisionReason": refusal,
-        });
-        match (self, text) {
-            (_, None) => {}
-            (Self::Reason, Some(text)) => {
-                said["permissionDecisionReason"] = json!(format!("{refusal}\n\n{text}"));
-            }
-            (Self::Context, Some(text)) => said["additionalContext"] = json!(text),
-        }
-        said
-    }
-}
-
-impl Skills {
-    /// Add the text of `skill`, read from its file.
-    fn give(&mut self, skill: &Listed) -> Result<(), HookError> {
-        let text = revisions::text(skill).map_err(|source| HookError::Text {
-            skill: skill.to_string(),
+impl Listed {
+    /// Its text in its tag, read from its file.
+    fn tagged(&self) -> Result<String, HookError> {
+        let unread = |source| HookError::Text {
+            skill: self.to_string(),
             source: Box::new(source),
-        })?;
-        Ok(self.add([text])?)
-    }
-}
-
-impl Call {
-    /// What the call writes and runs.
-    fn reading(&self, arguments: &Input, home: Option<&Path>) -> Reading {
-        let tool = self.tool_name.as_deref().unwrap_or_default();
-        let command = arguments.command.as_deref().unwrap_or_default();
-        match tool {
-            "apply_patch" => Reading::of_patch(command, &self.cwd),
-            _ if arguments.command.is_some() => Reading::of(command, &self.cwd, home),
-            _ => {
-                let file = arguments.file_path.iter().chain(&arguments.notebook_path);
-                let run = TOOLS.iter().filter(|(name, _)| *name == tool);
-                Reading {
-                    writes: file.map(|file| self.cwd.join(file)).collect(),
-                    runs: run
-                        .map(|(_, words)| Run {
-                            folder: Some(self.cwd.clone()),
-                            words: words.iter().map(|word| Some((*word).to_owned())).collect(),
-                        })
-                        .collect(),
-                    ..Reading::default()
-                }
-            }
-        }
-    }
-}
-
-impl Reading {
-    /// Whether `command`, which this reads, names `file`, however it spells it.
-    fn names(&self, command: &str, file: &Path) -> bool {
-        file.to_str().is_some_and(|file| command.contains(file))
-            || self.runs.iter().any(|run| {
-                let mut words = run.words.iter().flatten();
-                words.any(|word| run.path(word).is_some_and(|path| path == file))
-            })
-    }
-}
-
-/// The step `reading` makes. A commit writes every file its repository has changed, so that
-/// nothing is committed before its skills were read, whatever wrote it. What can't be read adds
-/// to `failures`, and the rest still counts.
-fn step(reading: Reading, failures: &mut Vec<HookError>) -> Step {
-    if reading.unread {
-        failures.push(HookError::Unread);
-    }
-    if reading.unplaced {
-        failures.push(HookError::Unplaced);
-    }
-    let mut files: Vec<String> = reading
-        .writes
-        .iter()
-        .flat_map(|file| {
-            let linked = file.linked().and_then(|file| file.in_repository());
-            [file.as_named(), file.in_repository(), linked]
-        })
-        .flatten()
-        .collect();
-    for folder in BTreeSet::from_iter(reading.commits) {
-        match folder.uncommitted() {
-            Ok(changed) => files.extend(changed),
-            Err(error) => failures.push(error),
-        }
-    }
-    let commands = reading.runs.into_iter().map(|run| Command::new(run.words));
-    Step::new(files, commands)
-}
-
-/// A path that may not exist yet.
-#[ext(PathExt)]
-impl Path {
-    /// It from the root of the repository whose checkout holds it, with `/` between its folders.
-    /// `None` for one outside any, or in Git's own folder.
-    fn in_repository(&self) -> Option<String> {
-        // The folders that exist are followed through their links, as writing the file does.
-        let (real, rest) = self.parent()?.ancestors().find_map(|folder| {
-            let real = dunce::canonicalize(folder).ok()?;
-            Some((real, self.strip_prefix(folder).ok()?))
-        })?;
-        real.join(rest).as_named()
-    }
-
-    /// As [`Self::in_repository`], with the names of the links that lead to it instead of theirs.
-    fn as_named(&self) -> Option<String> {
-        let parts = self
-            .strip_prefix(self.parent()?.repository()?)
-            .ok()?
-            .components()
-            .map(|part| match part {
-                std::path::Component::Normal(name) => name.to_str(),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?;
-        (parts.first() != Some(&".git")).then(|| parts.join("/"))
-    }
-
-    /// The nearest folder above it that exists.
-    fn existing(&self) -> Option<PathBuf> {
-        let folder = self.parent()?.ancestors().find(|folder| folder.is_dir())?;
-        Some(folder.to_path_buf())
-    }
-
-    /// The file it is a link to, which writing it writes, whether or not that exists yet.
-    fn linked(&self) -> Option<PathBuf> {
-        let target = self.parent()?.join(fs::read_link(self).ok()?);
-        Some(dunce::canonicalize(&target).unwrap_or(target))
-    }
-
-    /// The files its repository has changed since the last commit. None for a folder outside any,
-    /// or one that doesn't exist, such as one the command makes itself.
-    fn uncommitted(&self) -> Result<Vec<String>, HookError> {
-        if matches!(self.try_exists(), Ok(false)) {
-            return Ok(Vec::new());
-        }
-        let folder = || self.to_path_buf();
-        let worktree =
-            Worktree::discover_if_in_git(self).map_err(|source| HookError::Repository {
-                folder: folder(),
-                source,
-            })?;
-        worktree.map_or(Ok(Vec::new()), |worktree| {
-            worktree.changed().map_err(|source| HookError::Changed {
-                folder: folder(),
-                source,
-            })
-        })
-    }
-}
-
-/// The skills one agent of one conversation has had, by name, a line each in a file of its own.
-/// A subagent starts without what its parent read, so it has its own.
-struct Had(PathBuf);
-
-impl Had {
-    /// Those the main agent of the conversation `session_id` opened in any launch, kept in TJ's
-    /// `state` folder, since a conversation keeps their text when it is closed and resumed.
-    fn of_conversation(state: &Path, session_id: &str) -> Self {
-        let name = Uuid::new_v5(&Uuid::NAMESPACE_OID, session_id.as_bytes());
-        Self(state.join("opened-skills").join(name.to_string()))
-    }
-
-    /// Those of the agent that makes `call` in this launch, kept beside `launch`.
-    fn of(launch: &Path, call: &Call) -> Self {
-        // Clients choose these names, so the file's is made from them.
-        let agent = format!(
-            "{}\n{}",
-            call.session_id,
-            call.agent_id.as_deref().unwrap_or_default()
-        );
-        let name = Uuid::new_v5(&Uuid::NAMESPACE_OID, agent.as_bytes());
-        Self(launch.with_file_name(format!("had-{name}")))
-    }
-
-    fn read(&self) -> io::Result<HashSet<String>> {
-        match fs::read_to_string(&self.0) {
-            Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(HashSet::new()),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Add `skills` in one write, since an agent's calls can run together.
-    fn add(&self, skills: &[String]) -> io::Result<()> {
-        if skills.is_empty() {
-            return Ok(());
-        }
-        let lines = skills.join("\n") + "\n";
-        let mut file = OpenOptions::new().create(true).append(true).open(&self.0)?;
-        file.write_all(lines.as_bytes())
-    }
-
-    /// As [`Self::add`], in a folder that holds every conversation's. The first of a conversation's
-    /// removes those of conversations that opened none for [`REMEMBERED`].
-    fn remember(&self, skills: &[String]) -> io::Result<()> {
-        if let (false, false, Some(folder)) = (skills.is_empty(), self.0.exists(), self.0.parent())
-        {
-            fs::create_dir_all(folder)?;
-            let now = SystemTime::now();
-            for other in fs::read_dir(folder)?.flatten() {
-                let changed = other.metadata().and_then(|file| file.modified()).ok();
-                let age = changed.and_then(|changed| now.duration_since(changed).ok());
-                if age.is_some_and(|age| age > REMEMBERED) {
-                    // Another conversation's hook may have removed it.
-                    let _ = fs::remove_file(other.path());
-                }
-            }
-        }
-        self.add(skills)
-    }
-
-    /// Forget them, since compacting a conversation drops the texts from it.
-    fn forget(&self) -> io::Result<()> {
-        match fs::remove_file(&self.0) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        };
+        Ok(Skills::new([revisions::text(self).map_err(unread)?]).to_string())
     }
 }

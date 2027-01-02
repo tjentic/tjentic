@@ -203,6 +203,20 @@ struct RemoteHead {
     target: String,
 }
 
+/// Which files are new can't be told.
+#[derive(Debug, Error)]
+pub enum NewError {
+    /// Which repository they are in.
+    #[error(transparent)]
+    Repository(DiscoverError),
+    /// Which branch is the main one.
+    #[error(transparent)]
+    Branch(DefaultBranchError),
+    /// Where the checked-out branch left it, or what it held there.
+    #[error(transparent)]
+    Query(QueryError),
+}
+
 /// A commit's file cannot be read.
 #[derive(Debug, Error)]
 pub enum FileError {
@@ -583,6 +597,43 @@ impl Worktree {
             .lines()
             .map(|line| Oid::parse(line).map_err(QueryError::Oid))
             .collect()
+    }
+
+    /// Those of `files`, from the root, that the main branch didn't hold where the checked-out
+    /// one left it. Where the main branch is gone, as after its remote renamed it, the last commit
+    /// stands for that.
+    pub(crate) fn new_files(&self, files: &[&str]) -> Result<Vec<String>, NewError> {
+        let left = match self.default_branch() {
+            Ok(Some(branch)) => self.merge_bases(branch.commit()).map_err(NewError::Query)?,
+            Ok(None) => Vec::new(),
+            Err(DefaultBranchError::Dangling { .. }) => self
+                .commit("HEAD")
+                .map_err(NewError::Query)?
+                .into_iter()
+                .collect(),
+            Err(error) => return Err(NewError::Branch(error)),
+        };
+        let mut held = HashSet::new();
+        for commit in &left {
+            // As many as a command line takes on any system.
+            for files in files.chunks(100) {
+                let list = ["ls-tree", "-z", "--name-only", commit.as_str(), "--"];
+                let listed = self
+                    .git(&[&list, files].concat())
+                    .and_then(Answer::printed)
+                    .map_err(|source| NewError::Query(QueryError::Git(source)))?;
+                let listed = String::from_utf8_lossy(&listed);
+                held.extend(listed.split('\0').map(str::to_owned));
+            }
+        }
+        let new = files.iter().filter(|file| !held.contains(**file));
+        Ok(new.map(|file| (*file).to_owned()).collect())
+    }
+
+    /// The bytes of `file`, from the root, in the last commit, or `None` where that doesn't hold
+    /// it or it can't be read.
+    pub(crate) fn committed(&self, file: &str) -> Option<Vec<u8>> {
+        self.file_at(&self.head().ok()?, file).ok()?
     }
 
     /// The bytes of a regular file as `commit` holds it, or `None` where it holds nothing.

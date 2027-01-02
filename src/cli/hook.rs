@@ -3,7 +3,6 @@
 use std::{
     ffi::OsString,
     io::{self, Read as _, Write as _},
-    path::Path,
     process::ExitCode,
 };
 
@@ -19,8 +18,8 @@ pub(crate) struct Hook {
 }
 
 impl Hook {
-    /// Answer the call on standard input. Whatever fails, it succeeds and says nothing, so the
-    /// call goes ahead.
+    /// Answer the call on standard input. Whatever fails, it succeeds, and what it prints stops the
+    /// call or doesn't. An input that can't be read is answered as an empty one.
     pub(crate) fn run(&self) -> ExitCode {
         // Before any child starts, so none inherits this process's standard handles and keeps the
         // client waiting for them. A hook that can't withhold them still answers.
@@ -29,23 +28,17 @@ impl Hook {
         // Without them a failure can't be recorded, and the call is answered all the same.
         let folders = Folders::from_environment().ok();
         let mut input = Vec::new();
-        if let [carrier, launch, part @ ..] = self.arguments.as_slice()
-            && let Some(Ok(carrier)) = carrier.to_str().map(str::parse)
-            && io::stdin().read_to_end(&mut input).is_ok()
-        {
-            hook::answer(
-                carrier,
-                Path::new(launch),
-                part.first().and_then(|part| part.to_str()?.parse().ok()),
-                input,
-                std::env::home_dir(),
-                folders.as_ref(),
-                |answer| {
-                    // A client that stopped reading takes no answer.
-                    let _ = writeln!(io::stdout(), "{answer}");
-                },
-            );
-        }
+        let _ = io::stdin().read_to_end(&mut input);
+        hook::answer(
+            &self.arguments,
+            &input,
+            std::env::home_dir(),
+            folders.as_ref(),
+            |answer| {
+                // A client that stopped reading takes no answer.
+                let _ = writeln!(io::stdout(), "{answer}");
+            },
+        );
         ExitCode::SUCCESS
     }
 }

@@ -841,9 +841,9 @@ fn step(reading: Reading, failures: &mut Vec<HookError>) -> (Step, BTreeSet<Stri
         .flatten()
         .collect();
     let mut coming = files.clone();
-    let named = commit::named(&reading.runs);
+    let named = commit::Named::of(&reading.runs);
     for folder in BTreeSet::from_iter(reading.commits) {
-        match folder.uncommitted(named.as_deref()) {
+        match folder.uncommitted(named.as_ref()) {
             Ok((changed, committed)) => {
                 files.extend(changed);
                 coming.extend(committed);
@@ -861,12 +861,17 @@ impl Path {
     /// It from the root of the repository whose checkout holds it, with `/` between its folders.
     /// `None` for one outside any, or in Git's own folder.
     fn in_repository(&self) -> Option<String> {
+        self.placed()?.as_named()
+    }
+
+    /// It with the links that lead to its folder followed.
+    fn placed(&self) -> Option<PathBuf> {
         // The folders that exist are followed through their links, as writing the file does.
         let (real, rest) = self.parent()?.ancestors().find_map(|folder| {
             let real = dunce::canonicalize(folder).ok()?;
             Some((real, self.strip_prefix(folder).ok()?))
         })?;
-        real.join(rest).as_named()
+        Some(real.join(rest))
     }
 
     /// As [`Self::in_repository`], with the names of the links that lead to it instead of theirs.
@@ -896,24 +901,29 @@ impl Path {
     }
 
     /// Whether staging it stages the whole repository `worktree` is a checkout of or, by its name
-    /// from the root, `file`.
+    /// from the root, `file`. One in another repository stages nothing of this one's.
     fn stages(&self, file: &str, worktree: &Worktree) -> bool {
-        if worktree.root().starts_with(self) || self.join(".git").exists() {
+        let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let root = real(worktree.root());
+        let Some(placed) = self.placed() else {
+            return true;
+        };
+        if root.starts_with(&placed) || root.starts_with(real(self)) {
             return true;
         }
-        self.in_repository().is_none_or(|named| {
-            file.strip_prefix(&named)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        })
+        placed.parent().and_then(Path::repository) == Some(&root)
+            && placed.as_named().is_some_and(|named| {
+                file.strip_prefix(&named)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
     }
 
-    /// The files its repository has changed since the last commit, and those of them that a commit
-    /// of what is staged and of the paths `named` holds, or of any where that is `None`. None for a
-    /// folder outside any repository, or one that doesn't exist, such as one the command makes
-    /// itself.
+    /// The files its repository has changed since the last commit, and those of them that a
+    /// command's commits hold, which are all of them where `named` is `None`. None for a folder
+    /// outside any repository, or one that doesn't exist, such as one the command makes itself.
     fn uncommitted(
         &self,
-        named: Option<&[PathBuf]>,
+        named: Option<&commit::Named>,
     ) -> Result<(Vec<String>, Vec<String>), HookError> {
         if matches!(self.try_exists(), Ok(false)) {
             return Ok(Default::default());
@@ -935,8 +945,12 @@ impl Path {
         let Some(named) = named else {
             return Ok((changed.clone(), changed));
         };
-        let mut committed = worktree.staged().map_err(failed)?;
-        let stages = |file: &String| named.iter().any(|path| path.stages(file, &worktree));
+        let mut committed = if named.takes_staged {
+            worktree.staged().map_err(failed)?
+        } else {
+            Vec::new()
+        };
+        let stages = |file: &String| named.paths.iter().any(|path| path.stages(file, &worktree));
         committed.extend(changed.iter().filter(|file| stages(file)).cloned());
         Ok((changed, committed))
     }

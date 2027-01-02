@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::{domain::standards::step::StrExt as _, shell::Run};
+use crate::{domain::standards::step::StrExt, shell::Run};
 
 /// Git's commands that stage nothing, so a commit beside one holds what it held without it.
 const READS: [&str; 12] = [
@@ -54,42 +54,68 @@ const COMMIT: [&str; 11] = [
 ];
 const COMMIT_LETTERS: &str = "eknoqsvz";
 
-/// The files and folders that the Git commands among `runs` stage or commit by name, or `None`
-/// where they may take in anything the repository has changed.
-pub(super) fn named(runs: &[Run]) -> Option<Vec<PathBuf>> {
-    let mut named = Vec::new();
-    for run in runs {
-        let mut words = run.words.iter().map(Option::as_deref);
-        if words
-            .next()
-            .flatten()
-            .is_none_or(|program| program.program() != "git")
-        {
-            continue;
-        }
-        let mut from = run.clone();
-        let command = loop {
-            match words.next()?? {
-                "-C" => from.folder = from.path(words.next()??),
-                option if option.starts_with('-') => return None,
-                command => break command,
+/// What a command's commits hold, by name.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Named {
+    /// The files and folders its Git commands commit, or stage for a commit to take.
+    pub(super) paths: Vec<PathBuf>,
+    /// Whether a commit takes what is staged, which one that names its own files leaves out.
+    pub(super) takes_staged: bool,
+}
+
+impl Named {
+    /// What the commits among `runs` hold, or `None` where they may take in anything the
+    /// repository has changed.
+    pub(super) fn of(runs: &[Run]) -> Option<Self> {
+        let (mut staged, mut paths) = (Vec::new(), Vec::new());
+        let (mut commits, mut takes_staged) = (false, false);
+        for run in runs {
+            let mut words = run.words.iter().map(Option::as_deref);
+            match words.next().flatten().map(StrExt::program) {
+                Some("git") => {}
+                // These run Git with names from elsewhere.
+                Some("find" | "xargs")
+                    if words.clone().flatten().any(|word| word.program() == "git") =>
+                {
+                    return None;
+                }
+                _ => continue,
             }
-        };
-        let paths = match command {
-            "add" => added(words)?,
-            "commit" => committed(words)?,
-            command if READS.contains(&command) => continue,
-            _ => return None,
-        };
-        for path in paths {
-            // A pattern names what only Git could tell.
-            if path.contains(['*', '?', '[', ':']) {
-                return None;
+            let mut from = run.clone();
+            let command = loop {
+                match words.next()?? {
+                    "-C" => from.folder = from.path(words.next()??),
+                    option if option.starts_with('-') => return None,
+                    command => break command,
+                }
+            };
+            let (named, into) = match command {
+                "add" => (added(words)?, &mut staged),
+                "commit" => {
+                    let named = committed(words)?;
+                    commits = true;
+                    takes_staged |= named.is_empty();
+                    (named, &mut paths)
+                }
+                command if READS.contains(&command) => continue,
+                _ => return None,
+            };
+            for path in named {
+                // A pattern names what only the shell or Git could tell.
+                if path.contains(['*', '?', '[', '{', ':']) {
+                    return None;
+                }
+                into.push(from.path(path)?);
             }
-            named.push(from.path(path)?);
         }
+        if takes_staged {
+            paths.extend(staged);
+        }
+        commits.then_some(Self {
+            paths,
+            takes_staged,
+        })
     }
-    Some(named)
 }
 
 fn added<'w>(words: impl Iterator<Item = Option<&'w str>>) -> Option<Vec<&'w str>> {
@@ -135,44 +161,4 @@ fn committed<'w>(mut words: impl Iterator<Item = Option<&'w str>>) -> Option<Vec
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::named;
-    use crate::shell::Reading;
-
-    #[test]
-    fn a_commit_takes_in_what_its_command_names_or_else_anything_changed() {
-        let folder = if cfg!(windows) { "C:/work" } else { "/work" };
-        let folder = Path::new(folder);
-        for (command, expected) in [
-            ("git commit -m x", Some(vec![])),
-            ("git commit --amend --no-edit", Some(vec![])),
-            ("git commit -qm \"$(cat notes)\"", Some(vec![])),
-            ("git commit -m x docs/a.md", Some(vec!["docs/a.md"])),
-            ("git commit -F notes -- docs", Some(vec!["docs"])),
-            (
-                "git add docs/a.md b.md && git commit --message=x && git push",
-                Some(vec!["docs/a.md", "b.md"]),
-            ),
-            (
-                "git -C sub add a.md; git -C sub commit -mx",
-                Some(vec!["sub/a.md"]),
-            ),
-            ("cargo fmt && git commit -m x", Some(vec![])),
-            ("git commit -am x", None),
-            ("git commit --all -m x", None),
-            ("git add -A && git commit -m x", None),
-            ("git add 'src/*.rs' && git commit -m x", None),
-            ("git add $files && git commit -m x", None),
-            ("git rm a.rs && git commit -m x", None),
-            ("git commit --pathspec-from-file=list", None),
-            ("git --git-dir .git commit -m x", None),
-        ] {
-            let runs = Reading::of(command, folder, None).runs;
-            let expected =
-                expected.map(|paths| paths.iter().map(|path| folder.join(path)).collect());
-            assert_eq!(named(&runs), expected, "{command}");
-        }
-    }
-}
+mod tests;

@@ -188,34 +188,37 @@ impl Writing<'_> {
             }
             judged => judged?,
         }
-        let stopped = match session.launch_id() {
-            Some(launch) => store.take_failure(launch)?.map_or(stopped.clone(), |why| {
-                format!("{stopped}\n\nThis session didn't restart, as it was to: {why}")
-            }),
-            None => stopped,
-        };
         let (by, now) = (session.conversation(), Utc::now());
         // Calls made at once, or again, are about one judgement.
-        if let Some(judgement) = store.asked_of_code(by, now)? {
-            return Ok(Told::Stopped {
-                reason: format!(
-                    "{stopped}\n\nJudgement {judgement} waits for its lane. {ANSWER} `lane` with \
-                     only the judgement returns `skill` again."
-                ),
-                skill: None,
-            });
-        }
-        let guide = Guide::new(self.scratch.map(Path::to_path_buf));
-        let work = Work::Code(early.work());
-        let asked = service::ask(store, &guide, by, work, Call::lane(), now)?;
-        Ok(Told::Stopped {
-            reason: format!(
-                "{stopped}\n\nIts lane is judged first, as judgement {}. `skill` comes with this \
-                 message. {ANSWER} TJ then moves this conversation to that lane's model, and the \
-                 same call goes through there.",
+        let (then, skill) = if let Some(judgement) = store.asked_of_code(by, now)? {
+            let then = format!(
+                "Judgement {judgement} waits for its lane. {ANSWER} `lane` with only the \
+                 judgement returns `skill` again."
+            );
+            (then, None)
+        } else {
+            let guide = Guide::new(self.scratch.map(Path::to_path_buf));
+            let work = Work::Code(early.work());
+            let asked = service::ask(store, &guide, by, work, Call::lane(), now)?;
+            let then = format!(
+                "Its lane is judged first, as judgement {}. `skill` comes with this message. \
+                 {ANSWER} TJ then moves this conversation to that lane's model, and the same call \
+                 goes through there.",
                 asked.judgement
-            ),
-            skill: Some(asked.skill),
+            );
+            (then, Some(asked.skill))
+        };
+        // Taken last, since it is told only once.
+        let failed = match session.launch_id() {
+            Some(launch) => store.take_failure(launch)?,
+            None => None,
+        };
+        let failed = failed.map_or_else(String::new, |why| {
+            format!("\n\nThis session didn't restart, as it was to: {why}")
+        });
+        Ok(Told::Stopped {
+            reason: format!("{stopped}{failed}\n\n{then}"),
+            skill,
         })
     }
 

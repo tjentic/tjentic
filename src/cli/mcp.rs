@@ -246,10 +246,10 @@ impl Name {
         let folders = &invocation.folders;
         let next = match self {
             _ if starts => gate::require_for_tool(folders, self.as_str()),
-            Self::Lane | Self::Create | Self::Watch => {
+            Self::Create | Self::Watch => {
                 gate::require_known_for_tool(folders, invocation.directory()?, self.as_str())
             }
-            Self::Wait | Self::Stop | Self::Note => Ok(Next::Start),
+            Self::Lane | Self::Wait | Self::Stop | Self::Note => Ok(Next::Start),
         };
         next.map_err(anyhow::Error::msg)
     }

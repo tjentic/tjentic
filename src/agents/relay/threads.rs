@@ -406,6 +406,19 @@ impl<'a> Threads<'a> {
         self.live.remove(&id);
     }
 
+    /// Close `id` while its turn runs on, in which a compaction would leave `standards` as the only
+    /// ones in its history.
+    pub(in crate::agents) fn close_running(&mut self, id: Uuid, standards: Option<&str>) {
+        if let Some(mut running) = self.live.remove(&id)
+            && let Err(error) = running.chat.closing(standards)
+        {
+            eprintln!(
+                "tj: recording this chat's standards: {}",
+                error.display_full()
+            );
+        }
+    }
+
     /// Release live launches first, then discard unanswered requests.
     pub(in crate::agents) fn shutdown(&mut self, discard: impl FnOnce()) {
         self.live.clear();

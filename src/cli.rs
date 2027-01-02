@@ -1111,7 +1111,6 @@ impl Action {
     /// This command as `tj <command>`, if it starts no session but asks the repository's gates.
     fn asks_gates(&self) -> Option<&'static str> {
         match self {
-            Self::Lane(_) => Some("lane"),
             Self::Items(items) if items.creates() => Some("item create"),
             Self::Sessions(sessions::Command::Link { .. }) => Some("sessions link"),
             Self::Workflow(Workflow::Register { .. }) => Some("register"),

@@ -290,6 +290,17 @@ impl<'a> Chat<'a> {
         recorded
     }
 
+    /// The chat closes while its turn runs on, and a compaction TJ won't hear of would leave only
+    /// `standards` in the client's history.
+    pub(super) fn closing(&mut self, standards: Option<&str>) -> Result<()> {
+        let left = digest(standards.unwrap_or_default());
+        let is_at_risk = |seen: &Vec<u8>| !seen.is_empty() && *seen != left;
+        if self.seen.as_ref().is_some_and(is_at_risk) {
+            self.record(None)?;
+        }
+        Ok(())
+    }
+
     fn record(&mut self, digest: Option<Vec<u8>>) -> Result<()> {
         self.relay.request(
             self.id,

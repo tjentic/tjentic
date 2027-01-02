@@ -40,6 +40,20 @@ pub struct Early {
     files: Vec<String>,
 }
 
+/// Whether `file` is a page, which is never code, whatever the repository's settings say of it.
+pub fn is_page(file: &str) -> bool {
+    Subject::of(file, &Paths::default()) == Subject::Documents
+}
+
+/// How the repository `launched` is in sets the gate. Where TJ can't tell, it warns, and says why
+/// it can't.
+pub fn mode(launched: &Path) -> (Mode, Option<ModeError>) {
+    match settings(launched) {
+        Ok(settings) => (Settings::unjudged_code(settings), None),
+        Err(error) => (Mode::Warn, Some(error)),
+    }
+}
+
 impl Early {
     /// Why a session whose work is at `stage`, and that `restarts` where it is due to, isn't to
     /// write code, if it isn't.
@@ -60,6 +74,7 @@ impl Early {
     ) -> Option<Self> {
         let files: Vec<String> = files
             .into_iter()
+            .filter(|file| !is_page(file))
             .filter(|file| {
                 let subject = Subject::of(file, paths);
                 matches!(subject, Subject::Code | Subject::CriticalCode)
@@ -85,16 +100,6 @@ impl Early {
             format!(" and {rest} more")
         };
         format!("Write {}{more}", named.join(", "))
-    }
-
-    /// Hold it to the gate as the repository `launched` is in sets it. Where TJ can't tell how it
-    /// is set, it warns, and says why it can't.
-    pub fn hold(self, launched: &Path) -> (Result<Option<Self>, Self>, Option<ModeError>) {
-        let (mode, failure) = match settings(launched) {
-            Ok(settings) => (Settings::unjudged_code(settings), None),
-            Err(error) => (Mode::Warn, Some(error)),
-        };
-        (mode.hold(self), failure)
     }
 }
 

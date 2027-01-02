@@ -25,6 +25,7 @@
 
 mod call;
 mod code;
+mod commit;
 mod kept;
 mod ship;
 
@@ -1265,6 +1266,7 @@ impl Launch {
         let Taken {
             step,
             files,
+            coming,
             unclear,
         } = doing.step(&lacking);
         let writing = code::Writing {
@@ -1273,7 +1275,8 @@ impl Launch {
             launched: &self.folder,
             scratch,
             writes: &writes,
-            step: &step,
+            files: &coming,
+            is_subagent: call.agent().subagent.is_some(),
         };
         // Before the skills, whose text the restart this leads to would have the agent read again.
         let code = match folders.map(|folders| writing.hold(folders)).transpose() {

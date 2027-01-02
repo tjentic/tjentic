@@ -634,11 +634,15 @@ impl<'a> Requests<'a> {
         })
     }
 
-    /// Whether TJ's own request is bringing the thread `id` its changed standards.
-    fn is_delivering(&self, id: Uuid) -> bool {
-        self.pending.values().any(|pending| {
-            matches!(pending, Pending::Delivery { update: Some(update), .. }
-                if update.thread() == id)
+    /// Whether a request Codex has yet to answer, TJ's own or a turn, is bringing the thread `id`
+    /// its changed standards.
+    fn is_bringing_standards(&self, id: Uuid) -> bool {
+        self.pending.values().any(|pending| match pending {
+            Pending::Delivery { update, .. } => {
+                update.as_ref().is_some_and(|update| update.thread() == id)
+            }
+            Pending::Update { update, .. } => update.thread() == id && update.standards().is_some(),
+            _ => false,
         })
     }
 
@@ -673,9 +677,16 @@ impl<'a> Requests<'a> {
     /// Give the thread `id` its changed standards again. Codex compacted it, which drops them and
     /// puts back those it loaded the thread with.
     fn compacted(&mut self, id: Uuid) {
+        // Until Codex answers, its history may hold either, so the record stays cleared.
+        if self.is_bringing_standards(id) {
+            return;
+        }
         if let Some(loaded) = self.loaded.get(&id) {
             if let Err(error) = self.threads.compacted(id, loaded.standards()) {
-                eprintln!("tj: recording this chat's standards: {error}");
+                eprintln!(
+                    "tj: recording this chat's standards: {}",
+                    error.display_full()
+                );
             }
             self.deliver(id);
         }
@@ -685,16 +696,13 @@ impl<'a> Requests<'a> {
     /// Codex starts a queued message by itself, so no request of the app carries them to it.
     // WORKAROUND(Codex 0.172.0, https://github.com/openai/codex/issues/19045): a loaded thread
     // keeps its old developer instructions, whatever a resume gives it, and a compaction puts them
-    // back. Remove, with `is_delivering`, `awaits_delivery`, `compacted`, `Pending::Delivery`,
-    // `Loaded::standards`, the same in `Threads` and `Chat`, and the refusal to queue a message that
-    // awaits standards, when a message queued before a resume runs with the developer instructions
-    // the resume named, before and after a compaction.
+    // back. Remove, with `is_bringing_standards`, `awaits_delivery`, `compacted`,
+    // `Pending::Delivery`, `Loaded::standards`, the same in `Threads` and `Chat`,
+    // `Threads::close_running`, `Chat::closing`, and the refusal to queue a message that awaits
+    // standards, when a message queued before a resume runs with the developer instructions the
+    // resume named, before and after a compaction.
     fn deliver(&mut self, id: Uuid) {
-        let is_turn_bringing = |pending: &Pending| {
-            matches!(pending, Pending::Update { update, .. }
-                if update.thread() == id && update.standards().is_some())
-        };
-        if self.is_delivering(id) || self.pending.values().any(is_turn_bringing) {
+        if self.is_bringing_standards(id) {
             return;
         }
         // The thread's next turn brings them otherwise.
@@ -781,7 +789,11 @@ impl<'a> Requests<'a> {
                 *pending = Pending::RetiredTurn;
             }
         }
-        self.threads.close(id);
+        let goes_on = self.is_running(id) || self.is_starting(id);
+        match self.loaded.get(&id) {
+            Some(loaded) if goes_on => self.threads.close_running(id, loaded.standards()),
+            _ => self.threads.close(id),
+        }
     }
 }
 

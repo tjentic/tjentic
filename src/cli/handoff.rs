@@ -25,7 +25,7 @@ use tj::{
         client::Client,
         item::handoff::{self, Decision, OfferError, State, Transfer, Work},
         lane::{
-            Lane, Reason,
+            Lane, Reason, Stated,
             judgement::{self, Answer, Call, Door, Judgement},
         },
         session::{self, Handle, Launch},
@@ -52,7 +52,7 @@ use uuid::Uuid;
 
 use super::{
     Invocation,
-    lane::{self, AskedExt as _, PlaceExt as _, SessionExt as _},
+    lane::{AskedExt as _, PlaceExt as _, SessionExt as _},
 };
 
 /// What comes before the model a tab opens on, where that isn't its lane's own.
@@ -345,12 +345,14 @@ impl Handoff {
                         title,
                         context: judgement::Context::Task,
                     },
-                    lane: lane::parse(&lane)?,
+                    lane: Lane::parse(&lane)?,
                     reason: Reason::new(&reason)?,
                 };
                 let terms = Terms {
-                    lane: answer.lane,
-                    reason: answer.reason.clone(),
+                    stated: Stated {
+                        lane: answer.lane,
+                        reason: answer.reason.clone(),
+                    },
                     own_model,
                 };
                 let offer = Some(assignment.clone());
@@ -369,8 +371,10 @@ impl Handoff {
                     );
                 };
                 let terms = Terms {
-                    lane: lane::parse(&lane)?,
-                    reason: Reason::new(&reason)?,
+                    stated: Stated {
+                        lane: Lane::parse(&lane)?,
+                        reason: Reason::new(&reason)?,
+                    },
                     own_model: self.own_model,
                 };
                 let assignment = self.assignment(invocation, caller)?;
@@ -450,15 +454,13 @@ impl Handoff {
         let transfer = &handoff.transfer;
         let id = transfer.id();
         let last = handoff.item.client();
-        let reason = Reason::new(&decision.reason)?;
         // The hash holds how it was asked: from which client, and whether to keep its own model.
         let (client, own_model) = <Client as strum::VariantArray>::VARIANTS
             .iter()
             .flat_map(|&from| [(from, false), (from, true)])
             .find(|&(from, own_model)| {
                 let terms = Terms {
-                    lane: decision.lane,
-                    reason: reason.clone(),
+                    stated: decision.stated.clone(),
                     own_model,
                 };
                 let hash = terms.hash(
@@ -472,7 +474,7 @@ impl Handoff {
             .unwrap_or((last, false));
         let asked = Asked {
             client,
-            lane: decision.lane,
+            lane: decision.stated.lane,
             own_model,
             own_client: transfer.requested().is_some() || handoff.copy_of.is_some(),
         };
@@ -492,10 +494,8 @@ impl Handoff {
 
 /// What an offer is made with, beside the work itself.
 pub(super) struct Terms {
-    /// The capability the work needs.
-    pub(super) lane: Lane,
-    /// Why.
-    pub(super) reason: Reason,
+    /// The capability the work needs, and why.
+    pub(super) stated: Stated,
     /// Whether it waits for its lane's own model.
     pub(super) own_model: bool,
 }
@@ -512,11 +512,11 @@ impl Terms {
         from: Option<Client>,
     ) -> String {
         let (lane, to, copy_of) = (
-            self.lane.to_string(),
+            self.stated.lane.to_string(),
             to.map_or_default(|to| to.native_id().to_string()),
             copy_of.map(|original| format!("copy-of-{original}")),
         );
-        let mut asked = vec![lane.as_str(), self.reason.as_str(), next, &to];
+        let mut asked = vec![lane.as_str(), self.stated.reason.as_str(), next, &to];
         if self.own_model {
             asked.push("own-model");
         }
@@ -804,15 +804,14 @@ impl Checked {
             Some(terms) => {
                 let asked = Asked {
                     client: self.client,
-                    lane: terms.lane,
+                    lane: terms.stated.lane,
                     own_model: terms.own_model,
                     own_client: self.to.is_some() || self.copy_of.is_some(),
                 };
                 let place = asked.place_now(folders, item.worktree())?;
                 let decision = Decision {
-                    lane: terms.lane,
+                    stated: terms.stated.clone(),
                     setting: place.setting.clone(),
-                    reason: terms.reason.as_str().to_owned(),
                 };
                 (
                     Handoff::prompt(&transfer, item, &place),
@@ -1081,11 +1080,11 @@ impl Opened {
     fn receipt(&self) -> serde_json::Value {
         let lane = self.handoff.decision.as_ref().map(|decision| {
             json!({
-                "lane": decision.lane.to_string(),
+                "lane": decision.stated.lane.to_string(),
                 "client": self.handoff.client.as_str(),
                 "model": decision.setting.family().to_string(),
                 "effort": decision.setting.effort().as_str(),
-                "reason": decision.reason,
+                "reason": decision.stated.reason.as_str(),
             })
         });
         let mut receipt = json!({
@@ -1107,7 +1106,7 @@ impl fmt::Display for Opened {
         let had = if self.now { "Opened" } else { "Already opened" };
         write!(f, "{had} \"{}\"", self.title)?;
         if let Some(decision) = &self.handoff.decision {
-            write!(f, " on {} · {}", decision.lane, decision.setting)?;
+            write!(f, " on {} · {}", decision.stated.lane, decision.setting)?;
         }
         if self.handoff.copy_of.is_some() {
             write!(f, ", as a copy of this conversation")?;
@@ -1181,10 +1180,10 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
                 "sender": transfer.sender().map(|sender| sender.to_string()),
                 "recipient": transfer.receiver().or(transfer.requested()).map(|h| h.native_id().to_string()),
                 "next_action": transfer.next_action(),
-                "lane": decision.as_ref().map(|d| d.lane.to_string()),
+                "lane": decision.as_ref().map(|d| d.stated.lane.to_string()),
                 "model": decision.as_ref().map(|d| d.setting.family().to_string()),
                 "effort": decision.as_ref().map(|d| d.setting.effort().as_str().to_owned()),
-                "reason": decision.as_ref().map(|d| d.reason.clone()),
+                "reason": decision.as_ref().map(|d| d.stated.reason.as_str()),
             })
         })
         .collect();
@@ -1227,7 +1226,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
         let lane = decision.as_ref().map_or_else(String::new, |d| {
             format!(
                 ", lane {} ({} at {})",
-                d.lane,
+                d.stated.lane,
                 d.setting.family(),
                 d.setting.effort().as_str()
             )

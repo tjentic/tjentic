@@ -1,7 +1,10 @@
 //! What the hook does before a call writes code: it asks the `[gates.lanes.code]` gate, and has
 //! the agent judge the code where that is the next stage of its work.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use chrono::Utc;
 use thiserror::Error;
@@ -15,24 +18,26 @@ use crate::{
             judgement::{Call, Work},
             service,
         },
-        review::subject::{Paths, Subject},
+        review::subject::Paths,
         session::{
             Handle,
-            restart::{Reason, ports::Restarts as _},
+            restart::{
+                Reason,
+                ports::{FindError, Restarts as _, SaveError},
+            },
         },
-        standards::step::Step,
     },
     folders::{Folders, UnknownError},
     gates::{
-        ModeError,
-        lanes::code::{ANSWER, Early, Why},
+        Mode, ModeError,
+        lanes::code::{self, ANSWER, Early, Why},
     },
     ipc::runtime::Runtime,
     project::{
         lanes::Guide,
         review::{self, ProceduresError},
     },
-    session::open,
+    session::open::{self, InsideError},
     sqlite::{OpenError, ReadError, Store},
     worktree::{DefaultBranchError, DiscoverError, GitError, Worktree},
 };
@@ -49,7 +54,11 @@ pub(super) enum CodeError {
     #[error("cannot tell what the session's work was judged")]
     Stage(#[from] open::FindError),
     #[error("cannot tell whether the session restarts")]
-    Restart(#[from] crate::domain::session::restart::ports::FindError),
+    Restart(#[from] FindError),
+    #[error("cannot tell whether the session was to restart and didn't")]
+    Failed(#[from] SaveError),
+    #[error("cannot tell whether TJ opened the conversation")]
+    Inside(#[from] InsideError),
     #[error("cannot tell whether the code was already to be judged")]
     Asked(#[from] ReadError),
     #[error("cannot have the code judged")]
@@ -89,7 +98,10 @@ pub(super) struct Writing<'a> {
     pub(super) scratch: Option<&'a Path>,
     /// What the call writes itself, apart from what a commit in it holds.
     pub(super) writes: &'a [PathBuf],
-    pub(super) step: &'a Step,
+    /// Each file it writes or can commit, from its repository's root.
+    pub(super) files: &'a BTreeSet<String>,
+    /// Whether a subagent of the client's own makes it, which shares the conversation's ID.
+    pub(super) is_subagent: bool,
 }
 
 impl Writing<'_> {
@@ -99,8 +111,11 @@ impl Writing<'_> {
         folders: &Folders,
     ) -> Result<(Option<Told>, Option<ModeError>), CodeError> {
         // Most calls write no code, and those needn't wait for TJ's store.
-        let is_page = |file| Subject::of(file, &Paths::default()) == Subject::Documents;
-        if self.step.files().all(is_page) {
+        if self.files.iter().all(|file| code::is_page(file)) {
+            return Ok((None, None));
+        }
+        let (mode, failure) = code::mode(self.launched);
+        if mode == Mode::Off {
             return Ok((None, None));
         }
         let id = Uuid::parse_str(self.conversation).map_err(CodeError::Conversation)?;
@@ -119,26 +134,22 @@ impl Writing<'_> {
             return Ok((None, None));
         };
         let ignored = self.ignored()?;
-        let files = self
-            .step
-            .files()
-            .filter(|file| !ignored.iter().any(|ignored| ignored == file));
-        let Some(early) = Early::find(why, files, &self.designs()?) else {
+        let files = self.files.iter().filter(|file| !ignored.contains(file));
+        let Some(early) = Early::find(why, files.map(String::as_str), &self.designs()?) else {
             return Ok((None, None));
         };
-        let (held, failure) = early.hold(self.launched);
-        let told = match held {
+        let told = match mode.hold(early) {
             Ok(None) => None,
             Ok(Some(early)) => Some(Told::Warned(format!(
                 "TJ let this call through, but {early}{}",
                 match early.reason() {
-                    Why::Unjudged(_) if !session.is_subagent() =>
+                    Why::Unjudged(_) if !self.is_subagent && !session.is_subagent() =>
                         " Before you write more, call `lane` with the code as the work, so that it \
                          runs on its own lane's model.",
                     _ => "",
                 }
             ))),
-            Err(early) => Some(self.stop(&early, &session, &mut store)?),
+            Err(early) => Some(self.stop(&early, &session, folders, &mut store)?),
         };
         Ok((told, failure))
     }
@@ -148,6 +159,7 @@ impl Writing<'_> {
         &self,
         early: &Early,
         session: &open::Session,
+        folders: &Folders,
         store: &mut Store,
     ) -> Result<Told, CodeError> {
         let stopped = format!("TJ stopped this call before it ran: {early}");
@@ -157,7 +169,7 @@ impl Writing<'_> {
                 skill: None,
             });
         }
-        if session.is_subagent() {
+        if self.is_subagent || session.is_subagent() {
             return Ok(Told::Stopped {
                 reason: format!(
                     "{stopped} A subagent on this lane writes none: finish your task without it, \
@@ -167,28 +179,46 @@ impl Writing<'_> {
                 skill: None,
             });
         }
+        match session.refuse_inside(folders) {
+            Err(inside @ InsideError::Inside { .. }) => {
+                return Ok(Told::Stopped {
+                    reason: format!("{stopped} Its lane can't be judged here: {inside}."),
+                    skill: None,
+                });
+            }
+            judged => judged?,
+        }
         let (by, now) = (session.conversation(), Utc::now());
         // Calls made at once, or again, are about one judgement.
-        if let Some(judgement) = store.asked_of_code(by, now)? {
-            return Ok(Told::Stopped {
-                reason: format!(
-                    "{stopped}\n\nJudgement {judgement} waits for its lane. {ANSWER} `lane` with \
-                     only the judgement returns `skill` again."
-                ),
-                skill: None,
-            });
-        }
-        let guide = Guide::new(self.scratch.map(Path::to_path_buf));
-        let work = Work::Code(early.work());
-        let asked = service::ask(store, &guide, by, work, Call::lane(), now)?;
-        Ok(Told::Stopped {
-            reason: format!(
-                "{stopped}\n\nIts lane is judged first, as judgement {}. `skill` comes with this \
-                 message. {ANSWER} TJ then moves this conversation to that lane's model, and the \
-                 same call goes through there.",
+        let (then, skill) = if let Some(judgement) = store.asked_of_code(by, now)? {
+            let then = format!(
+                "Judgement {judgement} waits for its lane. {ANSWER} `lane` with only the \
+                 judgement returns `skill` again."
+            );
+            (then, None)
+        } else {
+            let guide = Guide::new(self.scratch.map(Path::to_path_buf));
+            let work = Work::Code(early.work());
+            let asked = service::ask(store, &guide, by, work, Call::lane(), now)?;
+            let then = format!(
+                "Its lane is judged first, as judgement {}. `skill` comes with this message. \
+                 {ANSWER} TJ then moves this conversation to that lane's model, and the same call \
+                 goes through there.",
                 asked.judgement
-            ),
-            skill: Some(asked.skill),
+            );
+            (then, Some(asked.skill))
+        };
+        // Taken last, since it is told only once.
+        let failed = match session.launch_id() {
+            Some(launch) => store.take_failure(launch)?,
+            None => None,
+        };
+        let failed = failed.map_or_else(String::new, |why| {
+            format!("\n\nThis session didn't restart, as it was to: {why}")
+        });
+        Ok(Told::Stopped {
+            reason: format!("{stopped}{failed}\n\n{then}"),
+            skill,
         })
     }
 
@@ -196,7 +226,9 @@ impl Writing<'_> {
     /// step has for them.
     fn ignored(&self) -> Result<Vec<String>, CodeError> {
         let mut ignored = Vec::new();
-        for file in self.writes {
+        // A link's target is another file, which Git may track.
+        let written = self.writes.iter().cloned();
+        for file in written.chain(self.writes.iter().filter_map(|file| file.linked())) {
             let place = file.in_repository();
             let (Some(name), Some(folder)) = (place.map(|place| place.path), file.existing())
             else {

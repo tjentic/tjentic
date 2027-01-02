@@ -1,7 +1,7 @@
 //! What a client tells its hook of a call or a message, and what that comes to.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Component, Path, PathBuf},
 };
@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
+use super::commit::Named;
 use crate::{
     agents::relay::threads::offers_handoff,
     app,
@@ -126,6 +127,9 @@ pub(super) struct Taken {
     pub(super) step: Step,
     /// The files it writes, or commits, in any repository.
     pub(super) files: Vec<PathBuf>,
+    /// Each file it writes itself or that its commit can hold, from its repository's root, without
+    /// the rest of what the repository has changed.
+    pub(super) coming: BTreeSet<String>,
     /// What can't be told, beside which the rest still counts.
     pub(super) unclear: Vec<StepError>,
 }
@@ -435,20 +439,24 @@ impl Doing {
             failures.push(StepError::Unplaced);
         }
         let mut changes = Changes::default();
+        let mut coming = BTreeSet::new();
         for file in &self.reading.writes {
             let linked = file.linked().and_then(|file| file.in_repository());
             let named = [file.as_named(), file.in_repository(), linked];
             let added = self.added.get(file).map_or("", String::as_str);
             for place in named.into_iter().flatten() {
+                coming.insert(place.path.clone());
                 changes.add(place, added);
             }
         }
         let mut folders = self.reading.commits;
         folders.sort();
         folders.dedup();
+        let named = Named::of(&self.reading.runs);
         for folder in folders {
-            match folder.uncommitted(skills) {
-                Ok(changed) => {
+            match folder.uncommitted(skills, named.as_ref()) {
+                Ok((changed, committed)) => {
+                    coming.extend(committed);
                     for (place, added) in changed {
                         changes.add(place, &added);
                     }
@@ -469,6 +477,7 @@ impl Doing {
         Taken {
             step,
             files,
+            coming,
             unclear: failures,
         }
     }
@@ -481,6 +490,9 @@ pub(super) struct Place {
     /// From the root, with `/` between its folders.
     pub(super) path: String,
 }
+
+/// What a repository has changed, with what each file gained, and the names of those a commit holds.
+type Uncommitted = (Vec<(Place, String)>, Vec<String>);
 
 /// What a step adds to each file, by the checkout it is in.
 #[derive(Default)]
@@ -534,12 +546,17 @@ pub(super) impl Path {
     /// It in the repository whose checkout holds it. `None` for one outside any, or in Git's own
     /// folder.
     fn in_repository(&self) -> Option<Place> {
+        self.placed()?.as_named()
+    }
+
+    /// It with the links that lead to its folder followed.
+    fn placed(&self) -> Option<PathBuf> {
         // The folders that exist are followed through their links, as writing the file does.
         let (real, rest) = self.parent()?.ancestors().find_map(|folder| {
             let real = dunce::canonicalize(folder).ok()?;
             Some((real, self.strip_prefix(folder).ok()?))
         })?;
-        real.join(rest).as_named()
+        Some(real.join(rest))
     }
 
     /// As [`Self::in_repository`], with the names of the links that lead to it instead of theirs.
@@ -597,21 +614,58 @@ pub(super) impl Path {
         Worktree::discover_if_in_git(self)
     }
 
+    /// Whether staging it stages the whole repository `worktree` is a checkout of or, by its name
+    /// from the root, `file`. One in another repository stages nothing of this one's.
+    fn stages(&self, file: &str, worktree: &Worktree) -> bool {
+        let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let root = real(worktree.root());
+        let Some(placed) = self.placed() else {
+            return true;
+        };
+        if root.starts_with(&placed) || root.starts_with(real(self)) {
+            return true;
+        }
+        placed.as_named().is_some_and(|named| {
+            named.root == root
+                && file
+                    .strip_prefix(&named.path)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    }
+
     /// The files its repository has changed since the last commit, with what each gained where one
-    /// of `skills` asks. None for a folder that no worktree holds.
-    fn uncommitted(&self, skills: &Selected) -> Result<Vec<(Place, String)>, StepError> {
+    /// of `skills` asks, and the names of those that a command's commits hold, which are all of them
+    /// where `named` is `None`. None for a folder that no worktree holds.
+    fn uncommitted(
+        &self,
+        skills: &Selected,
+        named: Option<&Named>,
+    ) -> Result<Uncommitted, StepError> {
         let folder = || self.to_path_buf();
         let worktree = self.worktree().map_err(|source| StepError::Repository {
             folder: folder(),
             source,
         })?;
         let Some(worktree) = worktree else {
-            return Ok(Vec::new());
+            return Ok(Uncommitted::default());
         };
-        let changed = worktree.changed().map_err(|source| StepError::Changed {
+        let failed = |source| StepError::Changed {
             folder: folder(),
             source,
-        })?;
+        };
+        let changed = worktree.changed().map_err(failed)?;
+        let committed = match named {
+            None => changed.clone(),
+            Some(named) => {
+                let stages =
+                    |file: &&String| named.paths.iter().any(|path| path.stages(file, &worktree));
+                let mut committed: Vec<String> = changed.iter().filter(stages).cloned().collect();
+                if named.takes_staged {
+                    committed.extend(worktree.staged().map_err(failed)?);
+                }
+                committed
+            }
+        };
         let place = |path: String| {
             let added = if skills.asks_for_text(&path) {
                 let before = worktree.committed(&path).unwrap_or_default();
@@ -623,7 +677,7 @@ pub(super) impl Path {
             let root = worktree.root().to_path_buf();
             (Place { root, path }, added)
         };
-        Ok(changed.into_iter().map(place).collect())
+        Ok((changed.into_iter().map(place).collect(), committed))
     }
 }
 

@@ -10,7 +10,7 @@ use tj::{
     domain::{
         item::handoff::TabTitle,
         lane::{
-            Reason,
+            Lane, Reason, Stated,
             judgement::{Answer, Call, Context, Door, Place, Work},
         },
         session::Handle,
@@ -27,7 +27,7 @@ use uuid::Uuid;
 use super::{
     Invocation,
     handoff::{Assignment, Opener, Terms, lane_help, title_help},
-    lane::{self, SessionExt as _},
+    lane::SessionExt as _,
 };
 
 /// Why a person's copy has the lane they gave it, when they don't say.
@@ -146,7 +146,7 @@ impl Arguments {
         };
         let answer = Answer {
             place,
-            lane: lane::parse(&lane)?,
+            lane: Lane::parse(&lane)?,
             reason: Reason::new(&reason)?,
         };
         let judgement = TypedUuid::from_untyped_uuid(judgement);
@@ -189,8 +189,10 @@ impl Arguments {
             .as_deref()
             .map(|lane| {
                 Ok::<_, anyhow::Error>(Terms {
-                    lane: lane::parse(lane)?,
-                    reason: Reason::new(self.reason.as_deref().unwrap_or(BY_HAND))?,
+                    stated: Stated {
+                        lane: Lane::parse(lane)?,
+                        reason: Reason::new(self.reason.as_deref().unwrap_or(BY_HAND))?,
+                    },
                     own_model: false,
                 })
             })

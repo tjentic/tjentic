@@ -242,7 +242,7 @@ fn claude_loads_the_memory_notes_but_cannot_write_them_even_when_it_asks_for_not
 
 /// `tj codex` in `folder` for `profile`, with plugins from `github`, through a wrapper that runs
 /// the real `codex` in print mode with TJ's arguments, and passes TJ's own app-servers through.
-fn launch_codex(profile: &Profile, github: &GitHub, folder: &Path) {
+pub(super) fn launch_codex(profile: &Profile, github: &GitHub, folder: &Path) {
     let real = which::which("codex").expect("the pinned Codex on PATH");
     let wrapper = profile.bin().join("codex");
     fs::write(

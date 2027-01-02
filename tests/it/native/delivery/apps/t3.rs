@@ -607,6 +607,24 @@ fn delay(profile: &Profile, part: &str) {
 
 /// Hold a request as [`delay`] does, and release it changed by the `sed` script `change`.
 fn rewrite(profile: &Profile, part: &str, change: &str) {
+    let cases = format!(
+        r#"*'{part}'*) held=$line; continue ;;
+        *'"method":"test/release"'*) line=$(printf '%s\n' "$held" | sed '{change}') ;;"#
+    );
+    intercept(profile, &cases);
+}
+
+/// Have Codex refuse TJ's own request each time it brings a chat its changed standards.
+fn refuse_standards(profile: &Profile) {
+    // It has no item without a type.
+    intercept(
+        profile,
+        r#"*'"method":"thread/inject_items"'*) line=$(printf '%s\n' "$line" | sed 's/"items":\[/&{},/') ;;"#,
+    );
+}
+
+/// Run each request between the relay and Codex through the shell's `cases`, which can change it.
+fn intercept(profile: &Profile, cases: &str) {
     use std::os::unix::fs::PermissionsExt as _;
     let real = which::which("codex").unwrap();
     let wrapper = profile.bin().join("codex");
@@ -617,8 +635,7 @@ fn rewrite(profile: &Profile, part: &str, change: &str) {
 if [ "$2" != "--listen" ]; then exec '{0}' "$@"; fi
 while IFS= read -r line; do
     case "$line" in
-        *'{part}'*) held=$line; continue ;;
-        *'"method":"test/release"'*) line=$(printf '%s\n' "$held" | sed '{change}') ;;
+        {cases}
     esac
     printf '%s\n' "$line"
 done | '{0}' "$@"
@@ -969,6 +986,60 @@ fn a_chat_closed_during_a_turn_keeps_its_changed_standards_as_it_compacts() {
         let request = model.request_with("Keep going").unwrap();
         assert!(follows(&request, "unpicked", "notes"), "{ends_first}");
     }
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_compaction_counts_no_standards_as_given_while_others_are_on_their_way() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    delay(&profile, r#""method":"thread/inject_items""#);
+    let (mut app, resume, running) = change_standards_of_a_running_chat(&model, &profile, &github);
+    let id = &resume["threadId"];
+    drop(running);
+    app.until(|m| m["method"] == "turn/completed");
+    app.call("thread/compact/start", &json!({"threadId":id}));
+    app.until(|m| m["method"] == "turn/completed");
+    app.call("thread/unsubscribe", &json!({"threadId":id}));
+    project(&profile, "notes");
+    app.call("thread/resume", &resume);
+
+    // The standards the chat closed on reach its history only now.
+    app.send(&json!({"method":"test/release"}));
+    app.call("thread/loaded/list", &json!({}));
+    app.turn(id, "Keep going");
+
+    let request = model.request_with("Keep going").unwrap();
+    assert!(follows(&request, "notes", "unpicked"));
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_reopened_after_a_compaction_gets_nothing_it_has_already() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    refuse_standards(&profile);
+    let (mut app, resume, running) = change_standards_of_a_running_chat(&model, &profile, &github);
+    let id = &resume["threadId"];
+    drop(running);
+    app.until(|m| m["method"] == "turn/completed");
+    project(&profile, "notes");
+    app.call("thread/resume", &resume);
+
+    // Codex puts back the standards of `notes`, which it loaded the thread with.
+    app.call("thread/compact/start", &json!({"threadId":id}));
+    app.until(|m| m["method"] == "turn/completed");
+    app.call("thread/unsubscribe", &json!({"threadId":id}));
+    app.call("thread/resume", &resume);
+    app.turn(id, "Keep going");
+
+    let request = model.request_with("Keep going").unwrap();
+    let only = format!("notes: {}", super::ALWAYS);
+    assert_eq!(super::occurrences(&request, &only), 1);
 }
 
 /// Whether the standards of the plugin `current` are the last that `request` holds, after any of

@@ -292,7 +292,8 @@ fn given_and_judged_after_clear(later: bool) {
         "$TJ" watch --once > "$out/watched"
         # Taking an item over asks no gate, so one this build doesn't know doesn't stop it.
         printf '[gates.reviews.stale]\nmode = "refuse"\n' >> .tjentic/config.toml
-        git commit --quiet --all -m 'Add a gate'
+        git -c user.name=test -c user.email=test@example.invalid \
+            commit --quiet --all -m 'Add a gate' || exit
         git branch --quiet -f main
         {clear}
         judgement="$(sed 's/.*with the judgement \([^,]*\),.*/\1/' "$out/watched")"

@@ -80,6 +80,9 @@ const WARNED: &str = "[gates.lanes.code]";
 /// The stack an answer gets, since a command nested thousands deep is read recursively.
 const STACK: usize = 64 * 1024 * 1024;
 
+/// The most bytes of a script an agent saved that are read.
+const SCRIPT: u64 = 1024 * 1024;
+
 /// How much of the skills an agent opened goes in one answer after a compaction, in UTF-16 units.
 /// Claude [cuts](https://code.claude.com/docs/en/hooks#json-output) what a hook adds at 10,000, and
 /// [`GIVEN_BACK`] goes with it.
@@ -360,6 +363,8 @@ enum HookError {
     Had(#[source] io::Error),
     #[error("cannot record which skills the agent has had")]
     Record(#[source] io::Error),
+    #[error("cannot tell or record which files agents have saved")]
+    Saved(#[source] io::Error),
     #[error("cannot give the text of {skill}")]
     Text {
         skill: String,
@@ -402,9 +407,11 @@ enum HookError {
 struct Answer {
     printed: Option<Value>,
     /// The skills the agent has had once it gets this, by name, with their record.
-    given: Option<(Had, Vec<String>)>,
+    given: Option<(Record, Vec<String>)>,
     /// Those of them that only a compaction gives back, with the conversation's own record.
-    opened: Option<(Had, Vec<String>)>,
+    opened: Option<(Record, Vec<String>)>,
+    /// The files the call writes if it goes ahead, with the launch's record of them.
+    saved: Option<(Record, Vec<String>)>,
     /// The first thing that went wrong, for `tj report`.
     failure: Option<Box<dyn StdError + Send + Sync>>,
 }
@@ -431,6 +438,9 @@ pub fn answer(
         in_time(move || decide(carrier, &path, part, &input, home.as_deref(), own.as_ref()))
             .flatten()
             .and_then(|answer| {
+                if let Some((saved, files)) = &answer.saved {
+                    saved.add(files).map_err(HookError::Saved)?;
+                }
                 // Only now that it is in time, and before the call is stopped: one that couldn't be
                 // recorded would be stopped for ever.
                 if let Some((had, skills)) = &answer.given {
@@ -515,7 +525,8 @@ fn decide(
     folders: Option<&Folders>,
 ) -> Result<Answer, HookError> {
     let call: Call = serde_json::from_slice(input).map_err(HookError::Call)?;
-    let (had, scratch) = (Had::of(launch, &call), launch.parent());
+    let (had, saved) = (Record::had(launch, &call), Record::saved(launch));
+    let scratch = launch.parent();
     if call.hook_event_name == "PostCompact" {
         had.forget().map_err(HookError::Record)?;
         return Ok(Answer::default());
@@ -525,7 +536,7 @@ fn decide(
     // No client tells its hook that a subagent goes on after a compaction.
     let opened = state
         .filter(|_| call.agent_id.is_none())
-        .map(|state| Had::of_conversation(state, &call.session_id));
+        .map(|state| Record::opened(state, &call.session_id));
     if call.hook_event_name == "SessionStart" {
         return match (call.source, opened, state) {
             (Some(Source::Compact), Some(opened), _) => launch.give_back(&opened, part),
@@ -564,7 +575,8 @@ fn decide(
         });
     }
     let command = arguments.command.as_deref().unwrap_or_default();
-    let reading = call.reading(&arguments, home);
+    let files = saved.read().map_err(HookError::Saved)?;
+    let reading = call.reading(&arguments, home, &|script| script.saved(&files));
     // Those it reads itself, which the agent has had only if it runs.
     let mut given: Vec<String> = launch
         .skills
@@ -572,8 +584,14 @@ fn decide(
         .filter(|skill| reading.names(command, skill.file()))
         .map(ToString::to_string)
         .collect();
-    let mut failures = Vec::new();
     let writes = reading.writes.clone();
+    let mut new: Vec<String> = writes
+        .iter()
+        .filter_map(|file| file.to_str())
+        .filter(|file| !files.contains(*file) && !file.contains('\n'))
+        .map(str::to_owned)
+        .collect();
+    let mut failures = Vec::new();
     let (step, coming) = step(reading, &mut failures);
     let known = had.read().map_err(HookError::Had)?;
     let mut warnings = Vec::new();
@@ -628,6 +646,7 @@ fn decide(
                 });
                 if let Some(unread) = unread {
                     given = unread.skills().map(ToString::to_string).collect();
+                    new.clear();
                     let (refusal, texts) = (Refusal(unread).to_string(), texts.to_string());
                     stopped = Some(carrier.refuse(&refusal, Some(&texts)));
                     // The same call comes again and tells of these then, so this one needn't keep
@@ -643,6 +662,7 @@ fn decide(
         printed: stopped.or(warned).map(printed),
         opened: remembered(&given),
         given: Some((had, given)),
+        saved: Some((saved, new)),
         failure: failures.into_iter().next().map(Into::into),
     })
 }
@@ -656,7 +676,7 @@ fn printed(mut said: Value) -> Value {
 impl Launch {
     /// The answer after a compaction: the text of its skills that cover no step and are in
     /// `opened`, or only its part `part`.
-    fn give_back(&self, opened: &Had, part: Option<usize>) -> Result<Answer, HookError> {
+    fn give_back(&self, opened: &Record, part: Option<usize>) -> Result<Answer, HookError> {
         let opened = opened.read().map_err(HookError::Had)?;
         let mut failures = Vec::new();
         let texts: Vec<String> = self
@@ -688,11 +708,11 @@ impl Launch {
 
     /// The answer as a copy of a conversation starts, which has the text of what the original
     /// opened: `opened`, the copy's own record in `state`, takes the original's in.
-    fn take_over(&self, opened: Had, state: &Path) -> Result<Answer, HookError> {
+    fn take_over(&self, opened: Record, state: &Path) -> Result<Answer, HookError> {
         let Some(original) = self.copy_of else {
             return Ok(Answer::default());
         };
-        let original = Had::of_conversation(state, &original.native_id().to_string());
+        let original = Record::opened(state, &original.native_id().to_string());
         let skills = original.read().map_err(HookError::Had)?;
         Ok(Answer {
             opened: Some((opened, skills.into_iter().collect())),
@@ -784,13 +804,18 @@ impl Skills {
 }
 
 impl Call {
-    /// What the call writes and runs.
-    fn reading(&self, arguments: &Input, home: Option<&Path>) -> Reading {
+    /// What the call writes and runs, with the `scripts` it runs by name, as [`Reading::of`] has them.
+    fn reading(
+        &self,
+        arguments: &Input,
+        home: Option<&Path>,
+        scripts: &dyn Fn(&Path) -> Option<String>,
+    ) -> Reading {
         let tool = self.tool_name.as_deref().unwrap_or_default();
         let command = arguments.command.as_deref().unwrap_or_default();
         match tool {
             "apply_patch" => Reading::of_patch(command, &self.cwd),
-            _ if arguments.command.is_some() => Reading::of(command, &self.cwd, home),
+            _ if arguments.command.is_some() => Reading::of(command, &self.cwd, home, scripts),
             _ => {
                 let file = arguments.file_path.iter().chain(&arguments.notebook_path);
                 let run = TOOLS.iter().filter(|(name, _)| *name == tool);
@@ -858,6 +883,22 @@ fn step(reading: Reading, failures: &mut Vec<HookError>) -> (Step, BTreeSet<Stri
 /// A path that may not exist yet.
 #[ext(PathExt)]
 impl Path {
+    /// The text of the file, if it is one of `files`, however its folders are spelled, and no longer
+    /// than [`SCRIPT`].
+    fn saved(&self, files: &HashSet<String>) -> Option<String> {
+        let real = dunce::canonicalize(self).ok()?;
+        let named = |file: &String| {
+            let file = Path::new(file);
+            file == self
+                || file.file_name() == self.file_name()
+                    && dunce::canonicalize(file).is_ok_and(|file| file == real)
+        };
+        let size = fs::metadata(&real).ok()?.len();
+        (files.iter().any(named) && size <= SCRIPT)
+            .then(|| fs::read_to_string(&real).ok())
+            .flatten()
+    }
+
     /// It from the root of the repository whose checkout holds it, with `/` between its folders.
     /// `None` for one outside any, or in Git's own folder.
     fn in_repository(&self) -> Option<String> {
@@ -956,20 +997,25 @@ impl Path {
     }
 }
 
-/// The skills one agent of one conversation has had, by name, a line each in a file of its own.
-/// A subagent starts without what its parent read, so it has its own.
-struct Had(PathBuf);
+/// What the hook remembers from one call to the next: names, a line each in a file of their own.
+struct Record(PathBuf);
 
-impl Had {
-    /// Those the main agent of the conversation `session_id` opened in any launch, kept in TJ's
+impl Record {
+    /// The skills the main agent of the conversation `session_id` opened in any launch, kept in TJ's
     /// `state` folder, since a conversation keeps their text when it is closed and resumed.
-    fn of_conversation(state: &Path, session_id: &str) -> Self {
+    fn opened(state: &Path, session_id: &str) -> Self {
         let name = Uuid::new_v5(&Uuid::NAMESPACE_OID, session_id.as_bytes());
         Self(state.join("opened-skills").join(name.to_string()))
     }
 
-    /// Those of the agent that makes `call` in this launch, kept beside `launch`.
-    fn of(launch: &Path, call: &Call) -> Self {
+    /// The files agents of this launch saved, by path, kept beside `launch`.
+    fn saved(launch: &Path) -> Self {
+        Self(launch.with_file_name("saved"))
+    }
+
+    /// The skills the agent that makes `call` has had in this launch, kept beside `launch`. A
+    /// subagent starts without what its parent read, so it has its own.
+    fn had(launch: &Path, call: &Call) -> Self {
         // Clients choose these names, so the file's is made from them.
         let agent = format!(
             "{}\n{}",
@@ -988,12 +1034,12 @@ impl Had {
         }
     }
 
-    /// Add `skills` in one write, since an agent's calls can run together.
-    fn add(&self, skills: &[String]) -> io::Result<()> {
-        if skills.is_empty() {
+    /// Add `names` in one write, since an agent's calls can run together.
+    fn add(&self, names: &[String]) -> io::Result<()> {
+        if names.is_empty() {
             return Ok(());
         }
-        let lines = skills.join("\n") + "\n";
+        let lines = names.join("\n") + "\n";
         let mut file = OpenOptions::new().create(true).append(true).open(&self.0)?;
         file.write_all(lines.as_bytes())
     }

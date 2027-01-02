@@ -42,7 +42,7 @@ fn a_commit_takes_in_what_its_command_names_or_else_anything_changed() {
         ("git commit --pathspec-from-file=list", None),
         ("git --git-dir .git commit -m x", None),
     ] {
-        let runs = Reading::of(command, folder, None).runs;
+        let runs = Reading::of(command, folder, None, &|_| None).runs;
         let expected = expected.map(|(paths, takes_staged)| Named {
             paths: paths.iter().map(|path| folder.join(path)).collect(),
             takes_staged,

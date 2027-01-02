@@ -10,7 +10,7 @@
 
 ### In 30 seconds
 
-- A small review finding stops becoming an item of its own. It waits for the merge, and what is left joins one list for its part of the code.
+- A small review finding stops becoming an item of its own. It waits for the merge. If TJ would file it today and it is still open, it joins one list for its part of the code.
 - TJ stops a repeat before it is filed, even when the words differ.
 - TJ closes an item once it can prove that a merge finished it.
 
@@ -33,7 +33,7 @@ On 2 January 2027 this repository had 331 open items. They were all read and sor
 
 ## 2. Goals
 
-1. **One list for small findings.** Those still open after a merge sit together by part of the code, so one pull request can clear many.
+1. **One list for small findings.** The ones TJ files today, if still open after the merge, sit together by part of the code. One pull request can clear many.
 2. **Nothing filed twice** without its filer saying how it differs.
 3. **Finished work leaves the list by itself.** Nobody has to ask for a clean-up.
 
@@ -59,13 +59,14 @@ On 2 January 2027 this repository had 331 open items. They were all read and sor
 ## 5. Done when
 
 1. A small finding raised in round 1 and fixed in round 2 never becomes an item.
-2. Two merged pull requests that leave five small findings in one part leave one open item, which holds each of the five once, also when two reviews run at the same time.
+2. Two merged pull requests that leave five small findings in one part leave one open item, which holds each of the five once, also when two reviews run at the same time on one computer.
 3. Filing #1068 again names #542 and files nothing. Saying how it differs files it.
 4. Filing an item that closed in the last 14 days again names the closed one.
-5. After a merge into the default branch that meets every line of an item's "done when", the item is closed, with a comment that names the pull request and the code for each line.
-6. An item with a line that is unmet or unproven stays open, with no comment.
-7. A merge into any other branch closes nothing.
-8. With no model to be had, filing falls back to today's check, and nothing is closed.
+5. After a merge, an item whose every "done when" line TJ can prove on the default branch is closed, with a comment that names the pull request and the code for each line.
+6. An item with a line that is unmet or unproven, or with no "done when", stays open with no comment.
+7. A merge that was undone, or that went into another branch, closes nothing.
+8. A pull request that fixes part of a list leaves the other findings on an open list.
+9. With no model to be had, filing falls back to today's check, and nothing is closed.
 
 ---
 
@@ -73,9 +74,13 @@ On 2 January 2027 this repository had 331 open items. They were all read and sor
 
 **Full.** TJ would close items by itself, which changes what it may do (control), and `git revert` doesn't reopen one or take back a comment (reversibility). It is large: three new behaviours.
 
-It replaces part of two accepted decisions, so accepting this page accepts that too:
+It replaces parts of two accepted designs, so accepting this page accepts that too:
 
-- [Re-reviews](../re-reviews/requirements.md#2-goals) goal 4 and the [review gate](../review-gate/requirements.md)'s requirement 4 have TJ file a small finding at once, as an item of its own. Here it files the same findings, later and together.
+| Accepted today | Here |
+| --- | --- |
+| TJ files a small finding at once: [re-reviews](../re-reviews/requirements.md#2-goals) goal 4, and the [review gate](../review-gate/requirements.md)'s requirement 4 | It files the same findings, after the merge |
+| One item for each pull request, file and rule: the review gate's [D17 and D18](../review-gate/design.md#3-decisions) | One list for each part |
+| A round gives a verdict on every open finding: re-reviews goal 2 | On every blocking one. A small one without a verdict stays open |
 
 ---
 

@@ -20,13 +20,14 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        from=$(cat Cargo.lock Cargo.toml rust-toolchain.toml | git hash-object --stdin)
+        # Named for the debug information below, which the crates are built with too.
+        echo "key=cargo-line-tables-$ImageOS-$RUNNER_ARCH-$from" >> "$GITHUB_OUTPUT"
         # A backtrace needs only the line tables, and the rest of the debug information takes time to
         # build and nearly half of the cache.
-        debug=CARGO_PROFILE_DEV_DEBUG=line-tables-only
-        from=$({ echo "$debug"; cat Cargo.lock Cargo.toml rust-toolchain.toml; } | git hash-object --stdin)
-        echo "key=cargo-$ImageOS-$RUNNER_ARCH-$from" >> "$GITHUB_OUTPUT"
+        echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only" >> "$GITHUB_ENV"
         # An incremental build helps only a second build of tj itself.
-        printf '%s\n' "$debug" CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
+        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
     - name: Restore the built dependencies
       id: restored
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

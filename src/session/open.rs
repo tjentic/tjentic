@@ -325,11 +325,19 @@ impl Session {
         {
             return Ok(Some(Stage::on(lane)));
         }
-        let mut conversations = vec![self.conversation];
-        if let Some(tab) = self.own_tab(folders)? {
-            conversations.extend(store.had(tab)?);
+        // One the user went back to has its own, whatever its tab did meanwhile.
+        if let Some(stage) = store.stage(self.conversation)? {
+            return Ok(Some(stage));
         }
-        Ok(store.stage(&conversations)?)
+        let Some(tab) = self.own_tab(folders)? else {
+            return Ok(None);
+        };
+        for before in store.had(tab)?.into_iter().rev() {
+            if let Some(stage) = store.stage(before)? {
+                return Ok(Some(stage));
+            }
+        }
+        Ok(None)
     }
 
     /// Refuse it `item` when that belongs to a conversation it is a copy of, or that one is, and

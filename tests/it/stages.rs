@@ -107,7 +107,7 @@ fn a_session_started_for_a_design_builds_it_on_the_build_s_own_model() {
 }
 
 #[test]
-fn a_tab_handed_a_design_judges_its_code_after_clear_too() {
+fn a_tab_handed_a_design_judges_its_code_after_clear_and_back_in_the_design_too() {
     let rig = rig();
     let _reaper = Reaper(rig.root.path());
     rig.kitten();
@@ -126,11 +126,23 @@ fn a_tab_handed_a_design_judges_its_code_after_clear_too() {
             "$TJ" item status '{task}' --json | grep -q "$CLAUDE_CODE_SESSION_ID" && break
             sleep 0.1
         done
+        opens() {{
+            mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
+            printf '{{"pid":%s,"sessionId":"%s","startedAt":32503680000000}}' "$CLIENT" "$1" \
+                > "$CLAUDE_CONFIG_DIR/sessions/$CLIENT.json"
+            CLAUDE_CODE_SESSION_ID="$1"
+        }}
+        handed="$CLAUDE_CODE_SESSION_ID"
         writes src/export.rs
-        mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
-        printf '{{"pid":%s,"sessionId":"{cleared}","startedAt":32503680000000}}' "$CLIENT" \
-            > "$CLAUDE_CONFIG_DIR/sessions/$CLIENT.json"
-        CLAUDE_CODE_SESSION_ID={cleared}
+        opens {cleared}
+        writes src/export.rs > "$out/asked"
+        cat "$out/asked"
+        mkdir -p "$CLAUDE_CONFIG_DIR/projects/saved"
+        printf '{{"type":"assistant","sessionId":"{cleared}","effort":"xhigh","message":{{"model":"claude-fable-5-2"}}}}\n' \
+            > "$CLAUDE_CONFIG_DIR/projects/saved/{cleared}.jsonl"
+        here "$(judgement < "$out/asked" | tail -n 1)" L1 "as hard as the design"
+        writes src/main.rs
+        opens "$handed"
         writes src/export.rs"#,
         task = task[0],
     );
@@ -144,7 +156,9 @@ fn a_tab_handed_a_design_judges_its_code_after_clear_too() {
         .unwrap();
 
     let said = saw(&rig, 1);
-    assert_eq!(said.matches("was judged L1").count(), 2, "{said}{opened:?}");
+    let stopped = said.matches("was judged L1").count();
+    assert_eq!(stopped, 3, "{said}{opened:?}");
+    assert!(said.contains("src/main.rs:\nsrc/export.rs:"), "{said}");
 }
 
 #[test]

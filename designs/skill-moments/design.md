@@ -75,14 +75,16 @@ src/
 ├── domain/standards/proof.rs     # new: a skill's two steps, and whether its keys agree
 ├── domain/standards/coverage.rs  # changed: a skill's new files, text, tools, moments and phrases
 ├── domain/standards/step.rs      # changed: the text it adds to each file, whether the file is new, and the tool it uses
-├── plugins/revisions.rs          # changed: reads the new keys, for a session and for the check
+├── plugins/revisions/keys.rs     # new: reads the keys and the proof, for a session and for the check
+├── project/skills.rs             # new: the skills a project selects, for `tj skills for` and `tj selection`
 ├── plugins/format.rs             # new: what in a repository's plugins breaks the format
 ├── cli/skills.rs                 # new: `tj skills check` and `tj skills for`
 ├── cli/hook.rs                   # changed: refuses, instead of saying nothing, when it can't read what it was given
-├── agents/hook.rs                # changed: asks `skills`, answers a message, and takes more tools
+├── agents/hook.rs                # changed: asks `skills`, answers a message, and says what failed
+├── agents/hook/call.rs           # new: what a client tells the hook of a call or a message, as a step
 ├── agents/claude.rs, codex/      # changed: run the hook on messages, on those tools and, in Claude, after each reply's steps
 ├── agents/relay/                 # changed: in an app, adds a message's skills and says when a reply's steps are answered
-├── app/t3code.rs                 # changed: which command each of the app's own tools stands for
+├── app/t3code/standing.rs        # new: which command each of the app's own tools stands for
 ├── gates/skills.rs               # changed: this gate alone is `refuse` by default, also when its settings can't be read
 └── gates/skills/unread.rs        # changed: takes what `skills` says a step lacks, and decides nothing itself
 docs/skill-format/README.md       # new: the format, for anyone who publishes skills
@@ -105,40 +107,48 @@ pub enum Work<'a> {
     Change(&'a [Written]),
 }
 
-/// A skill some work needs, and what its author wrote that brings it.
-pub struct Need<'a> { pub skill: &'a Listed, pub by: Vec<&'a str> }
+/// A skill some work needs, and which of its keys the work matches.
+pub struct Need<'a> { pub skill: &'a Listed, pub by: Vec<Reason<'a>> }
 
 impl Selected {
-    pub fn needed<'a>(&'a self, work: &'a Work) -> Vec<Need<'a>> { … }
+    pub fn needed<'a>(&'a self, work: &Work<'a>) -> Vec<Need<'a>> { … }
 }
 
 // skills/held.rs
 /// The skills one agent has had, for as long as its conversation can be opened again, and the
-/// calls stopped once. It has a skill once the model has been sent its text.
+/// calls it was stopped for once. It has a skill once the model was sent its text, or, where the
+/// gate only warns, was told to open it.
 pub struct Held { … }
 
+/// What a skill's text goes with, by a name that the same call or message gives again.
+pub enum With { Step(Uuid), Message(Uuid) }
+
 impl Held {
-    pub fn lacks<'a>(&self, needs: Vec<Need<'a>>) -> Result<Vec<Need<'a>>, HeldError> { … }
-    /// Their text goes to the model: with a step that is stopped, or with a message, which the
-    /// model reads before its next step. Gives those whose text isn't already on its way.
-    pub fn give<'a>(&self, skills: &[&'a Listed], with: With) -> Result<Vec<&'a Listed>, HeldError> { … }
+    /// Those the agent hasn't read. A message's own runs are each told the same ones, and the
+    /// same call again means the agent read why it was stopped.
+    pub fn lacks(&self, skills: &Selected, with: With) -> Result<Selected, AccessError> { … }
+    /// Their text goes to the model. Gives those whose text isn't already on its way.
+    pub fn give<'a>(&self, skills: &[&'a Listed], with: With) -> Result<Given<'a>, AccessError> { … }
+    /// The agent counts as having them: it opened them itself, or was told to.
+    pub fn had(&self, skills: &[&Listed]) -> Result<(), AccessError> { … }
     /// A reply's steps are all answered, so the model reads what was given before its next one.
-    /// Ten seconds after a skill was given count as this, for a client that never says so.
-    pub fn answered(&self) -> Result<(), HeldError> { … }
-    /// Whether this same call, its tool, input and folder, was stopped before. It counts from now.
-    pub fn stopped(&self, call: &Call) -> Result<bool, HeldError> { … }
+    pub fn answered(&self) -> Result<(), AccessError> { … }
+    /// Whether this same call, its tool, what it runs or writes, and its folder, was stopped
+    /// before. It counts from now.
+    pub fn stopped(&self, call: Uuid) -> Result<bool, AccessError> { … }
     /// The conversation lost their text. Gives those to send again at once: the ones it had that
-    /// no later step is sure to bring, and the same ones each time it is asked.
-    pub fn compacted<'a>(&self, skills: &'a Selected) -> Result<Vec<&'a Listed>, HeldError> { … }
+    /// name something no later step is sure to repeat, the same ones each time it is asked.
+    pub fn compacted<'a>(&self, skills: &'a Selected) -> Result<Vec<&'a Listed>, AccessError> { … }
     /// This conversation is a copy, so it has what `other` had.
-    pub fn copy(&self, other: &Held) -> Result<(), HeldError> { … }
+    pub fn copy(&self, other: &Held) -> Result<(), AccessError> { … }
 }
 ```
 
 | Caller | Asks |
 | --- | --- |
-| The hook, before a step | `held.lacks(selected.needed(&Work::Step(&step)))`, then gives what comes back |
+| The hook, before a step | `selected.needed(&Work::Step(&step))`, of those `held.lacks`, then gives what comes back |
 | The hook, on a message, or TJ's relay in an app | The same, with `Work::Message` |
+| The hook, when an agent opened a skill itself | `held.had` |
 | The hook after a reply's steps, or the relay | `held.answered()` |
 | The merge lock of [#1056](https://github.com/tjentic/tjentic/issues/1056) | `needed`, with `Work::Change`, against its own record of what each agent held |
 | `tj skills for` | `needed` alone |
@@ -155,10 +165,10 @@ pub enum Moment { Plan, Review, Findings, FailedCheck, Report }
 /// A step that must bring a skill, and one that must not.
 pub struct Proof { loads_on: Example, not_on: Example }
 
-pub enum Example { Write(Written), Run(Command), Use(Tool), Say(String) }
+pub enum Example { Step { said: String, step: Step }, Message(String) }
 
 impl Proof {
-    pub fn test(&self, coverage: &Coverage) -> Result<(), ProofError> { … }
+    pub fn test(&self, coverage: &Coverage) -> Result<(), Mismatch> { … }
 }
 
 // domain/standards/step.rs
@@ -166,10 +176,9 @@ impl Proof {
 /// its branch left the main one, for a step as for a pull request.
 pub struct Written { path: String, new: bool, text: String }
 
-// agents/hook.rs
-/// What a call to a tool counts as besides itself, by its name and input.
-fn stands_for(tool: &str, input: &Value) -> Option<Stands> { … }
-enum Stands { Command(&'static [&'static str]), Moment(Moment) }
+// app.rs, for the hook, which knows TJ's own tools the same way
+/// The commands a call to an app's own tool stands for, by its server, name and input.
+pub fn stands_for(server: &str, tool: &str, input: &Value) -> Vec<&'static [&'static str]> { … }
 ```
 
 ### 1.4 Decisions
@@ -240,7 +249,7 @@ We wrote a proof for each skill here from what it is about, and ran them through
 | `personal:approval`, `personal:defects`, `tjentic:overview`, `tjentic:concepts` | They shape what an agent decides or says before any step | Always on |
 | `agent:mistakes` | A complaint can be worded in any way | Always on |
 | The five skills that name phrases | The same, but missing one costs less | They load on the usual words |
-| The testing skills, when an agent changes a line inside a test that is already in a source file | The change doesn't add `#[test]` or anything else that says it's a test | Missed there. They load in `tests/`, and when a test is added |
+| Any skill that names text, such as the testing skills or `documentation:diagram`, when an agent changes a line inside a test, diagram or query that is already there | The change doesn't add `#[test]`, `mermaid` or anything else that says what it is in | Missed there. They load when one is added, and the testing skills anywhere in `tests/` |
 | `rust:code-excerpts`, when a push holds no Rust | A moment shows no language | It comes anyway: 102 words, once |
 | `rust:code-excerpts`, when an answer quotes Rust and nothing is pushed | Nothing shows an answer before you see it | Missed |
 | A subject's skills, when an agent reviews by reading | Reading shows no intent, and a large change would bring most skills | `tj review` gives its reviewer the conventions. An agent reviewing by itself gets the review skills, and `dev:review` tells it to open the subject's |
@@ -306,12 +315,14 @@ A session's start isn't a moment, since `always-on` already is one.
 | --- | --- |
 | How much does an agent read? | One that changes nothing: 2,984 words at the start, not 7,109. One that writes a Rust file: 12,310 in all, not 10,528, because planning rules it had to open itself now arrive. Each subagent that writes pays for its own |
 | An agent sends several steps in one reply | Each that needs a skill is stopped until the model has read it. The first stop brings the text. The others only name the skill, so it's read once |
-| How does TJ know the model has read it? | Claude's `PostToolBatch` event says when a reply's steps are all answered, and Codex tells TJ's relay in an app. Where neither comes, such as in a session an older `tj` opened, ten seconds after the text was given count as read, so no step is stopped for long. Codex in a terminal has no such event, so there only the first is stopped, as today |
+| How does TJ know the model has read it? | Claude's `PostToolBatch` event says when a reply's steps are all answered, and so does Codex to TJ's relay in an app, as `thread/tokenUsage/updated`. The same call made again says so too, since an agent repeats a call only once it has read why it was stopped. Codex in a terminal says nothing, so there only the first is stopped, as today |
+| The client never says it, as in a session an older `tj` opened | Five minutes after the text was given count as read, so no step is stopped for ever. A reply that runs longer than that can write a later file before the agent has read its skill |
 | A project turns every hook off in Claude's settings | TJ's goes too, even in the middle of a session. [#884](https://github.com/tjentic/tjentic/issues/884) decides whether TJ overrides that |
-| What brings a skill back after a compaction? | Its next step. One that names nothing but new files, text, phrases, `review`, `findings` or `failed-check` is given back at once, as an opened skill is today, since no later step may come |
+| What brings a skill back after a compaction? | Its next step. One that names any new file, text, phrase, `review`, `findings` or `failed-check` is given back at once, as an opened skill is today, since no later step may come |
 | A message's skills are too long for Claude, which cuts at 10,000 characters | They go in parts, each from its own run of the hook. Each run works out the same list, since a skill given with this message still counts as lacking for the message's other runs, and gives its own part of it. For the agent's steps it counts as read at once |
-| Which messages are searched for phrases? | Only what a user typed: not text they pasted, a handoff's task, a subagent's prompt or another agent's message |
-| How long is a file new? | Until the main branch has it where this branch left it. Another agent that goes on with the page gets the same skills, and the merge lock asks for no others |
+| A message waits in Codex's queue while the agent works | Codex starts it by itself and takes no added text with it. TJ's relay adds the text to the conversation as Codex starts it, and only then does it count as read |
+| Which messages are searched for phrases? | Only what a user typed: not text they pasted, where the client marks it, a handoff's task, a subagent's prompt or another agent's message. Text that no client marks as pasted is searched, which costs only the extra text |
+| How long is a file new? | Until the main branch has it where this branch left it. Another agent that goes on with the page gets the same skills, and the merge lock asks for no others. `tj skills for write` takes the file as one the main branch has, and `create` as new |
 | What does a phrase do at `warn` or `off`? | As a step does: names the skill once, or nothing |
 | `tj` updates under an open session | The new keys are empty when a saved session lacks them |
 | A publisher is ahead of an installed `tj` | An unknown moment or key, or one written wrong, gives nothing: the session starts, and `tj selection` and `tj report` name the skill. `tj skills check` is what refuses it |
@@ -320,16 +331,17 @@ A session's start isn't a moment, since `always-on` already is one.
 
 ### 5.1 When TJ can't tell
 
-This is at `refuse`. At `warn` the step goes on with a warning, and at `off` with nothing. Where TJ can't read which folder a session started in, the step's own folder says which.
+This is at `refuse`. At `warn` the step goes on with a warning, and at `off` with nothing. Where TJ can't read which folder a session started in, the step's own folder says which. A fault never holds back a message or a reply that is done: it is only recorded.
 
 | What happened | What TJ does | How to go on |
 | --- | --- | --- |
 | It can't read a call, or a command only zsh accepts. It can't tell which files a commit holds. It runs out of its own 20 seconds, or fails inside | Stops that call once and says so | Write it more plainly, or send the same call again |
-| A skill's own file is gone or unreadable | Stops the call once, naming the file | Send the same call again. `tj restart` brings the file back |
-| It can't read the session's skills | Stops each step, naming the file and the error, except a `tj` command and opening a skill | `tj restart` writes them again. A person can open `claude` or `codex` itself, where TJ's hook doesn't run |
+| What the client sent can't be read at all | Stops it once, known by its bytes. It goes ahead where nothing can remember that | Send the same call again |
+| A skill's own file is gone or unreadable | Stops one call, naming the file. The skill then counts as had, so it stops no other | Send the same call again. `tj restart` brings the file back |
+| It can't read the session's skills | Stops each step, naming the file and the error, except a `tj` command, TJ's own tools and opening a skill | `tj restart` writes them again. A person can open `claude` or `codex` itself, where TJ's hook doesn't run |
 | It can't read its record of what the agent has had | Starts the record again, so the agent gets its skills once more | Nothing to do |
-| It can't write that record, as on a full disk | Stops each step that needs a skill, naming the file and the error. Every other step goes on | Free the disk, or `tj restart`, which makes a new folder |
-| It can't read the gate's setting | Uses `refuse`, since the skills are still known | Fix the setting it names |
+| It can't write that record, as on a full disk | Stops each step that needs a skill, naming the file and the error. Every other step goes on | Free the disk |
+| It can't read the gate's setting, so nothing says what the repository chose | Uses `refuse`, since the skills are still known, whatever the setting says | Fix the setting it names |
 | `tj` is missing, or is killed | Nothing: it isn't there to answer, and the client goes on | [#884](https://github.com/tjentic/tjentic/issues/884) decides whether that should stop a step too |
 
 `tj report` lists each different fault of a session, not only its first.
@@ -350,9 +362,9 @@ This is at `refuse`. At `warn` the step goes on with a warning, and at `off` wit
 | 8 | A repository with no `[gates]` table gives the text, and the other gates keep their default | 9 |
 | 9 | The template's starter fails the check as it comes, and passes once filled in | 10 |
 | 10 | A session starts with a plugin whose skills have no keys, or an empty one, and `tj selection` names them | 11 |
-| 11 | Two writes sent together are both stopped, the text comes once, and both pass when sent again. So does a write in a session that never says a reply is answered. A second push isn't stopped, and one after a compaction is. A skill with only a phrase is back after one. A message that brings 15,000 characters of skills gives them whole | 12 |
+| 11 | Two writes sent together are both stopped, the text comes once, and both pass when sent again. So does a write in a session that never says a reply is answered, and a write sent again at once. A second push isn't stopped, and one after a compaction is. A skill with only a phrase is back after one. A message that brings 15,000 characters of skills gives them whole, and one queued in a Codex chat brings its own | 12 |
 | 12 | One change to one file, new or not, committed or not, asked about through `tj skills for`, `tj hook` and the merge lock, gives one list, with no skill here naming a moment | 13 |
-| 13 | Each row of [5.1](#51-when-tj-cant-tell) where `tj` is there to answer, in both clients: what it says names what failed and the way on, and that way works. At `warn` and `off` no fault stops a step. `tj report` and `tj restart` run while every other step is stopped. A skills file saved by the version before is read | 14 |
+| 13 | Each row of [5.1](#51-when-tj-cant-tell) where `tj` is there to answer, in both clients: what it says names what failed and the way on, and that way works. Where the setting can be read and is `warn` or `off`, no fault stops a step, and none ever stops a message. `tj report` and `tj restart` run while every other step is stopped. A skills file saved by the version before is read | 14 |
 
 ---
 
@@ -362,7 +374,7 @@ Each step is one pull request to `main` in its own repository, and needs the one
 
 | # | Step | Passes | State |
 | --- | --- | --- | --- |
-| 1 | **TJ:** first, prove that text a hook adds to a message reaches the model in Codex in a terminal. Then the `skills` module with the hook and the merge lock on it, the format, its page and its check, the moments, the app's tools and the default. Starts after [#703](https://github.com/tjentic/tjentic/issues/703) and [#1056](https://github.com/tjentic/tjentic/issues/1056), which change the same files | 1, 3 to 8, 10 to 13 | Next |
+| 1 | **TJ:** first, prove that text a hook adds to a message reaches the model in Codex in a terminal. Then the `skills` module with the hook and the merge lock on it, the format, its page and its check, the moments, the app's tools and the default. [#703](https://github.com/tjentic/tjentic/issues/703) and [#1056](https://github.com/tjentic/tjentic/issues/1056) change the same files | 1, 3 to 8, 10 to 13 | In review |
 | 2 | **`plugin-template`:** `template:new-skill` starts from a starter file holding the keys and the proof, empty. Its own check leaves these keys to `tj skills check`, which its CI workflow for publishers can run | 9 | Needs 1 |
 | 3 | **Each publisher:** every skill gets its keys and proof, and CI runs `tj skills check` from that pull request on | 2, but the count | Needs 2 |
 | 4 | **Each publisher:** `dev:review` first says to open the skills of what you review. Then the 10 always-on marks go, with `agent:skills` | 2 | Needs 3 |
@@ -377,13 +389,13 @@ Each step is one pull request to `main` in its own repository, and needs the one
 - **Crates:** one package, as now. Phrases and text need no crate: text is `str::contains`, and a phrase compares lowercased words.
 - **Modules and visibility:** `skills` owns which skills work needs and which an agent has. Its callers use `Selected`, `Work`, `Need` and `Held`, and only it and `Proof` match a `Coverage`, through one function. It knows of no hook, client or gate. `plugins::format` finds what breaks the format, and `cli::skills` only prints.
 - **Wiring:** `tj skills check` reads a folder and no account, clock or setting. `tj skills for` reads what the current folder's project selects, as a session's start does.
-- **Names:** `skills::Selected`, `skills::Work`, `skills::Need`, `held::Held`, `standards::Moment`, `proof::Proof`.
+- **Names:** `skills::Selected`, `skills::Work`, `skills::Need`, `held::Held`, `held::With`, `standards::Moment`, `proof::Proof`.
 - **Values:** `Coverage` refuses an empty text or phrase, as it does an empty command. `Moment` is a closed enum.
 - **Entities, aggregates, state, events:** none.
 - **Ports and storage:** none new. `Held` keeps the hook's own files, in the folders they have today and for the 90 days they have today. The calls stopped once are lines in them.
-- **Errors:** `coverage::ParseError` gains `Phrase` and `Text`. `ProofError` is `Missed` or `TooWide`. `HeldError` is `Read` or `Write`. `plugins::format` has one error for each thing the check refuses.
+- **Errors:** `coverage::ParseError` gains one for each key it can refuse. `proof::Mismatch` is `Missed` or `TooWide`. `held::AccessError` is `Read` or `Write`. `plugins::format::Flaw` has one for each thing the check refuses.
 - **Panics:** none new.
-- **Wire types:** `Metadata` in `plugins::revisions`, and the launch's saved skills, gain the keys.
+- **Wire types:** `Metadata` in `plugins::revisions::keys`, and the launch's saved skills, gain the keys.
 - **Tests:** unit for matching and proofs, integration through `tj hook` and `tj skills`, native for both clients.
 - **Toolchain:** unchanged.
 

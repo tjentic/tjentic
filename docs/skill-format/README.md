@@ -82,6 +82,7 @@ plugins/acme/skills/tasks/forecast/SKILL.md: not-on: writing prices.csv brings t
 
 - It reads every plugin under the current folder, or under the one you name, with the code a session reads them with. It needs no account and no network.
 - It exits with 1 when a skill doesn't pass, so run it in your publisher's CI.
+- Run it on the folder of a plugin you only installed for yourself too, since a session doesn't name that plugin's wrong keys.
 - Commit what it accepts, then publish the plugin as before.
 
 In a project that selects the plugin, `tj skills for` says which skills a step brings, and what in each:
@@ -99,7 +100,7 @@ It takes the words an example takes: `write`, `create`, `run`, `use` or `say`.
 
 | What you see | Why, and what to do |
 | --- | --- |
-| The check or `tj selection` says there is no such key or moment | It is misspelled, or your `tj` is older than it. Fix it, or run `tj update` |
+| The check or `tj selection` says there is no such key or moment | It is misspelled, or your `tj` is older than it. Fix it, or bring `tj` up to date |
 | `tj selection` names the skill as one an agent has to open itself | It has no key. TJ gives it only to an agent that opens it |
 | The text comes at the commit, not at the write | A script or a program wrote the file, and TJ sees what it holds only then |
 | The skill names a text, and an edit beside that text doesn't bring it | Only text the change adds counts. Name the files too, where every edit needs the skill |

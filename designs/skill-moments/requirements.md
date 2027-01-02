@@ -47,7 +47,7 @@ Any one key that matches brings the skill. An always-on skill writes only `alway
 | --- | --- | --- | --- |
 | `covers-files: ["**/tests/**/*.rs"]` | Before the agent writes one of these | `{write: tests/it/export.rs}` | Today |
 | `covers-commands: ["gh pr create"]` | Before it runs this | `{run: gh pr create --fill}` | Today |
-| `covers-new-files: ["designs/**/*.md"]` | Before it creates one of these | `{create: designs/export.md}` | New |
+| `covers-new-files: ["designs/**/*.md"]` | Before it writes one of these that the main branch doesn't have yet | `{create: designs/export.md}` | New |
 | `covers-text: {"**/*.rs": ["#[test]"]}` | Before it adds this text to one of these | `{write: src/export.rs, text: "#[test]"}` | New |
 | `covers-tools: ["mail/send_*"]` | Before it uses this tool, by its server and name | `{use: mail/send_message}` | New |
 | `covers-moments: [plan, report]` | When it does this, however it does it | Any of the others | New |
@@ -101,7 +101,7 @@ Not goals:
 | 3 | A made-up skill on a subject nobody planned for, in a repository with none of these standards, loads on its step and not on another. Renaming it changes nothing |
 | 4 | A file in one language brings no skill for another. A step that no skill covers goes ahead |
 | 5 | An agent that never opened a skill has its text before each of the five moments. A test shows each in Claude and in Codex |
-| 6 | So it does for a new file, a text, a phrase and a tool TJ has never heard of, and doesn't for an edit, a file without the text, a message without the phrase or another tool |
+| 6 | So it does for a new file, a text, a phrase and a tool TJ has never heard of, and doesn't for an edit to a file the main branch has, a file without the text, a message without the phrase or another tool |
 | 7 | Merging, opening a pull request and reading a failed check through an app's own tool count as the commands they stand for |
 | 8 | 5, 6 and 7 hold in a terminal and in an app's chat |
 | 9 | In a repository that sets nothing, the agent gets the text, not only the skill's name |
@@ -109,7 +109,7 @@ Not goals:
 | 11 | A session with a plugin that doesn't follow the format, or gets one of these keys wrong, still starts, and TJ names the skills it can't enforce |
 | 12 | A skill is given once, and a step goes ahead only when the agent has read it, even when several steps are sent together. Codex in a terminal is the one exception. After the conversation compacts, the agent has it again before it's next needed |
 | 13 | `tj skills for`, the stop before a step and the check before a merge name the same skills for the same change to a file, leaving out moments, which a finished change doesn't show |
-| 14 | When TJ fails, it stops the step and says what failed and how to go on. A broken or missing `tj` never keeps anyone from fixing it |
+| 14 | When TJ fails, it stops the step and says what failed and how to go on. In a repository that chose only to be warned, or nothing, it warns, or says nothing. A broken or missing `tj` never keeps anyone from fixing it |
 
 ---
 

@@ -66,9 +66,9 @@ mode = "refuse"
 
 ```rust
 // domain/standards/content.rs
-/// One file as a commit holds it: its path from the repository's root, and Git's ID of its bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Content { path: String, blob: Oid }
+/// What a change leaves of one file: the change to it, and Git's ID of the bytes it has after.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Content { written: Written, blob: Oid }
 
 // shell.rs
 pub struct Reading {
@@ -80,15 +80,16 @@ pub struct Reading {
 // worktree.rs: both read `git diff --raw --no-abbrev -z --no-renames <base> <head>`.
 impl Worktree {
     /// What the checked-out branch adds to the default branch as the remote last had it. A local
-    /// default branch never stands for the remote's.
-    pub(crate) fn ahead(&self) -> Result<Ahead, AheadError> { … }
+    /// default branch never stands for the remote's. What a file gained is told where `asks` its path.
+    pub(crate) fn ahead(&self, asks: impl Fn(&str) -> bool) -> Result<Ahead, AheadError> { … }
 }
 /// The two commits compared, every path that differs, and each file added or changed, as HEAD holds it.
 pub(crate) struct Ahead { range: Option<(Oid, Oid)>, paths: Vec<String>, contents: Vec<Content> }
 impl Detached {
     /// Each file `candidate` adds or changes, as its head holds it, but for content the base
     /// branch's `tip` already holds there.
-    pub fn contents(&self, candidate: &Candidate, tip: &Oid) -> Result<Vec<Content>, ContentsError> { … }
+    pub fn contents(&self, candidate: &Candidate, tip: &Oid, asks: impl Fn(&str) -> bool)
+        -> Result<Vec<Content>, ContentsError> { … }
 }
 
 // gates/skills/unchecked/records.rs
@@ -106,7 +107,7 @@ impl Records {
 
 // gates/skills/unchecked.rs
 /// The skills of a session or a review: those that apply to every file, and those that cover some.
-pub struct Applied<'a> { pub always_on: &'a BTreeSet<String>, pub listed: &'a [Listed] }
+pub struct Applied<'a> { pub always_on: &'a BTreeSet<String>, pub selected: &'a Selected }
 
 /// What one file lacks.
 pub enum Lack {
@@ -228,11 +229,11 @@ Beside the launch's file, as the record of what an agent has had is kept today, 
 - **What counts.** `git push`, placed as `git commit` is today, so `-C`, `--git-dir` and `--work-tree` name its checkout. And `tj review`, in the folder it runs in, whatever folder its program is in. Nothing else: `gh pr create` and `gh pr merge` change no content.
 - **Its own setting first.** Where the branch's whole change is the gate's own table, as [the check](#44-the-check-in-tj-review) tells it, the step asks nothing. A hook that wrongly stops every shipping step still lets the gate be turned down.
 - **What it lists.** Every file that differs between the checkout's last commit and its merge base with the default branch as the remote last had it. A commit made on a local `main` is listed. Uncommitted work isn't shipped, so it isn't.
-- **What is open.** Those whose record shows no shipment holding every skill the session applies to the file: its always-on skills, and each other skill whose patterns match the path. A file already recorded asks nothing again, after a compaction or a restart too.
+- **What is open.** Those whose record shows no shipment holding every skill the session applies to the file: its always-on skills, and each other skill that covers the path, the file as a new one, or a text it gained. A file already recorded asks nothing again, after a compaction or a restart too.
 - **What the agent lacks.** Of the open files: the skills it hasn't had, and the files it doesn't answer for.
 - **The mode** is the new gate's, read from the main branch of the repository being shipped. `refuse` stops the call, with the text of each skill and the list of files to check, and then counts the skills as had and the files as answered for. `warn` names both and lets the call go. `off` says nothing.
 - **The record.** When the call goes ahead, each open file the agent answers for gets one shipment: the session's always-on skills and what the agent has had. While the agent lacks a skill, which `warn` lets go, it still answers for that content, so shipping it again with the skill is recorded too.
-- **When it can't.** What the hook can't list or write stops nothing and is told to `tj report`, as every failure of the hook is. The content then has no record.
+- **When it can't.** A launch file the hook can't read stops the call, as it stops every step where `[gates.skills.unread]` is `refuse`. What else it can't list or write stops nothing and is told to `tj report`, as every failure of the hook is. The content then has no record.
 
 ### 4.3 The records
 
@@ -248,7 +249,7 @@ Beside the launch's file, as the record of what an agent has had is kept today, 
 - **Its own setting.** A pull request into the default branch whose whole change is that file, and whose texts at its merge base and its head differ in nothing but this gate's table, isn't held. Its review comment says so.
 - **The skills.** Those of the plugins this review applies, at the pins of the marketplace the base branch declares. The review holds them already, and now does so before this check. A skill whose text TJ can't read there is never asked for.
 - **The files.** Each file the pull request adds or changes, as its head holds it. Not a deleted file, a submodule's pointer, or content the base branch's tip already holds at that path.
-- **The rule.** A file needs every always-on skill, and each other skill whose patterns match its path. A file that needs none passes. Any other passes when one shipment in its record names them all.
+- **The rule.** A file needs every always-on skill, and each other skill that covers its path, it as a new file, or a text it gained. A file that needs none passes. Any other passes when one shipment in its record names them all.
 - **The result.** `refuse` ends the run with exit code 2, as everything that stops a review before it concludes does. `warn` prints the same list and reviews, and nothing the check fails to read ends a run at `warn`.
 
 ### 4.5 What the agent is told
@@ -361,7 +362,7 @@ Beside the launch's file, as the record of what an agent has had is kept today, 
 | Codex on Windows sends a command TJ can't read | Then nothing is shipped and nothing recorded, so a repository there stays at `warn` until [#987](https://github.com/tjentic/tjentic/issues/987). The plain forms of both commands read the same |
 | A first push in a session that has had nothing gets many skills at once | As a first commit does today. Not measured beyond what [#815](https://github.com/tjentic/tjentic/pull/815) measured |
 | A hook that can't start, or never answers, lets the call through | The content then has no record, so its merge is refused. Claude can also be told to block such a call, with `onFailure`. It isn't: a `tj` that is missing or hangs would stop every edit and command, those that repair it too, and Codex has no such setting |
-| The hook is slow on a large branch | Two Git queries and a small file for each changed file. Past 20 seconds the call goes ahead unrecorded |
+| The hook is slow on a large branch | Two Git queries and a small file for each changed file. Past 20 seconds the call is stopped once, and goes ahead unrecorded when it is made again |
 | An agent writes a record itself | The same limit as the `review` status it could set |
 | A new always-on skill, or a renamed skill, at the base branch's pins | Each open pull request's session restarts once. That is the old-pins case working |
 | Work from another machine | Its records are there. Here, a TJ session ships the content once |
@@ -378,7 +379,8 @@ Each runs the real `tj hook` and `tj review` against a repository, a stand-in fo
 | --- | --- | --- |
 | 1, 2 | A session without the standards pushes, so no hook runs | Refused: nothing records the content |
 | 2 | A session whose pins lack the skill writes the file and pushes through the hook | Refused, naming that skill |
-| 2 | The hook fails on the push, on a launch file it can't read | The push goes ahead, then refused |
+| 2 | The hook can't tell what the push ships, as where the remote's default branch is unknown | The push goes ahead, then refused |
+| 2 | The hook can't read its launch file | The push is stopped, naming the file and `tj restart` |
 | 2 | A script run by name writes, commits and pushes a file | Refused. In a hooked session the same `tj review` is first stopped by the hook, naming the file to check |
 | 2 | A skill is given, the conversation compacts, and the agent commits and pushes | The hook stops the push with the text again, on either event alone. With no hook at that push, refused |
 | 2 | A hooked session ships two files, then a session that never got the hook changes one | Refused, naming only the changed file |

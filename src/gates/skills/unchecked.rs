@@ -5,13 +5,14 @@
 //! [`shipping`] asks that agent for what it lacks first, and [`records`] keeps what it held.
 //! `tj review` then looks each file of a pull request up, held to what [`merging`] reads, and
 //! refuses one with no such record.
-//! The rule needs nothing from who calls it, so whatever sees an agent's calls can ask it.
+//! [`skills`](crate::skills) says which skills a file needs. The rule needs nothing from who calls it,
+//! so whatever sees an agent's calls can ask it.
 
 pub mod merging;
 pub mod records;
 pub mod shipping;
 
-use std::{collections::BTreeSet, fmt};
+use std::{collections::BTreeSet, fmt, slice};
 
 use display_full_error::DisplayFullErrorExt as _;
 use toml::{Table, Value};
@@ -20,11 +21,12 @@ use self::records::RecordError;
 use crate::{
     domain::{
         forge::Oid,
-        standards::{content::Content, coverage::Listed},
+        standards::{content::Content, coverage::Work},
     },
     escape::StrExt as _,
     gates::Mode,
     project::{review::FILE, settings::File},
+    skills::Selected,
     worktree::Worktree,
 };
 
@@ -36,21 +38,23 @@ const NAMED: usize = 20;
 pub struct Applied<'a> {
     /// The names of those that apply to every file.
     pub always_on: &'a BTreeSet<String>,
-    /// The others, which apply to the files they cover.
-    pub listed: &'a [Listed],
+    /// The others, which apply to the files that need them.
+    pub selected: &'a Selected,
 }
 
-impl<'a> Applied<'a> {
-    /// The names of those that apply to the file at `path`.
-    fn to(self, path: &str) -> BTreeSet<String> {
-        let covering = self.covering(path).map(ToString::to_string);
-        self.always_on.iter().cloned().chain(covering).collect()
+impl Applied<'_> {
+    /// The names of those that apply to `content`.
+    fn to(self, content: &Content) -> BTreeSet<String> {
+        let mut names = self.needed(content);
+        names.extend(self.always_on.iter().cloned());
+        names
     }
 
-    /// Those that cover the file at `path`.
-    pub fn covering(self, path: &str) -> impl Iterator<Item = &'a Listed> {
-        let listed = self.listed.iter();
-        listed.filter(move |skill| skill.coverage().holds(path))
+    /// The names of those that `content` needs besides the ones that apply to every file.
+    pub fn needed(self, content: &Content) -> BTreeSet<String> {
+        let change = Work::Change(slice::from_ref(content.written()));
+        let needed = self.selected.needed(&change);
+        needed.iter().map(|need| need.skill.to_string()).collect()
     }
 }
 
@@ -92,7 +96,7 @@ impl<'a> Unchecked<'a> {
         shipments: impl Fn(&Content) -> Result<Vec<BTreeSet<String>>, RecordError>,
     ) -> Option<Self> {
         let lack = |content: &Content| {
-            let needed = applied.to(content.path());
+            let needed = applied.to(content);
             if needed.is_empty() {
                 return None;
             }
@@ -226,115 +230,4 @@ impl Table {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::standards::{TagName, coverage::Coverage};
-
-    fn names(names: &[&str]) -> BTreeSet<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    }
-
-    fn content(path: &str) -> Content {
-        Content::new(path.to_owned(), Oid::parse(&"a".repeat(40)).unwrap())
-    }
-
-    fn skill(name: &str, files: &str) -> Listed {
-        let coverage = Coverage::parse([files], ["git commit"]).unwrap();
-        let plugin = TagName::parse("rust").unwrap();
-        Listed::new(plugin, name.to_owned(), "SKILL.md".into(), coverage).unwrap()
-    }
-
-    #[test]
-    fn a_file_needs_one_agent_that_held_every_skill_which_applies_to_it() {
-        let always_on = names(&["agent:lanes"]);
-        let listed = [
-            skill("naming", "**/*.rs"),
-            skill("testing", "tests/**/*.rs"),
-        ];
-        let held = [
-            ("a.rs", vec![], Some("nothing records this content")),
-            (
-                "a.rs",
-                vec![vec!["agent:lanes", "rust:naming", "x:y"]],
-                None,
-            ),
-            (
-                "a.rs",
-                vec![vec!["agent:lanes"], vec!["rust:naming"]],
-                Some("shipped without rust:naming"),
-            ),
-            (
-                "tests/a.rs",
-                vec![vec![], vec!["agent:lanes"]],
-                Some("shipped without rust:naming, rust:testing"),
-            ),
-            ("README.md", vec![vec!["agent:lanes"]], None),
-        ];
-        for (path, shipments, lacks) in held {
-            let change = [content(path)];
-            let applied = Applied {
-                always_on: &always_on,
-                listed: &listed,
-            };
-            let found = Unchecked::find(applied, &change, |_| {
-                Ok(shipments.iter().map(|held| names(held)).collect())
-            });
-            let found = found.map(|found| found.0[0].1.to_string());
-            assert_eq!(found.as_deref(), lacks, "{path} {shipments:?}");
-        }
-    }
-
-    #[test]
-    fn a_file_no_skill_applies_to_needs_no_record() {
-        let change = [content("README.md")];
-        let applied = Applied {
-            always_on: &names(&[]),
-            listed: &[skill("naming", "**/*.rs")],
-        };
-        assert!(Unchecked::find(applied, &change, |_| Ok(Vec::new())).is_none());
-    }
-
-    #[test]
-    fn a_refusal_names_twenty_files_and_counts_the_rest() {
-        let change: Vec<_> = (10..35).map(|n| content(&format!("{n}.rs"))).collect();
-        let applied = Applied {
-            always_on: &names(&["agent:lanes"]),
-            listed: &[],
-        };
-        let unchecked = Unchecked::find(applied, &change, |_| Ok(Vec::new())).unwrap();
-        let head = Oid::parse(&"3f2a9c1".repeat(6)[..40]).unwrap();
-
-        let refusal = unchecked.hold(Mode::Refuse, &head).unwrap_err().to_string();
-
-        assert!(
-            refusal.contains("\n- 29.rs: nothing records this content\n- and 5 more\nIn a session"),
-            "{refusal}"
-        );
-        assert!(
-            refusal.contains("check out 3f2a9c1 and run tj review"),
-            "{refusal}"
-        );
-    }
-
-    #[test]
-    fn only_a_change_to_this_gate_s_own_table_sets_it() {
-        let set =
-            |mode| format!("merge = \"agents\"\n[gates.skills.unchecked]\nmode = \"{mode}\"\n");
-        let without = "merge = \"agents\"\n".to_owned();
-        let other = "merge = \"agents\"\n[gates.skills.unread]\nmode = \"warn\"\n".to_owned();
-        for (before, after, only) in [
-            (set("refuse"), set("warn"), true),
-            (without.clone(), set("refuse"), true),
-            (set("refuse"), without.clone(), true),
-            (
-                set("refuse"),
-                set("warn").replace("agents", "people"),
-                false,
-            ),
-            (set("refuse"), other, false),
-            (set("refuse"), "merge = ".to_owned(), false),
-        ] {
-            assert_eq!(only_sets(&before, &after), only, "{before}\n{after}");
-        }
-    }
-}
+mod tests;

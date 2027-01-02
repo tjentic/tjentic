@@ -41,6 +41,8 @@ pub mod session;
 pub mod setup;
 /// A Bash command, read without running it: the files it writes and the commands it runs.
 pub mod shell;
+/// Which skills some work needs, and which of them an agent has.
+pub mod skills;
 /// TJ's store, one `SQLite` file in its state folder.
 pub mod sqlite;
 pub mod terminal;

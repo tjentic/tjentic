@@ -5,6 +5,7 @@ mod model;
 mod presence;
 mod rpc;
 pub(super) mod setup;
+pub(super) mod standing;
 mod tools;
 
 use self::tools::{Call, Mode, Tool, Transfer, Workspace};

@@ -102,6 +102,18 @@ pub(crate) fn access(servers: &Value) -> Option<Access> {
         .find_map(|name| Access::read(&servers[name]))
 }
 
+/// The commands that a call to `tool` of the app's `server` with `input` stands for, each as its
+/// words.
+pub(crate) fn stands_for(server: &str, tool: &str, input: &Value) -> Vec<&'static [&'static str]> {
+    t3code::standing::stands_for(server, tool, input)
+}
+
+/// Each tool [`stands_for`] knows, as the name of its server, however a client writes that, and its
+/// own.
+pub(crate) fn tools() -> impl Iterator<Item = (String, &'static str)> {
+    t3code::standing::tools()
+}
+
 /// The first message from the sender, without a host's attribution.
 pub(crate) fn message(text: &str) -> &str {
     t3code::message(text).unwrap_or(text)

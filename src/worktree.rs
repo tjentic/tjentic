@@ -7,7 +7,10 @@ use crate::{
             ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS, Stage},
             record::{Hunks, Record, Since},
         },
-        standards::content::Content,
+        standards::{
+            content::Content,
+            step::{StrExt as _, Written},
+        },
     },
     excerpt::StrExt as _,
 };
@@ -15,9 +18,10 @@ use easy_ext::ext;
 use file_id::FileId;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    env, fs,
+    env,
+    fs::{self, File},
     hash::{Hash, Hasher},
-    io,
+    io::{self, Seek as _, Write as _},
     num::ParseIntError,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -236,10 +240,13 @@ pub(crate) enum AheadError {
 pub enum ContentsError {
     /// Git couldn't compare the commits.
     #[error(transparent)]
-    Git(GitError),
+    Git(#[from] GitError),
     /// Git listed a changed file in an unknown form.
     #[error(transparent)]
-    Record(UnknownFileError),
+    Record(#[from] UnknownFileError),
+    /// Git printed what they hold in an unknown form.
+    #[error("git didn't print what the changed files hold as their ids, sizes and bytes")]
+    Texts,
 }
 
 /// Git listed a changed file in a form TJ doesn't know, so what it is can't be told.
@@ -253,6 +260,8 @@ pub struct UnknownFileError {
 /// A changed file, as Git lists it with `--raw --no-renames -z`.
 struct RawFile {
     path: String,
+    /// What it held before, where it was a file then.
+    before: Option<String>,
     mode: String,
     object: String,
     status: String,
@@ -285,11 +294,14 @@ impl RawFile {
                 record: record.clone().into_owned(),
             };
             let path = fields.next().ok_or_else(unknown)?;
-            let [_, mode, _, object, status] = record.split(' ').collect::<Vec<_>>()[..] else {
+            let [from, mode, before, object, status] = record.split(' ').collect::<Vec<_>>()[..]
+            else {
                 return Err(unknown());
             };
+            let was_file = status != "A" && from != ":160000";
             files.push(Self {
                 path: String::from_utf8_lossy(path).into_owned(),
+                before: was_file.then(|| before.to_owned()),
                 mode: mode.to_owned(),
                 object: object.to_owned(),
                 status: status.to_owned(),
@@ -298,16 +310,49 @@ impl RawFile {
         Ok(files)
     }
 
-    /// What the change leaves of each of `files` that it leaves.
-    fn contents(files: &[Self]) -> Result<Vec<Content>, UnknownFileError> {
-        let left = files.iter().filter(|file| file.is_file());
+    /// What the change leaves of each of `files` that it leaves, telling what one gained only where
+    /// `asks` its path. `git` runs Git with arguments and an input.
+    fn contents(
+        files: &[Self],
+        asks: impl Fn(&str) -> bool,
+        git: impl FnOnce(&[&str], File) -> Result<Answer, GitError>,
+    ) -> Result<Vec<Content>, ContentsError> {
+        let left = || files.iter().filter(|file| file.is_file());
+        let asked = left().filter(|file| asks(&file.path));
+        let objects: BTreeSet<&str> = asked
+            .flat_map(|file| file.before.iter().chain([&file.object]))
+            .map(String::as_str)
+            .collect();
+        let texts = Self::texts(&objects, git)?;
+        let text = |object: &String| texts.get(object).map_or("", String::as_str);
         let content = |file: &Self| {
             let blob = Oid::parse(&file.object).map_err(|_| UnknownFileError {
                 record: format!("{} {}", file.object, file.path),
             })?;
-            Ok(Content::new(file.path.clone(), blob))
+            let before = file.before.as_ref().map_or("", text);
+            let added = text(&file.object).added_to(before);
+            let written = Written::new(file.path.clone(), file.status == "A", added);
+            Ok(Content::new(written, blob))
         };
-        left.map(content).collect()
+        left().map(content).collect()
+    }
+
+    /// The text of each of `objects` that the repository has, by its ID. `git` runs Git with
+    /// arguments and an input.
+    fn texts(
+        objects: &BTreeSet<&str>,
+        git: impl FnOnce(&[&str], File) -> Result<Answer, GitError>,
+    ) -> Result<HashMap<String, String>, ContentsError> {
+        if objects.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut input = tempfile::tempfile().map_err(GitError::Execute)?;
+        for object in objects {
+            writeln!(input, "{object}").map_err(GitError::Execute)?;
+        }
+        input.rewind().map_err(GitError::Execute)?;
+        let printed = git(&["cat-file", "--batch"], input)?.printed()?;
+        printed.objects().ok_or(ContentsError::Texts)
     }
 
     /// Whether the change leaves a file there, and not nothing or a submodule.
@@ -320,6 +365,20 @@ impl RawFile {
 struct RemoteHead {
     remote: String,
     target: String,
+}
+
+/// Which files are new can't be told.
+#[derive(Debug, Error)]
+pub enum NewError {
+    /// Which repository they are in.
+    #[error(transparent)]
+    Repository(DiscoverError),
+    /// Which branch is the main one.
+    #[error(transparent)]
+    Branch(DefaultBranchError),
+    /// Where the checked-out branch left it, or what it held there.
+    #[error(transparent)]
+    Query(QueryError),
 }
 
 /// A commit's file cannot be read.
@@ -356,8 +415,19 @@ impl Answer {
     /// repository, as [`CommandExt::without_repository`] says, so that its directory decides
     /// it, and with its messages in English, which [`DiscoverError::is_outside_git`] reads.
     fn ask(
+        git: Command,
+        arguments: &[&str],
+        timeout: Duration,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Self, GitError> {
+        Self::given(git, arguments, Stdio::null(), timeout, stop)
+    }
+
+    /// As [`Self::ask`], for a command that reads `input`.
+    fn given(
         mut git: Command,
         arguments: &[&str],
+        input: Stdio,
         timeout: Duration,
         stop: Option<&AtomicBool>,
     ) -> Result<Self, GitError> {
@@ -365,7 +435,7 @@ impl Answer {
         git.without_repository()
             .env("LC_ALL", "C")
             .args(arguments)
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let never = AtomicBool::new(false);
@@ -704,10 +774,81 @@ impl Worktree {
             .collect()
     }
 
+    /// Those of `files`, from the root, that the main branch didn't hold where the checked-out
+    /// one left it, or doesn't hold now where a clone with a cut history can't tell where that was.
+    /// Where the main branch is gone, as after its remote renamed it, the last commit stands for
+    /// that.
+    pub(crate) fn new_files(&self, files: &[&str]) -> Result<Vec<String>, NewError> {
+        let left = match self.default_branch() {
+            Ok(Some(branch)) => {
+                let bases = self.merge_bases(branch.commit()).map_err(NewError::Query)?;
+                if bases.is_empty() {
+                    vec![branch.commit().clone()]
+                } else {
+                    bases
+                }
+            }
+            Ok(None) => Vec::new(),
+            Err(DefaultBranchError::Dangling { .. }) => self
+                .commit("HEAD")
+                .map_err(NewError::Query)?
+                .into_iter()
+                .collect(),
+            Err(error) => return Err(NewError::Branch(error)),
+        };
+        let mut held = HashSet::new();
+        for commit in &left {
+            for files in files.chunks(ARGUMENTS) {
+                let list = ["ls-tree", "-z", "--name-only", commit.as_str(), "--"];
+                let listed = self
+                    .git(&[&list, files].concat())
+                    .and_then(Answer::printed)
+                    .map_err(|source| NewError::Query(QueryError::Git(source)))?;
+                let listed = String::from_utf8_lossy(&listed);
+                held.extend(listed.split('\0').map(str::to_owned));
+            }
+        }
+        let new = files.iter().filter(|file| !held.contains(**file));
+        Ok(new.map(|file| (*file).to_owned()).collect())
+    }
+
+    /// The text of each of `files`, from the root, that the last commit holds and the clone has,
+    /// by its path.
+    pub(crate) fn committed(
+        &self,
+        files: &[&str],
+    ) -> Result<HashMap<String, String>, ContentsError> {
+        let Ok(head) = self.head() else {
+            return Ok(HashMap::new());
+        };
+        let mut held = Vec::new();
+        for files in files.chunks(ARGUMENTS) {
+            let list = ["ls-tree", "-z", head.as_str(), "--"];
+            let listed = self.git(&[&list, files].concat())?.printed()?;
+            let listed = String::from_utf8_lossy(&listed);
+            held.extend(listed.split('\0').filter_map(|entry| {
+                let (entry, path) = entry.split_once('\t')?;
+                let object = entry.strip_prefix("100")?.rsplit(' ').next()?;
+                Some((path.to_owned(), object.to_owned()))
+            }));
+        }
+        let objects = held.iter().map(|(_, object)| object.as_str()).collect();
+        let texts = RawFile::texts(&objects, |arguments, input| self.given(arguments, input))?;
+        let text = |(path, object)| Some((path, texts.get(&object)?.clone()));
+        Ok(held.into_iter().filter_map(text).collect())
+    }
+
+    /// Run Git with `arguments` and `input`.
+    fn given(&self, arguments: &[&str], input: File) -> Result<Answer, GitError> {
+        let stop = self.stop.as_deref();
+        Answer::given(self.command(), arguments, input.into(), LOCAL_TIMEOUT, stop)
+    }
+
     /// What the checked-out branch adds to the default branch as the remote last had it. A local
     /// default branch never stands for the remote's, so what was committed on it counts too. A
-    /// repository with no remote ships nothing.
-    pub(crate) fn ahead(&self) -> Result<Ahead, AheadError> {
+    /// repository with no remote ships nothing. What a file gained is told only where `asks` its
+    /// path.
+    pub(crate) fn ahead(&self, asks: impl Fn(&str) -> bool) -> Result<Ahead, AheadError> {
         let remotes = self.remote_names().map_err(AheadError::Query)?;
         let Some(head) = self.commit("HEAD").map_err(AheadError::Query)? else {
             return Ok(Ahead::default());
@@ -732,11 +873,12 @@ impl Worktree {
             .git(&RawFile::listing(&base, &head))
             .and_then(Answer::printed)
             .map_err(|error| AheadError::Files(ContentsError::Git(error)))?;
-        let unknown = |error| AheadError::Files(ContentsError::Record(error));
-        let files = RawFile::parse(&listed).map_err(unknown)?;
+        let files = RawFile::parse(&listed)
+            .map_err(|error| AheadError::Files(ContentsError::Record(error)))?;
+        let read = |arguments: &[&str], input: File| self.given(arguments, input);
         Ok(Ahead {
             paths: files.iter().map(|file| file.path.clone()).collect(),
-            contents: RawFile::contents(&files).map_err(unknown)?,
+            contents: RawFile::contents(&files, asks, read).map_err(AheadError::Files)?,
             range: Some((base, head)),
         })
     }
@@ -946,6 +1088,9 @@ pub(crate) impl Path {
 const NETWORK_TIMEOUT: Duration = Duration::from_mins(10);
 /// How long one local Git command may take, such as the checkout of a review's large head.
 const LOCAL_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// How many paths one Git command is given, which is as many as a command line takes on any system.
+const ARGUMENTS: usize = 100;
 
 /// The variables that point Git at another repository, index, object store or history, as
 /// `git rev-parse --local-env-vars` lists them (Git 2.56), without its settings variables.
@@ -1191,6 +1336,16 @@ impl Isolated {
     /// fetch, in [`Self::network`], uses them, for credentials and address rewrites. It runs
     /// under [`LOCAL_TIMEOUT`] and stops once `interrupted` is set.
     fn run(&self, arguments: &[&str], interrupted: &AtomicBool) -> Result<Answer, GitError> {
+        self.given(arguments, Stdio::null(), interrupted)
+    }
+
+    /// As [`Self::run`], for a command that reads `input`.
+    fn given(
+        &self,
+        arguments: &[&str],
+        input: Stdio,
+        interrupted: &AtomicBool,
+    ) -> Result<Answer, GitError> {
         let mut git = self.command();
         git.env("GIT_CONFIG_GLOBAL", self.settings())
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1198,7 +1353,7 @@ impl Isolated {
             .env_remove("GIT_CONFIG")
             .env_remove("GIT_CONFIG_COUNT")
             .env_remove("GIT_CONFIG_PARAMETERS");
-        Answer::ask(git, arguments, LOCAL_TIMEOUT, Some(interrupted))
+        Answer::given(git, arguments, input, LOCAL_TIMEOUT, Some(interrupted))
     }
 
     /// Git in the folder asking another repository, under a deadline, stopped once `interrupted`
@@ -1490,26 +1645,30 @@ impl Detached {
     }
 
     /// Each file `candidate` adds or changes, as its head holds it, but for content that the base
-    /// branch's `tip` already holds there.
+    /// branch's `tip` already holds there. What a file gained is told only where `asks` its path.
     pub fn contents(
         &self,
         candidate: &Candidate,
         tip: &Oid,
+        asks: impl Fn(&str) -> bool,
     ) -> Result<Vec<Content>, ContentsError> {
         let from = |base: &Oid| {
             let listed = self
                 .git
                 .run(&RawFile::listing(base, candidate.head()), &self.interrupted)
-                .and_then(Answer::printed)
-                .map_err(ContentsError::Git)?;
-            RawFile::parse(&listed)
-                .and_then(|files| RawFile::contents(&files))
-                .map_err(ContentsError::Record)
+                .and_then(Answer::printed)?;
+            Ok::<_, ContentsError>(RawFile::parse(&listed)?)
         };
-        let new: HashSet<Content> = from(tip)?.into_iter().collect();
-        let mut contents = from(candidate.merge_base())?;
-        contents.retain(|content| new.contains(content));
-        Ok(contents)
+        let unheld = from(tip)?;
+        let unheld: HashSet<(&str, &str)> = unheld
+            .iter()
+            .map(|file| (file.path.as_str(), file.object.as_str()))
+            .collect();
+        let mut files = from(candidate.merge_base())?;
+        files.retain(|file| unheld.contains(&(file.path.as_str(), file.object.as_str())));
+        RawFile::contents(&files, asks, |arguments, input| {
+            self.git.given(arguments, input.into(), &self.interrupted)
+        })
     }
 
     /// `change`, with each of its binary files the head holds written out as escaped text
@@ -1845,6 +2004,27 @@ const RUN: usize = 8;
 /// A binary file's bytes, as a reviewer reads them.
 #[ext(SliceExt)]
 impl [u8] {
+    /// What `git cat-file --batch` printed, as the text of each object it found, by its ID. `None`
+    /// where it isn't that.
+    fn objects(&self) -> Option<HashMap<String, String>> {
+        let mut texts = HashMap::new();
+        let mut rest = self;
+        while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
+            let head = str::from_utf8(&rest[..end]).ok()?;
+            rest = &rest[end + 1..];
+            // An object the clone lacks, as a partial one may, is `<id> missing`.
+            if let [object, _, size] = head.split(' ').collect::<Vec<_>>()[..] {
+                let (text, after) = rest.split_at_checked(size.parse().ok()?)?;
+                texts.insert(
+                    object.to_owned(),
+                    String::from_utf8_lossy(text).into_owned(),
+                );
+                rest = after.strip_prefix(b"\n")?;
+            }
+        }
+        Some(texts)
+    }
+
     /// The bytes as text: invalid UTF-8 as U+FFFD, each control character other than a line
     /// break or tab as an escape, so a NUL shows as `\u{0}`, a run of one as its escape and
     /// count, and no line over [`RENDERED_WIDTH`].

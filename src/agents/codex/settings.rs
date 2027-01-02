@@ -13,7 +13,7 @@ use toml::{Table, Value};
 use super::wire::{HooksAnswer, PluginSetting};
 use crate::{
     agents::{
-        hook::{self, Carrier},
+        hook::{self, Carrier, Messages},
         mcp::Host,
     },
     domain::{
@@ -38,34 +38,47 @@ pub struct Loading {
     pub hook: Option<Hook>,
 }
 
-/// TJ's hook, as the command line Codex gives a shell.
+/// TJ's hook.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hook(String);
+pub struct Hook {
+    /// The command line Codex gives a shell.
+    command: String,
+    messages: Messages,
+}
 
 impl Hook {
-    /// The events it runs on, as Codex's settings name them.
-    const EVENTS: [&str; 3] = ["PreToolUse", "PostCompact", "SessionStart"];
-
-    /// `tj` as the hook of the launch whose folder is `scratch`.
-    pub fn new(tj: &Path, scratch: &Path) -> Result<Self, NotUnicodeError> {
+    /// `tj` as the hook of the launch whose folder is `scratch`, in a conversation whose
+    /// `messages` come from there.
+    pub fn new(tj: &Path, scratch: &Path, messages: Messages) -> Result<Self, NotUnicodeError> {
         let mut words = vec![tj.text()?.to_owned()];
         for argument in hook::arguments(Carrier::Context, scratch) {
             words.push(Path::new(&argument).text()?.to_owned());
         }
-        Ok(Self(words.join_for_shell()))
+        Ok(Self {
+            command: words.join_for_shell(),
+            messages,
+        })
+    }
+
+    /// The events it runs on, as Codex's settings name them.
+    fn events(&self) -> impl Iterator<Item = &'static str> {
+        let messages = (self.messages == Messages::Typed).then_some("UserPromptSubmit");
+        let all = ["PreToolUse", "PostCompact", "SessionStart"];
+        all.into_iter().chain(messages)
     }
 
     /// Whether `listed` is this one, which no other hook of the user's is taken for.
     fn is(&self, listed: &super::wire::Hook) -> bool {
-        listed.source.as_deref() == Some("sessionFlags") && listed.command.as_ref() == Some(&self.0)
+        listed.source.as_deref() == Some("sessionFlags")
+            && listed.command.as_ref() == Some(&self.command)
     }
 
     /// Its table for each event.
     fn settings(&self) -> impl Iterator<Item = (String, Value)> {
-        Self::EVENTS.into_iter().map(|event| {
+        self.events().map(|event| {
             let mut run = Table::new();
             run.insert("type".to_owned(), "command".into());
-            run.insert("command".to_owned(), self.0.as_str().into());
+            run.insert("command".to_owned(), self.command.as_str().into());
             run.insert("timeout".to_owned(), hook::TIMEOUT.into());
             let mut group = Table::new();
             if event != "PostCompact" {
@@ -76,12 +89,9 @@ impl Hook {
                 group.insert("matcher".to_owned(), "^(compact|fork)$".into());
             }
             if event == "PreToolUse" {
-                let own = hook::TOOLS.iter().map(|(tool, _)| *tool);
-                let tools: Vec<&str> = ["Bash", "apply_patch"].into_iter().chain(own).collect();
-                group.insert(
-                    "matcher".to_owned(),
-                    format!("^({})$", tools.join("|")).into(),
-                );
+                // Every server's tools, since Codex gives the hook before TJ has read which ones a
+                // personal plugin's skills cover, and an open thread keeps it when they change.
+                group.insert("matcher".to_owned(), "^(Bash|apply_patch|mcp__.*)$".into());
             }
             group.insert("hooks".to_owned(), Value::Array(vec![Value::Table(run)]));
             (event.to_owned(), Value::Array(vec![Value::Table(group)]))
@@ -171,7 +181,7 @@ impl Loading {
     pub fn runs_hook(&self, hooks: &HooksAnswer) -> bool {
         self.hook.as_ref().is_none_or(|own| {
             let hooks = hooks.data.iter().flat_map(|entry| &entry.hooks);
-            hooks.filter(|hook| own.is(hook)).count() == Hook::EVENTS.len()
+            hooks.filter(|hook| own.is(hook)).count() == own.events().count()
         })
     }
 
@@ -450,7 +460,7 @@ mod tests {
     #[test]
     fn only_tj_s_own_hook_is_trusted_beside_its_copies_and_settings_give_it_with_its_hashes() {
         let mut loading = Loading::new(folder(), &[], &Managed::default(), &BTreeMap::new());
-        loading.hook = Some(Hook::new(Path::new("/bin/tj"), Path::new("/a b")).unwrap());
+        loading.hook = Some(own(Messages::Given));
         let command =
             parsed(&loading.settings().unwrap())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
                 .as_str()
@@ -498,6 +508,29 @@ mod tests {
                 "{event}"
             );
         }
+    }
+
+    #[test]
+    fn codex_s_own_hook_gets_the_messages_only_where_no_relay_sees_them_first() {
+        for (messages, hooked) in [(Messages::Typed, true), (Messages::Given, false)] {
+            let mut loading = Loading::new(folder(), &[], &Managed::default(), &BTreeMap::new());
+            loading.hook = Some(own(messages));
+
+            let settings = parsed(&loading.settings().unwrap());
+
+            let hooks = settings["hooks"].as_table().unwrap();
+            assert_eq!(
+                hooks.contains_key("UserPromptSubmit"),
+                hooked,
+                "{messages:?}"
+            );
+            let matcher = hooks["PreToolUse"][0]["matcher"].as_str();
+            assert_eq!(matcher, Some("^(Bash|apply_patch|mcp__.*)$"));
+        }
+    }
+
+    fn own(messages: Messages) -> Hook {
+        Hook::new(Path::new("/bin/tj"), Path::new("/a b"), messages).unwrap()
     }
 
     #[test]

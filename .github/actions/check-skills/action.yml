@@ -1,0 +1,59 @@
+name: Check skills
+description: >-
+  Checks that each skill of the plugins in a repository says when it loads and proves it, with
+  `tj skills check`. It builds the tj of the commit this action is pinned at, once for each runner
+  system, and keeps it in the calling repository's cache.
+inputs:
+  folder:
+    description: The folder whose plugins are checked.
+    required: false
+    default: .
+outputs:
+  tj:
+    description: The path of the tj it checked with.
+    value: ${{ steps.check.outputs.tj }}
+runs:
+  using: composite
+  steps:
+    - name: Name what tj is built from
+      id: source
+      shell: bash
+      env:
+        ACTION: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        cd "$ACTION/../../.."
+        from=$(find src migrations build.rs Cargo.lock Cargo.toml rust-toolchain.toml -type f -print0 |
+          LC_ALL=C sort -z | xargs -0 cat | git hash-object --stdin)
+        echo "key=tj-skills-check-${ImageOS:-$RUNNER_OS}-$RUNNER_ARCH-$from" >> "$GITHUB_OUTPUT"
+        echo "folder=$PWD" >> "$GITHUB_OUTPUT"
+    - name: Restore tj
+      id: restored
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tj-skills-check
+        key: ${{ steps.source.outputs.key }}
+    # From its own folder, so that rustup takes the toolchain it pins. An unoptimised build takes a
+    # fraction of the time, and the check reads only a few files.
+    - name: Build tj
+      if: steps.restored.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ steps.source.outputs.folder }}
+      run: |
+        set -euo pipefail
+        cargo install --debug --locked --path . --bin tj --root "$RUNNER_TEMP/tj-skills-check" --target-dir "$RUNNER_TEMP/tj-skills-check-build"
+    - name: Save tj
+      if: steps.restored.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tj-skills-check
+        key: ${{ steps.source.outputs.key }}
+    - name: Check when each skill loads
+      id: check
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+      run: |
+        set -euo pipefail
+        echo "tj=$RUNNER_TEMP/tj-skills-check/bin/tj" >> "$GITHUB_OUTPUT"
+        "$RUNNER_TEMP/tj-skills-check/bin/tj" skills check "$FOLDER"

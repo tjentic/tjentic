@@ -290,6 +290,27 @@ impl<'a> Threads<'a> {
         }))
     }
 
+    /// The text of the skills that `message` needs and the agent of `id` hasn't had. They count as
+    /// had once it is [`Self::heard`].
+    pub(in crate::agents) fn hear(&self, id: Uuid, message: &str) -> Option<String> {
+        let chat = &self.live.get(&id)?.chat;
+        chat.hook(id, |hook| hook.hear(message))
+    }
+
+    /// The client of `id` took the text that [`Self::hear`] gave for `message`.
+    pub(in crate::agents) fn heard(&self, id: Uuid, message: &str) {
+        if let Some(running) = self.live.get(&id) {
+            running.chat.hook(id, |hook| hook.heard(message));
+        }
+    }
+
+    /// Every step of a reply of `id` is answered.
+    pub(in crate::agents) fn answered(&self, id: Uuid) {
+        if let Some(running) = self.live.get(&id) {
+            running.chat.hook(id, |hook| hook.answered());
+        }
+    }
+
     /// The changed standards of `id` to bring outside a turn of the app's, if any.
     pub(in crate::agents) fn deliver(&mut self, id: Uuid) -> Result<Option<Update>> {
         let Some(running) = self.live.get_mut(&id) else {

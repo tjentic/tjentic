@@ -497,6 +497,31 @@ fn a_plugin_that_cannot_be_downloaded_refuses_the_start_and_names_it() {
     assert!(!rig.path("args").exists(), "Claude started anyway");
 }
 
+#[test]
+fn a_skill_whose_keys_tj_can_not_use_is_named_and_the_session_starts() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let winds = "---\nname: winds\nmetadata:\n  covers-dreams: x\n---\nW\n";
+    let files = [
+        (".claude-plugin/plugin.json", MANIFEST),
+        ("skills/tasks/winds/SKILL.md", winds),
+    ];
+    rig.github.publish("example", EXAMPLE, &files, &[]);
+
+    let output = rig.claude(&rig.project, None);
+
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(EXIT), "{errors}");
+    let report = rig.tj(&rig.project).arg("report").output().unwrap();
+    let report = String::from_utf8_lossy(&report.stdout);
+    for said in [errors, report] {
+        assert!(
+            said.contains("example:winds") && said.contains("covers-dreams"),
+            "{said}"
+        );
+    }
+}
+
 /// Waits up to a minute for `done`, failing with `what` if it never holds.
 pub(super) fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_mins(1);

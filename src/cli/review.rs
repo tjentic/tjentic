@@ -827,7 +827,8 @@ impl Plugins {
                 error.display_full()
             ));
         }
-        let change = match checkout.contents(candidate, tip) {
+        let asks = |path: &str| skills.asks_for_text(path);
+        let change = match checkout.contents(candidate, tip, asks) {
             Ok(change) => change,
             Err(error) => {
                 say(&format!(

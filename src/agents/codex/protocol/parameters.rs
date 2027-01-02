@@ -425,11 +425,8 @@ fn servers(config: &mut Value) -> Result<(Option<app::Access>, Option<String>)> 
     Ok((access, thread))
 }
 
-/// Send changed standards once, alongside the app's own context.
-// WORKAROUND(Codex 0.172.0, https://github.com/openai/codex/issues/19045): a resumed thread
-// keeps its old developer instructions, one that was still loaded even after it compacts. Remove
-// when its next turn follows the developer instructions the resume named.
-pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
+/// Send `text` with a message, alongside the app's own context, as `key` or near it.
+pub(super) fn add_context(params: &mut Value, key: &str, text: &str) -> Result<()> {
     let context = &mut params["additionalContext"];
     if context.is_null() {
         *context = json!({});
@@ -437,12 +434,29 @@ pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
     let context = context
         .as_object_mut()
         .ok_or("invalid Codex additionalContext")?;
-    let mut key = String::from("tj-conventions");
+    let mut key = key.to_owned();
     while context.contains_key(&key) {
         key.push('-');
     }
-    context.insert(key, json!({"kind":"application", "value":replacing(text)}));
+    context.insert(key, json!({"kind":"application", "value":text}));
     Ok(())
+}
+
+/// The request `id`, which adds `text` to what the thread `thread` holds, whether or not it runs.
+pub(super) fn inject(id: &str, thread: Uuid, text: &str) -> Value {
+    json!({
+        "id":id, "method":"thread/inject_items", "params":{"threadId":thread, "items":[
+            {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":text}]}
+        ]}
+    })
+}
+
+/// Send changed standards once, alongside the app's own context.
+// WORKAROUND(Codex 0.172.0, https://github.com/openai/codex/issues/19045): a resumed thread
+// keeps its old developer instructions, one that was still loaded even after it compacts. Remove
+// when its next turn follows the developer instructions the resume named.
+pub(super) fn standards(params: &mut Value, text: &str) -> Result<()> {
+    add_context(params, "tj-conventions", &replacing(text))
 }
 
 /// What a thread reads when its standards change to `text`, which is empty where no skill its project

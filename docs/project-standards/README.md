@@ -109,7 +109,7 @@ Every agent a session starts works with the plugins TJ loaded, at their pins: th
 | --- | --- | --- |
 | Every skill of a selected plugin | The client's own skill list: each skill's name and description, from the session's first request. An agent reads a skill's text when it uses the skill. | About 5,800 tokens for this repository's selection |
 | An always-on skill's text | TJ's instructions, from the first request: Claude's system prompt, or Codex's developer instructions | Its text, which TJ adds once |
-| The text of a skill that covers a step | TJ's hook, before an agent first takes [such a step](#skills-before-a-step) | Its text, once for each agent that takes one |
+| The text of a skill that says when it loads | TJ's hook, before an agent first takes [such a step](#skills-before-a-step), or with the message that brings it | Its text, once for each agent that needs it |
 
 ### Room for every description
 
@@ -142,8 +142,8 @@ metadata:
   - Any other value, an empty one, or `always-on` at the frontmatter's top level instead of under `metadata`. One nested under another key, such as a misspelled `meta:`, isn't read and marks nothing.
   - Frontmatter that isn't YAML and has a line opening with the key `always-on:`.
   - An always-on skill that isn't UTF-8, or whose folder name holds a space, a quote, `<`, `>` or `:`.
-  - Two skills of one plugin in folders of one name, when each is always on or [covers something](#skills-before-a-step).
-- **What doesn't stop it.** A skill with none of the keys TJ reads is read only for its size: its file needn't be UTF-8, and its frontmatter needn't be YAML unless a line opens with one of those keys. The clients read it as usual, and a description that merely says "always-on" marks nothing. Nor does a folder, link or `SKILL.md` that can't be read, which no client lists either.
+  - Two skills of one plugin in folders of one name, when each is always on or [says when it loads](../skill-format/README.md).
+- **What doesn't stop it.** A skill whose other keys TJ can't use is named as the session starts and covers nothing. One with none of the keys TJ reads is read only for its size: its file needn't be UTF-8, and its frontmatter needn't be YAML unless a line opens with `always-on:`. The clients read it as usual, and a description that merely says "always-on" marks nothing. Nor does a folder, link or `SKILL.md` that can't be read, which no client lists either.
 
 In a terminal, Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. In an app, TJ adds them to the `appendSystemPrompt` of the message that initializes the chat, and to a Codex thread's `developerInstructions` as it opens. When the standards changed since a Codex chat last had them, its next turn carries the new text once. A subagent that Claude starts by itself, as a skill with `context: fork` has it do, gets the always-on texts alone, without TJ's own hints, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list. Claude Code 2.1.358 ignores it in a terminal session, where TJ starts [subagents](../lanes/README.md#a-subagent) itself, each with the full text.
 
@@ -151,39 +151,24 @@ Codex takes them in `developer_instructions`, after your own developer instructi
 
 ### Skills before a step
 
-A skill can name the files and commands its text is about, under `metadata` in its `SKILL.md`. Each key takes a pattern or a list of them:
-
-```yaml
----
-name: pages
-description: Use when writing a page under docs/.
-metadata:
-  covers-files: ["docs/**/*.md", "**/README.md"]
-  covers-commands: gh pr create
----
-```
-
-| Key | What a pattern covers |
-| --- | --- |
-| `covers-files` | Writing a file whose path from its repository's root matches. `*` stays in one folder and `**` crosses folders, and a pattern takes no braces. Reading a file, or writing one outside any repository, is never covered |
-| `covers-commands` | A command by its first words, whatever folder its program is in. Options and their values may stand between them, so `git commit` covers `git -C docs commit -m x`. A word starting with `-` may stand anywhere later, and is matched as written, so `-a` doesn't cover `-am`. Leave out an option's value: `gh api --method` covers each way to write it, and `gh api --method POST` misses `gh api repos/x --method POST` and `--method=POST` |
-
-An always-on skill needs neither, since every agent starts with its text. A pattern that could cover nothing, an empty value, or a key outside `metadata` stops the start, naming the file.
+A skill says what it covers, such as some files, a command or a phrase, in the [format](../skill-format/README.md) TJ reads from any publisher. TJ gives an agent its text before the first step it covers, or with the message that brings it. `tj selection` names each skill that says nothing of when it loads, which an agent has only by opening it.
 
 A repository chooses what happens when an agent is about to take a step that such a skill covers and hasn't had the skill. Set it in `.tjentic/config.toml` and merge it: TJ reads it from the main branch of the repository the session was launched in, so a branch can't change it.
 
 ```toml
 [gates.skills.unread]
-mode = "refuse"
+mode = "warn"
 ```
 
 | Value | What TJ does |
 | --- | --- |
-| `refuse` | Stops the step before it runs and gives the agent the whole text of each skill. The same call, made again, goes through |
-| `warn`, the default | Lets it, and names the skills for the agent to open and check the step against |
+| `refuse`, the default | Stops the step before it runs and gives the agent the whole text of each skill. The same call, made again, goes through |
+| `warn` | Lets it, and names the skills for the agent to open and check the step against |
 | `off` | Lets it, and says nothing |
 
-- **What a step is:** a call to edit, write or patch a file, a shell command, or one of TJ's own tools that does what a command does, such as `create_item` for `tj item create`.
+- **What a step is:** a call to edit, write or patch a file, a shell command, a tool of any server, or a plan Claude puts to you. A tool of TJ's or the app's that does what a command does counts as that command, such as `create_item` for `tj item create`.
+- **What a message brings:** the skills whose phrase you typed in it, and those for a review where you start Claude's own with `/review`. Their text goes with the message, and nothing is stopped. Text you pasted, a handoff's task and another agent's message aren't searched.
+- **Steps sent together:** every one that needs a skill is stopped until the agent has read it. The text comes once, and the others name where it is. Codex in a terminal doesn't say when its steps are answered, so there only the first is stopped.
 - **What a shell command writes:** TJ reads the command without running it: its redirections, and what `tee`, `cp`, `mv`, `sed -i`, a patch or a script in the command writes. It leaves out a file only the running shell could name, and doesn't read less common forms, such as a patch another program prints, so only the commit catches their files. A write through a link to a file or folder counts under the link's name and its target's.
 - **A script run by name:** TJ reads it as it reads a script in the command, where an agent of the launch saved it with a call TJ saw, or the same command saves it from a here-document or copies one of those. That covers `python3 edit.py`, Node, Ruby, Perl and shell scripts, `source` and `./edit`. It leaves out a program the agents didn't save, such as the project's own tools, and a script over 1 MiB. Inline code that writes a file counts as saving every path it names.
 - **What a commit writes:** `git commit` counts as writing every file its repository has changed, staged or not, so a file written in a way TJ couldn't read is still caught before it is committed. To list the files, TJ runs no monitor, filter or other program that the repository's settings name.
@@ -191,16 +176,31 @@ mode = "refuse"
 - **A repository the same command starts:** one it clones, adds as a worktree or makes with `git init` in a new folder counts as having no changes. After `git init` in a folder that is already there, a commit is checked as if `git init` hadn't run.
 - **A commit with `--git-dir` or `--work-tree`:** it is checked where the two name one checkout. With `--git-dir` alone, that is where the command runs in the checkout's root, since Git takes that folder as the work tree.
 - **A repository apart from its files:** a commit to one, such as a home folder kept in `~/.dotfiles`, isn't checked, and `tj report` says so. TJ doesn't see a repository named by a variable such as `GIT_DIR`.
-- **What an agent has had:** a skill whose text TJ gave it, one it opened with Claude's `Skill` tool, and one whose `SKILL.md` a command of its named, once that command wasn't stopped. One a warning only named isn't, though TJ warns of it once. Each subagent has its own record, compacting a conversation clears that agent's, and each launch starts empty.
-- **When TJ can't tell:** what it can't read stops nothing, the rest of the step is still checked, and `tj report` lists the first reason in each launch, once a call goes ahead. When only the `[gates]` table can't be read, TJ warns.
-- **What it can't stop:** it catches mistakes. Of several calls an agent makes at once, only the first to be covered by a skill is stopped. Turning off every hook in Claude's settings turns this one off too.
+- **What an agent has had:** a skill whose text TJ gave it, with a step or a message, one it opened with Claude's `Skill` tool, and one whose `SKILL.md` a command of its named, once that command wasn't stopped. One a warning only named isn't, though TJ warns of it once. Each subagent has its own record, compacting a conversation clears that agent's, and each launch starts empty.
+- **What it can't stop:** it catches mistakes. Turning off every hook in Claude's settings turns this one off too, and a `tj` that is missing or killed stops nothing.
 
 TJ asks through a hook that each client runs before such a call:
 
-- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session with no skill gets none, unless the repository [refuses code nobody judged](../lanes/README.md#stop-code-on-a-designs-model).
-- **When it fails:** a hook that fails, or takes longer than 20 seconds, lets the call through. What the call then ships has no record, so [the merge is refused](#skills-before-a-merge).
+- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session with no skill gets no hook, unless the repository [refuses code nobody judged](../lanes/README.md#stop-code-on-a-designs-model).
+- **Your messages:** the hook reads them, but for those in an app's Codex chat, which TJ reads outside Codex.
 - **An app's own Codex hooks:** those it gives one chat run beside TJ's. Those it gives Codex's app-server as `-c` arguments don't run in a chat that gets TJ's.
 - **What you see:** Claude notes in its screen that the hook ran after a compaction.
+
+#### When TJ can't tell
+
+Where the gate is `refuse`, a step whose skills TJ can't tell is stopped, and the refusal says what failed and how to go on. At `warn` it goes ahead with a warning, and at `off` with nothing. A failure never holds back a message. `tj report` lists each different one of a session.
+
+| What failed | What TJ stops | How to go on |
+| --- | --- | --- |
+| A command isn't Bash it can read, a call isn't what the client says it sends, it can't tell what a commit holds, or it takes longer than 20 seconds | That call, once | Write it more plainly, or make the same call again |
+| A skill's file is gone | That call, once. Another step the skill covers isn't stopped for it again | Make the same call again. `tj restart` brings the file back |
+| The session's list of skills can't be read | Every step but a `tj` command, a tool of TJ's and opening a skill | `tj restart` writes it again. You can also open `claude` or `codex` itself, where TJ's hook doesn't run |
+| The launch is over while its agent works on, as when an app closes a Codex chat in the middle of a turn | Nothing | Nothing to do |
+| The record of what the agent has had can't be written, as on a full disk | Each step that needs a skill | Make room on the disk |
+| The `[gates]` table can't be read | What `refuse` stops | Fix what `tj report` names |
+| Which files a push or a review ships | Nothing. What it ships has no record, so [the merge is refused](#skills-before-a-merge) where that gate is `refuse` | Fix what `tj report` names, then run `tj review` again |
+
+A record that can't be read starts again, so the agent gets its skills once more.
 
 ### Skills before a merge
 
@@ -218,9 +218,9 @@ mode = "refuse"
 | `off` | Go ahead | Reviews |
 
 1. **An agent ships a file when it runs `git push` or `tj review`** on a branch that changes it, against the default branch as the remote last had it. TJ asks only about content that has no record yet.
-2. **The agent lacks** each skill that covers such a file and whose text it hasn't had, and each such file it hasn't written or committed since the file was last recorded. TJ tells it to check those files. The same call, made again, goes through, or is stopped for the next 100 where there are more.
+2. **The agent lacks** each skill such a file needs whose text it hasn't had, and each such file it hasn't written or committed since the file was last recorded. TJ tells it to check those files. The same call, made again, goes through, or is stopped for the next 100 where there are more.
 3. **TJ records what the agent held:** the session's always-on skills and every skill it has had, for each of those files as the last commit holds it.
-4. **`tj review` looks up each file the pull request adds or changes.** It passes when one agent held every always-on skill and every skill that covers the file, of the plugins the review applies. Two agents that each held half don't make up for each other.
+4. **`tj review` looks up each file the pull request adds or changes.** It passes when one agent held every always-on skill and every skill the file needs, of the plugins the review applies. Two agents that each held half don't make up for each other.
 
 ```text
 $ tj review 12 --lane L4 --reason "a small fix"
@@ -230,6 +230,7 @@ tj: pull request https://github.com/acme/shop/pull/12 can't be reviewed yet: no 
 In a session TJ started in this repository, fetch, check out 3f2a9c1 and run tj review there: TJ first gives that agent each skill it lacks and names the files to check. If that session is refused again, run tj restart to take the base branch's pins, and tj report if its hook keeps failing.
 ```
 
+- **Which skills a file needs:** those that name its path, those for new files where the default branch didn't have it, and those for a text it gained. `tj skills for write` and `create` list the same ones. A command, a tool, a moment or a phrase leaves nothing in a file, so no merge asks for its skills.
 - **What keeps a record valid:** the file's path and content. Merging the base branch in leaves it, and any edit to the file voids it. Content the base branch already holds needs none.
 - **Whose work needs a session:** a pull request made outside a session TJ started, such as on GitHub, waits until an agent in one checks its head out and runs `tj review`.
 - **Where the mode comes from:** the base branch, for `tj review`. For a pull request into another branch than the default one, the stricter of the two counts.
@@ -238,7 +239,7 @@ In a session TJ started in this repository, fetch, check out 3f2a9c1 and run tj 
 - **What the records show:** that the text of each skill reached the agent, by the skill's name and not its version. Whether the agent followed it is for the review. They catch mistakes, not an agent that writes a record itself.
 - **Where they are:** in `skills-checked/` in TJ's state folder, on the machine that shipped the file. One nobody uses is removed after 90 days.
 - **What it can't see:** a compaction that neither of a client's two events reports leaves the agent's skills as had. A command that commits and pushes at once records the files from before its commit, and the `tj review` after it records them as committed.
-- **Why a failed hook doesn't stop the call:** a `tj` that is missing or hangs would stop every edit and command, those that repair it too. Claude could be told to do that, and Codex couldn't.
+- **Why a hook that doesn't run stops nothing:** a `tj` that is missing or killed would stop every edit and command, those that repair it too. Claude could be told to do that, and Codex couldn't. This gate catches what was written then.
 
 ### Skills after a compaction
 
@@ -247,12 +248,12 @@ Compacting a conversation drops the text of the skills its agent had. Each comes
 | Skill | When the agent has its text again |
 | --- | --- |
 | Always on | At once, in the instructions |
-| [Covers a step](#skills-before-a-step) | Before the next step it covers, or the next file it covers [is shipped](#skills-before-a-merge) |
-| Any other that the agent had opened | At once: TJ's hook gives it with the next request to the model |
+| Names only files, commands, tools, `plan` or `report` | Before the next step it covers, or the next file it covers [is shipped](#skills-before-a-merge) |
+| Any other that the agent had, such as one for new files, a text or a phrase, or one it opened | At once: TJ's hook gives it with the next request to the model |
 
-- **What counts as opened:** with Claude's `Skill` tool, or by a command that names its `SKILL.md`. A skill nobody opened isn't given.
-- **How long TJ remembers:** for 90 days after the conversation last opened one, in TJ's state folder, so a conversation that is closed and resumed still gets its skills back.
-- **A copy of a conversation:** one that `tj fork`, a handoff or an app makes starts with what the original had opened. One you make inside the client, with Claude's `/branch` or Codex's `/fork`, gets back only what it opens itself.
+- **What counts as opened:** with Claude's `Skill` tool, or by a command that names its `SKILL.md`. A skill the agent never had isn't given.
+- **How long TJ remembers:** for 90 days after the conversation last got one, in TJ's state folder, so a conversation that is closed and resumed still gets its skills back.
+- **A copy of a conversation:** one that `tj fork`, a handoff or an app makes starts with those of the original. One you make inside the client, with Claude's `/branch` or Codex's `/fork`, gets back only what it opens itself.
 - **A subagent** that is compacted gets none back, since neither client tells its hook of that.
 
 ### Running sessions

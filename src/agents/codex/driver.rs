@@ -24,7 +24,7 @@ use super::{
     wire::{ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadResume},
 };
 use crate::{
-    agents::hook::{self, Launch},
+    agents::hook::{self, Launch, Messages},
     domain::{
         client::{Client, Family},
         item::handoff,
@@ -41,6 +41,7 @@ use crate::{
     escape::StrExt as _,
     folders::NotUnicodeError,
     plugins::revisions::{Skills, SkillsError},
+    skills::{Selected, held::Answers},
     sqlite::worker::Worker,
     worktree::Worktree,
 };
@@ -267,7 +268,7 @@ impl Port for Driver {
     /// resume is refused while another process writes the thread.
     async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
         if let Conversation::Resume(handle) = start.conversation {
-            let loading = Self::first(&self.tj, start)?;
+            let loading = Self::first(&self.tj, start, Messages::Typed)?;
             self.check_free(&loading, handle.native_id(), &start.folder)?;
         }
         self.ready(start).await
@@ -341,8 +342,12 @@ impl Driver {
 
     /// What Codex loads for `start` before it says what else it has, from `tj`. TJ's hook is in it
     /// wherever the session may have a skill, as any personal plugin may give it one, and where the
-    /// repository refuses code nobody judged.
-    pub(super) fn first(tj: &Path, start: &Start) -> Result<Loading, StartError> {
+    /// repository refuses code nobody judged, and takes the `messages` that come from a person.
+    pub(super) fn first(
+        tj: &Path,
+        start: &Start,
+        messages: Messages,
+    ) -> Result<Loading, StartError> {
         let mut first = Loading::new(
             start.folder.clone(),
             &start.plugins,
@@ -351,16 +356,18 @@ impl Driver {
         );
         let none = start.always_on.names().next().is_none() && start.listed.is_empty();
         if start.judges_code || !(none && start.personal.is_empty()) {
-            first.hook = Some(Hook::new(tj, &start.scratch)?);
+            first.hook = Some(Hook::new(tj, &start.scratch, messages)?);
         }
         Ok(first)
     }
 
     /// What a conversation of `start` gets, with TJ's own `hints`, as `server`, which loads what
-    /// `first` says, lists it.
+    /// `first` says, lists it. `answers` says whether the hook is told when a reply's steps are
+    /// answered.
     pub(super) fn project(
         start: &Start,
         hints: &str,
+        answers: Answers,
         server: &mut Server,
         first: Loading,
     ) -> Result<Project, StartError> {
@@ -395,7 +402,8 @@ impl Driver {
                 client: Client::Codex,
                 folder: start.folder.clone(),
                 always_on,
-                skills: all,
+                skills: Selected::new(all),
+                answers,
                 copy_of: start.conversation.original(),
             };
             launch.write(&start.scratch)?;
@@ -463,7 +471,11 @@ impl Driver {
         seen: &Seen,
     ) -> Result<(Screen, Option<UnhookedError>), StartError> {
         let since = Utc::now().timestamp();
-        let first = Self::first(&self.tj, start)?;
+        let messages = match seen {
+            Seen::Screen => Messages::Typed,
+            Seen::Headless(_) => Messages::Given,
+        };
+        let first = Self::first(&self.tj, start, messages)?;
         let mut server = self.server(&first)?;
         let hints = match seen {
             Seen::Screen => format!("{}\n\n{}", handoff::hint(), restart::HINT),
@@ -474,7 +486,7 @@ impl Driver {
             instructions,
             unhooked,
             ..
-        } = Self::project(start, &hints, &mut server, first)?;
+        } = Self::project(start, &hints, Answers::Untold, &mut server, first)?;
         let model = match &start.setting {
             Some(setting) => Some((
                 newest(&mut server, setting.family())?,

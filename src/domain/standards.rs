@@ -1,11 +1,16 @@
 //! Skills' texts put in front of the model, each tagged with its name: a review's skills,
-//! the rules in each selected plugin's `skills/conventions/`, and a session's always-on skills. And what an agent's step may touch only with a skill's text in front of it.
+//! the rules in each selected plugin's `skills/conventions/`, and a session's always-on skills. And what work an agent does only with a
+//! skill's text in front of it.
 
 /// One file of a commit.
 pub mod content;
 /// What a skill covers.
 pub mod coverage;
-/// The files a tool call writes and the commands it runs.
+/// What an agent does that no one file, command or tool shows.
+pub mod moment;
+/// The examples a skill's author gives to show that it loads when it should.
+pub mod proof;
+/// The files a tool call writes, the commands it runs and the tools it uses.
 pub mod step;
 
 use std::{

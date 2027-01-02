@@ -10,9 +10,10 @@ use tj::{
         client::Client,
         standards::{
             TagName,
-            coverage::{Coverage, Listed},
+            coverage::{Coverage, Keys, Listed},
         },
     },
+    skills::{Selected, held::Answers},
 };
 
 use super::{Forge, code, commit, git, stderr};
@@ -58,13 +59,20 @@ impl Forge {
     fn session(&self) -> Launch {
         let file = self.path().join("text.md");
         fs::write(&file, "---\nname: text\n---\nBe brief.").unwrap();
-        let coverage = Coverage::parse(["**/*.txt"], []).unwrap();
+        let keys = Keys {
+            files: vec!["**/*.txt".to_owned()],
+            ..Keys::default()
+        };
+        let coverage = Coverage::parse(keys).unwrap();
         let plugin = TagName::parse("sample").unwrap();
         Launch {
             client: Client::Claude,
             folder: self.checkout(),
             always_on: BTreeSet::from(["sample:house".to_owned()]),
-            skills: vec![Listed::new(plugin, "text".to_owned(), file, coverage).unwrap()],
+            skills: Selected::new(vec![
+                Listed::new(plugin, "text".to_owned(), file, coverage).unwrap(),
+            ]),
+            answers: Answers::Untold,
             copy_of: None,
         }
     }
@@ -202,7 +210,7 @@ fn a_session_on_pins_without_the_skill_gets_its_pull_request_refused() {
     let forge = Forge::gated("refuse");
     forge.check_out();
     let mut session = forge.session();
-    session.skills.clear();
+    session.skills = Selected::default();
     assert!(matches!(forge.hook(&session, "git push"), Said::Stopped(_)));
     assert_eq!(forge.hook(&session, "git push"), Said::Nothing);
 
@@ -220,7 +228,7 @@ fn a_hook_that_failed_gets_the_pull_request_refused() {
     forge.check_out();
     fs::create_dir(forge.path().join("session")).unwrap();
     fs::write(forge.path().join("session/skills.json"), "{").unwrap();
-    assert_eq!(forge.hook_in("git push"), Said::Nothing);
+    assert!(matches!(forge.hook_in("git push"), Said::Stopped(_)));
 
     assert!(forge.refusal().contains(UNRECORDED));
 }
@@ -339,7 +347,7 @@ fn no_agent_s_share_of_the_skills_makes_up_for_another_s() {
             session.always_on.clear();
         }
         if !skills {
-            session.skills.clear();
+            session.skills = Selected::default();
         }
         let _ = forge.hook(&session, "git push");
         assert_eq!(forge.hook(&session, "git push"), Said::Nothing);
@@ -477,4 +485,134 @@ fn a_pull_request_that_sets_the_gate_on_another_branch_is_held() {
     let refusal = forge.refusal();
 
     assert!(refusal.contains(SETTINGS), "{refusal}");
+}
+
+/// What one skill of the plugin each of these files brings.
+const FRESH: &str =
+    "---\nname: fresh\nmetadata:\n  covers-new-files: \"**/*.txt\"\n---\nStart it well.";
+const MARKS: &str =
+    "---\nname: marks\nmetadata:\n  covers-text:\n    \"**/*.txt\": [MARK]\n---\nMark it well.";
+const TEXT: &str = "---\nname: text\nmetadata:\n  covers-files: \"**/*.txt\"\n---\nBe brief.";
+const REPORT: &str = "---\nname: report\nmetadata:\n  covers-moments: report\n---\nReport well.";
+
+/// The skills `said` names, each once, in order.
+fn named(said: &str) -> Vec<String> {
+    let words = said.split(|char: char| !(char.is_alphanumeric() || char == ':'));
+    let names: BTreeSet<&str> = words
+        .filter(|word| word.len() > "sample:".len() && word.starts_with("sample:"))
+        .collect();
+    names.into_iter().map(str::to_owned).collect()
+}
+
+/// The line of `said` about the file `name`, after that.
+fn about<'a>(said: &'a str, name: &str) -> &'a str {
+    let mut lines = said.lines();
+    lines
+        .find_map(|line| line.strip_prefix(&format!("- {name}: ")))
+        .unwrap_or_else(|| panic!("nothing about {name} in {said}"))
+}
+
+#[test]
+fn one_change_needs_the_same_skills_wherever_tj_is_asked() {
+    let mut forge = Forge::new();
+    forge.configure(&gate("refuse"));
+    let skills = [
+        ("fresh", FRESH),
+        ("marks", MARKS),
+        ("text", TEXT),
+        ("report", REPORT),
+    ];
+    let files = skills.map(|(name, text)| (format!("skills/{name}/SKILL.md"), text));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(file, text)| (file.as_str(), *text))
+        .collect();
+    forge.plugin("sample", 'b', &files);
+    // One mark is there already, so the branch adds another.
+    forge.advance_main(&[("app.txt", "x = 1\nMARK\n")]);
+    forge.merge_main();
+    forge.publish(&[("app.txt", "x = 2\nMARK\nMARK\n")]);
+    let keys = |name| match name {
+        "fresh" => Keys {
+            new_files: vec!["**/*.txt".to_owned()],
+            ..Keys::default()
+        },
+        "marks" => Keys {
+            text: [("**/*.txt".to_owned(), vec!["MARK".to_owned()])].into(),
+            ..Keys::default()
+        },
+        "text" => Keys {
+            files: vec!["**/*.txt".to_owned()],
+            ..Keys::default()
+        },
+        _ => Keys {
+            moments: vec!["report".to_owned()],
+            ..Keys::default()
+        },
+    };
+    let listed = skills.map(|(name, text)| {
+        let file = forge.path().join(format!("{name}.md"));
+        fs::write(&file, text).unwrap();
+        let coverage = Coverage::parse(keys(name)).unwrap();
+        let plugin = TagName::parse("sample").unwrap();
+        Listed::new(plugin, name.to_owned(), file, coverage).unwrap()
+    });
+    let mut session = forge.session();
+    session.skills = Selected::default();
+    let mut skilled = forge.session();
+    skilled.skills = Selected::new(listed.to_vec());
+
+    // On the main branch, before either file is changed.
+    let checkout = forge.checkout();
+    git(&checkout, &["fetch", "--quiet", "origin", "main"]);
+    git(
+        &checkout,
+        &["checkout", "--quiet", "--detach", "FETCH_HEAD"],
+    );
+    let printed = |step: &[&str]| {
+        let output = crate::tj(forge.path())
+            .args(["skills", "for", "--github-api"])
+            .arg(forge.github.api().as_str())
+            .args(step)
+            .current_dir(&checkout)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        named(&String::from_utf8(output.stdout).unwrap())
+    };
+    let written = |name: &str, content: &str| {
+        let folder = forge.path().join("session");
+        fs::create_dir_all(&folder).unwrap();
+        skilled.write(&folder).unwrap();
+        let said = forge.hears(&json!({
+            "session_id": format!("a session that writes {name}"),
+            "cwd": checkout,
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "tool_input": { "file_path": checkout.join(name), "content": content },
+        }));
+        let Said::Stopped(said) = said else {
+            panic!("the hook lets it write {name}");
+        };
+        named(said.split("Their full text").next().unwrap())
+    };
+    let app = ["sample:marks", "sample:text"];
+    let feature = ["sample:fresh", "sample:text"];
+    assert_eq!(printed(&["write", "app.txt", "--text", "MARK"]), app);
+    assert_eq!(printed(&["create", "feature.txt"]), feature);
+    assert_eq!(written("app.txt", "x = 1\nMARK\nMARK\n"), app);
+    assert_eq!(written("feature.txt", "y = 1\n"), feature);
+
+    // Once the branch holds both, as it ships and as it is reviewed.
+    forge.check_out();
+    let Said::Stopped(shipped) = forge.hook(&skilled, "git push") else {
+        panic!("the hook lets the push through");
+    };
+    assert_eq!(named(about(&shipped, "app.txt")), app);
+    assert_eq!(named(about(&shipped, "feature.txt")), feature);
+    // The same conversation was asked about both files just now.
+    assert_eq!(forge.hook(&session, "tj review 7"), Said::Nothing);
+    let refusal = forge.refusal();
+    assert_eq!(named(about(&refusal, "app.txt")), app);
+    assert_eq!(named(about(&refusal, "feature.txt")), feature);
 }

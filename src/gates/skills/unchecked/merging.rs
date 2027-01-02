@@ -4,12 +4,10 @@ use std::{collections::BTreeSet, error::Error};
 
 use super::Applied;
 use crate::{
-    domain::{
-        forge::Oid,
-        standards::{self, coverage::Listed},
-    },
+    domain::{forge::Oid, standards},
     gates::{Mode, ReadError, Settings},
     plugins::revisions::{self, Tree},
+    skills::Selected,
     worktree::Worktree,
 };
 
@@ -34,7 +32,7 @@ pub fn mode(repository: &Worktree, tip: &Oid, main: Option<&Worktree>) -> (Mode,
 #[derive(Debug, Default)]
 pub struct Skills {
     always_on: BTreeSet<String>,
-    listed: Vec<Listed>,
+    selected: Selected,
     failures: Vec<Box<dyn Error + Send + Sync>>,
 }
 
@@ -43,33 +41,39 @@ impl Skills {
     /// it.
     pub fn of(trees: &[Tree]) -> Self {
         let mut skills = Self::default();
+        let mut listed = Vec::new();
         for tree in trees {
             match tree.skills() {
                 Ok(read) => {
                     let always_on = standards::Skills::new(read.always_on);
                     skills.always_on.extend(always_on.names());
-                    skills.list(read.listed);
+                    for unusable in read.unusable {
+                        skills.failures.push(unusable.into());
+                    }
+                    for skill in read.listed {
+                        match revisions::text(&skill) {
+                            Ok(_) => listed.push(skill),
+                            Err(error) => skills.failures.push(error.into()),
+                        }
+                    }
                 }
                 Err(error) => skills.failures.push(error.into()),
             }
         }
+        skills.selected = Selected::new(listed);
         skills
     }
 
-    fn list(&mut self, listed: Vec<Listed>) {
-        for skill in listed {
-            match revisions::text(&skill) {
-                Ok(_) => self.listed.push(skill),
-                Err(error) => self.failures.push(error.into()),
-            }
-        }
+    /// Whether one of them is needed for the file at `path` when some text is added to it.
+    pub fn asks_for_text(&self, path: &str) -> bool {
+        self.selected.asks_for_text(path)
     }
 
     /// What each applies to.
     pub fn applied(&self) -> Applied<'_> {
         Applied {
             always_on: &self.always_on,
-            listed: &self.listed,
+            selected: &self.selected,
         }
     }
 

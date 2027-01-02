@@ -1,24 +1,102 @@
-//! What a skill covers: the files and commands that an agent's step may touch only once the
-//! agent has the skill's text.
+//! What a skill covers: the work an agent may do only once it has the skill's text, as the
+//! skill's author writes it under `metadata` in its `SKILL.md`.
 
-use std::{fmt, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
 
+use easy_ext::ext;
+use strum::VariantNames as _;
 use thiserror::Error;
 
 use super::{
     SkillNameError, TagName,
-    step::{Command, Step},
+    moment::Moment,
+    step::{Step, Tool, Written},
 };
 use crate::domain::review::subject::{PathPatterns, PatternError};
 
-/// The files and commands a skill says it covers.
+/// What a skill says it covers, as its author wrote it. Any one of them that matches brings it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct Coverage {
-    files: PathPatterns,
-    commands: Vec<CommandPattern>,
+pub struct Keys {
+    /// Globs over the files it covers, from the root of their repository.
+    pub files: Vec<String>,
+    /// Globs over the files it covers only when they are new.
+    pub new_files: Vec<String>,
+    /// For each glob, the texts that bring it when they are added to such a file.
+    pub text: BTreeMap<String, Vec<String>>,
+    /// The first words of the commands it covers.
+    pub commands: Vec<String>,
+    /// Globs over the tools it covers, as `server/tool`.
+    pub tools: Vec<String>,
+    /// The names of the moments it covers.
+    pub moments: Vec<String>,
+    /// The words of a user that bring it.
+    pub phrases: Vec<String>,
 }
 
-/// A skill's patterns can't be used.
+/// What a skill covers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Coverage {
+    keys: Keys,
+    files: PathPatterns,
+    new_files: PathPatterns,
+    text: Vec<(PathPatterns, Vec<String>)>,
+    tools: Vec<ToolPattern>,
+    moments: Vec<Moment>,
+}
+
+/// A glob over tools.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ToolPattern {
+    written: glob::Pattern,
+    /// It as it matches a tool whose client writes each mark in a name as `_`, as
+    /// [Codex does](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/codex-mcp/src/mcp/mod.rs#L651).
+    plain: glob::Pattern,
+}
+
+/// Work, however its caller saw it.
+#[derive(Debug, Clone, Copy)]
+pub enum Work<'a> {
+    /// What an agent is about to do.
+    Step(&'a Step),
+    /// What its user wrote.
+    Message(&'a str),
+    /// What is already written, such as a pull request's files. A command, a tool, a moment or a
+    /// phrase leaves nothing there.
+    Change(&'a [Written]),
+}
+
+/// Why some work needs a skill: what of its keys the work matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Reason<'a> {
+    /// The file at `path` matches `pattern`.
+    File {
+        /// The file.
+        path: &'a str,
+        /// The skill's glob.
+        pattern: &'a str,
+    },
+    /// The change to `path` adds `text`.
+    Text {
+        /// The file.
+        path: &'a str,
+        /// The skill's text.
+        text: &'a str,
+    },
+    /// A command starts with these words.
+    Command(&'a str),
+    /// A tool matches this glob.
+    Tool(&'a str),
+    /// It shows this moment.
+    Moment(Moment),
+    /// A message holds these words.
+    Phrase(&'a str),
+}
+
+/// A skill's keys can't be used.
 #[derive(Debug, Error)]
 pub enum ParseError {
     /// A file pattern isn't one a path could match.
@@ -33,123 +111,247 @@ pub enum ParseError {
          \"git commit\""
     )]
     Command(String),
+    /// A text is blank or runs over a line, so no added line could hold it.
+    #[error("{0:?} is no text a line could hold: write part of one line, as in \"#[test]\"")]
+    Text(String),
+    /// A glob comes with no text.
+    #[error("{0:?} comes with no text: write one, or cover the files themselves")]
+    NoText(String),
+    /// A tool pattern doesn't name a server and a tool.
+    #[error("{0:?} names no tool: write its server and its name, as in \"mail/send_*\"")]
+    Tool(String),
+    /// There is no such moment.
+    #[error("no moment is called {0:?}: they are {names}", names = Moment::VARIANTS.join(", "))]
+    Moment(String),
+    /// A phrase holds no word.
+    #[error("{0:?} is no phrase a message could hold: write its words, as in \"why did\"")]
+    Phrase(String),
 }
 
 impl Coverage {
-    /// The coverage of the globs `files` and the commands `commands`, refusing the first pattern
-    /// that could cover nothing.
-    pub fn parse<'a>(
-        files: impl IntoIterator<Item = &'a str>,
-        commands: impl IntoIterator<Item = &'a str>,
-    ) -> Result<Self, ParseError> {
-        let files = files
-            .into_iter()
-            .map(|pattern| {
-                if pattern.contains(['{', '}']) {
-                    return Err(ParseError::Braces(pattern.to_owned()));
+    /// What `keys` cover, refusing the first that could cover nothing.
+    pub fn parse(keys: Keys) -> Result<Self, ParseError> {
+        let text = keys
+            .text
+            .iter()
+            .map(|(glob, texts)| {
+                if texts.is_empty() {
+                    return Err(ParseError::NoText(glob.clone()));
                 }
-                Ok(pattern)
+                let bad = |text: &&String| text.trim().is_empty() || text.contains(['\n', '\r']);
+                match texts.iter().find(bad) {
+                    Some(text) => Err(ParseError::Text(text.clone())),
+                    None => Ok((Self::paths([glob])?, texts.clone())),
+                }
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<_, _>>()?;
+        if let Some(words) = keys.commands.iter().find(|words| !words.names_program()) {
+            return Err(ParseError::Command(words.clone()));
+        }
+        let tools = keys
+            .tools
+            .iter()
+            .map(|tool| ToolPattern::parse(tool).ok_or_else(|| ParseError::Tool(tool.clone())))
+            .collect::<Result<_, _>>()?;
+        let moments = keys
+            .moments
+            .iter()
+            .map(|name| name.parse().map_err(|_| ParseError::Moment(name.clone())))
+            .collect::<Result<_, _>>()?;
+        if let Some(phrase) = keys.phrases.iter().find(|phrase| phrase.said().is_empty()) {
+            return Err(ParseError::Phrase(phrase.clone()));
+        }
         Ok(Self {
-            files: PathPatterns::parse(files).map_err(ParseError::File)?,
-            commands: commands
-                .into_iter()
-                .map(CommandPattern::parse)
-                .collect::<Result<_, _>>()?,
+            files: Self::paths(&keys.files)?,
+            new_files: Self::paths(&keys.new_files)?,
+            text,
+            tools,
+            moments,
+            keys,
         })
     }
 
-    /// Its file patterns, as [`Self::parse`] takes them.
-    pub fn files(&self) -> impl Iterator<Item = &str> {
-        self.files.as_strs()
+    fn paths<'a>(globs: impl IntoIterator<Item = &'a String>) -> Result<PathPatterns, ParseError> {
+        let globs: Vec<&str> = globs.into_iter().map(String::as_str).collect();
+        if let Some(glob) = globs.iter().find(|glob| glob.contains(['{', '}'])) {
+            return Err(ParseError::Braces((*glob).to_owned()));
+        }
+        PathPatterns::parse(globs).map_err(ParseError::File)
     }
 
-    /// Whether it has no pattern, so that no step is covered.
+    /// What its author wrote, as [`Self::parse`] takes it.
+    pub fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
+    /// Whether it covers nothing, so that an agent has the skill only by opening it.
     pub fn is_empty(&self) -> bool {
-        self.files().next().is_none() && self.commands.is_empty()
+        self.keys == Keys::default()
     }
 
-    /// Its command patterns, as [`Self::parse`] takes them.
-    pub fn commands(&self) -> impl Iterator<Item = &str> {
-        self.commands.iter().map(|pattern| pattern.0.as_str())
+    /// Whether an agent that lost the skill's text is sure to be given it by a later step, before
+    /// it next needs it. A file is new, and a text added, only once, and no one need say a phrase
+    /// again.
+    pub fn returns(&self) -> bool {
+        let Keys {
+            files: _,
+            new_files,
+            text,
+            commands: _,
+            tools: _,
+            moments: _,
+            phrases,
+        } = &self.keys;
+        !self.is_empty()
+            && new_files.is_empty()
+            && text.is_empty()
+            && phrases.is_empty()
+            && self.moments.iter().all(|moment| moment.returns())
     }
 
-    /// Whether it covers the file at `path`, from the root of the file's repository.
-    pub fn holds(&self, path: &str) -> bool {
-        self.files.matches(path)
+    /// Whether a message can bring it. One may start the client's own review.
+    pub fn hears(&self) -> bool {
+        !self.keys.phrases.is_empty() || self.moments.contains(&Moment::Review)
     }
 
-    /// What of `step` it covers: each file, and each command by its pattern, since a command's
-    /// own words can be long. Empty when it covers nothing of the step.
-    pub fn covered<'a>(&'a self, step: &'a Step) -> Vec<&'a str> {
-        let files = step.files().filter(|file| self.holds(file));
-        let commands = self
-            .commands
+    /// Whether it covers the file at `path` only while that is new.
+    pub fn asks_if_new(&self, path: &str) -> bool {
+        self.new_files.matches(path)
+    }
+
+    /// The texts that bring it when they are added to the file at `path`.
+    pub fn texts(&self, path: &str) -> impl Iterator<Item = &str> {
+        let files = self
+            .text
             .iter()
-            .filter(|pattern| {
-                step.commands()
-                    .iter()
-                    .any(|command| pattern.covers(command))
-            })
-            .map(|pattern| pattern.0.as_str());
-        files.chain(commands).collect()
+            .filter(move |(files, _)| files.matches(path));
+        files.flat_map(|(_, texts)| texts).map(String::as_str)
+    }
+
+    /// What of `work` it covers. Empty when it covers none of it.
+    pub fn covered<'a>(&'a self, work: &Work<'a>) -> Vec<Reason<'a>> {
+        match *work {
+            Work::Step(step) => self.taken(step),
+            Work::Message(message) => self.heard(message),
+            Work::Change(written) => self.changed(written),
+        }
+    }
+
+    fn taken<'a>(&'a self, step: &'a Step) -> Vec<Reason<'a>> {
+        let commands = self.keys.commands.iter().filter(|words| {
+            let mut commands = step.commands().iter();
+            commands.any(|command| command.starts_with(words))
+        });
+        let tools = self.tools.iter().filter(|pattern| {
+            let mut tools = step.tools().iter();
+            tools.any(|tool| pattern.matches(tool))
+        });
+        let moments = self.moments.iter().filter(|moment| moment.shown_by(step));
+        let mut covered = self.changed(step.written());
+        covered.extend(commands.map(|words| Reason::Command(words)));
+        covered.extend(tools.map(|pattern| Reason::Tool(pattern.written.as_str())));
+        covered.extend(moments.map(|moment| Reason::Moment(*moment)));
+        covered
+    }
+
+    fn changed<'a>(&'a self, written: &'a [Written]) -> Vec<Reason<'a>> {
+        let reason = |change: &'a Written| {
+            let path = change.path();
+            let new = || self.new_files.matching(path).filter(|_| change.is_new());
+            if let Some(pattern) = self.files.matching(path).or_else(new) {
+                return Some(Reason::File { path, pattern });
+            }
+            let text = self
+                .texts(path)
+                .find(|text| change.added().contains(text))?;
+            Some(Reason::Text { path, text })
+        };
+        written.iter().filter_map(reason).collect()
+    }
+
+    /// The phrases `message` holds as whole words, in any case.
+    fn heard(&self, message: &str) -> Vec<Reason<'_>> {
+        let said = message.said();
+        let phrases = self.keys.phrases.iter().filter(|phrase| {
+            let phrase = phrase.said();
+            said.windows(phrase.len()).any(|words| words == phrase)
+        });
+        phrases.map(|phrase| Reason::Phrase(phrase)).collect()
     }
 }
 
-/// The first words of the commands a skill covers, such as `git commit`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct CommandPattern(String);
-
-impl CommandPattern {
-    fn parse(text: &str) -> Result<Self, ParseError> {
-        match text.split_whitespace().next() {
-            Some(program) if !program.starts_with('-') && !program.contains(['/', '\\']) => {
-                Ok(Self(text.to_owned()))
-            }
-            _ => Err(ParseError::Command(text.to_owned())),
+impl ToolPattern {
+    /// The pattern `text`, or `None` where it names no server and tool.
+    fn parse(text: &str) -> Option<Self> {
+        let (server, name) = text.split_once('/')?;
+        if server.is_empty() || name.is_empty() {
+            return None;
         }
+        Some(Self {
+            written: glob::Pattern::new(text).ok()?,
+            plain: glob::Pattern::new(&text.replace(['-', '.', ' '], "_")).ok()?,
+        })
     }
 
-    /// Whether `command` starts with its words. Options may stand between them, each with the
-    /// value after it, and a word of its own that starts with `-` may stand anywhere later.
-    fn covers(&self, command: &Command) -> bool {
-        let mut pattern = self.0.split_whitespace();
-        let Some((program, mut rest)) = command.split() else {
-            return false;
+    fn matches(&self, tool: &Tool) -> bool {
+        let apart = glob::MatchOptions {
+            case_sensitive: true,
+            require_literal_separator: true,
+            require_literal_leading_dot: false,
         };
-        if pattern.next() != Some(program) {
-            return false;
+        let mut patterns = [&self.written, &self.plain].into_iter();
+        patterns.any(|pattern| pattern.matches_with(tool.as_str(), apart))
+    }
+}
+
+impl Reason<'_> {
+    /// What the skill's author wrote that brings it.
+    pub fn key(&self) -> String {
+        match self {
+            Self::File { pattern, .. } => (*pattern).to_owned(),
+            Self::Text { text, .. } => format!("{text:?}"),
+            Self::Command(_) | Self::Tool(_) | Self::Moment(_) | Self::Phrase(_) => {
+                self.to_string()
+            }
         }
-        pattern.all(|word| {
-            if word.starts_with('-') {
-                return rest.iter().flatten().any(|given| {
-                    given
-                        .strip_prefix(word)
-                        .is_some_and(|value| value.is_empty() || value.starts_with('='))
-                });
-            }
-            let mut after_option = false;
-            for (index, given) in rest.iter().enumerate() {
-                let given = given.as_deref();
-                if given == Some(word) {
-                    rest = &rest[index + 1..];
-                    return true;
-                }
-                let option = given.is_some_and(|given| given.starts_with('-'));
-                if !option && !after_option {
-                    return false;
-                }
-                // `--name=value` holds its value, so the word after it is the command's own.
-                after_option = option && !given.is_some_and(|given| given.contains('='));
-            }
-            false
-        })
+    }
+}
+
+/// The part of the work that needs the skill, as an agent is told it.
+impl fmt::Display for Reason<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File { path, .. } => f.write_str(path),
+            Self::Text { path, text } => write!(f, "{text:?} in {path}"),
+            Self::Command(text) | Self::Tool(text) => f.write_str(text),
+            Self::Moment(moment) => write!(f, "{moment}"),
+            Self::Phrase(phrase) => write!(f, "{phrase:?}"),
+        }
+    }
+}
+
+/// What a skill's author or a user wrote.
+#[ext(StrExt)]
+impl str {
+    /// Whether it starts with a program's name, without a folder.
+    fn names_program(&self) -> bool {
+        let program = self.split_whitespace().next();
+        program.is_some_and(|name| !name.starts_with('-') && !name.contains(['/', '\\']))
+    }
+
+    /// Its words in lower case, without the marks around them. An apostrophe inside a word stays,
+    /// curly or straight.
+    fn said(&self) -> Vec<String> {
+        self.replace('’', "'")
+            .split(|char: char| !(char.is_alphanumeric() || char == '\''))
+            .map(|word| word.trim_matches('\'').to_lowercase())
+            .filter(|word| !word.is_empty())
+            .collect()
     }
 }
 
 /// A skill that isn't always on, which an agent opens from its client's list, or needs before the
-/// steps it covers, if it covers any.
+/// work it covers, if it covers any.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Listed {
     plugin: TagName,
@@ -187,7 +389,7 @@ impl Listed {
     }
 
     /// Its `SKILL.md`.
-    pub fn file(&self) -> &std::path::Path {
+    pub fn file(&self) -> &Path {
         &self.file
     }
 
@@ -205,101 +407,4 @@ impl fmt::Display for Listed {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn command(text: &str) -> Command {
-        // `?` stands for a word only the shell could tell.
-        Command::new(
-            text.split_whitespace()
-                .map(|word| (word != "?").then(|| word.to_owned()))
-                .collect(),
-        )
-    }
-
-    #[test]
-    fn a_command_is_covered_by_its_first_words_whatever_options_stand_between() {
-        for (pattern, text, covered) in [
-            ("git commit", "git commit -m y", true),
-            ("git commit", "git -C x commit -m y", true),
-            ("git commit", "git -C ? commit", true),
-            ("git commit", "git --no-pager commit", true),
-            ("git commit", "git --git-dir=x commit", true),
-            ("git commit", "/usr/bin/git commit", true),
-            ("git commit", "C:\\Git\\git.exe commit", true),
-            ("git commit", "git log --grep commit", false),
-            ("git commit", "git --git-dir=x log commit", false),
-            ("git commit", "git", false),
-            ("git commit", "git ? commit", false),
-            ("git commit", "? commit", false),
-            ("git commit", "echo git commit", false),
-            ("gh pr create", "gh --repo a/b pr create --draft", true),
-            ("gh pr create", "gh pr --repo a/b create", true),
-            ("gh pr create", "gh pr view create", false),
-            ("git checkout -b", "git checkout main -b new", true),
-            ("git checkout -b", "git checkout -b new", true),
-            ("git checkout -b", "git checkout new", false),
-            ("git checkout -b", "git checkout -base", false),
-            ("cargo --locked test", "cargo test --locked", true),
-            ("gh api --method", "gh api x --method=POST", true),
-            ("cargo", "cargo", true),
-        ] {
-            let coverage = Coverage::parse([], [pattern]).unwrap();
-            let step = Step::new([], [command(text)]);
-            let found = coverage.covered(&step);
-            let expected: &[&str] = if covered { &[pattern] } else { &[] };
-            assert_eq!(found, expected, "{pattern:?} on {text:?}");
-        }
-    }
-
-    #[test]
-    fn a_file_is_covered_by_a_glob_over_its_path_from_the_repository_s_root() {
-        for (pattern, file, covered) in [
-            ("docs/**/*.md", "docs/README.md", true),
-            ("docs/**/*.md", "docs/a/b/README.md", true),
-            ("docs/**/*.md", "src/docs/README.md", false),
-            ("**/*.rs", "main.rs", true),
-            ("src/*.rs", "src/cli/hook.rs", false),
-            (".github/workflows/*.yml", ".github/workflows/ci.yml", true),
-            ("*.MD", "README.md", false),
-        ] {
-            let coverage = Coverage::parse([pattern], []).unwrap();
-            let step = Step::new([file.to_owned()], []);
-            assert_eq!(
-                coverage.covered(&step) == [file],
-                covered,
-                "{pattern:?} on {file:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_pattern_that_could_cover_nothing_is_refused() {
-        for file in [
-            "",
-            "/src/*.rs",
-            "src/",
-            "a/../b",
-            "src/**.rs",
-            "[",
-            "*.{md,rs}",
-        ] {
-            assert!(Coverage::parse([file], []).is_err(), "{file:?}");
-        }
-        for command in ["", "  ", "--force", "/usr/bin/git commit"] {
-            assert!(
-                matches!(Coverage::parse([], [command]), Err(ParseError::Command(_))),
-                "{command:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_coverage_s_patterns_read_back_as_the_same_coverage() {
-        let coverage = Coverage::parse(["docs/**", "AGENTS.md"], ["git commit"]).unwrap();
-
-        let again = Coverage::parse(coverage.files(), coverage.commands()).unwrap();
-
-        assert_eq!(again, coverage);
-    }
-}
+mod tests;

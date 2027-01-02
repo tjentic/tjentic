@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::hook::{self, Carrier, Launch};
+use super::hook::{self, Carrier, Launch, Messages};
 use crate::{
     agents::mcp::Host,
     config::ErrorExt as _,
@@ -52,6 +52,7 @@ use crate::{
         claude::{self as installs, Installs},
         revisions::{self, Install},
     },
+    skills::{Selected, held::Answers},
 };
 use model::Variables;
 use monitor::Monitor;
@@ -81,9 +82,16 @@ const DISALLOWED: [&str; 14] = [
     "--disallowedTools=Bash(codex * review *)",
 ];
 
-/// The tools whose calls TJ's hook is given, besides TJ's own: those that write a file or run a
-/// command, and the one that opens a skill.
-const HOOKED: [&str; 5] = ["Edit", "Write", "NotebookEdit", "Bash", "Skill"];
+/// Claude's own tools whose calls TJ's hook is given: those that write a file or run a command, the
+/// one that opens a skill and the one that puts a plan to its user.
+const HOOKED: [&str; 6] = [
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "Bash",
+    "Skill",
+    "ExitPlanMode",
+];
 
 /// The settings files whose `enabledPlugins` Claude reads in a folder, under `.claude/`.
 const PROJECT_SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
@@ -311,13 +319,15 @@ impl Driver {
 
     /// Give `settings`, those of `--settings`, TJ's hook when the session has any skill, one of
     /// `always_on` or of `listed`, those that aren't, or the repository refuses code nobody judged.
-    /// Claude runs it beside the user's own on each tool in [`HOOKED`] and of TJ's own that
-    /// [`hook::TOOLS`] names, after a compaction, and as a copy of a conversation starts.
+    /// Claude runs it beside the user's own on each tool in [`HOOKED`] and each that stands for a
+    /// command, once the calls of a reply are answered, after a compaction, as a copy of a
+    /// conversation starts and, where a person types them, with each of the `messages`.
     fn add_hook(
         &self,
         start: &Start,
         always_on: &Skills,
         listed: Vec<Listed>,
+        messages: Messages,
         settings: &mut Value,
     ) -> Result<(), StartError> {
         let always_on: BTreeSet<String> = always_on.names().collect();
@@ -328,7 +338,8 @@ impl Driver {
             client: Client::Claude,
             folder: start.folder.clone(),
             always_on,
-            skills: listed,
+            skills: Selected::new(listed),
+            answers: Answers::Told,
             copy_of: start.conversation.original(),
         };
         launch.write(&start.scratch)?;
@@ -346,22 +357,27 @@ impl Driver {
             }))
         };
         // Claude takes too little from one hook to hold every skill, so each gives a part.
-        let parts = (0..launch.parts())
-            .map(|part| run(hook::part_arguments(Carrier::Reason, &start.scratch, part)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let run = [run(hook::arguments(Carrier::Reason, &start.scratch).into())?];
-        let compacted = if parts.is_empty() { &run[..] } else { &parts };
+        let parts = |count| {
+            (0..count)
+                .map(|part| run(hook::part_arguments(Carrier::Reason, &start.scratch, part)))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let one = [run(hook::arguments(Carrier::Reason, &start.scratch).into())?];
+        let back = parts(launch.back_parts())?;
         let starts = [
-            json!({ "matcher": "fork", "hooks": run }),
-            json!({ "matcher": "compact", "hooks": compacted }),
+            json!({ "matcher": "fork", "hooks": one }),
+            json!({ "matcher": "compact", "hooks": if back.is_empty() { &one[..] } else { &back } }),
         ];
-        let own = hook::TOOLS.iter().map(|(tool, _)| *tool);
-        let tools: Vec<&str> = HOOKED.into_iter().chain(own).collect();
         settings["hooks"] = json!({
-            "PreToolUse": [{ "matcher": tools.join("|"), "hooks": run }],
-            "PostCompact": [{ "hooks": run }],
+            "PreToolUse": [{ "matcher": hook::tools(&HOOKED, &launch.skills), "hooks": one }],
+            "PostToolBatch": [{ "hooks": one }],
+            "PostCompact": [{ "hooks": one }],
             "SessionStart": starts,
         });
+        let heard = parts(launch.message_parts())?;
+        if messages == Messages::Typed && !heard.is_empty() {
+            settings["hooks"]["UserPromptSubmit"] = json!([{ "hooks": heard }]);
+        }
         Ok(())
     }
 
@@ -615,7 +631,11 @@ impl Driver {
             arguments.push(monitor.into_os_string());
         }
         let mut settings = self.settings(start, listing)?;
-        self.add_hook(start, &skills, listed, &mut settings)?;
+        let messages = match seen {
+            Seen::Screen => Messages::Typed,
+            Seen::Headless { .. } => Messages::Given,
+        };
+        self.add_hook(start, &skills, listed, messages, &mut settings)?;
         arguments.push("--settings".into());
         arguments.push(settings.to_string().into());
         arguments.push("--mcp-config".into());
@@ -733,7 +753,10 @@ mod tests {
             replica::{Generation, Replica},
         },
         session::Title,
-        standards::{Skill, Skills, coverage::Coverage},
+        standards::{
+            Skill, Skills,
+            coverage::{Coverage, Keys},
+        },
     };
 
     const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -928,42 +951,91 @@ mod tests {
         start.always_on = Skills::new([house.unwrap()]);
         let with_always_on = hooks(&start).expect("a hook");
         start.always_on = Skills::new([]);
+        let page = rig.path("pages/SKILL.md");
+        fs::create_dir_all(page.parent().unwrap()).unwrap();
+        fs::write(&page, "The text of pages.").unwrap();
         start.listed = vec![
             Listed::new(
                 notes,
                 "pages".to_owned(),
-                rig.path("pages/SKILL.md"),
-                Coverage::parse(["docs/**"], []).unwrap(),
+                page,
+                Coverage::parse(Keys {
+                    files: vec!["docs/**".to_owned()],
+                    tools: vec!["tide-tables/read_*".to_owned()],
+                    phrases: vec!["why did".to_owned()],
+                    ..Keys::default()
+                })
+                .unwrap(),
             )
             .unwrap(),
         ];
 
         let hooks = hooks(&start).unwrap();
 
-        assert_eq!(with_always_on, hooks);
+        assert_eq!(with_always_on["PostCompact"], hooks["PostCompact"]);
         let file = rig.path("scratch").join("skills.json");
-        let run = json!([{
-            "type": "command",
-            "command": "/usr/bin/tj",
-            "args": ["hook", "reason", file],
-            "timeout": 60,
-        }]);
+        let run = |part: Option<&str>| {
+            let mut arguments = vec![json!("hook"), json!("reason"), json!(file)];
+            arguments.extend(part.map(|part| json!(part)));
+            json!([{
+                "type": "command",
+                "command": "/usr/bin/tj",
+                "args": arguments,
+                "timeout": 60,
+            }])
+        };
         assert_eq!(
             hooks,
             json!({
                 "PreToolUse": [{
-                    "matcher": "Edit|Write|NotebookEdit|Bash|Skill|mcp__tj__create_item\
-                                |mcp__tj__watch_pull_request",
-                    "hooks": run,
+                    // A skill covers a tool of some server, so every server's calls are looked at.
+                    "matcher": "^(Edit|Write|NotebookEdit|Bash|Skill|ExitPlanMode|mcp__.*)$",
+                    "hooks": run(None),
                 }],
-                "PostCompact": [{ "hooks": run }],
+                "PostToolBatch": [{ "hooks": run(None) }],
+                "PostCompact": [{ "hooks": run(None) }],
                 "SessionStart": [
-                    { "matcher": "fork", "hooks": run },
-                    { "matcher": "compact", "hooks": run },
+                    { "matcher": "fork", "hooks": run(None) },
+                    { "matcher": "compact", "hooks": run(Some("0")) },
                 ],
+                "UserPromptSubmit": [{ "hooks": run(Some("0")) }],
             })
         );
         assert!(file.exists());
+    }
+
+    #[test]
+    fn a_step_s_tools_run_the_hook_and_other_servers_only_where_a_skill_covers_one() {
+        let listed = |keys| {
+            Listed::new(
+                TagName::parse("notes").unwrap(),
+                "pages".to_owned(),
+                "pages/SKILL.md".into(),
+                Coverage::parse(keys).unwrap(),
+            )
+            .unwrap()
+        };
+        let files = listed(Keys {
+            files: vec!["docs/**".to_owned()],
+            ..Keys::default()
+        });
+
+        let matcher = hook::tools(&HOOKED, &Selected::new(vec![files]));
+
+        let tools: Vec<&str> = matcher
+            .trim_start_matches("^(")
+            .trim_end_matches(")$")
+            .split('|')
+            .collect();
+        for tool in [
+            "Edit",
+            "ExitPlanMode",
+            "mcp__tj__create_item",
+            "mcp__t3-code__pull_request_merge",
+        ] {
+            assert!(tools.contains(&tool), "{tool} in {matcher}");
+        }
+        assert!(!matcher.contains('*'), "{matcher}");
     }
 
     #[test]

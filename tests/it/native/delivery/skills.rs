@@ -66,6 +66,138 @@ pub(in crate::native) fn github() -> GitHub {
     github
 }
 
+/// A way a skill says when it loads, and a step that is one.
+pub(super) struct Way {
+    /// The skill.
+    pub(super) skill: &'static str,
+    /// What it says under `metadata`.
+    keys: &'static str,
+    step: Step,
+}
+
+/// A step an agent takes.
+enum Step {
+    /// It runs this in its shell.
+    Run(&'static str),
+    /// It calls this tool of TJ's server.
+    Call(&'static str),
+}
+
+/// What an agent's own steps show. The first also shows that it changes something, so the skill
+/// for that comes before the ones for a file.
+pub(super) const WAYS: [Way; 8] = [
+    Way {
+        skill: "plan",
+        keys: "covers-moments: plan",
+        step: Step::Run("echo x > plan.txt"),
+    },
+    Way {
+        skill: "fresh",
+        keys: "covers-new-files: \"new.txt\"",
+        step: Step::Run("echo x > new.txt"),
+    },
+    Way {
+        skill: "text",
+        keys: "covers-text: {\"docs/first.md\": high water}",
+        // The project's own file holds it already, uncommitted, whatever wrote it.
+        step: Step::Run("git commit --all --message x"),
+    },
+    Way {
+        skill: "review",
+        keys: "covers-moments: review",
+        step: Step::Run("gh pr diff 1"),
+    },
+    Way {
+        skill: "findings",
+        keys: "covers-moments: findings",
+        step: Step::Run("gh pr view 1 --comments"),
+    },
+    Way {
+        skill: "checks",
+        keys: "covers-moments: failed-check",
+        step: Step::Run("gh pr checks 1"),
+    },
+    Way {
+        skill: "report",
+        keys: "covers-moments: report",
+        step: Step::Run("git push"),
+    },
+    Way {
+        skill: "tool",
+        keys: "covers-tools: \"tj/create_*\"",
+        step: Step::Call("create_item"),
+    },
+];
+
+/// The words that bring the skill `phrase`.
+pub(super) const PHRASE: &str = "why did";
+
+/// The last line of `skill`, one of [`WAYS`] or `phrase`.
+pub(super) fn last(skill: &str) -> String {
+    format!("Marker: the last line of the {skill} skill.")
+}
+
+/// Publishes `notes` to `github` with the skill of each of [`WAYS`] and one for [`PHRASE`].
+pub(super) fn publish_ways(github: &GitHub) {
+    let phrase = format!("covers-phrases: {PHRASE}");
+    let ways = WAYS.iter().map(|way| (way.skill, way.keys));
+    let skills = ways
+        .chain([("phrase", phrase.as_str())])
+        .map(|(skill, keys)| {
+            let text = format!(
+                "---\nname: {skill}\ndescription: Use when asked.\nmetadata:\n  {keys}\n---\n{}\n",
+                last(skill)
+            );
+            (format!("skills/{skill}/SKILL.md"), text)
+        });
+    let skills: Vec<(String, String)> = skills.collect();
+    let manifest = r#"{"name": "notes"}"#;
+    let manifests = [
+        (".claude-plugin/plugin.json", manifest),
+        (".codex-plugin/plugin.json", manifest),
+    ];
+    let files = skills.iter().map(|(path, text)| (&**path, &**text));
+    let files: Vec<_> = manifests.into_iter().chain(files).collect();
+    github.publish("notes", NOTES, &files, &[]);
+}
+
+impl Way {
+    /// Has the next turn of `client` take the step. Returns the call's ID.
+    pub(super) fn take(&self, client: Client, model: &Model) -> String {
+        match (&self.step, client) {
+            (Step::Run(command), Client::Claude) => {
+                model.call_claude("Bash", json!({ "command": command }))
+            }
+            (Step::Run(command), Client::Codex) => {
+                model.call_codex(None, "exec_command", json!({ "cmd": command }))
+            }
+            (Step::Call(tool), _) => model.call_tj(tool, json!({ "title": "x" })),
+        }
+    }
+
+    /// Checks that the step, whose call got `answer`, was stopped with the skill's text, which no
+    /// request held before.
+    pub(super) fn check_stopped(&self, model: &Model, answer: &str) {
+        let skill = self.skill;
+        assert!(
+            answer.contains(&format!("notes:{skill} covers")),
+            "{answer}"
+        );
+        let requests = model.requests();
+        let given = requests
+            .iter()
+            .map(|request| occurrences(request, &last(skill)));
+        assert_eq!(given.max(), Some(1), "{skill}: {answer}");
+    }
+}
+
+/// Checks that `model` got the phrase's skill with `prompt`, which holds it, and with no request
+/// before.
+pub(super) fn check_heard(model: &Model, prompt: &str) {
+    let request = model.request_with(prompt).expect("the prompt is asked");
+    assert_eq!(occurrences(&request, &last("phrase")), 1, "{request}");
+}
+
 /// A trusted project that selects `notes` and has a `docs` folder. Its own Claude hook records each
 /// call.
 pub(in crate::native) fn project(profile: &Profile) -> PathBuf {
@@ -239,15 +371,15 @@ fn stops_a_covered_step_once_with_the_whole_skill_until_a_compaction(client: Cli
     let most = requests.iter().map(|request| occurrences(request, LAST));
     assert_eq!(most.max(), Some(1), "the skill is given once");
 
-    // The hook keeps what each agent has had in the launch's folder, and forgets it there.
+    // The hook keeps what each agent has had in the launch's folder, and empties it there.
     let had = || {
         let state = crate::state(&profile.folder(""));
         let launches = fs::read_dir(state.join("launches")).unwrap();
         launches.flatten().any(|launch| {
             let files = fs::read_dir(launch.path()).unwrap().flatten();
-            files
-                .map(|file| file.file_name())
-                .any(|name| name.to_string_lossy().starts_with("had-"))
+            let mut had =
+                files.filter(|file| file.file_name().to_string_lossy().starts_with("had-"));
+            had.any(|file| file.metadata().is_ok_and(|file| file.len() > 0))
         })
     };
     assert!(had());
@@ -276,6 +408,41 @@ fn claude_s_screen_stops_a_covered_step_once_with_the_whole_skill_until_a_compac
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
 fn codex_s_screen_stops_a_covered_step_once_with_the_whole_skill_until_a_compaction() {
     stops_a_covered_step_once_with_the_whole_skill_until_a_compaction(Client::Codex);
+}
+
+fn each_way_a_skill_loads_brings_its_text_first(client: Client) {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = github();
+    publish_ways(&github);
+    let project = project(&profile);
+    fs::write(project.join("docs/first.md"), "x\nAt high water.\n").unwrap();
+    let screen = Screen::open(client, &profile, &github, &project);
+
+    for way in &WAYS {
+        let prompt = format!("Take the step for {}.", way.skill);
+        let answer = screen.ask(&model, &prompt, &way.take(client, &model));
+        way.check_stopped(&model, &answer);
+        screen.rests();
+    }
+
+    let prompt = format!("So {PHRASE} it stop?");
+    let call = WAYS[0].take(client, &model);
+    screen.ask(&model, &prompt, &call);
+    check_heard(&model, &prompt);
+    assert!(project.join("plan.txt").exists(), "it was stopped once");
+}
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn claude_s_screen_brings_each_way_a_skill_loads_its_text_first() {
+    each_way_a_skill_loads_brings_its_text_first(Client::Claude);
+}
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn codex_s_screen_brings_each_way_a_skill_loads_its_text_first() {
+    each_way_a_skill_loads_brings_its_text_first(Client::Codex);
 }
 
 fn stops_a_push_once_until_its_files_are_checked(client: Client) {

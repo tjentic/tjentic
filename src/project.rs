@@ -18,6 +18,7 @@ pub mod pinned;
 pub mod review;
 pub mod selection;
 pub mod settings;
+pub mod skills;
 
 use std::{
     collections::BTreeMap,

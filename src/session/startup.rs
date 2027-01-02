@@ -192,6 +192,9 @@ pub enum OpenError {
     /// That the pins are older ones couldn't be said.
     #[error(transparent)]
     Stale(io::Error),
+    /// That an agent has a skill only by opening it couldn't be said.
+    #[error(transparent)]
+    Skill(io::Error),
     /// A plugin's skills couldn't be read.
     #[error(transparent)]
     Skills(#[from] TreeSkillsError),
@@ -1050,6 +1053,26 @@ impl Preparation<'_> {
             .iter()
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
             .collect::<Result<Vec<_>, _>>()?;
+        let unusable: Vec<String> = skills
+            .iter()
+            .flat_map(|skills| &skills.unusable)
+            .map(ToString::to_string)
+            .collect();
+        for skill in &unusable {
+            say(skill).map_err(OpenError::Skill)?;
+        }
+        if !unusable.is_empty() {
+            let failure = Failure {
+                at: Utc::now(),
+                session: None,
+                tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+                client_version: None,
+                command: "tj".to_owned(),
+                output: unusable.join("\n"),
+            };
+            // The session starts all the same, and its user was told.
+            let _ = self.runtime.block_on(self.worker.record(&failure));
+        }
         let listing = skills.iter().map(|skills| skills.listing).sum();
         let listed = skills
             .iter()

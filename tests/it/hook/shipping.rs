@@ -5,7 +5,10 @@ use std::{collections::BTreeSet, fs, process::Command};
 use serde_json::{Value, json};
 use tj::{
     agents::hook::Carrier,
-    domain::{forge::Oid, standards::content::Content},
+    domain::{
+        forge::Oid,
+        standards::{content::Content, step::Written},
+    },
     gates::skills::unchecked::records::Records,
 };
 
@@ -65,7 +68,8 @@ impl Session {
             .unwrap();
         let blob = Oid::parse(String::from_utf8(blob.stdout).unwrap().trim()).unwrap();
         let records = Records::of(&crate::state(self.root.path()));
-        let shipments = records.shipments(&Content::new(name.to_owned(), blob));
+        let written = Written::new(name.to_owned(), false, String::new());
+        let shipments = records.shipments(&Content::new(written, blob));
         let held = |skills: BTreeSet<String>| skills.into_iter().collect();
         shipments.unwrap().into_iter().map(held).collect()
     }
@@ -341,4 +345,40 @@ fn a_hook_that_can_not_tell_what_ships_lets_the_call_through_and_records_nothing
 
     assert_eq!(session.shipments(PAGE), Vec::<Vec<String>>::new());
     assert!(session.report().contains("ships"), "{}", session.report());
+}
+
+#[test]
+fn a_skill_whose_text_could_not_be_given_is_not_recorded_as_held() {
+    let session = Session::on_a_branch(&gate("refuse"));
+    session.commit(PAGE, "x");
+    let skill = session.skill("pages", &["docs/**/*.md"], &[]);
+    fs::remove_file(skill.file()).unwrap();
+
+    let refusal = session.refused(None, "git push").expect("it is stopped");
+    assert!(
+        refusal.contains("can't give the text of notes:pages"),
+        "{refusal}"
+    );
+    assert_eq!(session.refused(None, "git push"), None);
+
+    assert_eq!(session.shipments(PAGE), [["notes:house"]]);
+}
+
+#[test]
+fn a_commit_answers_for_the_files_it_holds_and_not_for_those_it_leaves_out() {
+    let session = Session::on_a_branch(&gate("refuse"));
+    session.stopped("Skill", &json!({ "skill": "notes:pages" }));
+    session.write(PAGE, "x");
+    session.write("docs/other.md", "another agent's");
+    let commit = format!("git add {PAGE} && git commit -m Page");
+    assert_eq!(session.refused(None, &commit), None);
+    session.commit(PAGE, "x");
+
+    let refusal = session.refused(None, "git push").expect("it is stopped");
+
+    assert!(
+        refusal.contains("\n- docs/other.md: notes:pages"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("page.md"), "{refusal}");
 }

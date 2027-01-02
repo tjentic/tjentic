@@ -323,6 +323,28 @@ A status belongs to one commit, so a new push needs a new review. When the pull 
 
 The status is set with your own `gh` login. A Claude session that `tj claude` starts refuses `gh api` calls on commit statuses, reads included, so agents read the result with `gh pr checks`. That refusal is a guardrail, so the gate stops mistakes, not an agent that forges the status on purpose; the [plan](../../plans/migration/PLAN.md) records that gap.
 
+### Learn how a change works
+
+The first time a pull request's review passes, `tj review` offers one lesson on the change, so nobody has to remember to. A repository turns this on by naming the skill that teaches it in `.tjentic/config.toml`, a skill of one of the plugins it selects:
+
+```toml
+[lessons]
+skill = "learning:explain"
+```
+
+The agent that ran the review ends its report to you with the line TJ gives it:
+
+```text
+To learn how this change works, start a new chat with: Use learning:explain to teach me the change in https://github.com/tjentic/tjentic/pull/1048
+```
+
+- **Once for each pull request**, on each computer. A later push that passes again offers nothing.
+- **Only a change to more than Markdown files** gets a lesson.
+- **The merge doesn't wait** for the lesson, which you can take whenever you like.
+- **Nothing reaches GitHub:** the pull request's comment and status don't mention the lesson.
+- **The setting is read at the base branch.** When TJ can't read it, the review's result stands and the terminal says what is wrong.
+- **TJ doesn't check that the skill can run.** `learning:explain` needs [uv](https://docs.astral.sh/uv/) and a record of your own, as [its plugin](https://github.com/tommystandards/learning) says.
+
 ### Re-reviews
 
 TJ keeps a record of each pull request's findings in a hidden block that ends its comment, so every machine sees it.

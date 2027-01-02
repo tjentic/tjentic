@@ -2414,7 +2414,8 @@ fn the_diff_names_a_path_of_other_than_ascii_as_it_is() {
     assert!(diff.contains("b/café.txt"), "{diff}");
 }
 
-#[cfg(unix)]
+// macOS refuses to create a file with such a name.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_binary_file_whose_name_is_not_utf_8_is_rendered_for_review() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
@@ -2442,7 +2443,8 @@ fn a_binary_file_whose_name_is_not_utf_8_is_rendered_for_review() {
     );
 }
 
-#[cfg(unix)]
+// macOS refuses to create a file with such a name.
+#[cfg(target_os = "linux")]
 #[test]
 fn deleting_a_binary_file_whose_name_is_not_utf_8_passes() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};

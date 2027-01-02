@@ -23,6 +23,8 @@ pub(super) struct Chat<'a> {
     pub(super) settings: Settings,
     /// A shared lock for each plugin copy the client may still read, by the copy's folder.
     locks: BTreeMap<PathBuf, File>,
+    /// The fingerprint of the last TJ standards in the client's history. It is empty while they are
+    /// uncertain, and `None` where TJ has given it none.
     seen: Option<Vec<u8>>,
     listener: Option<app::socket::Listener>,
     /// The host's own ID for this chat, whose access the listener holds.
@@ -249,10 +251,15 @@ impl<'a> Chat<'a> {
         }
     }
 
-    /// The standards selected for this chat, when the client hasn't confirmed them.
+    /// The standards selected for this chat, empty where none are, when the client hasn't confirmed
+    /// them.
     pub(super) fn undelivered(&self) -> Option<&str> {
-        let text = self.settings.standards.as_deref()?;
-        (self.seen.as_ref() != Some(&digest(text))).then_some(text)
+        let text = self.settings.standards.as_deref().unwrap_or_default();
+        let has_them = match &self.seen {
+            Some(seen) => *seen == digest(text),
+            None => text.is_empty(),
+        };
+        (!has_them).then_some(text)
     }
 
     pub(super) fn begin_delivery(&mut self) -> Result<Option<String>> {
@@ -261,7 +268,7 @@ impl<'a> Chat<'a> {
         };
         // The client may write the new instructions to history even if its reply
         // never arrives. A later resume must then send whichever selection is current.
-        if self.seen.is_some() {
+        if self.seen.as_ref().is_none_or(|seen| !seen.is_empty()) {
             self.record(None)?;
         }
         Ok(Some(replacement))
@@ -290,7 +297,7 @@ impl<'a> Chat<'a> {
                 digest: digest.clone(),
             },
         )?;
-        self.seen = digest;
+        self.seen = Some(digest.unwrap_or_default());
         Ok(())
     }
 

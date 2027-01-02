@@ -1,6 +1,6 @@
 //! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
 //! client that starts it. Each tool runs the use case of the command it stands for, `tj register`,
-//! `tj item create` or `tj lane`, or saves a memory note, in the calling session's project and host
+//! `tj item create`, `tj lane` or `tj usage`, or saves a memory note, in the calling session's project and host
 //! context.
 
 use std::{
@@ -59,6 +59,7 @@ use super::{
     items::{Creation, DesignArg, Differs, Given, Spelling},
     lane::{self, Reply},
     subagent,
+    usage::Plans,
 };
 
 /// `tj mcp`'s arguments.
@@ -186,6 +187,11 @@ const WAIT: &str = "Wait for a subagent that `lane` started, and return what it 
 /// `stop`'s description.
 const STOP: &str = "Stop a subagent that `lane` started, when its work isn't needed any more.";
 
+/// `usage`'s description.
+const USAGE: &str = "Read how much of the user's Claude and Codex plans is used and left, in \
+                     percent, and when each window resets. Call it when the user asks, or to plan \
+                     work around what is left. It takes a few seconds and uses no model.";
+
 /// One of TJ's tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Name {
@@ -201,6 +207,8 @@ enum Name {
     Create,
     /// Save a memory note.
     Note,
+    /// Read what each client's plan has left.
+    Usage,
 }
 
 impl Name {
@@ -219,13 +227,14 @@ impl Name {
     }
 
     /// The tools, in the order clients list them.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Lane,
         Self::Wait,
         Self::Stop,
         Self::Watch,
         Self::Create,
         Self::Note,
+        Self::Usage,
     ];
 
     /// The tool's name, which clients show as `mcp__<server>__<name>`.
@@ -237,6 +246,7 @@ impl Name {
             Self::Watch => "watch_pull_request",
             Self::Create => "create_item",
             Self::Note => "write_note",
+            Self::Usage => "usage",
         }
     }
 
@@ -249,7 +259,7 @@ impl Name {
             Self::Lane | Self::Create | Self::Watch => {
                 gate::require_known_for_tool(folders, invocation.directory()?, self.as_str())
             }
-            Self::Wait | Self::Stop | Self::Note => Ok(Next::Start),
+            Self::Wait | Self::Stop | Self::Note | Self::Usage => Ok(Next::Start),
         };
         next.map_err(anyhow::Error::msg)
     }
@@ -476,6 +486,14 @@ impl Name {
                     "additionalProperties": false,
                 }),
             ),
+            Self::Usage => (
+                USAGE.to_owned(),
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false,
+                }),
+            ),
         };
         Tool::new(self.as_str(), description, Arc::new(schema))
     }
@@ -589,6 +607,11 @@ impl NoteArguments {
         )?)
     }
 }
+
+/// `usage`'s arguments: none.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UsageArguments {}
 
 /// What Codex says of its session in a request's `_meta`.
 #[derive(Deserialize)]
@@ -828,6 +851,10 @@ impl Tools {
                          session starts: {reason}"
                     ),
                 })
+            }
+            Name::Usage => {
+                let UsageArguments {} = tool.decode(arguments)?;
+                Ok(Plans::read(&invocation.folders).json().to_string())
             }
         }
     }

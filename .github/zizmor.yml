@@ -6,6 +6,7 @@ rules:
       - action.yml
       - ci.yml
       - item.yml
+      - rulesets.yml
   stale-action-refs:
     ignore:
       # tommystandards/github publishes no releases, so its reusable workflow is pinned to a commit.

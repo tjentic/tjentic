@@ -1,6 +1,6 @@
 //! What Codex's account has left, from its app-server, which uses no model.
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, FixedOffset, Local, TimeDelta};
 
 use super::{
     FindError, Program,
@@ -10,7 +10,7 @@ use super::{
 };
 use crate::domain::{
     client::Client,
-    usage::{Limit, Limits},
+    usage::{self, Limit, Limits, Period, Usage, Used},
 };
 
 /// The limit that counts every model's use, by Codex's name for it.
@@ -30,12 +30,13 @@ pub enum Error {
     Models(#[from] ModelError),
 }
 
-/// The limits Codex's account is at now, and the model families it isn't offered.
+/// What Codex's account has left of its plan, the limits it is at now, and the model families it
+/// isn't offered.
 ///
 /// # Errors
 ///
 /// [`Error`] when Codex is missing, not signed in or doesn't answer.
-pub fn limits() -> Result<Limits, Error> {
+pub fn read() -> Result<Usage, Error> {
     let mut server = Server::start(Program::find()?.command(), env!("CARGO_PKG_VERSION"))?;
     let read = server.call(&RateLimitsRead {})?;
     let offered = driver::models(&mut server)?;
@@ -44,17 +45,38 @@ pub fn limits() -> Result<Limits, Error> {
         .families()
         .filter(|family| !offered.iter().any(|model| model.release(*family).is_some()))
         .collect();
-    Ok(Limits::from(read).without(missing))
+    Ok(Usage {
+        windows: read.windows(),
+        limits: Limits::from(read).without(missing),
+    })
+}
+
+impl RateLimits {
+    /// Each limit the account has.
+    fn snapshots(&self) -> Vec<&Snapshot> {
+        match &self.rate_limits_by_limit_id {
+            Some(each) if !each.is_empty() => each.values().collect(),
+            _ => vec![&self.rate_limits],
+        }
+    }
+
+    /// Each window of the plan, those that count every model's use first.
+    fn windows(&self) -> Vec<usage::Window> {
+        let mut windows: Vec<_> = self
+            .snapshots()
+            .into_iter()
+            .flat_map(Snapshot::windows)
+            .collect();
+        windows.sort_by_key(|window| window.counts.is_some());
+        windows
+    }
 }
 
 impl From<RateLimits> for Limits {
     fn from(read: RateLimits) -> Self {
-        let snapshots = match read.rate_limits_by_limit_id {
-            Some(each) if !each.is_empty() => each.into_values().collect(),
-            _ => vec![read.rate_limits],
-        };
+        let snapshots = read.snapshots();
         // Credits and their spend limit are the account's, though one limit alone may carry them.
-        let spent = |snapshot: &&Snapshot| snapshot.spend_control_reached == Some(true);
+        let spent = |snapshot: &&&Snapshot| snapshot.spend_control_reached == Some(true);
         let account = Account {
             refused: read.ordinary_usage_allowed == Some(false),
             credits: snapshots
@@ -90,15 +112,49 @@ struct Account {
     spend_resets: Option<i64>,
 }
 
+/// `seconds` since 1970 in the user's time zone.
+fn local(seconds: i64) -> Option<DateTime<FixedOffset>> {
+    Some(
+        DateTime::from_timestamp(seconds, 0)?
+            .with_timezone(&Local)
+            .fixed_offset(),
+    )
+}
+
 impl Snapshot {
+    /// Whether it counts every model's use.
+    fn counts_every_model(&self) -> bool {
+        self.limit_id.as_deref().is_none_or(|id| id == EVERY_MODEL)
+    }
+
+    /// Its windows, the shorter first.
+    fn windows(&self) -> impl Iterator<Item = usage::Window> {
+        let name = [&self.limit_name, &self.normal_model_slug, &self.limit_id]
+            .into_iter()
+            .find_map(Clone::clone);
+        let counts = name.filter(|_| !self.counts_every_model());
+        [("shorter", &self.primary), ("longer", &self.secondary)]
+            .into_iter()
+            .filter_map(move |(place, window)| {
+                let window = window.as_ref()?;
+                let length = window.window_duration_mins.and_then(TimeDelta::try_minutes);
+                Some(usage::Window {
+                    period: length.map_or_else(|| Period::Named(place.to_owned()), Period::Lasting),
+                    counts: counts.clone(),
+                    used: Used::from_percent(f64::from(window.used_percent)),
+                    resets: window.resets_at.and_then(local),
+                })
+            })
+    }
+
     /// The limit this is once reached, or `None` while it has room or stops no model TJ uses.
-    fn limit(self, account: &Account) -> Option<Limit> {
-        let every = self.limit_id.as_deref().is_none_or(|id| id == EVERY_MODEL);
+    fn limit(&self, account: &Account) -> Option<Limit> {
+        let every = self.counts_every_model();
         let family = if every {
             None
         } else {
             let model = Model {
-                model: self.normal_model_slug?,
+                model: self.normal_model_slug.clone()?,
             };
             Some(
                 Client::Codex
@@ -106,10 +162,15 @@ impl Snapshot {
                     .find(|family| model.release(*family).is_some())?,
             )
         };
-        let windows = [self.primary, self.secondary];
-        let full = || windows.iter().flatten().filter(|window| window.is_full());
+        let windows = [&self.primary, &self.secondary];
+        let full = || {
+            windows
+                .into_iter()
+                .flatten()
+                .filter(|window| window.is_full())
+        };
         // Without a plan's windows, the spend limit is the only one.
-        let planless = windows.iter().all(Option::is_none);
+        let planless = windows.into_iter().all(Option::is_none);
         let spent = self.spend_control_reached == Some(true);
         let used = self.rate_limit_reached_type.is_some()
             || full().next().is_some()
@@ -123,9 +184,7 @@ impl Snapshot {
         let resets = window.into_iter().chain(account.spend_resets).min();
         Some(Limit {
             family,
-            until: resets
-                .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
-                .map(|at| at.with_timezone(&Local).fixed_offset()),
+            until: resets.and_then(local),
         })
     }
 }
@@ -159,18 +218,21 @@ mod tests {
         })
     }
 
-    fn read(allowed: &Value, snapshots: &[Value]) -> Limits {
+    fn answer(allowed: &Value, snapshots: &[Value]) -> RateLimits {
         let each: serde_json::Map<_, _> = snapshots
             .iter()
             .map(|one| (one["limitId"].as_str().unwrap().to_owned(), one.clone()))
             .collect();
-        let read: RateLimits = serde_json::from_value(json!({
+        serde_json::from_value(json!({
             "ordinaryUsageAllowed": allowed,
             "rateLimits": snapshots[0],
             "rateLimitsByLimitId": each,
         }))
-        .unwrap();
-        read.into()
+        .unwrap()
+    }
+
+    fn read(allowed: &Value, snapshots: &[Value]) -> Limits {
+        answer(allowed, snapshots).into()
     }
 
     fn stopped(family: Option<Family>) -> Limit {
@@ -214,6 +276,32 @@ mod tests {
             let expected = expected.iter().copied().map(stopped).collect();
             assert_eq!(limits, Limits::new(expected), "{snapshots:?}");
         }
+    }
+
+    #[test]
+    fn each_window_says_what_it_counts_and_how_much_is_used() {
+        let mut named = snapshot("astra", Some("gpt-6.1-astra"), 70, false);
+        named["limitName"] = json!("Astra");
+        named["primary"] = Value::Null;
+        let mut bare = snapshot("codex", None, 40, false);
+        bare["primary"] = json!({"usedPercent": 3, "windowDurationMins": null, "resetsAt": null});
+        let resets = DateTime::from_timestamp(RESETS, 0).map(|at| at.fixed_offset());
+        let week = || Period::Lasting(TimeDelta::weeks(1));
+        let expected = [
+            (Period::Named("shorter".to_owned()), None, 3, None),
+            (week(), None, 40, resets),
+            (week(), Some("Astra"), 70, resets),
+        ]
+        .map(|(period, counts, used, resets)| usage::Window {
+            period,
+            counts: counts.map(str::to_owned),
+            used: Used::from_percent(f64::from(used)),
+            resets,
+        });
+
+        let windows = answer(&json!(true), &[named, bare]).windows();
+
+        assert_eq!(windows, expected);
     }
 
     #[test]

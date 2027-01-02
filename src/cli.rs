@@ -21,6 +21,7 @@ mod subagent;
 #[cfg(unix)]
 mod terminal;
 mod trust;
+mod usage;
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
@@ -284,6 +285,12 @@ enum Action {
     /// `tj claude`, `tj recover` and a handoff's recipient, and its [terminal] table, which sets
     /// how a tab opens, by `tj handoff`.
     Lanes,
+    /// Print how much of your Claude and Codex plans is used and left, and when each window resets.
+    ///
+    /// TJ asks each client about the account it is signed in with, which takes a few seconds and
+    /// uses no model. Times are in your time zone. A client that isn't installed, isn't signed in
+    /// or has no plan says so, and the other is still shown.
+    Usage(usage::Arguments),
     /// Print the plugins this project's sessions load, and the commit the marketplace pins each
     /// to.
     ///
@@ -1223,6 +1230,7 @@ impl Cli {
             Action::Fork(fork) => fork.run(invocation),
             Action::Restart(restart) => restart.run(invocation),
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
+            Action::Usage(usage) => usage.run(&invocation.folders).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Skills(command) => command.run(invocation),
             Action::Report => report::run(state()?).map(done),

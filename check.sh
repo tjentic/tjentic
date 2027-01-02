@@ -65,20 +65,20 @@ workflows() {
         GH_TOKEN=$token uv tool run "zizmor==$zizmor" --persona pedantic .
 }
 
-# `cargo test` succeeds when its filter selects no test.
+cargo_test() {
+    cargo test --locked --all-features --no-fail-fast "$@"
+}
+
+listed() {
+    cargo_test "$@" --list 2>/dev/null | grep -c ': test$'
+}
+
+# `cargo test` succeeds when its filter selects no test, or only ignored ones.
 tests() {
-    output=$(mktemp) || return
-    { cargo test --locked --all-features --no-fail-fast "$@" || echo 'tests failed'; } | tee "$output"
-    if grep -qx 'tests failed' "$output"; then
-        ran=1
-    elif grep -Eq '^test result: .* [1-9][0-9]* passed' "$output"; then
-        ran=0
-    else
-        missing "no test ran: cargo test $*"
-        ran=1
-    fi
-    rm -f "$output"
-    return "$ran"
+    cargo_test "$@" || return
+    case " $* " in *' -- '*) ;; *) set -- "$@" -- ;; esac
+    case " $* " in *ignored*) ignored=0 ;; *) ignored=$(listed "$@" --ignored) ;; esac
+    [ "$(listed "$@")" -gt "$ignored" ] || missing "no test ran: cargo test $*"
 }
 
 check 'Formatting' cargo fmt --all --check

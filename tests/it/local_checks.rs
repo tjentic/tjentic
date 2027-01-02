@@ -40,9 +40,11 @@ impl Checkout {
                  case \"$*\" in\n\
                  'install --list'*) ;;\n\
                  install*) {install} ;;\n\
-                 *nothing::*) echo 'test result: ok. 0 passed; 0 failed' ;;\n\
-                 *broken::*) echo 'test result: FAILED. 1 passed; 1 failed'; exit 101 ;;\n\
-                 test*) echo 'test result: ok. 2 passed; 0 failed' ;;\n\
+                 *nothing::*) ;;\n\
+                 *native::*--list*) echo 'native::a: test' ;;\n\
+                 *--ignored*) ;;\n\
+                 *--list*) echo 'a: test' ;;\n\
+                 *broken::*) exit 101 ;;\n\
                  esac"
             ),
         );
@@ -165,6 +167,8 @@ fn a_check_that_fails_or_cannot_run_fails_the_run_by_name() {
     for (install, tests, named) in [
         ("exit 101", "github::", "Rust standards"),
         (INSTALLS, "nothing::", "Tests"),
+        // Every native case is ignored unless the run asks for them.
+        (INSTALLS, "native::", "Tests"),
         (INSTALLS, "broken::", "Tests"),
     ] {
         let checkout = Checkout::new(install);

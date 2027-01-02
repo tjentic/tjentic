@@ -68,7 +68,7 @@ flowchart TB
 | `tj watch` | A Claude session | The session ends |
 | `tj mcp` | Each Claude or Codex session TJ opens, as its `tj` MCP server, from the session's folder | The session closes its input |
 | `tj mcp --call` | `tj mcp`, for each tool call, from the program an update replaces, or another `tj mcp --call` whose tool updated TJ | It answers. One that waits for a subagent stops waiting once the call is cancelled or the session closes |
-| `tj hook` | Each Claude or Codex session TJ opens, in a terminal or an app, with a skill that isn't always on or in a repository that refuses code nobody judged, before a call that may write a file or run a command, after a compaction, and as a copy of a conversation starts | It answers, or 20 seconds pass |
+| `tj hook` | Each Claude or Codex session TJ opens, in a terminal or an app, with a skill or in a repository that refuses code nobody judged, before a call that may write a file or run a command, after a compaction, and as a copy of a conversation starts | It answers, or 20 seconds pass |
 | `codex app-server` | `tj codex`, to read Codex's settings, hooks and models and find the thread a launch started, `tj recover` and `tj sessions link`, to read Codex's saved threads, and `tj handoff`, to read its account's limits, through the `codex` program `tj codex` finds | That command finishes |
 
 ### The runtime

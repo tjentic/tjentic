@@ -1,6 +1,6 @@
 //! What an agent lacks before it ships files that no record covers.
 
-use std::{collections::BTreeSet, fmt};
+use std::{collections::BTreeSet, fmt, path::Path};
 
 use super::{Applied, Unchecked};
 use crate::{
@@ -62,9 +62,10 @@ impl<'a> Unready<'a> {
         self.files.iter().take(NAMED).map(|(content, _)| *content)
     }
 
-    /// The text that lists them, each with the skills that cover it.
-    pub fn listed(&self) -> Option<String> {
-        (!self.files.is_empty()).then(|| format!("Check these files:{}", Files(self)))
+    /// The text that lists them, each with the skills that cover it, by their paths from `root`.
+    pub fn listed(&self, root: &Path) -> Option<String> {
+        let files = Files(self);
+        (!self.files.is_empty()).then(|| format!("Check these files in {}:{files}", root.display()))
     }
 
     /// How many more it will be asked to check.

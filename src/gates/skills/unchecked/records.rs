@@ -58,6 +58,7 @@ impl Records {
     }
 
     /// Record that an agent holding `skills` shipped each of `contents`, once for the same skills.
+    /// One that can't be recorded leaves the rest recorded, and the first such is the error.
     pub fn add(&self, contents: &[Content], skills: &BTreeSet<String>) -> Result<(), RecordError> {
         if contents.is_empty() {
             return Ok(());
@@ -65,20 +66,25 @@ impl Records {
         // No skill's name has a space in it.
         let names: Vec<&str> = skills.iter().map(String::as_str).collect();
         let shipment = names.join(" ") + "\n";
+        let mut failure = None;
         for content in contents {
             let shipments = self.shipments(content).unwrap_or_default();
-            if shipments.contains(skills) {
-                continue;
-            }
             let path = self.file(content);
-            // In one write, so that two agents' shipments stay two lines.
             let written = fs::create_dir_all(path.parent().unwrap_or(&self.folder))
                 .and_then(|()| OpenOptions::new().create(true).append(true).open(&path))
-                .and_then(|mut file| file.write_all(shipment.as_bytes()));
-            written.map_err(|source| RecordError::Write { path, source })?;
+                .and_then(|mut file| {
+                    if shipments.contains(skills) {
+                        return file.set_modified(SystemTime::now());
+                    }
+                    // In one write, so that two agents' shipments stay two lines.
+                    file.write_all(shipment.as_bytes())
+                });
+            if let Err(source) = written {
+                failure.get_or_insert(RecordError::Write { path, source });
+            }
         }
         self.sweep();
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     /// The skills each agent that shipped `content` held, a set for each shipment.
@@ -164,30 +170,55 @@ mod tests {
     }
 
     #[test]
+    fn a_content_that_can_t_be_recorded_leaves_the_rest_recorded() {
+        let state = tempfile::tempdir().unwrap();
+        let records = Records::of(state.path());
+        let (bad, good) = (content("bad.rs", 'a'), content("good.rs", 'b'));
+        fs::create_dir_all(records.file(&bad)).unwrap();
+
+        let added = records.add(&[bad.clone(), good.clone()], &skills(&["a:b"]));
+
+        let Err(RecordError::Write { path, .. }) = added else {
+            panic!("the first can't be written: {added:?}");
+        };
+        assert_eq!(path, records.file(&bad));
+        assert_eq!(records.shipments(&good).unwrap(), [skills(&["a:b"])]);
+    }
+
+    #[test]
     fn a_record_untouched_for_ninety_days_goes_once_a_day() {
         let state = tempfile::tempdir().unwrap();
         let records = Records::of(state.path());
         let (old, new) = (content("old.rs", 'a'), content("new.rs", 'b'));
+        let again = content("again.rs", 'c');
         let date = |file: &Path, age| {
             let file = File::options().append(true).open(file).unwrap();
             file.set_modified(SystemTime::now() - age).unwrap();
         };
         let day = Duration::from_hours(24);
         records
-            .add(&[old.clone(), new.clone()], &skills(&["a:b"]))
+            .add(
+                &[old.clone(), new.clone(), again.clone()],
+                &skills(&["a:b"]),
+            )
             .unwrap();
         date(&records.file(&old), 91 * day);
+        date(&records.file(&again), 91 * day);
 
         records
             .add(std::slice::from_ref(&new), &skills(&[]))
             .unwrap();
         assert_eq!(records.shipments(&old).unwrap().len(), 1, "swept today");
 
+        records
+            .add(std::slice::from_ref(&again), &skills(&["a:b"]))
+            .unwrap();
         date(&records.folder.join("swept"), 2 * day);
         records
             .add(std::slice::from_ref(&new), &skills(&[]))
             .unwrap();
         assert_eq!(records.shipments(&old).unwrap(), Vec::new());
         assert_eq!(records.shipments(&new).unwrap().len(), 2);
+        assert_eq!(records.shipments(&again).unwrap(), [skills(&["a:b"])]);
     }
 }

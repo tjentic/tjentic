@@ -157,12 +157,12 @@ impl fmt::Display for Refusal<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}\nIn a session TJ started in this repository, fetch, check out {} and run tj \
-             review there: TJ first gives that agent each skill it lacks and names the files to \
-             check. If that session is refused again, run tj restart to take the base branch's \
-             pins, and tj report if its hook keeps failing.",
+            "{}\nIn a session TJ started in this repository, run git fetch origin {head}, check \
+             that commit out and run tj review there: TJ first gives that agent each skill it \
+             lacks and names the files to check. If that session is refused again, run tj restart \
+             to take the base branch's pins, and tj report if its hook keeps failing.",
             self.unchecked,
-            self.head.short()
+            head = self.head.as_str()
         )
     }
 }
@@ -311,7 +311,7 @@ mod tests {
             "{refusal}"
         );
         assert!(
-            refusal.contains("check out 3f2a9c1 and run tj review"),
+            refusal.contains(&format!("run git fetch origin {}, check", head.as_str())),
             "{refusal}"
         );
     }

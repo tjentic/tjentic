@@ -1,6 +1,6 @@
 //! `tj hook` before a call that ships files: what it asks of the agent, and what it records.
 
-use std::{collections::BTreeSet, fs, process::Command};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
 use serde_json::{Value, json};
 use tj::{
@@ -211,6 +211,54 @@ fn a_checkout_shipped_from_two_of_its_folders_is_asked_about_once() {
 
     let refusal = refusal.expect("it is stopped");
     assert_eq!(refusal.matches("- docs/page.md").count(), 1, "{refusal}");
+}
+
+#[test]
+fn a_call_that_ships_from_two_checkouts_says_which_files_are_in_which() {
+    let session = Session::on_a_branch(&gate("refuse"));
+    session.commit(PAGE, "x");
+    let other = session.root.path().join("other");
+    let other = other.to_str().unwrap();
+    session.git(&["worktree", "add", "--quiet", "-b", "other", other, "main"]);
+    fs::write(Path::new(other).join("notes.txt"), "x").unwrap();
+    session.git(&["-C", other, "add", "."]);
+    session.git(&["-C", other, "commit", "--quiet", "--message=Change"]);
+
+    let refusal = session.refused(None, &format!("git push; cd '{other}'; git push"));
+
+    let refusal = refusal.expect("it is stopped");
+    for (folder, file) in [(session.repository(), PAGE), (other.into(), "notes.txt")] {
+        let folder = dunce::canonicalize(folder).unwrap();
+        let list = format!("Check these files in {}:\n- {file}", folder.display());
+        assert!(refusal.contains(&list), "{list}: {refusal}");
+    }
+}
+
+#[test]
+fn a_file_whose_mode_alone_changed_is_not_asked_about() {
+    let session = Session::on_a_branch(&gate("refuse"));
+    session.commit(PAGE, "x");
+    session.git(&["push", "--quiet", "origin", "HEAD:main"]);
+    session.git(&["update-index", "--chmod=+x", PAGE]);
+    session.git(&["commit", "--quiet", "--message=Change"]);
+
+    assert_eq!(session.refused(None, "git push"), None);
+}
+
+#[test]
+fn a_subagent_of_the_client_s_own_is_not_taken_to_hold_the_always_on_skills() {
+    let session = Session::on_a_branch(&gate("refuse"));
+    session.commit(PAGE, "x");
+    assert!(session.refused(Some("a1"), "git push").is_some());
+    assert_eq!(session.refused(Some("a1"), "git push"), None);
+    assert_eq!(session.shipments(PAGE), [["notes:pages"]]);
+
+    // The session's own agent holds them, so it is asked.
+    assert!(session.refused(None, "git push").is_some());
+    assert_eq!(session.refused(None, "git push"), None);
+
+    let held = vec!["notes:house".to_owned(), "notes:pages".to_owned()];
+    assert!(session.shipments(PAGE).contains(&held));
 }
 
 #[test]

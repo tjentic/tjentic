@@ -157,7 +157,7 @@ $ tj review 12 --lane L4 --reason "a small fix"
 tj: pull request https://github.com/acme/shop/pull/12 can't be reviewed yet: no agent holding their skills wrote or checked these files as they are now
 - src/report.rs: nothing records this content
 - docs/report/README.md: shipped without documentation:topic-page
-In a session TJ started in this repository, fetch, check out 3f2a9c1 and run tj review there: TJ first gives that agent each skill it lacks and names the files to check. If that session is refused again, run tj restart to take the base branch's pins, and tj report if its hook keeps failing.
+In a session TJ started in this repository, run git fetch origin 3f2a9c1d5e7b90864a1c2f3e4d5b6a7980c1d2e3, check that commit out and run tj review there: TJ first gives that agent each skill it lacks and names the files to check. If that session is refused again, run tj restart to take the base branch's pins, and tj report if its hook keeps failing.
 ```
 
 ### 1.2 Decisions
@@ -231,7 +231,7 @@ Beside the launch's file, as the record of what an agent has had is kept today, 
 - **What is open.** Those whose record shows no shipment holding every skill the session applies to the file: its always-on skills, and each other skill whose patterns match the path. A file already recorded asks nothing again, after a compaction or a restart too.
 - **What the agent lacks.** Of the open files: the skills it hasn't had, and the files it doesn't answer for.
 - **The mode** is the new gate's, read from the main branch of the repository being shipped. `refuse` stops the call, with the text of each skill and the list of files to check, and then counts the skills as had and the files as answered for. `warn` names both and lets the call go. `off` says nothing.
-- **The record.** When the call goes ahead, each open file the agent answers for gets one shipment: the session's always-on skills and what the agent has had. While the agent lacks a skill, which `warn` lets go, it still answers for that content, so shipping it again with the skill is recorded too.
+- **The record.** When the call goes ahead, each open file the agent answers for gets one shipment: the session's always-on skills and what the agent has had. A client's own subagent counts only as what it has had, since Claude doesn't give it the always-on skills in every session. While the agent lacks a skill, which `warn` lets go, it still answers for that content, so shipping it again with the skill is recorded too.
 - **When it can't.** What the hook can't list or write stops nothing and is told to `tj report`, as every failure of the hook is. The content then has no record.
 
 ### 4.3 The records

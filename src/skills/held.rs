@@ -21,6 +21,10 @@ const READ: Duration = Duration::from_mins(5);
 /// How long the runs for one message may take, which each work out the skills it brings.
 const HEARD: Duration = Duration::from_mins(1);
 
+/// How much later than a run one beside it may have taken the time, since each takes it before it
+/// waits for the other.
+const BESIDE: Duration = Duration::from_secs(30);
+
 /// How long a conversation's skills are remembered once it opens no more.
 const REMEMBERED: Duration = Duration::from_hours(90 * 24);
 
@@ -297,8 +301,11 @@ impl Held {
     }
 
     fn is_past(&self, at: SystemTime, time: Duration) -> bool {
-        // A clock set back leaves it in the future.
-        self.now.duration_since(at).map_or(true, |age| age >= time)
+        match self.now.duration_since(at) {
+            Ok(age) => age >= time,
+            // A clock set back leaves it further in the future than a run beside this one.
+            Err(ahead) => ahead.duration() > BESIDE,
+        }
     }
 
     /// Its own file, which no other run of the hook changes meanwhile, since an agent's calls can

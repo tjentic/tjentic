@@ -110,6 +110,10 @@ impl Handler for Requests<'_> {
                 if method == "turn/started" || method == "turn/completed" {
                     self.runs(on.thread_id, method == "turn/started");
                 }
+                if method == "turn/completed" {
+                    // One that was interrupted says nothing of its last reply.
+                    self.threads.answered(on.thread_id);
+                }
             }
             if let Ok(on) = thread {
                 if unloaded {
@@ -477,21 +481,11 @@ impl<'a> Requests<'a> {
                     return Err("Codex doesn't have this chat's current project standards yet. Send a message without queueing it first, so that Codex gets them".into());
                 }
                 parameters::check_paths(params, &self.relay.trust)?;
-                let thread = queued.thread_id;
-                let texts: Vec<&str> = queued.input.iter().filter_map(Input::text).collect();
-                let message = texts.join("\n");
-                let Some(text) = self.threads.hear(thread, &message) else {
-                    return Ok(Delivery::Pass);
-                };
-                let request = Uuid::new_v4().to_string();
-                let skills = parameters::inject(&request, thread, &text);
-                self.deliveries.extend([skills, msg]);
-                let (update, held) = (None, Vec::new());
-                let pending = Pending::Delivery { update, held };
-                let request = RequestId::Text(request);
-                self.heard.insert(request.clone(), (thread, message));
-                self.pending.insert(request, pending);
-                Ok(Delivery::Consumed)
+                Ok(self.bring_skills(&queued, msg))
+            }
+            Request::Steer { params: joining } => {
+                parameters::check_paths(params, &self.relay.trust)?;
+                Ok(self.bring_skills(&joining, msg))
             }
             Request::Unsubscribe {
                 params: subscription,
@@ -513,6 +507,23 @@ impl<'a> Requests<'a> {
             Request::Turn { params } => self.update(id?, msg, &params.target, Some(&params.input)),
             Request::Settings { params } => self.update(id?, msg, &params, None),
         }
+    }
+
+    /// Have Codex take the skills that `said` needs before `request`, which brings it `said` and
+    /// has no field for them.
+    fn bring_skills(&mut self, said: &parameters::Message, request: Value) -> Delivery {
+        let (thread, message) = (said.thread_id, said.text());
+        let Some(text) = self.threads.hear(thread, &message) else {
+            return Delivery::Pass;
+        };
+        let id = Uuid::new_v4().to_string();
+        let skills = parameters::inject(&id, thread, &text);
+        self.deliveries.extend([skills, request]);
+        let (update, held) = (None, Vec::new());
+        let id = RequestId::Text(id);
+        self.heard.insert(id.clone(), (thread, message));
+        self.pending.insert(id, Pending::Delivery { update, held });
+        Delivery::Consumed
     }
 
     fn available(&self, thread: Uuid, operation: Operation) -> Result<()> {

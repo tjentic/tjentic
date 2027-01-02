@@ -46,6 +46,12 @@ fn a_skill_passes_with_any_key_that_its_proof_bears_out() {
         "  covers-tools: \"tide-tables/read_*\"\n  loads-on: {use: tide-tables/read_port}\n  \
          not-on: {use: tide-tables/list}"
             .to_owned(),
+        "  covers-commands: tj item create\n  loads-on: {use: tj/create_item}\n  not-on: {use: \
+         tj/lane}"
+            .to_owned(),
+        "  covers-moments: report\n  loads-on: {use: t3-code/pull_request_merge}\n  not-on: {use: \
+         t3-code/read_issue}"
+            .to_owned(),
         "  covers-moments: report\n  loads-on: {run: git push}\n  not-on: {run: git status}"
             .to_owned(),
         "  covers-phrases: high tide\n  loads-on: {say: When is high tide?}\n  not-on: {say: \
@@ -132,6 +138,33 @@ fn a_skill_in_no_folder_of_its_kind_is_refused() {
 }
 
 #[test]
+fn a_skill_that_no_session_reads_is_refused() {
+    let text = "---\nmetadata:\n  always-on: true\n---\nT";
+    for (path, manifest) in [
+        (
+            "plugins/sky/.codex-plugin/plugin.json",
+            r#"{"name": "sky"}"#,
+        ),
+        (
+            "plugins/sky/.claude-plugin/plugin.json",
+            r#"{"name": "sky", "skills": ["./skills/tasks/"]}"#,
+        ),
+    ] {
+        let folder = plugins(&[
+            (path, manifest),
+            ("plugins/sky/skills/conventions/clouds/SKILL.md", text),
+        ]);
+
+        let checked = check(folder.path()).unwrap();
+
+        let [fault] = &checked.faults[..] else {
+            panic!("{path}: {:?}", checked.faults);
+        };
+        assert!(matches!(fault.why, Flaw::Unlisted), "{path}: {fault}");
+    }
+}
+
+#[test]
 fn every_plugin_in_the_folder_is_read_and_what_it_installed_is_not() {
     let always = "---\nmetadata:\n  always-on: true\n---\nT";
     let covers = format!("---\nmetadata:\n  covers-files: \"tides/*\"\n{PROOF}\n---\nT");
@@ -142,6 +175,10 @@ fn every_plugin_in_the_folder_is_read_and_what_it_installed_is_not() {
         (
             "plugins/sky/.codex-plugin/plugin.json",
             r#"{"name": "sky"}"#,
+        ),
+        (
+            "plugins/sky/.claude-plugin/plugin.json",
+            r#"{"name": "sky", "skills": "./skills/conventions"}"#,
         ),
         ("plugins/sky/skills/conventions/clouds/SKILL.md", always),
         ("node_modules/x/.claude-plugin/plugin.json", "{"),
@@ -163,7 +200,10 @@ fn a_plugin_that_no_session_could_start_with_is_refused() {
         ("plugins/sea/skills/conventions/tides/SKILL.md", always),
         ("plugins/sea/skills/tasks/tides/SKILL.md", always),
     ];
-    let unnamed = [("plugins/sea/.claude-plugin/plugin.json", "{}")];
+    let unnamed = [
+        ("plugins/sea/.claude-plugin/plugin.json", "{}"),
+        ("plugins/sea/skills/conventions/tides/SKILL.md", always),
+    ];
     for (files, why) in [
         (&two[..], "named tides"),
         (&unnamed[..], "isn't a plugin's manifest"),

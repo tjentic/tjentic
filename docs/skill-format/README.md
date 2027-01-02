@@ -2,7 +2,7 @@
 
 A skill is a page of rules for one kind of work, a folder with a `SKILL.md`. TJ gives its text to an agent before that work, whatever the skill is about and whoever publishes it. For that, the skill says when it loads, and proves it with two examples.
 
-**Before you start,** install `tj`, and have a plugin's folder with a manifest: `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` or both.
+**Before you start,** install `tj`, and have a plugin's folder with its manifest, `.claude-plugin/plugin.json`.
 
 ## 1. Put the skill in its folder
 
@@ -11,7 +11,7 @@ A skill is a page of rules for one kind of work, a folder with a `SKILL.md`. TJ 
 | `skills/conventions/<name>/SKILL.md` | Rules. TJ's [reviews](../workflows/README.md#review-a-pull-request) hold a change to each one |
 | `skills/tasks/<name>/SKILL.md` | A procedure an agent follows |
 
-List both folders under `skills` in `.claude-plugin/plugin.json`, as Claude needs. Name the skill as you like: TJ never looks at its name.
+List both folders under `skills` in `.claude-plugin/plugin.json`. TJ reads no skill in a folder that list leaves out, in Claude or Codex. Name the skill as you like: TJ never looks at its name.
 
 ## 2. Say when it loads
 
@@ -57,7 +57,7 @@ For a skill that every conversation needs from its start, write only `always-on:
 | `failed-check` | `gh pr checks`, `gh run view`, `gh run rerun`, or reading a run's jobs or logs |
 | `report` | `git push`, `gh pr create`, `gh pr ready`, `gh pr merge` or `gh issue close` |
 
-An app's own tool that does what one of these commands does counts as that command, for a moment and for `covers-commands`.
+A tool of TJ's or of an app that does what a command does counts as that command, for a moment and for `covers-commands`. An example's `use` gives no arguments, so there it counts only as the command the tool always does.
 
 ## 3. Prove it
 

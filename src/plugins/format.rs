@@ -12,15 +12,8 @@ use display_full_error::DisplayFullErrorExt as _;
 use serde::Deserialize;
 use thiserror::Error;
 
-use super::revisions::{self, Install, Loads, SkillsError, keys::KeyError};
-use crate::{
-    domain::standards::{
-        SkillNameError, TagName,
-        proof::{Example, Mismatch},
-        step::Command,
-    },
-    shell::Reading,
-};
+use super::revisions::{self, Install, Loads, Skills, SkillsError, keys::KeyError};
+use crate::domain::standards::{SkillNameError, TagName, proof::Mismatch};
 
 /// The folders of a plugin's own that hold skills, by what each skill in them is.
 const KINDS: [&str; 2] = ["conventions", "tasks"];
@@ -72,6 +65,12 @@ pub enum Flaw {
          skills/tasks/NAME/SKILL.md, a procedure"
     )]
     Folder,
+    /// It is in a folder that a session doesn't look in.
+    #[error(
+        "no session reads this skill: list ./skills/conventions/ and ./skills/tasks/ under skills \
+         in the plugin's .claude-plugin/plugin.json"
+    )]
+    Unlisted,
     /// It doesn't say when it loads.
     #[error(
         "say when this skill loads, with always-on, covers-files, covers-new-files, covers-text, \
@@ -129,14 +128,6 @@ struct Manifest {
     name: String,
 }
 
-/// An agent runs `command`, apart from the files it writes, which an example gives with `write`.
-/// `None` where it isn't Bash that TJ can read.
-pub fn running(command: &str) -> Option<Example> {
-    let reading = Reading::of(command, Path::new("/"), None, &|_| None);
-    let runs = reading.runs.into_iter().map(|run| Command::new(run.words));
-    (!reading.unread).then(|| Example::running(command, runs))
-}
-
 /// Check each skill of every plugin in `folder`, which may be one plugin's.
 pub fn check(folder: &Path) -> Result<Checked, CheckError> {
     let mut checked = Checked::default();
@@ -149,6 +140,9 @@ pub fn check(folder: &Path) -> Result<Checked, CheckError> {
     for root in &plugins {
         checked.plugins += 1;
         let before = checked.faults.len();
+        let names = names(root);
+        // A manifest that can't be read lists nothing, whatever its author wrote.
+        let read = names.is_ok().then(|| Skills::folders(root));
         for file in &skills {
             // One inside another plugin's folder is that one's.
             let owner = file.ancestors().find(|folder| plugins.contains(*folder));
@@ -157,14 +151,20 @@ pub fn check(folder: &Path) -> Result<Checked, CheckError> {
             }
             checked.skills += 1;
             let within = file.strip_prefix(root).unwrap_or(file);
-            match test(file, within) {
+            let is_read = read
+                .as_ref()
+                .is_none_or(|read| read.iter().any(|read| Some(&**read) == file.parent()));
+            match test(file, within, is_read) {
                 Ok(loads) => checked.always_on += usize::from(loads.always_on),
                 Err(why) => checked.fault(folder, file, why),
             }
         }
-        if checked.faults.len() == before
-            && let Err((file, why)) = starts(root)
-        {
+        let refused = match names {
+            Ok(names) if checked.faults.len() == before => starts(root, names),
+            Ok(_) => None,
+            Err(refused) => Some(refused),
+        };
+        if let Some((file, why)) = refused {
             checked.fault(folder, &file, why);
         }
     }
@@ -172,6 +172,15 @@ pub fn check(folder: &Path) -> Result<Checked, CheckError> {
 }
 
 impl Checked {
+    /// How many skills have something wrong, and how many plugins have in their manifest.
+    pub fn failing(&self) -> (usize, usize) {
+        let files: BTreeSet<&Path> = self.faults.iter().map(|fault| &*fault.file).collect();
+        let (skills, manifests): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|file| file.ends_with("SKILL.md"));
+        (skills.len(), manifests.len())
+    }
+
     fn fault(&mut self, folder: &Path, file: &Path, why: Flaw) {
         let file = file.strip_prefix(folder).unwrap_or(file).to_owned();
         self.faults.push(Fault { file, why });
@@ -208,13 +217,16 @@ impl Found {
 }
 
 /// What the skill in `file` says of when it loads, which its proof bears out. Its plugin's own path
-/// for it is `within`.
-fn test(file: &Path, within: &Path) -> Result<Loads, Flaw> {
+/// for it is `within`, and `is_read` is whether a session reads it.
+fn test(file: &Path, within: &Path, is_read: bool) -> Result<Loads, Flaw> {
     let parts: Vec<_> = within.iter().collect();
     let placed = matches!(*parts, [skills, kind, _, _]
         if skills == "skills" && KINDS.iter().any(|name| kind == *name));
     if !placed {
         return Err(Flaw::Folder);
+    }
+    if !is_read {
+        return Err(Flaw::Unlisted);
     }
     let bytes = fs::read(file).map_err(Flaw::Read)?;
     let loads = revisions::loads(file, &bytes).map_err(|error| match error {
@@ -232,20 +244,31 @@ fn test(file: &Path, within: &Path) -> Result<Loads, Flaw> {
     Ok(loads)
 }
 
-/// Whether a session starts with the plugin in `root`, or what stops it, and in which file.
-fn starts(root: &Path) -> Result<(), (PathBuf, Flaw)> {
+/// The name each manifest of the plugin in `root` gives it, or what is wrong with one.
+fn names(root: &Path) -> Result<Vec<(PathBuf, TagName)>, (PathBuf, Flaw)> {
+    let name = |manifest: &Path| {
+        let bytes = fs::read(manifest).map_err(Flaw::Read)?;
+        let Manifest { name } = serde_json::from_slice(&bytes).map_err(Flaw::Manifest)?;
+        TagName::parse(&name).map_err(Flaw::Name)
+    };
     let manifests = MANIFESTS.iter().map(|manifest| root.join(manifest));
-    for manifest in manifests.filter(|manifest| manifest.exists()) {
-        let refused = |why| (manifest.clone(), why);
-        let bytes = fs::read(&manifest).map_err(|error| refused(Flaw::Read(error)))?;
-        let Manifest { name } =
-            serde_json::from_slice(&bytes).map_err(|error| refused(Flaw::Manifest(error)))?;
-        let plugin = TagName::parse(&name).map_err(|error| refused(Flaw::Name(error)))?;
-        Install::new(plugin, root)
-            .skills()
-            .map_err(|error| refused(Flaw::Refused(Box::new(error))))?;
-    }
-    Ok(())
+    manifests
+        .filter(|manifest| manifest.exists())
+        .map(|manifest| match name(&manifest) {
+            Ok(name) => Ok((manifest, name)),
+            Err(why) => Err((manifest, why)),
+        })
+        .collect()
+}
+
+/// What stops a session from starting with the plugin in `root`, which each manifest in `names`
+/// gives a name, and the manifest it is under.
+fn starts(root: &Path, names: Vec<(PathBuf, TagName)>) -> Option<(PathBuf, Flaw)> {
+    names.into_iter().find_map(|(manifest, name)| {
+        let skills = Install::new(name, root).skills();
+        let why = skills.err().map(Box::new).map(Flaw::Refused)?;
+        Some((manifest, why))
+    })
 }
 
 #[cfg(test)]

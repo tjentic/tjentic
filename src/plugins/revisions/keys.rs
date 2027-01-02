@@ -10,9 +10,9 @@ use crate::{
     domain::standards::{
         coverage::{self, Coverage, Keys},
         proof::{Example, Proof},
-        step::{Tool, ToolError},
+        step::ToolError,
     },
-    plugins::format::running,
+    plugins::example::{running, using},
 };
 
 /// The keys TJ reads that start with `covers-`, and the proof's.
@@ -142,13 +142,12 @@ pub enum KeyError {
         command: String,
     },
     /// An example uses a tool whose server it doesn't name.
-    #[error("{key}: {source}")]
+    #[error("{key}: {why}")]
     Tool {
         /// The key.
         key: &'static str,
         /// Why.
-        #[source]
-        source: ToolError,
+        why: ToolError,
     },
 }
 
@@ -219,7 +218,7 @@ impl Given {
                 })?
             }
             (None, None, None, None, Some(tool), None) => {
-                Example::using(Tool::parse(tool).map_err(|source| KeyError::Tool { key, source })?)
+                using(tool).map_err(|why| KeyError::Tool { key, why })?
             }
             (None, None, None, None, None, Some(message)) => Example::Message(message.clone()),
             _ => return Err(refused()),

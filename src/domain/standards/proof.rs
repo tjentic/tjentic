@@ -89,11 +89,11 @@ impl Example {
         }
     }
 
-    /// An agent uses `tool`.
-    pub fn using(tool: Tool) -> Self {
+    /// An agent uses `tool`, which stands for `commands`.
+    pub fn using(tool: Tool, commands: impl IntoIterator<Item = Command>) -> Self {
         Self::Step {
             said: format!("using {}", tool.as_str()),
-            step: Step::default().with_tool(tool),
+            step: Step::new([], commands).with_tool(tool),
         }
     }
 

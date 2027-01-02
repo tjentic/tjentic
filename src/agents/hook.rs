@@ -523,22 +523,22 @@ impl Chat<'_> {
     /// The text of the skills that `message` needs and its agent hasn't had, to go with it. They
     /// count as had once it is [`Self::heard`].
     pub(super) fn hear(&self, message: &str) -> Option<String> {
-        let printed = self.tell(Call::message(self.conversation, message), false)?;
+        let printed = self.tell(Call::message(self.conversation, message), Arrival::Offered)?;
         let added = &printed["hookSpecificOutput"]["additionalContext"];
         added.as_str().map(str::to_owned)
     }
 
     /// Codex took `message` with the text [`Self::hear`] gave for it.
     pub(super) fn heard(&self, message: &str) {
-        self.tell(Call::message(self.conversation, message), true);
+        self.tell(Call::message(self.conversation, message), Arrival::Taken);
     }
 
     /// Every step of a reply is answered.
     pub(super) fn answered(&self) {
-        self.tell(Call::answered(self.conversation), true);
+        self.tell(Call::answered(self.conversation), Arrival::Starts);
     }
 
-    fn tell(&self, call: Call, keeps: bool) -> Option<Value> {
+    fn tell(&self, call: Call, arrival: Arrival) -> Option<Value> {
         let path = self.scratch.join(Launch::FILE);
         if !path.exists() {
             // It opened without the hook, as one does that has no skills.
@@ -546,7 +546,7 @@ impl Chat<'_> {
         }
         let state = Some(self.state.to_path_buf());
         let run = Run {
-            keeps,
+            arrival,
             ..Run::new(Carrier::Context, Some(&path), None, call, state)
         };
         let client = run.launch().map(|launch| launch.client);
@@ -562,6 +562,17 @@ impl Chat<'_> {
     }
 }
 
+/// How far a message is on its way to its agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    /// It starts a reply, so the one before it is over.
+    Starts,
+    /// The client is asked to take it, and may refuse. What it brings isn't had yet.
+    Offered,
+    /// The client took it, maybe while a reply still runs.
+    Taken,
+}
+
 /// One run of the hook.
 struct Run<'a> {
     carrier: Carrier,
@@ -571,8 +582,8 @@ struct Run<'a> {
     /// Which part of an answer given in parts this run gives.
     part: Option<usize>,
     call: Call,
-    /// Whether it keeps what it gives with a message as had, which waits where that may not arrive.
-    keeps: bool,
+    /// How far the message it answers is, if it answers one.
+    arrival: Arrival,
     home: Option<PathBuf>,
     /// TJ's state, where there is one.
     state: Option<PathBuf>,
@@ -742,7 +753,7 @@ impl<'a> Run<'a> {
                 .and_then(|path| Launch::read(path).map_err(HookError::Launch)),
             part,
             call,
-            keeps: true,
+            arrival: Arrival::Starts,
             home: None,
             state,
             folders: None,
@@ -1005,7 +1016,8 @@ impl<'a> Run<'a> {
         let mut failures = Vec::new();
         failures.extend(settle(held, &fresh, &untold)?.map(HookError::Held));
         let untold: Vec<HookError> = untold.into_iter().map(|(_, error)| error).collect();
-        let text = match (fresh.len(), skills.len() - fresh.len()) {
+        let text = match (texts.len(), skills.len() - fresh.len()) {
+            (0, 0) => Text::Missing,
             (_, 0) => Text::Here,
             (0, _) => Text::Elsewhere,
             _ => Text::Partly,
@@ -1088,8 +1100,10 @@ impl<'a> Run<'a> {
         let (Some(launch), Some(held)) = (self.launch(), self.held_by(self.call.agent())) else {
             return Ok(Answer::default());
         };
-        // Whatever reply came before it is over.
-        held.answered()?;
+        let keeps = self.arrival != Arrival::Offered;
+        if self.arrival == Arrival::Starts {
+            held.answered()?;
+        }
         let with = With::Message(self.call.name());
         let (typed, asked) = (self.call.typed(), self.call.asked());
         let lacking = held.lacks(&launch.skills, with)?;
@@ -1113,7 +1127,7 @@ impl<'a> Run<'a> {
         let said = match mode {
             Mode::Refuse => {
                 let Texts { texts, untold } = Texts::read(&skills);
-                if self.keeps {
+                if keeps {
                     held.give(&skills, with)?;
                     failures.extend(settle(&held, &skills, &untold)?.map(HookError::Held));
                 }
@@ -1124,7 +1138,7 @@ impl<'a> Run<'a> {
             Mode::Warn if self.part.is_none_or(|part| part == 0) => {
                 let told = held.told()?;
                 let unread = unread.only(|skill| !told.contains(&skill.to_string()));
-                if let Some(unread) = unread.as_ref().filter(|_| self.keeps) {
+                if let Some(unread) = unread.as_ref().filter(|_| keeps) {
                     held.tell(unread.skills().map(ToString::to_string))?;
                 }
                 unread.map(|unread| Heard(unread).to_string())
@@ -1300,6 +1314,14 @@ impl Launch {
             coming,
             unclear,
         } = doing.step(&lacking);
+        // What can't be told matters only where the agent lacks a skill it could need for it.
+        let lacks = lacking.iter().any(|skill| skill.coverage().is_for_steps());
+        let unclear = if lacks {
+            unclear
+        } else {
+            failures.extend(unclear.into_iter().map(HookError::from));
+            Vec::new()
+        };
         let writing = code::Writing {
             client: self.client,
             conversation: &call.session_id,

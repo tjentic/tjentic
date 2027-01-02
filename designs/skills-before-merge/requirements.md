@@ -10,9 +10,9 @@
 ### In 30 seconds
 
 - A skill can say which files it covers, and TJ gives an agent its text before the agent writes such a file. That happens only inside a session TJ started, and only while TJ's hook works.
-- Nothing checks it again before a merge, so a file can reach `main` from an agent that never had the skills that cover it.
-- `tj review` will refuse a pull request while any file it changes has content that no agent holding those skills sent on.
-- TJ gives the agent the missing skills at its push or its review, so work done inside a TJ session passes with no extra step.
+- Nothing checks it again before a merge, so a file can reach `main` from an agent that never had the skills that apply to it.
+- `tj review` will refuse a pull request while any file it changes has content that no agent holding those skills wrote, committed or checked.
+- TJ gives the agent what it lacks at its push or its review, so work done inside a TJ session passes with no extra step.
 
 ---
 
@@ -26,7 +26,7 @@ sequenceDiagram
     A->>T: Is about to push a branch that changes src/report.rs
     T-->>A: Stops the push once, with the text of each Rust skill the agent hasn't had
     A->>T: Checks the file against them, then pushes again
-    T->>T: Records that an agent holding those skills sent on this content of the file
+    T->>T: Records that an agent holding those skills shipped this content of the file
     A->>T: Asks for the review of pull request 12
     T->>G: Reviews it and sets the review status, since every changed file has its record
     Note over T,G: A file with no such record stops the review before any status, so GitHub refuses the merge
@@ -45,33 +45,34 @@ sequenceDiagram
 
 ## 3. Who it's for
 
-- **Tommy and any repository owner who sets the gate to `refuse`:** what merges there was written or checked by an agent that had the skills.
-- **Agents:** told at their push or review which skills they lack, with the text, and never left guessing why a review was refused.
+- **Tommy and any repository owner who turns the gate to `refuse`:** what merges there was written or checked by an agent that had the skills.
+- **Agents:** told at their push or review which skills they lack and which files to check, and never left guessing why a review was refused.
 
 ---
 
 ## 4. Goals
 
-- A pull request can't merge while one of its files was last written or checked by no agent that had every skill covering it.
-- An agent working inside a TJ session meets no new step: the skills arrive before its push.
-- A refusal says which files, which skills and what clears it.
-- A fault in the check can never block the pull request that fixes it.
+- A pull request can't merge while a file it changes has content that no agent holding every skill that applies to it wrote, committed or was told to check.
+- An agent working inside a TJ session meets no new step for its own work: the skills arrive before its push.
+- A refusal says which files, what each lacks and what clears it.
+- A fault in the check can never block the pull request that turns it off or fixes it.
 
 ---
 
 ## 5. Non-goals
 
-- **Proving an agent followed a skill.** The check shows the text reached the agent. The review still reads the code against the conventions.
-- **Skills that cover no file.** 34 of the 91 selected name none, and a skill that covers only a command leaves no trace in a pull request. [#1058](https://github.com/tjentic/tjentic/issues/1058) has them.
+- **Proving an agent followed a skill.** The check shows the text reached the agent and that TJ told it which files to check. The review still reads the code against the conventions.
+- **Skills that cover only a command or a moment.** They leave no trace in a pull request. [#1058](https://github.com/tjentic/tjentic/issues/1058) has them.
 - **Stopping forgery.** An agent's shell holds the same GitHub login that sets the review status, until TJ has its own GitHub App ([#192](https://github.com/tjentic/tjentic/issues/192)).
-- **Holding an agent to a skill's newest wording.** A skill counts by its name. The review applies the current text.
+- **Holding an agent to a skill's newest wording.** A skill counts by its name, so an agent that read an older text of it passes. The review applies the current text.
 
 ---
 
 ## 6. Constraints
 
 - It works for Claude and Codex, in a terminal and in an app, and in any repository, with any standards or none.
-- No new setting and no change to a ruleset: `review` is already a required check, and the gate already has its mode.
+- It ships switched to `warn`, so nothing is refused anywhere until a repository turns it to `refuse`.
+- No change to a ruleset: `review` is already a required check.
 - TJ's hook still can't block a session by failing. What is fail-closed is the review.
 - A refusal writes nothing on GitHub.
 - Renovate's pin pull requests stay exempt from the review, as [the review gate's requirement 5](../review-gate/requirements.md#1-requirements) has them.
@@ -82,25 +83,26 @@ sequenceDiagram
 
 | # | Check |
 | --- | --- |
-| 1 | Where the base branch sets `[gates.skills.unread]` to `refuse`, `tj review` refuses a pull request before any status while a file it changes has content that no session TJ started sent on, or that was sent on only by agents lacking a skill that covers the file |
-| 2 | Each way this failed before is refused, and a test shows each: a session without the standards, a session on pins older than a skill's cover of the file, a hook that failed, a file written in a way TJ couldn't read, skills lost at a compaction, and a session that never got the hook |
-| 3 | The refusal names each file and what it lacks, and says what clears it. In a session TJ started, the agent gets the text of each missing skill before its push or its review goes ahead |
-| 4 | A pull request whose files an agent holding the skills pushed passes with no extra step, also after `main` is merged into it |
-| 5 | A build of the branch that fixes a fault in the check reviews its own pull request, and a test shows it |
-| 6 | It holds for Claude and Codex, in a terminal and in an app |
+| 1 | Where the base branch turns the new gate to `refuse`, `tj review` refuses a pull request before any status while a file it changes has content with no record, or whose record shows no agent that held every skill that applies to the file |
+| 2 | Each way this failed before ends in that refusal, and a test shows each: a session without the standards, a session whose pins lack a skill the base branch applies to the file, a hook that failed, a file written in a way TJ couldn't read, skills lost at a compaction, and a session that never got the hook |
+| 3 | An agent that ships a file it neither wrote nor committed is stopped once and told which files to check against which skills, also when it already has those skills |
+| 4 | The refusal names each file and what it lacks, and says what clears it. In a session TJ started, the agent gets the text of each missing skill before its push or its review goes ahead |
+| 5 | A pull request whose files an agent holding the skills wrote and pushed passes with no extra step, also after `main` is merged into it |
+| 6 | A pull request that changes nothing but the gate's own setting is never held to it, and a test shows a faulty check turned down, the fault reverted and the check turned up again |
+| 7 | It holds for Claude and Codex, in a terminal and in an app |
 
 ---
 
 ## 8. Blast radius and level
 
-Full. It builds a refusal in `tj review`, two more steps the gate asks about, and the records between them: two behaviours and a small folder of records, so small in size.
+Full. It builds a refusal in `tj review`, two more steps TJ's hook asks about, and the records between them: two behaviours and a small folder of records, so small in size.
 
 | Factor | Answer |
 | --- | --- |
 | B1, reverts cleanly | Yes: the records are a folder TJ can rebuild |
-| B2, dependents | Every session and pull request in a repository that sets the gate to `refuse` |
+| B2, dependents | Every session and pull request in a repository that turns the gate to `refuse` |
 | B3, shared data | None |
-| B4, reach | Every session, once `tj` updates itself |
+| B4, reach | Every session, once `tj` updates itself, as a warning until a repository says otherwise |
 | B5, control | Yes: it changes what the review gate lets merge, which `personal:designs` holds to a full level |
 
 ---

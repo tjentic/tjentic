@@ -7,14 +7,15 @@
 | Requirements | [The requirements](requirements.md) |
 | Item | [#1056](https://github.com/tjentic/tjentic/issues/1056) |
 | Builds on | [The review gate](../review-gate/design.md) and the gate before a step ([#815](https://github.com/tjentic/tjentic/pull/815)) |
-| Scope | `tj` only: its hook, how it reads a command, the unread-skills gate and `tj review` |
+| Scope | `tj` only: its hook, how it reads a command, a new gate and `tj review` |
 
 ### In 30 seconds
 
-- An agent **ships** a file when it runs `git push` or `tj review` on a branch that changes it. TJ's hook now treats both as steps that write every file the branch changes, so the gate gives the agent each covering skill it lacks before the step.
-- When the step goes ahead, the hook records, for each of those files as the last commit holds it, the skills that agent has.
-- `tj review` looks up the record of each file the pull request changes. One that is missing, or short of a skill that covers the file, stops the review before any status, so GitHub refuses the merge.
-- The hook, the records and the check are all in the running `tj`, so a build of the branch that fixes a fault reviews its own pull request.
+- An agent **ships** a file when it runs `git push` or `tj review` on a branch that changes it. TJ's hook treats both as steps, and asks about each file whose content has no record yet.
+- Before such a step the agent gets the text of each skill it lacks for those files, and is told to check each file it neither wrote nor committed. The step is stopped once for that.
+- When the step goes ahead, the hook records, for each file the agent answers for, the skills that agent has.
+- `tj review` looks up the record of each file the pull request changes. One that is missing, or shows no agent with every skill that applies, stops the review before any status, so GitHub refuses the merge.
+- It is a new gate that ships at `warn`. A repository turns it to `refuse`, and a pull request that only turns it down again is never held to it.
 
 ---
 
@@ -34,7 +35,7 @@ sequenceDiagram
     A->>V: Runs tj review 12, which the hook records again first, in case a commit followed the push
     V->>G: Fetches pull request 12's head and lists each file it changes, with its content
     V->>R: Looks up the record of each file's content
-    V->>G: Each record holds the skills that cover its file, so the review runs and sets the status
+    V->>G: Each record shows an agent with every skill that applies, so the review runs and sets the status
     Note over V,G: With a record missing or short of a skill, tj review stops before any status
 ```
 
@@ -42,14 +43,22 @@ sequenceDiagram
 
 ```text
 src/
-├── shell.rs                     # changed: Reading::ships, each folder a command runs `git push` or `tj review` in
-├── worktree.rs                  # changed: a branch's files and a pull request's, each with the ID of its content
-├── domain/standards/content.rs  # new: Content, one file as a commit holds it
-├── gates.rs                     # changed: Settings::read_at, the gates a commit sets
-├── gates/skills/unread.rs       # changed: Unshipped, what breaks the rule at a merge
-├── gates/skills/shipped.rs      # new: Records, what agents held when they shipped each content
-├── agents/hook.rs               # changed: a shipping step covers the branch's files, and records them once it goes ahead
-└── cli/review.rs                # changed: asks the gate once the change is listed, before any status
+├── shell.rs                           # changed: Reading::ships, each folder a command runs `git push` or `tj review` in
+├── worktree.rs                        # changed: a branch's files and a pull request's, each with the ID of its content
+├── domain/standards/content.rs        # new: Content, one file as a commit holds it
+├── gates.rs                           # changed: the new gate's table, and Settings::read_at, the gates a commit sets
+├── gates/skills/unchecked.rs          # new: the rule, at a merge and at a shipping step
+├── gates/skills/unchecked/records.rs  # new: Records, what agents held when they shipped each content
+├── agents/hook.rs                     # changed: the shipping step, the files an agent answers for, and the launch's always-on skills
+├── agents/claude.rs, agents/codex/    # changed: a session with any skill gets the hook
+└── cli/review.rs                      # changed: asks the gate once the change is listed, before any status
+```
+
+```toml
+# .tjentic/config.toml, read at the base branch's tip. "warn" is the default.
+[gates.skills.unchecked]
+# A pull request isn't reviewed while a file it changes was checked against its skills by no agent.
+mode = "refuse"
 ```
 
 ```rust
@@ -75,81 +84,96 @@ impl Detached {
     pub fn contents(&self, candidate: &Candidate) -> Result<Vec<Content>, ChangeError> { … }
 }
 
-// gates/skills/shipped.rs
-/// What agents held each time one shipped a content: a file for each, under `skills-shipped/` in
-/// TJ's state folder, named from the content, with a skill's name on each line.
+// gates/skills/unchecked/records.rs
+/// Each time an agent shipped a content, the skills it held: a file for each content under
+/// `skills-checked/` in TJ's state folder, with one shipment's skill names on each line.
 pub struct Records { folder: PathBuf }
 
 impl Records {
     pub fn of(state: &Path) -> Self { … }
-    /// Record that an agent holding `skills` shipped each of `contents`, adding to what is there.
-    pub fn add(&self, contents: &[Content], skills: &BTreeSet<String>) -> io::Result<()> { … }
-    /// The skills recorded for `content`: `None` where nothing is, or it can't be read.
-    pub fn held(&self, content: &Content) -> Option<BTreeSet<String>> { … }
+    /// Record one shipment: an agent holding `skills` shipped each of `contents`.
+    pub fn add(&self, contents: &[Content], skills: &BTreeSet<String>) -> Result<(), RecordError> { … }
+    /// What each agent that shipped `content` held, a set for each shipment; none where nothing is recorded.
+    pub fn shipments(&self, content: &Content) -> Result<Vec<BTreeSet<String>>, RecordError> { … }
 }
 
-// gates/skills/unread.rs
-/// Why a file of a pull request breaks the rule.
+// gates/skills/unchecked.rs
+/// What one file of a pull request lacks.
 pub enum Lack<'a> {
-    /// No session TJ started shipped this content.
-    Unshipped,
-    /// The agents that shipped it held none of these skills, which cover it.
-    Unread(Vec<&'a Listed>),
+    /// Nothing records that a session TJ started shipped this content.
+    Unrecorded,
+    /// No one agent that shipped it held all of these skills, which apply to it.
+    Short(Vec<&'a str>),
 }
 
-/// The files of a pull request that no agent holding the skills that cover them shipped.
-pub struct Unshipped<'a>(Vec<(&'a Content, Lack<'a>)>);
+/// The files of a pull request that no agent holding their skills wrote or checked.
+pub struct Unchecked<'a>(Vec<(&'a Content, Lack<'a>)>);
 
-impl<'a> Unshipped<'a> {
-    /// Those of `change`, given the `skills` the review applies; `None` when there are none.
+impl<'a> Unchecked<'a> {
+    /// Those of `change`, where `always_on` and `listed` are the skills the review applies and
+    /// `shipments` gives a content's record; `None` when there are none.
     pub fn find(
-        skills: &'a [Listed],
+        always_on: &'a [String],
+        listed: &'a [Listed],
         change: &'a [Content],
-        held: impl Fn(&Content) -> Option<BTreeSet<String>>,
+        shipments: impl Fn(&Content) -> Vec<BTreeSet<String>>,
     ) -> Option<Self> { … }
     /// Hold the pull request to the gate as its base branch sets it.
-    pub fn hold(self, mode: Mode) -> Result<Option<Self>, Self> { … }
+    pub fn hold(self, mode: Mode) -> Result<Option<Warning<'a>>, Refusal<'a>> { … }
+}
+
+/// Whether two texts of `.tjentic/config.toml` differ in nothing but this gate's own table.
+pub fn only_sets(before: &str, after: &str) -> bool { … }
+
+// agents/hook.rs
+pub struct Launch {
+    // …
+    /// The names of the always-on skills the session started with.
+    pub always_on: Vec<String>,
 }
 ```
 
 ```text
 $ tj review 12 --lane L4 --reason "a small fix"
-tj: pull request #12 can't be reviewed yet: no agent holding the skills that cover these files shipped them as they are now
-- src/report.rs: no session TJ started shipped this content
+tj: pull request #12 can't be reviewed yet: no agent holding their skills wrote or checked these files as they are now
+- src/report.rs: nothing records this content
 - docs/report/README.md: shipped without documentation:topic-page
-Check out 3f2a9c1 in a session TJ started and run tj review there: TJ gives that agent each skill it lacks first, to check the files against. Where the same session is refused again, its plugins are older than the base branch's, so run tj restart first.
+In a session TJ started in this repository, check out 3f2a9c1 and run tj review there: TJ first gives that agent each skill it lacks and names the files to check. If the same session is refused again, its skills are older than the base branch's, so run tj restart first. If a call of its hook keeps failing, tj report says why.
 ```
 
 ### 1.2 Decisions
 
 | Decision | Status | Why | What it affects |
 | --- | --- | --- | --- |
-| `tj review` refuses, before any status, a pull request with a file whose record is missing or short of a covering skill | Proposed | `review` is the one check every merge already needs, and no status means no merge | What may merge |
-| The setting is the `[gates.skills.unread]` mode the base branch sets: `refuse` refuses, `warn` says so and reviews, `off` does nothing | Proposed | One rule asked at two steps. No new setting, and no ruleset change | Repositories at `refuse`, which this one is |
-| `git push` and `tj review` are steps the gate covers, for every file the branch changes | Proposed | The agent gets what it lacks before it ships, whoever wrote the file and whatever a compaction dropped | An agent can be stopped once at a push or a review |
-| Every changed file needs a record, also one no skill covers | Proposed | A record shows a session TJ started with the standards shipped it, which is what holds the always-on skills | A pull request from outside a TJ session never passes |
-| A record is keyed by the file's path and content, and names skills, at any version | Proposed | Merging `main` leaves it valid, and a later edit doesn't. Pins move every few hours, and the review applies the current text | What counts as held |
-| The way out of a fault is a build of the fix, which reviews its own pull request. No flag or setting waives the check | Proposed | Nothing outside `tj` takes part, and an agent that is refused would reach for a waiver | What happens when the check is wrong |
-| A refusal writes nothing on GitHub | Proposed | It needs no reviewer, and the caller is the one who can clear it | The pull request shows only a missing `review` |
+| `tj review` refuses, before any status, a pull request with a file whose record is missing or short | Decided | `review` is the one check every merge already needs, and no status means no merge | What may merge |
+| It is a new gate, `[gates.skills.unchecked]`, that ships at `warn`. This repository turns it to `refuse` in a later pull request, once its warnings have been right on real pull requests | Decided | A new rule gets its own table, and nothing is refused before it has been seen to work | When anything is refused |
+| `git push` and `tj review` are steps the hook asks about, for content with no record yet | Decided | The agent gets what it lacks before it ships, whatever a compaction dropped | An agent can be stopped once at a push or a review |
+| An agent is also stopped once for files it neither wrote nor committed, and told to check them | Decided | Otherwise an agent that has the skills would pass a file nobody read against them | Shipping another session's or a person's work |
+| Every changed file a skill applies to needs a record, and an always-on skill applies to every file | Decided | A record that names the session's always-on skills is what shows the session had the standards | A pull request made outside a TJ session, such as a Renovate dependency update or an edit on GitHub, needs a TJ session to check it out once |
+| A record is keyed by the file's path and content. It names skills whose text the agent was given or opened, at any version | Decided | Merging `main` leaves it valid and a later edit doesn't. Pins move every few hours, and the review applies the current text | What counts as held |
+| The way out of a fault is to turn the gate down: a pull request that changes only the gate's setting is never held to it. TJ's own misreadings never refuse. The last resort is the ruleset, by a person | Decided | An agent can already turn a gate down by pull request, so this adds no power, and it can be tested | What happens when the check is wrong |
+| A refusal writes nothing on GitHub | Decided | It needs no reviewer, and the caller is the one who can clear it | The pull request shows only a missing `review` |
 
 ---
 
 ## 2. Worked example
 
 1. **An agent edits `src/report.rs` in a session TJ started.**
-   - The gate gives it `rust:naming` before the edit, as it does today.
-2. **The conversation compacts, and the agent edits the file again and commits.**
-   - The commit counts every changed file, so the gate gives `rust:naming` again before it.
+   - The gate before a step gives it `rust:naming` first, as today. The hook notes that this agent answers for the file.
+2. **The conversation compacts, and the agent commits.**
+   - The commit counts every changed file, so the agent gets `rust:naming` again before it.
 3. **The agent runs `git push`.**
-   - The hook lists what the branch changes against the default branch: `src/report.rs`, content `91362b5`.
-   - The agent has every skill that covers it, so the push goes ahead, and the hook adds the agent's skills to that content's record.
+   - The hook lists what the branch changes against the default branch: `src/report.rs`, content `91362b5`, which has no record.
+   - The agent has every skill that applies and answers for the file, so the push goes ahead, and the hook records the shipment: `91362b5` with the agent's skills.
 4. **The agent runs `tj review 12 --lane L4 --reason "a small fix"`.**
-   - The hook records again, then `tj review` fetches the head and finds `src/report.rs` at `91362b5`.
-   - The record holds `rust:naming` and every other skill that covers the path, so the review runs.
+   - The hook finds the record already there and asks nothing. `tj review` fetches the head, finds `src/report.rs` at `91362b5`, and the review runs.
 5. **GitHub's "Update branch" merges `main` in.**
    - The file's content is the same, so its record still answers, and the next `tj review` passes from any folder.
 6. **A session without TJ's hook pushes a fix to the same file.**
-   - Nothing recorded the new content, so `tj review` refuses, naming the file, until a session TJ started ships it.
+   - Nothing recorded the new content, so `tj review` refuses, naming the file.
+7. **The first agent checks that head out and runs `tj review` again.**
+   - The hook stops it once: it has the skills, but it didn't write this content, so it is told to check `src/report.rs` against them.
+   - It checks, runs the same command again, the hook records the shipment, and the review runs.
 
 ---
 
@@ -157,51 +181,66 @@ Check out 3f2a9c1 in a session TJ started and run tj review there: TJ gives that
 
 | Inside | Outside | Talks to |
 | --- | --- | --- |
-| Reading `git push` and `tj review` as shipping steps | Skills that cover no file, and the moments a skill can't name yet ([#1058](https://github.com/tjentic/tjentic/issues/1058)) | Git, for the branch's and the pull request's files |
+| Reading `git push` and `tj review` as shipping steps | Skills that cover only a command or a moment ([#1058](https://github.com/tjentic/tjentic/issues/1058)) | Git, for the branch's and the pull request's files |
 | The records, and the hook writing them | Whether an agent followed a skill, which the review judges | TJ's state folder |
-| The check in `tj review` and its refusal | A GitHub App of TJ's own, which would stop forgery ([#192](https://github.com/tjentic/tjentic/issues/192)) | The plugins the review holds at the base branch's pins |
+| The new gate, at the hook and in `tj review` | A GitHub App of TJ's own, which would stop forgery and could hold a change to a gate to its owner's yes ([#192](https://github.com/tjentic/tjentic/issues/192)) | The plugins the review holds at the base branch's pins |
 | The docs of both, in `docs/project-standards/README.md` | Rulesets, which don't change | |
 
 ---
 
 ## 4. The plan
 
-### 4.1 The shipping step, in the hook
+### 4.1 What the hook keeps for each agent
 
-- **What counts.** `git push`, placed as `git commit` is today, so `-C`, `--git-dir` and `--work-tree` name its checkout. And `tj review`, in the folder it runs in, whatever folder its program is in, so a build's own `target/debug/tj review` counts. Nothing else: `gh pr create` and `gh pr merge` change no content.
-- **What it writes.** Every file that differs between the checkout's last commit and its merge base with the default branch. Uncommitted work isn't shipped, so it isn't counted. A stacked branch counts its parent's files too, which only asks for more.
-- **The gate.** Those files join the step's own, so the gate refuses once with the text of each covering skill the agent lacks, warns or says nothing, as it does for any step.
-- **The record.** When the hook lets the step go ahead, it adds the skills the agent has had, as its own record of them says, to the record of each of those contents. It does so in every mode, so `warn` can name what is truly missing.
-- **When it can't.** What it can't list, or can't write, stops nothing and is told to `tj report`, as every failure of the hook is. The content then has no record, and the review refuses it.
+Beside the launch's file, as the record of what an agent has had is kept today, one of each for every agent, subagents included:
 
-### 4.2 The records
+| Kept | Holds | Cleared |
+| --- | --- | --- |
+| What it has had | Skills whose text TJ gave it, or that it opened | At a compaction, on either event a client runs after one |
+| What it was only named | Skills a warning named, so it isn't told twice. Today these count as had | At a compaction |
+| The files it answers for | Each file it wrote or committed in a call that went ahead, or was told to check | Never: what it wrote stays written |
 
-- **Where.** `skills-shipped/<two characters>/<name>` in TJ's state folder. The name is made from the path and the content ID, as the hook already names an agent's own record, so a lookup reads one small file.
-- **What.** The names of the skills, a line each, appended in one write. An empty file says a session shipped the content holding none.
+The launch's file also names the session's always-on skills. A session with any skill, always-on or not, gets the hook, since a record needs it.
+
+### 4.2 The shipping step
+
+- **What counts.** `git push`, placed as `git commit` is today, so `-C`, `--git-dir` and `--work-tree` name its checkout. And `tj review`, in the folder it runs in, whatever folder its program is in. Nothing else: `gh pr create` and `gh pr merge` change no content.
+- **What it lists.** Every file that differs between the checkout's last commit and its merge base with the default branch. Uncommitted work isn't shipped, so it isn't listed.
+- **What is open.** Those whose record shows no shipment holding every skill the session applies to the file: its always-on skills, and each other skill whose patterns match the path. A file already recorded asks nothing again, after a compaction or a restart too.
+- **What the agent lacks.** Of the open files: the skills it hasn't had, and the files it doesn't answer for.
+- **The mode** is the new gate's, read from the main branch of the repository being shipped. `refuse` stops the call once, with the text of each skill and the list of files to check, and then counts the skills as had and the files as answered for. `warn` names both and lets the call go. `off` says nothing.
+- **The record.** When the call goes ahead, each open file the agent answers for gets one shipment: the session's always-on skills and what the agent has had.
+- **When it can't.** What the hook can't list or write stops nothing and is told to `tj report`, as every failure of the hook is. The content then has no record.
+
+### 4.3 The records
+
+- **Where.** `skills-checked/<two characters>/<name>` in TJ's state folder. The name is made from the path and the content ID, as the hook already names an agent's own file, so a lookup reads one small file.
+- **What.** A line for each shipment, holding its skill names. Each is appended in one write, so two agents never merge into one shipment.
 - **How long.** A record untouched for 90 days is removed, on the first write of a day. Shipping the content again brings it back.
-- **Not in the store.** The hook never opens the store before a call is answered, and a schema that running installations depend on would need a migration for nothing.
+- **Not in the store.** The hook never opens the store before a call is answered, and the store's schema is one running installations depend on.
 
-### 4.3 The check, in `tj review`
+### 4.4 The check, in `tj review`
 
 - **When.** Once the change is listed and isn't empty: before a kept review is posted, a ticked box is applied or any status is set. A review that carries an earlier result to a new head is checked too.
-- **The mode.** Read from `.tjentic/config.toml` at the base branch's tip, as the review's own settings are. Where it is `off`, nothing more happens.
-- **The skills.** Those of the plugins this review applies, at the pins of the marketplace the base branch declares, which the review holds already. It holds them earlier now. An always-on skill is never asked for by name.
-- **The files.** Each file the pull request adds or changes, as its head holds it. A deleted file and a submodule's pointer need nothing.
-- **The rule.** Where those plugins list a skill that isn't always on, every such file needs a record, and the record must name every listed skill whose patterns match the path. Where they list none, sessions there have no hook, so nothing is asked.
+- **The mode.** Read from `.tjentic/config.toml` at the base branch's tip, as the review's own settings are. At `off` nothing more happens.
+- **Its own setting.** A pull request whose whole change is that file, and whose two texts differ in nothing but this gate's table, isn't held.
+- **The skills.** Those of the plugins this review applies, at the pins of the marketplace the base branch declares. The review holds them already, and now does so before this check. A skill whose text TJ can't read there is never asked for.
+- **The files.** Each file the pull request adds or changes, as its head holds it. Not a deleted file, a submodule's pointer, or content the clone's default branch already holds at that path, such as a backport's.
+- **The rule.** A file needs every always-on skill, and each other skill whose patterns match its path. A file that needs none passes. Any other passes when one shipment in its record names them all.
 - **The result.** `refuse` ends the run with exit code 2, as everything that stops a review before it concludes does. `warn` prints the same list and reviews.
 
-### 4.4 What the agent is told
+### 4.5 What the agent is told
 
-- **Inside a TJ session,** the gate's own refusal comes first, at the push or at `tj review`, with the whole text of each skill, through the field each client was measured to carry whole.
-- **From `tj review`,** the refusal above: each file, at most 20 of them and then a count, with what it lacks. One instruction clears both lacks. A record short of a skill means the session's pins are older than the base branch's, so it names `tj restart`.
+- **Inside a TJ session,** the hook's refusal comes first, at the push or at `tj review`: the whole text of each skill, through the field each client was measured to carry whole, then the files to check and the skills that apply to each.
+- **From `tj review`,** the refusal in [the key code](#11-key-code): at most 20 files and then a count, each with what it lacks, and one instruction that clears both lacks.
 
-### 4.5 The way out
+### 4.6 The way out
 
-- **Nothing outside `tj` takes part.** The hook that writes, the records and the check are the running `tj`'s, and no ruleset, server or status of its own is involved.
-- **So the fix reviews itself.** A development build starts without the update check, keeps its own state folder and gives the sessions it starts its own hook. The branch that fixes a fault is built, a session is started from that build in its checkout, and that session runs the build's `tj review` on its own pull request.
-- **TJ's own misreadings never refuse.** Where the gates at the base branch can't be read, the check isn't held and the run says so, as the hook warns today. A record that can't be read counts as missing, and the next shipping step writes it again.
-- **What stays blocked** until the fix merges is every other pull request in repositories at `refuse`. That is the fail-closed side, and it is short: `tj` updates itself at the next command.
-- **No waiver.** A flag or a setting that skips the check would be the first thing a refused agent finds.
+- **It ships at `warn`.** Nothing is refused until a repository's own pull request turns the gate to `refuse`, after its warnings were right.
+- **Turning it down is never held to it.** The pull request that sets the gate back to `warn` changes only the gate's table, so it passes the check by rule, whatever is wrong with the hook, the records or the check. It is still reviewed like any other. Then the fix, or the revert, merges as an ordinary pull request.
+- **TJ's own misreadings never refuse.** Where TJ can't read the gates at the base branch, the skills at its pins, or one skill's text, the check isn't held for that part and the run says why. Only evidence about a file refuses: a record that is missing, short or unreadable.
+- **The last resort is a person's:** the repository's ruleset on GitHub, as for a fault in `tj review` itself.
+- **What this isn't.** It stops mistakes. An agent can already turn any gate down by an ordinary pull request, and a build made to skip the check would skip it. Holding a change to a gate to its owner's yes needs TJ's own App.
 
 ---
 
@@ -225,10 +264,22 @@ Check out 3f2a9c1 in a session TJ started and run tj review there: TJ gives that
 | Option | Decision |
 | --- | --- |
 | The hook, at `git push` and `tj review` | Chosen: only the hook knows which agent, subagents included, makes a call, and it is the one way measured to put a skill's whole text in front of that agent |
-| The hook, at every write | Rejected: a file's final content exists only once it is committed, and a later edit would need the record again |
+| The hook, at every write or commit | Rejected: a file's final content exists only once it is committed, and the hook runs before the commit |
 | `tj review` itself prints the skills and records that it did | Rejected: a command's output is cut by both clients, so the text wouldn't reliably arrive, and `tj review` can't tell a subagent from its parent |
-| A command the agent runs to say it checked | Rejected: one more step to remember, and it proves less than the gate does |
+| A command the agent runs to say it checked | Rejected: one more step to remember, and it proves less than the hook does |
 | The hook leaves a note of what the caller holds, and `tj review` binds it to the pull request's files | Rejected: two records and a race between agents of one conversation, to save a checkout |
+
+</details>
+
+<details>
+<summary>What the shipping agent is asked</summary>
+
+| Option | Decision |
+| --- | --- |
+| The skills it lacks, and the files it neither wrote nor committed, for content with no record | Chosen: its own work passes silently, and nobody else's does |
+| Only the skills it lacks | Rejected: an agent that has them would pass a file nobody read |
+| To check every unrecorded file, its own too | Rejected: every push would be stopped once, and agents would learn to repeat it unread |
+| Every file on the branch, recorded or not | Rejected: after each compaction the next push would give every skill again |
 
 </details>
 
@@ -239,30 +290,32 @@ Check out 3f2a9c1 in a session TJ started and run tj review there: TJ gives that
 | --- | --- |
 | The file's path and content, in small files under the state folder | Chosen: valid across a merge of `main`, void after an edit, and no schema |
 | The commit | Rejected: "Update branch" makes a new head nobody recorded |
-| A table in the store | Rejected: the hook would open the store on every push, and the schema is one running installations depend on |
+| A table in the store | Rejected: the hook would open the store on every push |
 | A commit trailer or Git notes | Rejected: public, loose from the content after a rebase, and no harder to forge |
 
 </details>
 
 <details>
-<summary>Which version of a skill counts</summary>
+<summary>Which skills count, and at which version</summary>
 
 | Option | Decision |
 | --- | --- |
-| Its name, at any version | Chosen: the review's second pass already applies the current text to the change |
+| A skill by name, when its text was given or opened, plus the session's always-on skills | Chosen: the review's second pass already applies the current text to the change |
 | The exact text at the base branch's pins | Rejected: every edit to a skill would send each open pull request back through a restart and a full re-read |
+| A skill a warning only named | Rejected: its text never reached the agent |
+| Only skills whose patterns match, leaving always-on skills out | Rejected: a record would no longer show which standards the session had |
 
 </details>
 
 <details>
-<summary>The way out of a fault</summary>
+<summary>The setting, and the way out of a fault</summary>
 
 | Option | Decision |
 | --- | --- |
-| A build of the fix reviews its own pull request | Chosen: needs nothing new, and can't be taken by mistake |
-| Turning the mode down | Not enough alone: the mode is read from the base branch, so that is a pull request the fault also blocks |
-| A flag, or a setting on the machine | Rejected: a refused agent would use it |
-| Not checking a pull request that only changes the setting | Rejected: an agent could then switch the check off in one unchecked step |
+| A new gate at `warn`, whose own setting is never held to it | Chosen: a trial before anything is refused, and a way out that can be tested |
+| The mode of `[gates.skills.unread]` | Rejected: a second rule under one name, and every repository at `refuse` would start refusing at its next update |
+| A build of the fix reviews its own pull request | Rejected as the way out: it needs a second session, signed in by a person |
+| A flag, or a setting on the machine | Rejected: a refused agent would use it, and it leaves no trace in the repository |
 
 </details>
 
@@ -272,41 +325,48 @@ Check out 3f2a9c1 in a session TJ started and run tj review there: TJ gives that
 
 | Risk | What is done |
 | --- | --- |
-| A fault in the check blocks every merge | [The way out](#45-the-way-out), shown by a test and by reviewing this design's own pull request with its own build |
-| A command that commits and ships at once records the content from before the commit | `tj review` refuses once, naming the file, and the same run again records it. No reviewer ran and nothing was posted |
-| `tj review` run from a folder that isn't at the head, such as for a Renovate dependency update | Refused with the instruction to check the head out. The cost is accepted: someone holding the skills then owns that content |
+| A fault in the check blocks every merge | [The way out](#46-the-way-out), shown by a test that turns a faulty check down, reverts the fault and turns it up |
+| A pull request made outside a TJ session waits | By design. It says so, and a session checks the head out once |
+| A command that commits and ships at once records the content from before the commit | The agent's own `tj review`, a call of its own, records it. Only a review from another folder is refused once |
+| A compaction whose events never reach the hook leaves the agent's skills as had | Two events clear them, so both must be lost. Not fail-closed, and said so in the docs |
+| A client drops a given skill's text without compacting | Not verified. The record would still name it |
+| Another writer changes a file an agent answers for | The agent isn't asked again for that path. Accepted: one writer a checkout is already the rule |
+| Codex on Windows sends a command TJ can't read | Then nothing is shipped and nothing recorded, so a repository there stays at `warn` until [#987](https://github.com/tjentic/tjentic/issues/987). The plain forms of both commands read the same |
 | A first push in a session that has had nothing gets many skills at once | As a first commit does today. Not measured beyond what [#815](https://github.com/tjentic/tjentic/pull/815) measured |
-| The hook is slow on a large branch | Two Git queries. Past 20 seconds the call goes ahead unrecorded, and the review refuses |
-| An agent writes a record itself | The same limit as the `review` status it could set: this stops mistakes until TJ has its own App |
-| Names recorded under `warn`, where the agent was only told to open a skill, still answer after a move to `refuse` | For unchanged content and at most 90 days. Accepted |
-| A subagent that lacks the always-on skills ships | A record still implies them. [#788](https://github.com/tjentic/tjentic/issues/788) has that gap |
+| The hook is slow on a large branch | Two Git queries and a small file for each changed file. Past 20 seconds the call goes ahead unrecorded |
+| An agent writes a record itself | The same limit as the `review` status it could set |
+| A new always-on skill, or a renamed skill, at the base branch's pins | Each open pull request's session restarts once. That is the old-pins case working |
 | Work from another machine | Its records are there. Here, a TJ session ships the content once |
-| Two writers of one record | Each appends whole lines in one write. A record cut short only names fewer skills, which refuses |
-| Pull requests open when this ships | Each passes at its next `tj review` from a TJ session at its head. A session without the hook needs `tj restart` |
-| Load, alerts and subscribers | None: no service, and nothing reads the records but `tj review` |
+| An older `tj` can't read the new gate's table | The table reaches a repository's `main` only in the later pull request, after `tj` has updated itself |
+| Load, alerts and subscribers | None: no service, and nothing reads the records but the hook and `tj review` |
 
 ---
 
 ## 7. The tests
 
-Each runs the real `tj hook` and `tj review` against a repository, a stand-in for GitHub and plugins at pins, as `tests/it/hook.rs` and `tests/it/review.rs` do today.
+Each runs the real `tj hook` and `tj review` against a repository, a stand-in for GitHub and plugins at pins, as `tests/it/hook.rs` and `tests/it/review.rs` do today. "Refused" means `tj review` exits 2 naming the file, and GitHub got no status.
 
 | Done when | Case | What is observed |
 | --- | --- | --- |
-| 1, 2 | A session without the standards pushes, so no hook runs | `tj review` exits 2 naming the file, and GitHub got no status |
-| 2 | A session on pins where the skill didn't yet cover the file pushes through the hook | Refused, naming that skill and `tj restart` |
-| 2 | The hook fails on the push, on a launch file it can't read | The push goes ahead, and the review refuses |
-| 2 | A script run by name writes a file, which is committed and pushed | The hook lets the script through, then stops the push with the skill's text |
-| 2 | A skill is given, the conversation compacts, and the agent commits and pushes | The hook stops the push again with the text |
+| 1, 2 | A session without the standards pushes, so no hook runs | Refused: nothing records the content |
+| 2 | A session whose pins lack the skill writes the file and pushes through the hook | Refused, naming that skill |
+| 2 | The hook fails on the push, on a launch file it can't read | The push goes ahead, then refused |
+| 2 | A script run by name writes, commits and pushes a file | Refused. In a hooked session the same `tj review` is first stopped by the hook, naming the file to check |
+| 2 | A skill is given, the conversation compacts, and the agent commits and pushes | The hook stops the push with the text again, on either event alone. With no hook at that push, refused |
 | 2 | A hooked session ships two files, then a session that never got the hook changes one | Refused, naming only the changed file |
-| 3 | The refusal, with both lacks and more than 20 files | The text, as [the key code](#11-key-code) shows it |
-| 4 | An agent holding the skills pushes and reviews | `pending`, both passes and `success`, with no refusal |
-| 4 | `main` is merged into the branch, once leaving a file as it was and once changing it | Passes, then refuses naming that file |
-| 1 | The mode is `warn`, `off` or unreadable at the base branch | The list and a review, nothing and a review, a line saying why and a review |
-| 5 | A `tj` with its own state folder ships and reviews while the installed one's folder holds no record | Passes with its own records |
-| 6 | Each client's own call for `git push` and `tj review`, and an app's chat | The same refusal. A native case stops a real Claude and a real Codex once at `git push` |
+| 3 | An agent that has the skills ships a file it neither wrote nor committed | Stopped once, naming the file and the skills. The same call then goes ahead and records it |
+| 4 | Both lacks, and more than 20 files | The text, as [the key code](#11-key-code) shows it |
+| 5 | An agent holding the skills writes, pushes and reviews | `pending`, both passes and `success`, and no refusal from the hook or the review |
+| 5 | `main` is merged into the branch, once leaving a file as it was and once changing it | Passes, then refused naming that file |
+| 5 | A backport whose content the default branch holds | Passes with no record |
+| 1 | The mode is `warn`, `off` or unreadable at the base branch, and a skill's text can't be read | The list and a review, nothing and a review, a line saying why and a review, and that skill not asked for |
+| 1 | Two agents each held half of a file's skills | Refused: no one shipment names them all |
+| 1 | A skill a warning only named | Refused, naming it |
+| 6 | With a hook that never records: a pull request that only turns the gate down, then one that reverts the fault, then one that turns it up | The first passes unheld, the second passes at `warn`, the third passes unheld |
+| 6 | A pull request that changes the gate's table and one other key | Held |
+| 7 | Each client's own call for `git push` and `tj review`, and an app's chat | The same stop. A native case stops a real Claude and a real Codex once at `git push` |
 
-Unit cases cover what `Unshipped::find` returns, the records read back what was added, and each form of `git push` and `tj review` the reader places.
+Unit cases cover what `Unchecked::find` returns, what `only_sets` accepts, that the records read back each shipment, and each form of `git push` and `tj review` the reader places.
 
 ---
 
@@ -314,26 +374,30 @@ Unit cases cover what `Unshipped::find` returns, the records read back what was 
 
 | Step | What happens |
 | --- | --- |
-| 1 | It merges after [#1044](https://github.com/tjentic/tjentic/issues/1044), which changes the same hook |
-| 2 | `tj` updates itself at its next command. A running session's hook is the updated `tj` from its next call |
-| 3 | In each repository at `refuse`, every `tj review` holds the check from then on. Nothing is set anywhere |
-| 4 | This design's own pull request is reviewed once by its own build, refused and then passed, before it merges |
+| 1 | It merges after [#1044](https://github.com/tjentic/tjentic/issues/1044), which changes the same hook. The gate is at `warn` everywhere |
+| 2 | `tj` updates itself at its next command. A running session's hook is the updated `tj` from its next call, and starts recording |
+| 3 | `tj review` prints what it would refuse. On this repository's real pull requests that list is checked: empty for work done in a TJ session, and right otherwise |
+| 4 | A pull request of one line turns this repository to `refuse`. A real pull request is then shown refused, and passed once a TJ session ships it |
+| 5 | Other repositories follow one at a time, each by its own pull request |
 
-Rollback: revert the pull request. `tj` updates itself to the revert, and the records folder can be deleted or left.
+Rollback: a pull request that turns the gate down, which is never held, and then a revert of this one. The records folder can be deleted or left.
 
 ---
 
 ## 9. The delivery
 
-One pull request, in this order, each step building and passing:
+One pull request, in this order. Each step builds and passes, and needs the one before it.
 
-| Step | What | Cases |
-| --- | --- | --- |
-| 1 | `Content`, and the two Git listings | Unit |
-| 2 | `Records` | Unit |
-| 3 | The reader's `ships`, the hook's shipping step and its record | The hook cases |
-| 4 | `Unshipped`, the gates at a commit, and the check in `tj review` | The review cases |
-| 5 | The way out, the native cases and the docs | The rest |
+| Step | What | State | Cases |
+| --- | --- | --- | --- |
+| 1 | `Content`, and the two Git listings | Not started | Unit |
+| 2 | `Records` | Not started | Unit |
+| 3 | The hook: what it keeps for each agent, the launch's always-on skills, and the hook for any session with a skill | Not started | The hook cases |
+| 4 | The reader's `ships` and the shipping step | Not started | The hook cases |
+| 5 | The gate's table, `Unchecked`, `only_sets` and the check in `tj review` | Not started | The review cases |
+| 6 | The native cases and the docs | Not started | The rest |
+
+The pull request that turns this repository to `refuse` is a second one, after step 3 of [Running it](#8-running-it).
 
 ---
 
@@ -343,19 +407,19 @@ One pull request, in this order, each step building and passing:
 <summary>Rust design checklist</summary>
 
 - **Crates.** Unchanged: one package.
-- **Modules.** `domain/standards/content.rs` owns what a shipped file is. `gates/skills/shipped.rs` owns the records folder. `gates/skills/unread.rs` owns the rule at both steps. `agents/hook.rs` and `cli/review.rs` only ask it.
-- **Visibility.** `Content`, `Records`, `Unshipped` and `Lack` are exported, as the gate's other types are, since `cli/` is the binary. `Worktree::shipped` is `pub(crate)`.
-- **Wiring.** `main` passes the state folder, as it does to the hook today. No clock is read outside the records' own ageing.
-- **Names.** `content::Content`, `shipped::Records`, `unread::Unshipped`, `unread::Lack`: each read at its call site names its subject.
-- **Values.** `Content` has no invariant beyond its parts, so its fields are private with getters and a plain constructor.
+- **Modules.** `domain/standards/content.rs` owns what one file of a commit is. `gates/skills/unchecked.rs` owns the rule at both steps, and `gates/skills/unchecked/records.rs` the records folder. `agents/hook.rs` and `cli/review.rs` only ask it.
+- **Visibility.** `Content`, `Records`, `Unchecked`, `Lack` and `only_sets` are exported, as the other gates' types are, since `cli/` is the binary. `Worktree::shipped` is `pub(crate)`.
+- **Wiring.** `main` passes the state folder, as it does to the hook today. The only clock read is the records' own ageing.
+- **Names.** `content::Content`, `records::Records`, `unchecked::Unchecked`, `unchecked::Lack`: each, read at its call site, names its subject.
+- **Values.** `Content` has no invariant beyond its parts: private fields, getters and a plain constructor.
 - **Entities, aggregates, state, events.** None.
-- **Behaviour.** Listing a branch's files belongs to `Worktree`, a pull request's to `Detached`, adding and reading to `Records`, finding and holding to `Unshipped`.
+- **Behaviour.** Listing a branch's files belongs to `Worktree`, a pull request's to `Detached`, adding and reading to `Records`, finding and holding to `Unchecked`. `only_sets` compares two texts and has no receiver.
 - **Ports.** None: the records are one folder with one implementation, and tests use a real temporary folder.
-- **Wire and row types.** A record is lines of text, read and written only by `Records`. No domain type gains serde.
+- **Wire and row types.** A record is lines of text, read and written only by `Records`. The launch's file gains a list of names. No domain type gains serde.
 - **Storage.** Not a database, so no persistence plugin, transaction or migration.
-- **Error enums.** `ShippedError` for the branch's listing. `Records::add` returns the I/O error, which the hook maps into its own `HookError::Record`. The review's refusal is the gate's own type, turned into `anyhow` at `cli/`.
+- **Error enums.** `ShippedError` for the branch's listing and `RecordError` for the records, each naming the path with its cause as source. The hook maps both into its own error, and the review turns the gate's refusal into `anyhow` at `cli/`.
 - **Panics.** None.
-- **Crates compared.** None added. The name of a record's file uses `uuid`'s v5, as the hook does.
+- **Crates compared.** None added. A record's file is named with `uuid`'s v5, as the hook does, and the two texts are compared with `toml`, which `gates.rs` uses.
 - **Tests.** As [section 7](#7-the-tests): integration cases through the compiled `tj`, on real temporary repositories and folders.
 - **Toolchain.** Unchanged, and no `unsafe`.
 
@@ -367,4 +431,4 @@ One pull request, in this order, each step building and passing:
 
 - [ ] Whether the [requirements](requirements.md) and this page's high-level design are accepted (owner: Tommy)
 
-Not verified: the size of a refusal that carries every Rust skill at once, beyond what #815 measured, and Codex on Windows, whose PowerShell commands TJ doesn't read yet ([#987](https://github.com/tjentic/tjentic/issues/987)). Code read on `main` at `916397d2` with #1044's working change, 2 Jan 2027.
+Not verified: the size of a refusal that carries every Rust skill at once, beyond what #815 measured; whether a client can drop a given skill's text without a compaction; and what Codex on Windows sends as a command. Code read on `main` at `916397d2` with #1044's working change, 2 Jan 2027.

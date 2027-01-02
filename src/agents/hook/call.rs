@@ -125,10 +125,10 @@ pub(super) struct Doing {
 /// A step a call makes, as far as that can be told.
 pub(super) struct Taken {
     pub(super) step: Step,
-    /// The files it writes, or commits, in any repository.
+    /// Each file it writes itself or that its commit can hold, without the rest of what the
+    /// repository has changed.
     pub(super) files: Vec<PathBuf>,
-    /// Each file it writes itself or that its commit can hold, from its repository's root, without
-    /// the rest of what the repository has changed.
+    /// Those from their repository's root.
     pub(super) coming: BTreeSet<String>,
     /// What can't be told, beside which the rest still counts.
     pub(super) unclear: Vec<StepError>,
@@ -445,7 +445,7 @@ impl Doing {
             let named = [file.as_named(), file.in_repository(), linked];
             let added = self.added.get(file).map_or("", String::as_str);
             for place in named.into_iter().flatten() {
-                coming.insert(place.path.clone());
+                coming.insert(place.clone());
                 changes.add(place, added);
             }
         }
@@ -464,7 +464,6 @@ impl Doing {
                 Err(error) => failures.push(error),
             }
         }
-        let files = changes.files();
         let written = changes.written(skills, &mut failures);
         let commands = self.reading.runs.into_iter();
         let mut step = Step::new(written, commands.map(|run| Command::new(run.words)));
@@ -476,23 +475,29 @@ impl Doing {
         }
         Taken {
             step,
-            files,
-            coming,
+            files: coming.iter().map(Place::file).collect(),
+            coming: coming.into_iter().map(|place| place.path).collect(),
             unclear: failures,
         }
     }
 }
 
 /// A file in a repository's checkout.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Place {
     root: PathBuf,
     /// From the root, with `/` between its folders.
     pub(super) path: String,
 }
 
-/// What a repository has changed, with what each file gained, and the names of those a commit holds.
-type Uncommitted = (Vec<(Place, String)>, Vec<String>);
+impl Place {
+    fn file(&self) -> PathBuf {
+        self.root.join(&self.path)
+    }
+}
+
+/// What a repository has changed, with what each file gained, and those of them a commit holds.
+type Uncommitted = (Vec<(Place, String)>, Vec<Place>);
 
 /// What a step adds to each file, by the checkout it is in.
 #[derive(Default)]
@@ -506,13 +511,6 @@ impl Changes {
             known.push('\n');
             known.push_str(added);
         }
-    }
-
-    /// Where each file is.
-    fn files(&self) -> Vec<PathBuf> {
-        let checkouts = self.0.iter();
-        let files = checkouts.flat_map(|(root, files)| files.keys().map(|file| root.join(file)));
-        files.collect()
     }
 
     /// They, each told new or not where one of `skills` asks.
@@ -634,7 +632,7 @@ pub(super) impl Path {
     }
 
     /// The files its repository has changed since the last commit, with what each gained where one
-    /// of `skills` asks, and the names of those that a command's commits hold, which are all of them
+    /// of `skills` asks, and those of them that a command's commits hold, which are all of them
     /// where `named` is `None`. None for a folder that no worktree holds.
     fn uncommitted(
         &self,
@@ -666,7 +664,11 @@ pub(super) impl Path {
                 committed
             }
         };
-        let place = |path: String| {
+        let place = |path: String| Place {
+            root: worktree.root().to_path_buf(),
+            path,
+        };
+        let gained = |path: String| {
             let added = if skills.asks_for_text(&path) {
                 let before = worktree.committed(&path).unwrap_or_default();
                 let now = worktree.root().join(&path).held();
@@ -674,10 +676,10 @@ pub(super) impl Path {
             } else {
                 String::new()
             };
-            let root = worktree.root().to_path_buf();
-            (Place { root, path }, added)
+            (place(path), added)
         };
-        Ok((changed.into_iter().map(place).collect(), committed))
+        let committed = committed.into_iter().map(place).collect();
+        Ok((changed.into_iter().map(gained).collect(), committed))
     }
 }
 

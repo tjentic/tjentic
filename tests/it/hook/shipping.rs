@@ -363,3 +363,22 @@ fn a_skill_whose_text_could_not_be_given_is_not_recorded_as_held() {
 
     assert_eq!(session.shipments(PAGE), [["notes:house"]]);
 }
+
+#[test]
+fn a_commit_answers_for_the_files_it_holds_and_not_for_those_it_leaves_out() {
+    let session = Session::on_a_branch(&gate("refuse"));
+    session.stopped("Skill", &json!({ "skill": "notes:pages" }));
+    session.write(PAGE, "x");
+    session.write("docs/other.md", "another agent's");
+    let commit = format!("git add {PAGE} && git commit -m Page");
+    assert_eq!(session.refused(None, &commit), None);
+    session.commit(PAGE, "x");
+
+    let refusal = session.refused(None, "git push").expect("it is stopped");
+
+    assert!(
+        refusal.contains("\n- docs/other.md: notes:pages"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("page.md"), "{refusal}");
+}

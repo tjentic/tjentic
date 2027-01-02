@@ -14,6 +14,7 @@
 //! about each call, in their own screens and whatever the permission mode.
 
 mod code;
+mod commit;
 
 use std::{
     collections::{BTreeSet, HashSet},
@@ -591,7 +592,7 @@ fn decide(
         .map(str::to_owned)
         .collect();
     let mut failures = Vec::new();
-    let step = step(reading, &mut failures);
+    let (step, coming) = step(reading, &mut failures);
     let known = had.read().map_err(HookError::Had)?;
     let mut warnings = Vec::new();
     let mut stopped = None;
@@ -601,7 +602,8 @@ fn decide(
         launched: &launch.folder,
         scratch,
         writes: &writes,
-        step: &step,
+        files: &coming,
+        is_subagent: call.agent_id.is_some(),
     };
     // Before the skills, whose text the restart this leads to would have the agent read again.
     match folders.map(|folders| writing.hold(folders)).transpose() {
@@ -845,15 +847,16 @@ impl Reading {
 
 /// The step `reading` makes. A commit writes every file its repository has changed, so that
 /// nothing is committed before its skills were read, whatever wrote it. What can't be read adds
-/// to `failures`, and the rest still counts.
-fn step(reading: Reading, failures: &mut Vec<HookError>) -> Step {
+/// to `failures`, and the rest still counts. Beside the step are the files that the call writes
+/// itself or that its commit can hold, without the rest of what the repository has changed.
+fn step(reading: Reading, failures: &mut Vec<HookError>) -> (Step, BTreeSet<String>) {
     if reading.unread {
         failures.push(HookError::Unread);
     }
     if reading.unplaced {
         failures.push(HookError::Unplaced);
     }
-    let mut files: Vec<String> = reading
+    let mut files: BTreeSet<String> = reading
         .writes
         .iter()
         .flat_map(|file| {
@@ -862,14 +865,19 @@ fn step(reading: Reading, failures: &mut Vec<HookError>) -> Step {
         })
         .flatten()
         .collect();
+    let mut coming = files.clone();
+    let named = commit::Named::of(&reading.runs);
     for folder in BTreeSet::from_iter(reading.commits) {
-        match folder.uncommitted() {
-            Ok(changed) => files.extend(changed),
+        match folder.uncommitted(named.as_ref()) {
+            Ok((changed, committed)) => {
+                files.extend(changed);
+                coming.extend(committed);
+            }
             Err(error) => failures.push(error),
         }
     }
     let commands = reading.runs.into_iter().map(|run| Command::new(run.words));
-    Step::new(files, commands)
+    (Step::new(files, commands), coming)
 }
 
 /// A path that may not exist yet.
@@ -894,12 +902,17 @@ impl Path {
     /// It from the root of the repository whose checkout holds it, with `/` between its folders.
     /// `None` for one outside any, or in Git's own folder.
     fn in_repository(&self) -> Option<String> {
+        self.placed()?.as_named()
+    }
+
+    /// It with the links that lead to its folder followed.
+    fn placed(&self) -> Option<PathBuf> {
         // The folders that exist are followed through their links, as writing the file does.
         let (real, rest) = self.parent()?.ancestors().find_map(|folder| {
             let real = dunce::canonicalize(folder).ok()?;
             Some((real, self.strip_prefix(folder).ok()?))
         })?;
-        real.join(rest).as_named()
+        Some(real.join(rest))
     }
 
     /// As [`Self::in_repository`], with the names of the links that lead to it instead of theirs.
@@ -928,11 +941,33 @@ impl Path {
         Some(dunce::canonicalize(&target).unwrap_or(target))
     }
 
-    /// The files its repository has changed since the last commit. None for a folder outside any,
-    /// or one that doesn't exist, such as one the command makes itself.
-    fn uncommitted(&self) -> Result<Vec<String>, HookError> {
+    /// Whether staging it stages the whole repository `worktree` is a checkout of or, by its name
+    /// from the root, `file`. One in another repository stages nothing of this one's.
+    fn stages(&self, file: &str, worktree: &Worktree) -> bool {
+        let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let root = real(worktree.root());
+        let Some(placed) = self.placed() else {
+            return true;
+        };
+        if root.starts_with(&placed) || root.starts_with(real(self)) {
+            return true;
+        }
+        placed.parent().and_then(Path::repository) == Some(&root)
+            && placed.as_named().is_some_and(|named| {
+                file.strip_prefix(&named)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    }
+
+    /// The files its repository has changed since the last commit, and those of them that a
+    /// command's commits hold, which are all of them where `named` is `None`. None for a folder
+    /// outside any repository, or one that doesn't exist, such as one the command makes itself.
+    fn uncommitted(
+        &self,
+        named: Option<&commit::Named>,
+    ) -> Result<(Vec<String>, Vec<String>), HookError> {
         if matches!(self.try_exists(), Ok(false)) {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let folder = || self.to_path_buf();
         let worktree =
@@ -940,12 +975,25 @@ impl Path {
                 folder: folder(),
                 source,
             })?;
-        worktree.map_or(Ok(Vec::new()), |worktree| {
-            worktree.changed().map_err(|source| HookError::Changed {
-                folder: folder(),
-                source,
-            })
-        })
+        let Some(worktree) = worktree else {
+            return Ok(Default::default());
+        };
+        let failed = |source| HookError::Changed {
+            folder: folder(),
+            source,
+        };
+        let changed = worktree.changed().map_err(failed)?;
+        let Some(named) = named else {
+            return Ok((changed.clone(), changed));
+        };
+        let mut committed = if named.takes_staged {
+            worktree.staged().map_err(failed)?
+        } else {
+            Vec::new()
+        };
+        let stages = |file: &String| named.paths.iter().any(|path| path.stages(file, &worktree));
+        committed.extend(changed.iter().filter(|file| stages(file)).cloned());
+        Ok((changed, committed))
     }
 }
 

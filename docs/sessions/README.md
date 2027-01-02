@@ -263,7 +263,7 @@ This doesn't stop an agent that uses `kill -9`, ends a client itself, looks up t
 | Checks | What |
 | --- | --- |
 | Every time | `tj claude`, `tj codex`, `tj review`, `tj recover` with a session, `tj handoff` with a task or `--retry`, `tj fork`, an [answer to a judgement](../lanes/README.md) that opens a tab, given to a command or a tool, and each chat an app starts or resumes through TJ |
-| Only when this `tj` can't use the repository's `[gates]`, as when `main` gains a gate only a newer build knows | `tj lane`, `tj item create`, `tj register`, `tj sessions link`, and the `lane`, `create_item` and `watch_pull_request` tools |
+| Only when this `tj` can't use the repository's `[gates]`, as when `main` gains a gate only a newer build knows | `tj item create`, `tj register`, `tj sessions link`, and the `create_item` and `watch_pull_request` tools |
 | Never | Every other command and tool |
 
 To check, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL Cargo's install record (`.crates2.json`, beside Cargo's `bin` folder) names.

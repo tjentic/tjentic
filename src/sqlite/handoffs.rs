@@ -23,7 +23,7 @@ use crate::domain::{
     client::{Client, Effort, Family},
     delivery,
     item::handoff::{AnswerError, Decision, State, TabTitle, Transfer, Work},
-    lane::{Lane, Setting},
+    lane::{Lane, Reason, Setting, Stated},
     session::Handle,
     tracker::Reference,
     wait::{DecisionKind, ItemState},
@@ -324,10 +324,10 @@ fn decision(
     let lane = Lane::parse(&lane).map_err(|error| invalid("lane", error))?;
     let family = Family::parse(&model, client).map_err(|error| invalid("model", error))?;
     let effort = Effort::new(effort).map_err(|error| invalid("effort", error))?;
+    let reason = Reason::new(&reason).map_err(|error| invalid("reason", error))?;
     Ok(Decision {
-        lane,
+        stated: Stated { lane, reason },
         setting: Setting::new(family, effort),
-        reason,
     })
 }
 
@@ -412,10 +412,10 @@ fn insert_offer(tx: &mut SqliteConnection, offer: &Offer<'_>) -> Result<(), Stor
         diesel::insert_into(lane_decisions::table)
             .values((
                 lane_decisions::id.eq(&id),
-                lane_decisions::lane.eq(decision.lane.to_string()),
+                lane_decisions::lane.eq(decision.stated.lane.to_string()),
                 lane_decisions::model.eq(decision.setting.family().to_string()),
                 lane_decisions::effort.eq(decision.setting.effort().as_str()),
-                lane_decisions::reason.eq(&decision.reason),
+                lane_decisions::reason.eq(decision.stated.reason.as_str()),
                 lane_decisions::input_hash.eq(input_hash),
             ))
             .execute(tx)?;

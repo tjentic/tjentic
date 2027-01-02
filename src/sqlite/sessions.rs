@@ -1299,7 +1299,8 @@ impl Store {
 }
 
 impl Store {
-    /// Which standards are already in the history a resumed or forked conversation inherits.
+    /// The fingerprint of the last TJ standards in the history a resumed or forked conversation
+    /// inherits, which is empty where they are uncertain.
     pub(crate) fn standards_seen(&mut self, handle: Handle) -> Result<Option<Vec<u8>>, ReadError> {
         use super::schema::session_standards as seen;
         Ok(seen::table
@@ -1309,21 +1310,15 @@ impl Store {
             .optional()?)
     }
 
-    /// Keep only the confirmed fingerprint. An unanswered replacement makes history uncertain.
+    /// Keep only the confirmed fingerprint, or an empty one while an unanswered replacement makes the
+    /// history uncertain.
     pub(crate) fn record_standards(
         &mut self,
         handle: Handle,
-        digest: Option<&[u8]>,
+        digest: &[u8],
     ) -> Result<(), StorageError> {
         use super::schema::session_standards as seen;
         self.connection.write(StorageError::from, |tx| {
-            let Some(digest) = digest else {
-                diesel::delete(
-                    seen::table.find((handle.client().as_str(), handle.native_id().to_string())),
-                )
-                .execute(tx)?;
-                return Ok(());
-            };
             diesel::insert_into(seen::table)
                 .values((
                     seen::host.eq(handle.client().as_str()),

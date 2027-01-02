@@ -109,13 +109,13 @@ writes, and the agent judges the code before it goes on:
 | What | How it counts |
 | --- | --- |
 | Code | Any file in a repository but a Markdown page, a path in `[review] design-paths` and a file Git ignores |
-| A write | An edit, a patch, a file a shell command writes, and a `git commit` of changed code, whatever wrote it |
-| The session's lane | The last work it judged `here`, or the lane of the handoff that opened it. A restart, a compaction or `/clear` keeps it |
+| A write | An edit, a patch, a file a shell command writes, and a `git commit` of code, whatever wrote it. A commit that names its files, or takes only what is staged, isn't held for other changed code |
+| The session's lane | The last work it judged `here`, or the lane of the handoff that opened it. A restart, a compaction or `/clear` keeps it, and a conversation you go back to has its own |
 | The code's own lane | The agent's to judge. An answer of L1 for the code itself lets it write there, and `tj lane` shows its reason |
 
 - **A handoff that names a design and its build** takes the design's lane. The build is judged when its first code comes.
 - **While a restart waits for the turn to end,** TJ stops code too, since it is for the next model to write.
-- **A subagent on L1 or L2** can't move. It is told to say in its last message what code it needs.
+- **A subagent,** TJ's on L1 or L2 or a client's own in such a session, can't move. It is told to say in its last message what code it needs.
 - **A session nobody judged,** such as one you opened yourself, writes what it likes.
 
 Each repository [chooses this](#stop-code-on-a-designs-model).

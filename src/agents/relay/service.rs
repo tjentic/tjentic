@@ -130,7 +130,19 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 }
             }
             let seen = match history {
-                Some(thread) => store.standards_seen(Handle::new(client, thread))?,
+                Some(thread) => {
+                    let thread = Handle::new(client, thread);
+                    let seen = store.standards_seen(thread)?;
+                    // A session begun in a terminal has standards that nothing recorded.
+                    if seen.is_none()
+                        && settings.standards.is_some()
+                        && store.session(thread)?.is_some()
+                    {
+                        Some(Vec::new())
+                    } else {
+                        seen
+                    }
+                }
                 None => settings.standards.as_deref().map(super::digest),
             };
             return Ok(serde_json::to_value(Prepared {

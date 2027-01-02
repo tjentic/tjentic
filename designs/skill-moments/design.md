@@ -183,8 +183,8 @@ impl Proof {
 /// its branch left the main one, for a step as for a pull request.
 pub struct Written { path: String, new: bool, text: String }
 
-// app.rs, for the hook, which knows TJ's own tools the same way
-/// The commands a call to an app's own tool stands for, by its server, name and input.
+// tools.rs, for the hook and for an author's example
+/// The commands a call to a tool of TJ's or of an app stands for, by its server, name and input.
 pub fn stands_for(server: &str, tool: &str, input: &Value) -> Vec<&'static [&'static str]> { … }
 ```
 

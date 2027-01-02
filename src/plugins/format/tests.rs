@@ -200,7 +200,10 @@ fn a_plugin_that_no_session_could_start_with_is_refused() {
         ("plugins/sea/skills/conventions/tides/SKILL.md", always),
         ("plugins/sea/skills/tasks/tides/SKILL.md", always),
     ];
-    let unnamed = [("plugins/sea/.claude-plugin/plugin.json", "{}")];
+    let unnamed = [
+        ("plugins/sea/.claude-plugin/plugin.json", "{}"),
+        ("plugins/sea/skills/conventions/tides/SKILL.md", always),
+    ];
     for (files, why) in [
         (&two[..], "named tides"),
         (&unnamed[..], "isn't a plugin's manifest"),

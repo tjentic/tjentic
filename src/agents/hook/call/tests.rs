@@ -111,6 +111,21 @@ fn a_call_that_can_t_be_read_is_known_by_what_it_gives_its_tool() {
 }
 
 #[test]
+fn a_command_in_a_call_that_can_t_be_read_is_known_however_it_is_described() {
+    let guess = |described: &str| {
+        let input = format!(
+            r#"{{"session_id":"s","cwd":7,"hook_event_name":"PreToolUse","tool_name":"Bash",
+            "tool_input":{{"command":"ls","description":"{described}"}}}}"#
+        );
+        assert!(Call::read(input.as_bytes()).is_err());
+        Call::guess(input.as_bytes()).name()
+    };
+
+    assert_eq!(guess("List"), guess("Look"));
+    assert_eq!(guess(r"\ud800"), guess("Look"));
+}
+
+#[test]
 fn a_review_a_user_asks_for_by_name_is_the_step_it_starts() {
     for (message, asks) in [
         ("/code-review high", true),

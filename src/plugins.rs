@@ -1,8 +1,9 @@
 /// Claude's record of its own installs, which holds the personal layer's plugins of other
 /// marketplaces.
 pub(crate) mod claude;
-/// What in a publisher's plugins breaks the format skills say when they load in.
+/// What the examples in that format mean.
 pub mod example;
+/// What in a publisher's plugins breaks the format skills say when they load in.
 pub mod format;
 /// The plugin marketplace's manifest.
 pub mod marketplace;

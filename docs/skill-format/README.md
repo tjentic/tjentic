@@ -57,7 +57,7 @@ For a skill that every conversation needs from its start, write only `always-on:
 | `failed-check` | `gh pr checks`, `gh run view`, `gh run rerun`, or reading a run's jobs or logs |
 | `report` | `git push`, `gh pr create`, `gh pr ready`, `gh pr merge` or `gh issue close` |
 
-A tool of TJ's or of an app that does what a command does counts as that command, for a moment and for `covers-commands`. An example's `use` counts so too.
+A tool of TJ's or of an app that does what a command does counts as that command, for a moment and for `covers-commands`. An example's `use` gives no arguments, so there it counts only as the command the tool always does.
 
 ## 3. Prove it
 

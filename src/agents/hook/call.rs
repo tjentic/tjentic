@@ -194,6 +194,12 @@ impl Call {
         let input = String::from_utf8_lossy(input);
         // One bad field, such as a text no string can hold, leaves the others to be read.
         let told: HashMap<String, &RawValue> = serde_json::from_str(&input).unwrap_or_default();
+        let unread = told.get("tool_input").map(|raw| raw.get());
+        let unread = unread.filter(|raw| serde_json::from_str::<Value>(raw).is_err());
+        let command: Option<String> = unread.and_then(|raw| {
+            let arguments: HashMap<String, &RawValue> = serde_json::from_str(raw).ok()?;
+            arguments.field("command")
+        });
         Self {
             session_id: told.field("session_id"),
             agent_id: told.field("agent_id"),
@@ -201,9 +207,12 @@ impl Call {
             hook_event_name: told.field("hook_event_name"),
             source: told.field("source"),
             tool_name: told.field("tool_name"),
-            tool_input: told.field("tool_input"),
+            unread_input: unread.filter(|_| command.is_none()).map(str::to_owned),
+            tool_input: match command {
+                Some(command) => json!({ "command": command }),
+                None => told.field("tool_input"),
+            },
             prompt: told.field("prompt"),
-            unread_input: told.get("tool_input").map(ToString::to_string),
         }
     }
 

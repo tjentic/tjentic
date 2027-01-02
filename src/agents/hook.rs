@@ -1316,7 +1316,12 @@ impl Launch {
         } = doing.step(&lacking);
         // What can't be told matters only where the agent lacks a skill it could need for it.
         let lacks = lacking.iter().any(|skill| skill.coverage().is_for_steps());
-        let unclear = if lacks { unclear } else { Vec::new() };
+        let unclear = if lacks {
+            unclear
+        } else {
+            failures.extend(unclear.into_iter().map(HookError::from));
+            Vec::new()
+        };
         let writing = code::Writing {
             client: self.client,
             conversation: &call.session_id,

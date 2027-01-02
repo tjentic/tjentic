@@ -1007,6 +1007,7 @@ fn a_command_that_can_not_be_read_goes_ahead_where_its_agent_has_every_skill_it_
     session.stopped("Bash", &json!({ "command": "git commit -m x" }));
 
     assert_eq!(session.why(&session.run_call("ls *.md(N)")), None);
+    assert!(session.report().contains("isn't Bash that TJ can read"));
 }
 
 #[test]

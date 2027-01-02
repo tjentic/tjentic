@@ -374,8 +374,19 @@ impl Issues {
         Ok(())
     }
 
-    /// The issues the variables `which` select and `keep` keeps, each variable as
-    /// `gh api graphql -f` takes it.
+    /// The issues the variables `which` select, each variable with its flag as `gh api graphql`
+    /// takes it.
+    fn selected(&self, which: &[&str]) -> Result<Vec<ListedIssue>, Cause> {
+        let owner = format!("owner={}", self.repository.owner());
+        let name = format!("repo={}", self.repository.name());
+        let mut variables = vec!["-f", &owner, "-f", &name];
+        variables.extend(which);
+        pages::all(LISTED, &variables, |args| {
+            self.read(args).map_err(Into::into)
+        })
+    }
+
+    /// The issues `which` selects, as [`Self::selected`] takes it, and `keep` keeps.
     fn listed(
         &self,
         which: &[&str],
@@ -385,26 +396,13 @@ impl Issues {
             tracker: TRACKER,
             source,
         };
-        let owner = format!("owner={}", self.repository.owner());
-        let name = format!("repo={}", self.repository.name());
-        let mut variables = vec!["-f", &owner, "-f", &name];
-        for variable in which {
-            variables.extend(["-f", variable]);
-        }
-        let listed: Vec<ListedIssue> = pages::all(LISTED, &variables, |args| {
-            self.read(args).map_err(Into::into)
-        })
-        .map_err(failed)?;
-        listed
+        self.selected(which)
+            .map_err(failed)?
             .into_iter()
             .filter(&keep)
             .map(|issue| {
-                let at = Address {
-                    number: issue.number,
-                    url: &issue.url,
-                };
                 Ok(Listed {
-                    item: at
+                    item: issue
                         .item(self.destination.tracker())
                         .map_err(|error| failed(error.into()))?,
                     title: issue.title,
@@ -544,37 +542,33 @@ impl Tracker for Issues {
         };
         // Only your own, so nobody else can plant the marker.
         let you: User = self.read(&["user"]).map_err(|error| failed(error.into()))?;
-        let mut found = Vec::new();
+        let yours = format!("you={}", you.login);
         // Every open issue is read, since search is indexed late and may miss a new one.
-        let yours = format!("creator={}", you.login);
-        let query = ["state=open", &yours];
-        for issues in api::pages::<Returned>(&self.path(), &query, self.stop.as_deref().into()) {
-            let issues = issues.map_err(|error| failed(error.into()))?;
-            for issue in issues.iter().filter(|issue| {
-                issue.pull_request.is_none()
-                    && issue
-                        .body
-                        .as_deref()
-                        .is_some_and(|body| body.contains(marker))
-            }) {
-                found.push(
-                    issue
-                        .item(self.destination.tracker())
-                        .map_err(|error| failed(error.into()))?,
-                );
-            }
-        }
-        Ok(found)
+        self.selected(&["-f", "states[]=OPEN", "-f", &yours, "-F", "bodies=true"])
+            .map_err(failed)?
+            .into_iter()
+            .filter(|issue| {
+                issue
+                    .body
+                    .as_deref()
+                    .is_some_and(|body| body.contains(marker))
+            })
+            .map(|issue| {
+                issue
+                    .item(self.destination.tracker())
+                    .map_err(|error| failed(error.into()))
+            })
+            .collect()
     }
 
     fn open(&self) -> Result<Vec<Listed>, ListError> {
-        self.listed(&["states[]=OPEN"], |_| true)
+        self.listed(&["-f", "states[]=OPEN"], |_| true)
     }
 
     fn closed_since(&self, since: DateTime<Utc>) -> Result<Vec<Listed>, ListError> {
         // GitHub filters by when an issue changed, which is no earlier than when it closed.
         let changed = format!("since={}", since.to_rfc3339_opts(SecondsFormat::Secs, true));
-        self.listed(&["states[]=CLOSED", &changed], |issue| {
+        self.listed(&["-f", "states[]=CLOSED", "-f", &changed], |issue| {
             issue.closed_at.is_some_and(|closed| closed >= since)
         })
     }
@@ -874,10 +868,10 @@ struct User {
     login: String,
 }
 
-/// A page of a repository's issues in `$states`, changed at or after `$since` where it is given,
-/// oldest first. It starts after an issue, not at a page number, so an issue closed while the pages
-/// are read moves no other one off them.
-const LISTED: &str = "query($owner:String!,$repo:String!,$states:[IssueState!]!,$since:DateTime,$after:String){repository(owner:$owner,name:$repo){page:issues(states:$states,filterBy:{since:$since},first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url closedAt}pageInfo{hasNextPage endCursor}}}}";
+/// A page of a repository's issues in `$states`, changed at or after `$since` and created by `$you`
+/// where they are given, oldest first, each with its body when `$bodies`. It starts after an issue,
+/// not at a page number, so an issue closed while the pages are read moves no other one off them.
+const LISTED: &str = "query($owner:String!,$repo:String!,$states:[IssueState!]!,$since:DateTime,$you:String,$bodies:Boolean=false,$after:String){repository(owner:$owner,name:$repo){page:issues(states:$states,filterBy:{since:$since,createdBy:$you},first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url closedAt body @include(if:$bodies)}pageInfo{hasNextPage endCursor}}}}";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -887,6 +881,19 @@ struct ListedIssue {
     url: String,
     /// When it closed, or nothing while it is open.
     closed_at: Option<DateTime<Utc>>,
+    /// Its body, when asked for.
+    body: Option<String>,
+}
+
+impl ListedIssue {
+    /// The issue, when it is in `tracker`.
+    fn item(&self, tracker: &Selection) -> Result<Created, ItemError> {
+        Address {
+            number: self.number,
+            url: &self.url,
+        }
+        .item(tracker)
+    }
 }
 
 /// Where GitHub says an issue is.

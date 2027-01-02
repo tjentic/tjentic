@@ -685,9 +685,10 @@ impl<'a> Requests<'a> {
     // WORKAROUND(Codex 0.172.0, https://github.com/openai/codex/issues/19045): a loaded thread
     // keeps its old developer instructions, whatever a resume gives it, and a compaction puts them
     // back. Remove, with `is_bringing_standards`, `awaits_delivery`, `compacted`,
-    // `Pending::Delivery`, `Loaded::standards`, the same in `Threads` and `Chat`, and the refusal to
-    // queue a message that awaits standards, when a message queued before a resume runs with the
-    // developer instructions the resume named, before and after a compaction.
+    // `Pending::Delivery`, `Loaded::standards`, the same in `Threads` and `Chat`,
+    // `Threads::close_running`, `Chat::closing`, and the refusal to queue a message that awaits
+    // standards, when a message queued before a resume runs with the developer instructions the
+    // resume named, before and after a compaction.
     fn deliver(&mut self, id: Uuid) {
         if self.is_bringing_standards(id) {
             return;
@@ -779,7 +780,11 @@ impl<'a> Requests<'a> {
                 *pending = Pending::RetiredTurn;
             }
         }
-        self.threads.close(id);
+        let goes_on = self.is_running(id) || self.is_starting(id);
+        match self.loaded.get(&id) {
+            Some(loaded) if goes_on => self.threads.close_running(id, loaded.standards()),
+            _ => self.threads.close(id),
+        }
     }
 }
 

@@ -115,6 +115,48 @@ fn a_design_writes_pages_designs_and_what_git_ignores_and_no_code_in_any_way() {
 }
 
 #[test]
+fn a_design_commits_its_pages_beside_code_it_leaves_out() {
+    let session = session("refuse");
+    judged(&session, design(), Lane::L1, true, Utc::now());
+    session.write("unfinished.rs", "somebody else's");
+    session.write("docs/a.md", "a page");
+
+    for (command, expected) in [
+        ("git commit -m x docs/a.md", false),
+        ("git add docs && git commit -m x", false),
+        ("git commit -m x", false),
+        ("git add . && git commit -m x", true),
+        ("git add unfinished.rs && git commit -m x", true),
+        ("git commit -am x", true),
+    ] {
+        let commit = json!({ "command": command });
+        assert_eq!(is_stopped(&session, "Bash", &commit), expected, "{command}");
+    }
+
+    session.git(&["add", "unfinished.rs"]);
+    let commit = json!({ "command": "git commit -m x" });
+    assert!(is_stopped(&session, "Bash", &commit), "it is staged");
+}
+
+#[test]
+fn a_subagent_of_the_client_s_own_is_asked_for_no_judgement() {
+    for (mode, decision) in [("refuse", Some("deny")), ("warn", None)] {
+        let session = session(mode);
+        judged(&session, design(), Lane::L1, true, Utc::now());
+        let call = session.call(Some("helper"), "Write", &writes(&session, "a.rs"));
+
+        let said = session.says(Carrier::Reason, &call).unwrap();
+
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["permissionDecision"].as_str(), decision, "{said}");
+        assert!(!said.to_string().contains("`lane`"), "{said}");
+        let asked = store(&session).judgements_since(Utc::now() - TimeDelta::hours(1));
+        let code = |judgement: &Judgement| matches!(judgement.work(), Work::Code(_));
+        assert!(!asked.unwrap().iter().any(code), "{mode}");
+    }
+}
+
+#[test]
 fn code_is_stopped_while_the_last_work_that_stayed_was_judged_for_design_or_review() {
     let code = || Work::Code("Write export.rs".to_owned());
     for (name, work, lane, expected) in [

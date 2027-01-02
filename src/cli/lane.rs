@@ -219,14 +219,16 @@ pub(super) impl Session {
                 && self.is_relayed()
                 && !app::is_open_to(folders.state()?, launch)
             {
-                let is_owned = found.is_some_and(|found| matches!(found.work(), Work::Given(_)));
                 bail!(
                     "this chat's app lets TJ set no model, so the work can't go on here on \
                      {setting}: {}",
-                    if is_owned {
-                        "ask the user to pick that model here, then answer again"
-                    } else {
-                        "give it to a subagent or a tab, or ask the user to pick that model"
+                    match found.as_ref().map(Judgement::work) {
+                        Some(Work::Given(_)) =>
+                            "ask the user to pick that model here, then answer again",
+                        Some(Work::Code(_)) =>
+                            "call `lane` with the code as a task, for a subagent or a tab to write \
+                             it, or ask the user to pick that model here, then answer again",
+                        _ => "give it to a subagent or a tab, or ask the user to pick that model",
                     }
                 );
             }

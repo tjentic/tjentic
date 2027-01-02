@@ -830,6 +830,8 @@ struct Letters {
     /// The rest, whose value is only what is written beside them, or whose next word is the
     /// script, as Python's `-m` has it.
     beside: &'static str,
+    /// Whether `-c` has it only check the script.
+    checks: bool,
 }
 
 impl Letters {
@@ -855,7 +857,15 @@ impl Letters {
             named: if program == "node" { NODE } else { &[] },
             next,
             beside,
+            checks: matches!(program, "node" | "perl" | "ruby"),
         }
+    }
+
+    /// Whether the option `word` has the program check its script and not run it.
+    fn only_checks(&self, word: &str) -> bool {
+        let group = letters(word).unwrap_or_default();
+        let value = self.valued(word).map_or(0, |(_, beside)| beside.len());
+        self.checks && (word == "--check" || group[..group.len() - value].contains('c'))
     }
 
     /// The first option of the group `word` that holds a value, with what is written beside it,
@@ -1214,7 +1224,7 @@ impl Reader<'_> {
     /// without either.
     fn shell(&mut self, arguments: &[Word], input: Option<&str>) {
         let mut words = arguments.iter();
-        let (mut coded, mut unknown) = (false, false);
+        let (mut coded, mut unknown, mut checks) = (false, false, false);
         // Its own options, up to its commands or its script, whose arguments come after. One only
         // the shell could tell may be more of them, or the script.
         while let Some(option) = words.as_slice().first().filter(|word| {
@@ -1231,11 +1241,17 @@ impl Reader<'_> {
             }
             let group = letters(option).or_else(|| option.strip_prefix('+'));
             coded |= letters(option).is_some_and(|letters| letters.contains('c'));
-            if group.is_some_and(|letters| letters.contains(['o', 'O']))
-                || matches!(option.as_str(), "--rcfile" | "--init-file" | "--emulate")
+            let takes = group.is_some_and(|letters| letters.contains(['o', 'O']))
+                || matches!(option.as_str(), "--rcfile" | "--init-file" | "--emulate");
+            let value = if takes { words.next() } else { None };
+            if group.is_some_and(|letters| letters.contains('n'))
+                || value.is_some_and(|value| value.as_deref() == Some("noexec"))
             {
-                words.next();
+                checks = letters(option).is_some();
             }
+        }
+        if checks {
+            return;
         }
         match words.as_slice() {
             // The word after the commands is the shell's name, `$0`.
@@ -1466,6 +1482,9 @@ impl Reader<'_> {
             })
             .count();
         let (own, rest) = arguments.split_at(own);
+        if own.iter().flatten().any(|word| letters.only_checks(word)) {
+            return;
+        }
         let given = own.iter().enumerate().find_map(|(at, word)| {
             let beside = letters.code(word.as_deref()?)?;
             Some((at, beside))

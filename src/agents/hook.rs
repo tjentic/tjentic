@@ -428,6 +428,9 @@ pub fn answer(
     })
     .flatten()
     .and_then(|answer| {
+        if let Some((saved, files)) = &answer.saved {
+            saved.add(files).map_err(HookError::Saved)?;
+        }
         // Only now that it is in time, and before the call is stopped: one that couldn't be
         // recorded would be stopped for ever.
         if let Some((had, skills)) = &answer.given {
@@ -435,9 +438,6 @@ pub fn answer(
         }
         if let Some((opened, skills)) = &answer.opened {
             opened.remember(skills).map_err(HookError::Record)?;
-        }
-        if let Some((saved, files)) = &answer.saved {
-            saved.add(files).map_err(HookError::Saved)?;
         }
         Ok(answer)
     })

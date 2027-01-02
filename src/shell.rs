@@ -380,7 +380,16 @@ impl Reader<'_> {
                 self.write(file.as_deref());
                 None
             }
-            IoRedirect::HereDocument(_, document) => Some(document.doc.value.clone()),
+            IoRedirect::HereDocument(_, document) => {
+                let text = &document.doc.value;
+                let expanded = document
+                    .requires_expansion
+                    .then(|| word::parse_heredoc(text, &self.options).ok())
+                    .flatten()
+                    .and_then(|pieces| self.pieces(&pieces, true));
+                // Where only the shell could tell all of it, what it says outright still counts.
+                Some(expanded.unwrap_or_else(|| text.clone()))
+            }
             IoRedirect::HereString(_, word) => self.expand(&word.value),
         }
     }
@@ -395,12 +404,18 @@ impl Reader<'_> {
         self.left = self.left.saturating_sub(1);
         let before = self.reading.writes.len();
         let mut input = None;
+        let mut appends = false;
         let mut words = Vec::new();
         let mut assigned = Vec::new();
         let alone = command.word_or_name.is_none();
         let mut item =
             |reader: &mut Self, item: &CommandPrefixOrSuffixItem, before: bool| match item {
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
+                    appends |= matches!(
+                        redirect,
+                        IoRedirect::File(_, IoFileRedirectKind::Append, _)
+                            | IoRedirect::OutputAndError(_, true)
+                    );
                     if let Some(text) = reader.redirect(redirect) {
                         input = Some(text);
                     }
@@ -448,13 +463,20 @@ impl Reader<'_> {
         self.run(&words, input.as_deref());
         let copies = match words.as_slice() {
             [Some(cat)] => cat == "cat",
-            [Some(tee), ..] => tee == "tee",
+            [Some(tee), options @ ..] => {
+                appends |= options.iter().flatten().any(|word| {
+                    word == "--append" || letters(word).is_some_and(|group| group.contains('a'))
+                });
+                tee == "tee"
+            }
             _ => false,
         };
         if let Some(text) = input.filter(|_| copies) {
-            let files = self.reading.writes[before..].iter();
-            self.saved
-                .extend(files.map(|file| (file.clone(), text.clone())));
+            for file in &self.reading.writes[before..] {
+                let held = appends.then(|| self.text_of(file)).flatten();
+                let text = held.unwrap_or_default() + &text;
+                self.saved.insert(file.clone(), text);
+            }
         }
     }
 
@@ -723,6 +745,8 @@ struct Letters {
     code: &'static str,
     /// Its long options before the same.
     long: &'static [&'static str],
+    /// Its other long options that take the next word.
+    named: &'static [&'static str],
     /// The others that take the next word when nothing is written beside them.
     next: &'static str,
     /// The rest, whose value is only what is written beside them, or whose next word is the
@@ -732,6 +756,14 @@ struct Letters {
 
 impl Letters {
     fn of(program: &str) -> Self {
+        const NODE: &[&str] = &[
+            "--conditions",
+            "--env-file",
+            "--experimental-loader",
+            "--import",
+            "--loader",
+            "--require",
+        ];
         let (code, long, next, beside): (_, &[_], _, _) = match program {
             "sed" => ("ef", &["--expression", "--file"], "", "i"),
             "perl" => ("eE", &[], "I", "CDFMimx"),
@@ -742,6 +774,7 @@ impl Letters {
         Self {
             code,
             long,
+            named: if program == "node" { NODE } else { &[] },
             next,
             beside,
         }
@@ -786,6 +819,7 @@ impl Letters {
     /// Whether the option `word` takes the next word.
     fn takes_next(&self, word: &str) -> bool {
         self.code(word) == Some("")
+            || self.named.contains(&word)
             || matches!(self.valued(word), Some((letter, "")) if self.next.contains(letter))
     }
 }
@@ -951,8 +985,16 @@ impl Reader<'_> {
             }
             "bash" | "sh" | "zsh" | "dash" => self.shell(arguments, input),
             "source" | "." => {
-                if let Some(Some(file)) = arguments.first() {
-                    self.saved(file, Self::text);
+                if let Some((Some(file), given)) = arguments.split_first() {
+                    self.saved(file, |reader, text| {
+                        // Without any of its own, the script sees the shell's.
+                        let outer = (!given.is_empty())
+                            .then(|| mem::replace(&mut reader.scope.arguments, given.to_vec()));
+                        reader.text(text);
+                        if let Some(outer) = outer {
+                            reader.scope.arguments = outer;
+                        }
+                    });
                 }
             }
             "tee" => self.write_each(operands(arguments, |_| false)),
@@ -1033,6 +1075,12 @@ impl Reader<'_> {
         };
     }
 
+    /// The text of the script `path`, where that is known.
+    fn text_of(&self, path: &Path) -> Option<String> {
+        let saved = self.saved.get(path).cloned();
+        saved.or_else(|| (self.scripts)(path))
+    }
+
     /// Do `read` with the text of the script `file`, where that is known and it isn't being read.
     fn saved(&mut self, file: &str, read: impl FnOnce(&mut Self, &str)) {
         let Some(path) = self.scope.path(file) else {
@@ -1041,8 +1089,7 @@ impl Reader<'_> {
         if self.running.contains(&path) {
             return;
         }
-        let known = self.saved.get(&path).cloned();
-        let Some(text) = known.or_else(|| (self.scripts)(&path)) else {
+        let Some(text) = self.text_of(&path) else {
             return;
         };
         self.saved.insert(path.clone(), text.clone());
@@ -1070,23 +1117,39 @@ impl Reader<'_> {
     /// A shell of its own, whose commands are the word after `-c`, its script's, or its input
     /// without either.
     fn shell(&mut self, arguments: &[Word], input: Option<&str>) {
-        let given = arguments.iter().position(|word| {
-            word.as_deref()
-                .and_then(letters)
-                .is_some_and(|letters| letters.contains('c'))
-        });
-        let after = &arguments[given.map_or(0, |at| at + 1)..];
-        let named = operands(after, |option| option == "-o");
-        match (given, named.as_slice()) {
-            (Some(_), [Some(text), ..]) => self.subshell(text, &[]),
-            (None, []) => {
+        let mut words = arguments.iter();
+        let mut coded = false;
+        // Its own options, up to its commands or its script, whose arguments come after.
+        while let Some(option) = words
+            .as_slice()
+            .first()
+            .and_then(Option::as_deref)
+            .filter(|word| word.starts_with(['-', '+']))
+        {
+            words.next();
+            if matches!(option, "-" | "--") {
+                break;
+            }
+            let group = letters(option).or_else(|| option.strip_prefix('+'));
+            coded |= letters(option).is_some_and(|letters| letters.contains('c'));
+            if group.is_some_and(|letters| letters.contains(['o', 'O']))
+                || matches!(option, "--rcfile" | "--init-file")
+            {
+                words.next();
+            }
+        }
+        match words.as_slice() {
+            // The word after the commands is the shell's name, `$0`.
+            [Some(text), given @ ..] if coded => {
+                self.subshell(text, given.get(1..).unwrap_or_default());
+            }
+            [] if !coded => {
                 if let Some(text) = input {
                     self.subshell(text, &[]);
                 }
             }
-            (None, [Some(file), given @ ..]) => {
-                let given: Vec<Word> = given.iter().map(|word| word.map(str::to_owned)).collect();
-                self.saved(file, |reader, text| reader.subshell(text, &given));
+            [Some(file), given @ ..] => {
+                self.saved(file, |reader, text| reader.subshell(text, given));
             }
             _ => {}
         }
@@ -1310,6 +1373,8 @@ mod tests {
                 "again.sh" => "echo > x.rs; ./again.sh",
                 "tool" => "#!/usr/bin/env -S python3 -u\nopen('x.rs', 'w')",
                 "plain" => "echo > x.rs",
+                "second.sh" => "echo > \"$2\"",
+                "edit.mjs" => "fs.writeFileSync('x.rs', '')",
                 _ => return None,
             };
             Some(text.to_owned())
@@ -1472,7 +1537,13 @@ mod tests {
             ("cd src && python3 ../own.py", &["src/x.rs"]),
             ("bash -e run.sh y.rs", &["y.rs"]),
             ("nice ./run.sh y.rs", &["y.rs"]),
+            ("bash -euo pipefail run.sh y.rs", &["y.rs"]),
+            ("bash second.sh --force y.rs", &["y.rs"]),
+            ("bash run.sh -c prod", &["-c"]),
+            ("bash -c 'echo > \"$1\"' bash y.rs", &["y.rs"]),
+            ("node --import tsx edit.mjs", &["x.rs"]),
             ("source plain", &["x.rs"]),
+            ("source run.sh y.rs", &["y.rs"]),
             ("cd src; . ../plain", &["src/x.rs"]),
             ("./tool", &["x.rs"]),
             ("./plain", &["x.rs"]),
@@ -1490,6 +1561,14 @@ mod tests {
             (
                 "cat > own.py <<'EOF'\nprint('x.rs')\nEOF\npython3 own.py",
                 &["own.py"],
+            ),
+            (
+                "cat >> own.py <<'EOF'\nprint(1)\nEOF\npython3 own.py",
+                &["own.py", "x.rs"],
+            ),
+            (
+                "OUT=x.rs; cat > new.sh <<EOF\necho > $OUT; echo > \"\\$1\"\nEOF\nbash new.sh y.rs",
+                &["new.sh", "x.rs", "y.rs"],
             ),
         ]);
         assert_eq!(

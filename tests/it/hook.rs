@@ -331,7 +331,6 @@ fn a_skill_read_in_the_call_that_needs_it_or_in_one_that_is_stopped_is_still_unr
     assert_eq!(stopped, ["pages"]);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_script_an_agent_saved_is_stopped_for_what_it_writes_when_it_is_run_by_name() {
     let session = Session::new("refuse");
@@ -362,6 +361,7 @@ fn a_script_an_agent_saved_is_stopped_for_what_it_writes_when_it_is_run_by_name(
     assert_eq!(session.stopped_for(Some("a3"), "Bash", &at_once), ["pages"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_write_through_a_link_counts_under_both_names() {
     let session = Session::new("refuse");

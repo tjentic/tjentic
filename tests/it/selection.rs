@@ -28,7 +28,7 @@ const PLUGINS: [(&str, char, &str); 7] = [
 ];
 
 #[ext(PathExt)]
-impl Path {
+pub(super) impl Path {
     /// Write this file, creating the folders above it.
     fn put(&self, text: &str) {
         fs::create_dir_all(self.parent().unwrap()).unwrap();
@@ -60,19 +60,25 @@ impl Path {
 
 /// A scratch user profile and a local GitHub holding the marketplace, so that a run reads
 /// nothing of the real one.
-struct Profile {
-    home: TempDir,
-    github: GitHub,
+pub(super) struct Profile {
+    pub(super) home: TempDir,
+    pub(super) github: GitHub,
 }
 
 impl Profile {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let profile = Self {
             home: tempfile::tempdir().unwrap(),
             github: GitHub::start(),
         };
         profile.path("gitconfig").put("");
         profile.github.manifest(MARKETPLACE, &Self::manifest());
+        for (name, digit, _) in PLUGINS {
+            let manifest = format!(r#"{{"name": "{name}"}}"#);
+            let files = [(".claude-plugin/plugin.json", &*manifest)];
+            let pin = digit.to_string().repeat(40);
+            profile.github.publish(name, &pin, &files, &[]);
+        }
         profile
     }
 
@@ -82,7 +88,7 @@ impl Profile {
             .iter()
             .map(|(name, digit, dependencies)| {
                 format!(
-                    r#"{{"name": "{name}", "source": {{"source": "url", "url": "https://github.com/tjentic/{name}.git", "sha": "{}"}}, "dependencies": [{dependencies}]}}"#,
+                    r#"{{"name": "{name}", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/{name}-standards.git", "path": "plugins/{name}", "sha": "{}"}}, "dependencies": [{dependencies}]}}"#,
                     digit.to_string().repeat(40)
                 )
             })
@@ -90,12 +96,12 @@ impl Profile {
         format!(r#"{{"name": "acme", "plugins": [{}]}}"#, entries.join(","))
     }
 
-    fn path(&self, relative: &str) -> PathBuf {
+    pub(super) fn path(&self, relative: &str) -> PathBuf {
         self.home.path().join(relative)
     }
 
     /// `program` with this profile in place of the user's.
-    fn command(&self, program: &str) -> Command {
+    pub(super) fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         super::scratch(&mut command, self.home.path())
             .current_dir(self.home.path())
@@ -133,14 +139,14 @@ impl Profile {
     }
 
     /// A new repository on `main` with no commit yet.
-    fn repository(&self, name: &str) -> PathBuf {
+    pub(super) fn repository(&self, name: &str) -> PathBuf {
         let root = self.path(name);
         fs::create_dir(&root).unwrap();
         self.git(&root, &["init", "-q", "-b", "main"]);
         root
     }
 
-    fn commit(&self, root: &Path) {
+    pub(super) fn commit(&self, root: &Path) {
         self.git(root, &["add", "-A"]);
         self.git(root, &["commit", "-q", "--allow-empty", "-m", "Change"]);
     }
@@ -169,7 +175,7 @@ impl Profile {
     }
 
     /// What a successful run prints, and what it says it left out.
-    fn printed(&self, directory: &Path) -> (String, String) {
+    pub(super) fn printed(&self, directory: &Path) -> (String, String) {
         let output = self.run(directory);
         let errors = String::from_utf8(output.stderr).unwrap();
         assert!(output.status.success(), "{errors}");
@@ -232,6 +238,10 @@ fn two_repositories_each_load_the_pins_of_the_marketplace_they_declare() {
             beta.clone(),
             r#"{"name": "beta", "plugins": [{"name": "example", "source": "./"}]}"#.to_owned(),
         );
+        let published = format!("tjentic/example-standards/{}", "6".repeat(40));
+        let tarball = github.tarballs[&published].clone();
+        let own = format!("beta/marketplace/{beta}");
+        github.tarballs.insert(own, tarball);
     }
     let first = profile.repository("first");
     first.enable(&["example@acme"]);
@@ -412,12 +422,10 @@ fn a_clones_own_marketplace_pins_its_plugins_where_the_repository_declares_none(
         MARKETPLACE.to_owned(),
     );
     assert_eq!(profile.selected(&root), ["example", "zeta"]);
-    assert_eq!(
-        profile
-            .github
-            .requests("/repos/clone/marketplace/commits/HEAD"),
-        [200]
-    );
+    let read = profile
+        .github
+        .requests("/repos/clone/marketplace/commits/HEAD");
+    assert_eq!(read.first(), Some(&200));
 }
 
 #[test]

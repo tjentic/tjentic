@@ -750,7 +750,10 @@ mod tests {
             replica::{Generation, Replica},
         },
         session::Title,
-        standards::{Skills, coverage::Coverage},
+        standards::{
+            Skills,
+            coverage::{Coverage, Keys},
+        },
     };
 
     const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -940,12 +943,21 @@ mod tests {
             settings.get("hooks").cloned()
         };
         assert_eq!(hooks(&start), None);
+        let page = rig.path("pages/SKILL.md");
+        fs::create_dir_all(page.parent().unwrap()).unwrap();
+        fs::write(&page, "The text of pages.").unwrap();
         start.listed = vec![
             Listed::new(
                 TagName::parse("notes").unwrap(),
                 "pages".to_owned(),
-                rig.path("pages/SKILL.md"),
-                Coverage::parse(["docs/**"], []).unwrap(),
+                page,
+                Coverage::parse(Keys {
+                    files: vec!["docs/**".to_owned()],
+                    tools: vec!["tide-tables/read_*".to_owned()],
+                    phrases: vec!["why did".to_owned()],
+                    ..Keys::default()
+                })
+                .unwrap(),
             )
             .unwrap(),
         ];
@@ -953,25 +965,68 @@ mod tests {
         let hooks = hooks(&start).unwrap();
 
         let file = rig.path("scratch").join("skills.json");
-        let run = json!([{
-            "type": "command",
-            "command": "/usr/bin/tj",
-            "args": ["hook", "reason", file],
-            "timeout": 60,
-        }]);
+        let run = |part: Option<&str>| {
+            let mut arguments = vec![json!("hook"), json!("reason"), json!(file)];
+            arguments.extend(part.map(|part| json!(part)));
+            json!([{
+                "type": "command",
+                "command": "/usr/bin/tj",
+                "args": arguments,
+                "timeout": 60,
+            }])
+        };
         assert_eq!(
             hooks,
             json!({
                 "PreToolUse": [{
-                    "matcher": "Edit|Write|NotebookEdit|Bash|Skill|mcp__tj__create_item\
-                                |mcp__tj__watch_pull_request",
-                    "hooks": run,
+                    // A skill covers a tool of some server, so every server's calls are looked at.
+                    "matcher": "^(Edit|Write|NotebookEdit|Bash|Skill|ExitPlanMode|mcp__.*)$",
+                    "hooks": run(None),
                 }],
-                "PostCompact": [{ "hooks": run }],
-                "SessionStart": [{ "matcher": "fork", "hooks": run }],
+                "PostToolBatch": [{ "hooks": run(None) }],
+                "PostCompact": [{ "hooks": run(None) }],
+                "SessionStart": [
+                    { "matcher": "fork", "hooks": run(None) },
+                    { "matcher": "compact", "hooks": run(Some("0")) },
+                ],
+                "UserPromptSubmit": [{ "hooks": run(Some("0")) }],
             })
         );
         assert!(file.exists());
+    }
+
+    #[test]
+    fn a_step_s_tools_run_the_hook_and_other_servers_only_where_a_skill_covers_one() {
+        let listed = |keys| {
+            Listed::new(
+                TagName::parse("notes").unwrap(),
+                "pages".to_owned(),
+                "pages/SKILL.md".into(),
+                Coverage::parse(keys).unwrap(),
+            )
+            .unwrap()
+        };
+        let files = listed(Keys {
+            files: vec!["docs/**".to_owned()],
+            ..Keys::default()
+        });
+
+        let matcher = hook::tools(&HOOKED, &Selected::new(vec![files]));
+
+        let tools: Vec<&str> = matcher
+            .trim_start_matches("^(")
+            .trim_end_matches(")$")
+            .split('|')
+            .collect();
+        for tool in [
+            "Edit",
+            "ExitPlanMode",
+            "mcp__tj__create_item",
+            "mcp__t3-code__pull_request_merge",
+        ] {
+            assert!(tools.contains(&tool), "{tool} in {matcher}");
+        }
+        assert!(!matcher.contains('*'), "{matcher}");
     }
 
     #[test]

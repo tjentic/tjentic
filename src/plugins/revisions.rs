@@ -778,8 +778,13 @@ impl Skill {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
-    use crate::domain::plugin::{Name, Pin};
+    use crate::domain::{
+        plugin::{Name, Pin},
+        standards::coverage::Keys,
+    };
 
     /// A plugin `notes` installed in a new folder with `skills`, each `(path, bytes)` under
     /// `skills/`, and a manifest naming `skills/conventions/` and `skills/tasks/`, as the
@@ -1093,7 +1098,12 @@ mod tests {
 
         listed.sort_by_key(ToString::to_string);
         let skill = |name: &str, files: &[&str], commands: &[&str]| {
-            let coverage = Coverage::parse(files.iter().copied(), commands.iter().copied());
+            let owned = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+            let coverage = Coverage::parse(Keys {
+                files: owned(files),
+                commands: owned(commands),
+                ..Keys::default()
+            });
             let file = folder.path().join("skills").join(name).join("SKILL.md");
             let plugin = TagName::parse("notes").unwrap();
             Listed::new(plugin, name.to_owned(), file, coverage.unwrap()).unwrap()
@@ -1110,27 +1120,56 @@ mod tests {
     }
 
     #[test]
-    fn a_coverage_tj_can_t_use_is_refused_naming_the_file() {
-        for frontmatter in [
-            "metadata:\n  covers-files:",
-            "metadata:\n  covers-files: []",
-            "metadata:\n  covers-files: \"\"",
-            "metadata:\n  covers-files: \"src/{a,b}.rs\"",
-            "metadata:\n  covers-files: [\"docs/**\", {a: b}]",
-            "metadata:\n  covers-commands: true",
-            "metadata:\n  covers-commands: [\"--force\"]",
-            "metadata:\n  always-on: true\n  covers-commands: \"\"",
-            "covers-files: \"docs/**\"",
-            "name: [pace\nmetadata:\n  covers-files: \"docs/**\"",
+    fn a_skill_whose_keys_tj_can_t_use_covers_nothing_and_says_why() {
+        for (frontmatter, why) in [
+            ("metadata:\n  covers-files:", "covers-files takes a pattern"),
+            ("metadata:\n  covers-commands: [\"--force\"]", "--force"),
+            (
+                "metadata:\n  covers-dreams: x",
+                "there is no key covers-dreams",
+            ),
+            ("covers-files: \"docs/**\"", "under metadata"),
+            (
+                "name: [pace\nmetadata:\n  covers-files: \"docs/**\"",
+                "SKILL.md",
+            ),
         ] {
             let file = format!("---\n{frontmatter}\n---\nP");
-            let (_folder, install) = installed(&[("pace/SKILL.md", file.as_bytes())]);
-            let refused = install.skills().expect_err(frontmatter);
-            assert!(
-                refused.to_string().contains("SKILL.md"),
-                "{frontmatter:?}: {refused}"
-            );
+            let (_folder, install) = installed(&[
+                ("pace/SKILL.md", file.as_bytes()),
+                (
+                    "pages/SKILL.md",
+                    b"---\nmetadata:\n  covers-files: \"docs/**\"\n---\nP",
+                ),
+            ]);
+
+            let skills = install.skills().unwrap();
+
+            let [unusable] = &skills.unusable[..] else {
+                panic!("{frontmatter:?}: {:?}", skills.unusable);
+            };
+            assert_eq!(unusable.skill(), "notes:pace");
+            assert!(unusable.to_string().contains(why), "{unusable}");
+            let covers: BTreeMap<_, _> = skills
+                .listed
+                .iter()
+                .map(|skill| (skill.name(), !skill.coverage().is_empty()))
+                .collect();
+            assert_eq!(covers, [("pace", false), ("pages", true)].into());
         }
+    }
+
+    #[test]
+    fn an_always_on_skill_stays_so_whatever_else_it_says_it_covers() {
+        let (_folder, install) = installed(&[(
+            "voice/SKILL.md",
+            b"---\nmetadata:\n  always-on: true\n  covers-commands: \"\"\n---\nV",
+        )]);
+
+        let skills = install.skills().unwrap();
+
+        assert_eq!(skills.always_on, [convention("voice", "V")]);
+        assert_eq!(skills.unusable.len(), 1);
     }
 
     #[test]

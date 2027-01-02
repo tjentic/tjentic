@@ -9,7 +9,6 @@ use std::{
 };
 
 use display_full_error::DisplayFullErrorExt as _;
-use glob::{MatchOptions, Pattern};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -46,7 +45,7 @@ pub enum CheckError {
         folder: PathBuf,
         /// Why.
         #[source]
-        source: glob::GlobError,
+        source: io::Error,
     },
 }
 
@@ -115,6 +114,15 @@ pub struct Checked {
     pub faults: Vec<Fault>,
 }
 
+/// What a folder holds, in order.
+#[derive(Default)]
+struct Found {
+    /// The plugins' folders.
+    plugins: BTreeSet<PathBuf>,
+    /// The skills' files.
+    skills: BTreeSet<PathBuf>,
+}
+
 /// A plugin's manifest, as far as the check reads it.
 #[derive(Deserialize)]
 struct Manifest {
@@ -132,33 +140,26 @@ pub fn running(command: &str) -> Option<Example> {
 /// Check each skill of every plugin in `folder`, which may be one plugin's.
 pub fn check(folder: &Path) -> Result<Checked, CheckError> {
     let mut checked = Checked::default();
-    let mut roots = BTreeSet::new();
-    for manifest in MANIFESTS {
-        for found in search(folder, &format!("**/{manifest}"))? {
-            let root = found.parent().and_then(Path::parent);
-            roots.extend(root.map(Path::to_path_buf));
-        }
-    }
-    if roots.is_empty() {
+    let mut found = Found::default();
+    found.search(folder)?;
+    let Found { plugins, skills } = found;
+    if plugins.is_empty() {
         return Err(CheckError::NoPlugin(folder.to_owned()));
     }
-    for root in &roots {
+    for root in &plugins {
         checked.plugins += 1;
         let before = checked.faults.len();
-        for file in search(root, "**/SKILL.md")? {
+        for file in &skills {
             // One inside another plugin's folder is that one's.
-            if roots
-                .range(root.clone()..)
-                .skip(1)
-                .any(|other| file.starts_with(other))
-            {
+            let owner = file.ancestors().find(|folder| plugins.contains(*folder));
+            if owner != Some(root) {
                 continue;
             }
             checked.skills += 1;
-            let within = file.strip_prefix(root).unwrap_or(&file);
-            match test(&file, within) {
+            let within = file.strip_prefix(root).unwrap_or(file);
+            match test(file, within) {
                 Ok(loads) => checked.always_on += usize::from(loads.always_on),
-                Err(why) => checked.fault(folder, &file, why),
+                Err(why) => checked.fault(folder, file, why),
             }
         }
         if checked.faults.len() == before
@@ -177,27 +178,33 @@ impl Checked {
     }
 }
 
-/// The files in `folder` that `pattern` matches, in order, leaving out what a hidden folder or an
-/// installed package holds.
-fn search(folder: &Path, pattern: &str) -> Result<Vec<PathBuf>, CheckError> {
-    let root = Pattern::escape(&folder.to_string_lossy());
-    let hidden_apart = MatchOptions {
-        require_literal_leading_dot: true,
-        ..MatchOptions::default()
-    };
-    let found = glob::glob_with(&format!("{root}/{pattern}"), hidden_apart)
-        .expect("an escaped folder and a pattern written here are a pattern");
-    let found = found
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|source| CheckError::Folder {
+impl Found {
+    /// Add what `folder` holds, apart from what is in a hidden folder or an installed package.
+    fn search(&mut self, folder: &Path) -> Result<(), CheckError> {
+        let unread = |source| CheckError::Folder {
             folder: folder.to_owned(),
             source,
-        })?;
-    let own = |file: &PathBuf| {
-        let within = file.strip_prefix(folder).unwrap_or(file);
-        within.iter().all(|part| part != "node_modules")
-    };
-    Ok(found.into_iter().filter(own).collect())
+        };
+        if MANIFESTS
+            .iter()
+            .any(|manifest| folder.join(manifest).is_file())
+        {
+            self.plugins.insert(folder.to_owned());
+        }
+        for entry in fs::read_dir(folder).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let name = entry.file_name();
+            let is_own = !name.to_string_lossy().starts_with('.') && name != "node_modules";
+            // A link's own type is neither a file nor a folder, so none leads out of this one.
+            let kind = entry.file_type().map_err(unread)?;
+            if kind.is_dir() && is_own {
+                self.search(&entry.path())?;
+            } else if kind.is_file() && name == "SKILL.md" {
+                self.skills.insert(entry.path());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What the skill in `file` says of when it loads, which its proof bears out. Its plugin's own path

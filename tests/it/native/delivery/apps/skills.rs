@@ -3,9 +3,12 @@
 
 use super::{
     super::{
-        super::plugins::codex_file,
+        super::{client::Client, plugins::codex_file},
         occurrences,
-        skills::{LAST, REPORTS_LAST, UNOPENED_LAST, github, project},
+        skills::{
+            LAST, PHRASE, REPORTS_LAST, UNOPENED_LAST, WAYS, check_heard, github, project,
+            publish_ways,
+        },
     },
     App, Model, Profile, install,
 };
@@ -369,4 +372,96 @@ fn a_codex_chat_and_its_copy_have_the_skill_it_opened_again_after_each_compacts(
     let copy = thread(&mut app, "thread/fork", &user.project, Some(&id));
     app.turn(&copy, "Say it as a copy.");
     compacts(&mut app, &copy, "Say it as a compacted copy.");
+}
+
+/// A user whose project's skills each say in another way when they load.
+fn user_of_ways() -> User {
+    let user = User::new();
+    publish_ways(&user.github);
+    let changed = "x\nAt high water.\n";
+    std::fs::write(user.project.join("docs/first.md"), changed).unwrap();
+    user
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code"]
+fn a_claude_chat_has_each_way_a_skill_loads_bring_its_text_first() {
+    let user = user_of_ways();
+    let id = Uuid::new_v4();
+    let session = id.to_string();
+    let mut args = vec!["-p", "--input-format", "stream-json", "--verbose"];
+    args.extend(["--output-format", "stream-json", "--allowedTools=Bash"]);
+    args.extend(["--session-id", &session]);
+    let mut app = user.open("claude", &args);
+    let mut ask = |prompt: &str, call: &str| {
+        user.model.only_when_asked(prompt);
+        app.send(
+            &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
+            "message":{"role":"user","content":prompt}}),
+        );
+        let done = app.until(|message| message["type"] == "result");
+        assert_eq!(done["is_error"], false, "{done}");
+        user.model.output(call).expect("an answer to the call")
+    };
+
+    for way in &WAYS {
+        let call = way.take(Client::Claude, &user.model);
+        let answer = ask(&format!("Take the step for {}.", way.skill), &call);
+        way.check_stopped(&user.model, &answer);
+    }
+    let prompt = format!("So {PHRASE} it stop?");
+    ask(&prompt, &WAYS[0].take(Client::Claude, &user.model));
+    check_heard(&user.model, &prompt);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_codex_chat_has_each_way_a_skill_loads_bring_its_text_first() {
+    let user = user_of_ways();
+    let mut app = user.open("codex", &["app-server"]);
+    app.initialize();
+    let id = thread(&mut app, "thread/start", &user.project, None);
+
+    for way in &WAYS {
+        let call = way.take(Client::Codex, &user.model);
+        let prompt = format!("Take the step for {}.", way.skill);
+        user.model.only_when_asked(&prompt);
+        app.turn(&id, &prompt);
+        let answer = user.model.output(&call).expect("an answer to the call");
+        way.check_stopped(&user.model, &answer);
+    }
+    let prompt = format!("So {PHRASE} it stop?");
+    app.turn(&id, &prompt);
+    check_heard(&user.model, &prompt);
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_message_queued_in_a_codex_chat_brings_its_skill_s_text() {
+    let user = user_of_ways();
+    let mut app = user.open("codex", &["app-server"]);
+    app.initialize();
+    let id = thread(&mut app, "thread/start", &user.project, None);
+    let first = "Look around.";
+    let look = json!({"cmd": "ls docs"});
+    let call = user.model.call_codex(None, "exec_command", look);
+    user.model.only_when_asked(first);
+    let running = user.model.hold_after(&call);
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":first}]}),
+    );
+    let queued = format!("So {PHRASE} it stop?");
+    app.call(
+        "thread/queue/add",
+        &json!({"threadId":id,"clientUserMessageId":"queued",
+            "input":[{"type":"text","text":queued}]}),
+    );
+
+    drop(running);
+
+    for _ in 0..2 {
+        app.until(|message| message["method"] == "turn/completed");
+    }
+    check_heard(&user.model, &queued);
 }

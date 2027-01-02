@@ -42,5 +42,5 @@ fn a_tool_stands_for_every_command_its_call_does_the_work_of() {
 
 #[test]
 fn a_tool_of_another_server_stands_for_nothing() {
-    assert!(commands("mail", "pull_request_merge", &json!({})).is_empty());
+    assert_eq!(commands("mail", "pull_request_merge", &json!({})), [""; 0]);
 }

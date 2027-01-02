@@ -460,7 +460,7 @@ mod tests {
     #[test]
     fn only_tj_s_own_hook_is_trusted_beside_its_copies_and_settings_give_it_with_its_hashes() {
         let mut loading = Loading::new(folder(), &[], &Managed::default(), &BTreeMap::new());
-        loading.hook = Some(Hook::new(Path::new("/bin/tj"), Path::new("/a b")).unwrap());
+        loading.hook = Some(own(Messages::Given));
         let command =
             parsed(&loading.settings().unwrap())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
                 .as_str()
@@ -508,6 +508,29 @@ mod tests {
                 "{event}"
             );
         }
+    }
+
+    #[test]
+    fn codex_s_own_hook_gets_the_messages_only_where_no_relay_sees_them_first() {
+        for (messages, hooked) in [(Messages::Typed, true), (Messages::Given, false)] {
+            let mut loading = Loading::new(folder(), &[], &Managed::default(), &BTreeMap::new());
+            loading.hook = Some(own(messages));
+
+            let settings = parsed(&loading.settings().unwrap());
+
+            let hooks = settings["hooks"].as_table().unwrap();
+            assert_eq!(
+                hooks.contains_key("UserPromptSubmit"),
+                hooked,
+                "{messages:?}"
+            );
+            let matcher = hooks["PreToolUse"][0]["matcher"].as_str();
+            assert_eq!(matcher, Some("^(Bash|apply_patch|mcp__.*)$"));
+        }
+    }
+
+    fn own(messages: Messages) -> Hook {
+        Hook::new(Path::new("/bin/tj"), Path::new("/a b"), messages).unwrap()
     }
 
     #[test]

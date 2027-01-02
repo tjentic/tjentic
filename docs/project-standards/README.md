@@ -219,7 +219,7 @@ mode = "refuse"
 
 1. **An agent ships a file when it runs `git push` or `tj review`** on a branch that changes it, against the default branch as the remote last had it. TJ asks only about content that has no record yet.
 2. **The agent lacks** each skill that covers such a file and whose text it hasn't had, and each such file it hasn't written or committed since the file was last recorded. TJ tells it to check those files. The same call, made again, goes through, or is stopped for the next 100 where there are more.
-3. **TJ records what the agent held:** the session's always-on skills and every skill it has had, for each of those files as the last commit holds it.
+3. **TJ records what the agent held:** the session's always-on skills and every skill it has had, for each of those files as the last commit holds it. A subagent the client starts itself doesn't count as holding the always-on ones, which Claude [doesn't always give it](#always-on-skills).
 4. **`tj review` looks up each file the pull request adds or changes.** It passes when one agent held every always-on skill and every skill that covers the file, of the plugins the review applies. Two agents that each held half don't make up for each other.
 
 ```text
@@ -227,16 +227,16 @@ $ tj review 12 --lane L4 --reason "a small fix"
 tj: pull request https://github.com/acme/shop/pull/12 can't be reviewed yet: no agent holding their skills wrote or checked these files as they are now
 - src/report.rs: nothing records this content
 - docs/report/README.md: shipped without documentation:topic-page
-In a session TJ started in this repository, fetch, check out 3f2a9c1 and run tj review there: TJ first gives that agent each skill it lacks and names the files to check. If that session is refused again, run tj restart to take the base branch's pins, and tj report if its hook keeps failing.
+In a session TJ started in this repository, run git fetch origin 3f2a9c1d5e7b90864a1c2f3e4d5b6a7980c1d2e3, check that commit out and run tj review there: TJ first gives that agent each skill it lacks and names the files to check. If that session is refused again, run tj restart to take the base branch's pins, and tj report if its hook keeps failing.
 ```
 
-- **What keeps a record valid:** the file's path and content. Merging the base branch in leaves it, and any edit to the file voids it. Content the base branch already holds needs none.
+- **What keeps a record valid:** the file's path and content. Merging the base branch in leaves it, and any edit to the file voids it. Content the base branch already holds needs none, so a change to a file's mode alone doesn't either.
 - **Whose work needs a session:** a pull request made outside a session TJ started, such as on GitHub, waits until an agent in one checks its head out and runs `tj review`.
 - **Where the mode comes from:** the base branch, for `tj review`. For a pull request into another branch than the default one, the stricter of the two counts.
 - **Turning the gate down is never held to it.** A pull request into the default branch that changes only this table is pushed and reviewed whatever is wrong with the gate, and its review comment says it wasn't held.
 - **What refuses:** only a record that is missing, short of a skill or unreadable. Where TJ can't read the setting, a plugin or a skill, `tj review` says so and doesn't hold the pull request to that part.
 - **What the records show:** that the text of each skill reached the agent, by the skill's name and not its version. Whether the agent followed it is for the review. They catch mistakes, not an agent that writes a record itself.
-- **Where they are:** in `skills-checked/` in TJ's state folder, on the machine that shipped the file. One nobody uses is removed after 90 days.
+- **Where they are:** in `skills-checked/` in TJ's state folder, on the machine that shipped the file. One whose content nobody ships again for 90 days is removed.
 - **What it can't see:** a compaction that neither of a client's two events reports leaves the agent's skills as had. A command that commits and pushes at once records the files from before its commit, and the `tj review` after it records them as committed.
 - **Why a failed hook doesn't stop the call:** a `tj` that is missing or hangs would stop every edit and command, those that repair it too. Claude could be told to do that, and Codex couldn't.
 

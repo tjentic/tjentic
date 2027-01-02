@@ -192,7 +192,7 @@ fn a_session_without_the_standards_gets_its_pull_request_refused() {
 
     assert!(refusal.contains(UNRECORDED), "{refusal}");
     assert!(
-        refusal.contains(&format!("check out {}", &forge.head[..7])),
+        refusal.contains(&format!("run git fetch origin {}, check", forge.head)),
         "{refusal}"
     );
 }

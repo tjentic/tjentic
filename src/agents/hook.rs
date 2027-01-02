@@ -693,10 +693,15 @@ fn decide(
             }
         }
     }
+    let mut held = knows.had.clone();
+    // Claude doesn't give a subagent it starts itself the always-on skills in every session.
+    if call.agent_id.is_none() {
+        held.extend(launch.always_on.iter().cloned());
+    }
     let mut shipment = state.map(|state| Shipment {
         records: Records::of(state),
         contents: Vec::new(),
-        skills: launch.always_on.union(&knows.had).cloned().collect(),
+        skills: held,
         written: agent.written.clone(),
         answers: Vec::new(),
         worktrees: BTreeSet::new(),
@@ -882,7 +887,8 @@ impl Launch {
                     let asked = unready.named().map(|file| path(file).answered());
                     stop.asked.extend(asked);
                     let texts = Some(texts.to_string()).filter(|texts| !texts.is_empty());
-                    stop.texts.extend(unready.listed().into_iter().chain(texts));
+                    let files = unready.listed(worktree.root());
+                    stop.texts.extend(files.into_iter().chain(texts));
                     stop.reasons.push(shipping::Refusal(unready).to_string());
                 }
             }

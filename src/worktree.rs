@@ -254,6 +254,7 @@ pub struct UnknownFileError {
 struct RawFile {
     path: String,
     mode: String,
+    was: String,
     object: String,
     status: String,
 }
@@ -285,12 +286,13 @@ impl RawFile {
                 record: record.clone().into_owned(),
             };
             let path = fields.next().ok_or_else(unknown)?;
-            let [_, mode, _, object, status] = record.split(' ').collect::<Vec<_>>()[..] else {
+            let [_, mode, was, object, status] = record.split(' ').collect::<Vec<_>>()[..] else {
                 return Err(unknown());
             };
             files.push(Self {
                 path: String::from_utf8_lossy(path).into_owned(),
                 mode: mode.to_owned(),
+                was: was.to_owned(),
                 object: object.to_owned(),
                 status: status.to_owned(),
             });
@@ -298,9 +300,12 @@ impl RawFile {
         Ok(files)
     }
 
-    /// What the change leaves of each of `files` that it leaves.
+    /// What the change leaves of each of `files` that it leaves with other content than before,
+    /// which a change of its mode alone doesn't.
     fn contents(files: &[Self]) -> Result<Vec<Content>, UnknownFileError> {
-        let left = files.iter().filter(|file| file.is_file());
+        let left = files
+            .iter()
+            .filter(|file| file.is_file() && file.was != file.object);
         let content = |file: &Self| {
             let blob = Oid::parse(&file.object).map_err(|_| UnknownFileError {
                 record: format!("{} {}", file.object, file.path),

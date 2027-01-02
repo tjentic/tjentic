@@ -1075,6 +1075,40 @@ fn a_chat_reopened_after_a_compaction_gets_nothing_it_has_already() {
     assert_eq!(super::occurrences(&request, &only), 1);
 }
 
+#[test]
+#[ignore = "runs the pinned Codex app-server with a T3 Code stand-in"]
+fn a_chat_that_compacts_while_it_is_closed_has_its_changed_standards_once_reopened() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = plugins::github();
+    install(&profile);
+    let (mut app, resume, running) = change_standards_of_a_running_chat(&model, &profile, &github);
+    let id = &resume["threadId"];
+    drop(running);
+    app.until(|m| m["method"] == "turn/completed");
+    let first = model.call_codex(None, "exec_command", json!({"cmd":"true"}));
+    let last = model.call_codex(None, "exec_command", json!({"cmd":"true"}));
+    model.fill_context_with(&last);
+    let running = model.hold_after(&first);
+    app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":"Take a while longer"}]}),
+    );
+    app.until(|m| m["method"] == "turn/started");
+
+    app.call("thread/unsubscribe", &json!({"threadId":id}));
+    drop(running);
+    crate::claude::eventually("the turn never ended", || {
+        let read = json!({"threadId":id,"includeTurns":false});
+        app.call("thread/read", &read)["thread"]["status"]["type"] == "idle"
+    });
+    app.call("thread/resume", &resume);
+    app.turn(id, "Keep going");
+
+    let request = model.request_with("Keep going").unwrap();
+    assert!(follows(&request, "unpicked", "notes"), "{request:#}");
+}
+
 /// Whether the standards of the plugin `current` are the last that `request` holds, after any of
 /// `old`.
 fn follows(request: &Value, current: &str, old: &str) -> bool {

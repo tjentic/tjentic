@@ -46,6 +46,8 @@ struct Call {
     arguments: Value,
     /// The prompt of the conversation that makes it, as [`Model::only_when_asked`] says.
     prompt: Option<String>,
+    /// Whether the conversation then fills the model's context.
+    fills_context: bool,
     sent: bool,
 }
 
@@ -180,6 +182,15 @@ impl Model {
         call.prompt = Some(prompt.to_owned());
     }
 
+    /// Says that the conversation fills the model's context once it makes the call `call`, so Codex
+    /// compacts it before it goes on.
+    #[cfg(unix)]
+    pub(super) fn fill_context_with(&self, call: &str) {
+        let mut state = self.state();
+        let call = state.calls.iter_mut().find(|made| made.id == call);
+        call.expect("a scripted call").fills_context = true;
+    }
+
     /// Leaves the turn that makes the call `call` unfinished, once the client has returned what
     /// the call gave, until what this returns is dropped.
     pub(super) fn hold_after(&self, call: &str) -> Sender<()> {
@@ -214,6 +225,7 @@ impl Model {
             codex,
             arguments,
             prompt: None,
+            fills_context: false,
             sent: false,
         });
         call
@@ -399,12 +411,16 @@ fn responses(reply: &Reply) -> Vec<Value> {
             "content": [{"type": "output_text", "text": "Done."}],
         }),
     };
+    let input = match reply {
+        Reply::Call(call) if call.fills_context => 1_000_000,
+        _ => 1,
+    };
     let response = json!({
         "id": format!("resp_{id}"),
         "object": "response",
         "status": "completed",
         "output": [item],
-        "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+        "usage": {"input_tokens": input, "output_tokens": 1, "total_tokens": input + 1},
     });
     let mut created = response.clone();
     created["status"] = json!("in_progress");

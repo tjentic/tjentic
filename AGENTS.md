@@ -16,14 +16,14 @@ For migration work, start with the [current checkpoint](plans/migration/PLAN.md#
 
 ## Verify a contribution
 
-Run the local checks with one command from the TJentic checkout, before each push. On Windows, use Git Bash. Name the integration tests that cover your change; CI runs the full suite on Linux and Windows.
+One command runs the local checks from the TJentic checkout, in Git Bash on Windows. CI runs the full suite on Linux and Windows.
 
 ```sh
 ./check.sh                       # with the unit tests
 ./check.sh --test it github::    # with the tests `cargo test` selects so
 ```
 
-It installs `check-rust-standards` at the commit `.github/workflows/ci.yml` pins, and also lints the workflows when `.github/` changed, which needs [uv](https://docs.astral.sh/uv). It fails, naming the check, when one can't run.
+It installs `check-rust-standards` at the commit `.github/workflows/ci.yml` pins, and also lints the workflows when `.github/` changed, which needs [uv](https://docs.astral.sh/uv), [ShellCheck](https://www.shellcheck.net) and a `gh` login. It fails, naming the check, when one can't run.
 
 On Unix, the process cases in `tests/it/processes.rs` drive a terminal through `tmux` and an interactive `bash`, which GitHub's Ubuntu runners have; install both first, from your system's packages.
 

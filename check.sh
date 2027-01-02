@@ -32,13 +32,17 @@ check() {
 
 standards() {
     repository=https://github.com/tommystandards/rust.git
-    commit=$(sed -n "s|^ *cargo install .*--git $repository --rev \([0-9a-f]\{40\}\) check-rust-standards\$|\1|p" "$ci")
+    # Git for Windows may check this file out with CRLF line endings.
+    commit=$(tr -d '\r' <"$ci" |
+        sed -n "s|^ *cargo install .*--git $repository --rev \([0-9a-f]\{40\}\) check-rust-standards\$|\1|p")
     [ ${#commit} -eq 40 ] || { missing "$ci doesn't name one commit of check-rust-standards"; return; }
-    if ! cargo install --list | grep -q "^check-rust-standards .*#$(printf %.8s "$commit")"; then
-        cargo install --locked --git "$repository" --rev "$commit" check-rust-standards ||
+    # Named, so that a Cargo set to install elsewhere still puts it where it is run from.
+    root=${CARGO_HOME:-$HOME/.cargo}
+    if ! cargo install --list --root "$root" | grep -q "^check-rust-standards .*#$(printf %.8s "$commit")"; then
+        cargo install --locked --root "$root" --git "$repository" --rev "$commit" check-rust-standards ||
             { missing "check-rust-standards couldn't be installed"; return; }
     fi
-    PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" check-rust-standards --root .
+    "$root/bin/check-rust-standards" --root .
 }
 
 workflows_changed() {
@@ -49,13 +53,32 @@ workflows_changed() {
 # The versions are in the reusable workflow that CI's Workflows job calls.
 workflows() {
     command -v uv >/dev/null || { missing "uv isn't installed: see https://docs.astral.sh/uv"; return; }
+    # Without it, actionlint passes without reading what a `run:` step does.
+    command -v shellcheck >/dev/null || { missing "shellcheck isn't installed: see https://www.shellcheck.net"; return; }
+    token=$(gh auth token) || { missing "gh isn't installed or logged in: run gh auth login"; return; }
     commit=$(sed -n 's|^ *uses: tommystandards/github/.github/workflows/check-workflows.yml@\([0-9a-f]\{40\}\).*|\1|p' "$ci")
     pins=$(curl -fsSL "https://raw.githubusercontent.com/tommystandards/github/$commit/.github/workflows/check-workflows.yml") ||
         { missing "the workflow linters' versions couldn't be read"; return; }
     actionlint=$(printf '%s\n' "$pins" | sed -n 's/^ *ACTIONLINT_VERSION: *//p')
     zizmor=$(printf '%s\n' "$pins" | sed -n 's/^ *ZIZMOR_VERSION: *//p')
     uv tool run --from "actionlint-py==$actionlint" actionlint &&
-        GH_TOKEN=$(gh auth token) uv tool run "zizmor==$zizmor" --persona pedantic .
+        GH_TOKEN=$token uv tool run "zizmor==$zizmor" --persona pedantic .
+}
+
+# `cargo test` succeeds when its filter selects no test.
+tests() {
+    output=$(mktemp) || return
+    { cargo test --locked --all-features --no-fail-fast "$@" || echo 'tests failed'; } | tee "$output"
+    if grep -qx 'tests failed' "$output"; then
+        ran=1
+    elif grep -Eq '^test result: .* [1-9][0-9]* passed' "$output"; then
+        ran=0
+    else
+        missing "no test ran: cargo test $*"
+        ran=1
+    fi
+    rm -f "$output"
+    return "$ran"
 }
 
 check 'Formatting' cargo fmt --all --check
@@ -64,8 +87,8 @@ check 'Clippy' cargo clippy --locked --all-targets --all-features -- -D warnings
 if workflows_changed; then
     check 'Workflow lint' workflows
 fi
-[ $# -gt 0 ] || set -- --lib
-check 'Tests' cargo test --locked --all-features --no-fail-fast "$@"
+[ $# -gt 0 ] || set -- --lib --bins
+check 'Tests' tests "$@"
 
 if [ -n "$failed" ]; then
     printf '\ncheck.sh: failed or could not run:%s\n' "$failed" >&2

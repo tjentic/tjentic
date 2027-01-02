@@ -192,6 +192,25 @@ claude:81b2c0…  agents:l6        Sonnet, low     61         410      9
 - **`not judged yet`** is an item another session gave, whose judgement its agent hasn't asked for.
 - It goes back 7 days. `--days 30` goes back further.
 
+### See what each plan has left
+
+```text
+$ tj usage
+client  counts       window   used  left  resets
+claude  every model  5 hours   12%   88%  Wed 30 Dec, 07:30
+claude  every model  1 week    41%   59%  Thu 31 Dec, 03:30
+claude  Fable        1 week   100%    0%  Thu 31 Dec, 03:30
+
+codex: Install the native Codex CLI and put it on PATH
+```
+
+- **It asks each client about the account it is signed in with.** That takes a few seconds and uses no model.
+- **It lists every window the plan has,** with reset times in your time zone. Plans differ: one may have no 5-hour window.
+- **A client that can't say what is left gives its reason** under the table, and the other is still shown.
+- **`--json` prints the same for a program:** percentages as numbers, and reset times as RFC 3339.
+- **An agent calls TJ's `usage` tool,** which answers that JSON in a Claude or Codex session.
+- **Usage you pay for beyond the plan isn't shown.**
+
 ## 4. Settings
 
 ### What agents judge by

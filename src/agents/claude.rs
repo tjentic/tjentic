@@ -310,16 +310,16 @@ impl Driver {
     }
 
     /// Give `settings`, those of `--settings`, TJ's hook when `listed`, the skills that aren't
-    /// always on, holds any. Claude runs it beside the user's own on each tool in [`HOOKED`] and
-    /// of TJ's own that [`hook::TOOLS`] names, after a compaction, and as a copy of a conversation
-    /// starts.
+    /// always on, holds any or the repository refuses code nobody judged. Claude runs it beside
+    /// the user's own on each tool in [`HOOKED`] and of TJ's own that [`hook::TOOLS`] names, after
+    /// a compaction, and as a copy of a conversation starts.
     fn add_hook(
         &self,
         start: &Start,
         listed: Vec<Listed>,
         settings: &mut Value,
     ) -> Result<(), StartError> {
-        if listed.is_empty() {
+        if listed.is_empty() && !start.judges_code {
             return Ok(());
         }
         let launch = Launch {
@@ -773,6 +773,7 @@ mod tests {
                 vouched: true,
                 always_on: Skills::new([]),
                 listed: Vec::new(),
+                judges_code: false,
                 listing: 12_000,
                 personal: Vec::new(),
                 notes: Some(Briefing {

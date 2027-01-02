@@ -25,7 +25,7 @@ const AGENT: &str = "agent";
 const PERSON: &str = "person";
 
 const DUE: &str = "due";
-const DONE: &str = "done";
+pub(super) const DONE: &str = "done";
 const FAILED: &str = "failed";
 const REPLACED: &str = "replaced";
 

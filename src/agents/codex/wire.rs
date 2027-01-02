@@ -384,6 +384,8 @@ pub struct RateLimits {
 pub struct Snapshot {
     /// Its ID, `codex` for every model's use.
     pub limit_id: Option<String>,
+    /// What Codex calls it, where it has a name.
+    pub limit_name: Option<String>,
     /// The model it counts, when it counts one.
     pub normal_model_slug: Option<String>,
     /// Its shorter window.
@@ -406,6 +408,8 @@ pub struct Snapshot {
 pub struct Window {
     /// How much is used, from 0 to 100.
     pub used_percent: i32,
+    /// How long it is, in minutes.
+    pub window_duration_mins: Option<i64>,
     /// When it resets, in seconds since 1970.
     pub resets_at: Option<i64>,
 }

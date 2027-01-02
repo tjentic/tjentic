@@ -1,4 +1,4 @@
-//! Whether work can run on each client's account, asked of the client itself.
+//! What each client's account has left and whether work can run on it, asked of the client itself.
 
 use std::path::Path;
 
@@ -12,7 +12,7 @@ use crate::{
     domain::{
         client::Client,
         usage::{
-            Limits,
+            Limits, Usage,
             ports::{Meter, OpenError, UnreadError},
         },
     },
@@ -22,6 +22,22 @@ use crate::{
 };
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+/// What `client`'s account has left, which uses no model.
+///
+/// # Errors
+///
+/// [`UnreadError`] when the client is missing, not signed in with a plan or doesn't answer.
+pub fn read(client: Client, folders: &Folders) -> Result<Usage, UnreadError> {
+    match client {
+        Client::Claude => folders
+            .claude()
+            .map_err(Failure::from)
+            .and_then(|profile| Ok(claude::usage::read(profile)?)),
+        Client::Codex => codex::usage::read().map_err(Failure::from),
+    }
+    .map_err(|source| UnreadError { client, source })
+}
 
 /// The accounts Claude Code and Codex are signed in with, for work in one folder. Each client's
 /// folders are read only once it is asked about, so a fault in one doesn't stop the other.
@@ -67,19 +83,11 @@ impl Accounts<'_> {
             Client::Codex => Ok(None),
         }
     }
-
-    fn claude_limits(&self) -> Result<Limits, Failure> {
-        Ok(claude::usage::limits(self.folders.claude()?)?)
-    }
 }
 
 impl Meter for Accounts<'_> {
     fn limits(&self, client: Client) -> Result<Limits, UnreadError> {
-        match client {
-            Client::Claude => self.claude_limits(),
-            Client::Codex => codex::usage::limits().map_err(Into::into),
-        }
-        .map_err(|source| UnreadError { client, source })
+        Ok(read(client, self.folders)?.limits)
     }
 
     fn check_opens(&self, client: Client) -> Result<(), OpenError> {

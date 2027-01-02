@@ -39,7 +39,7 @@ impl Hook {
                 part.first().and_then(|part| part.to_str()?.parse().ok()),
                 input,
                 std::env::home_dir(),
-                folders.as_ref().and_then(|folders| folders.state().ok()),
+                folders.as_ref(),
                 |answer| {
                     // A client that stopped reading takes no answer.
                     let _ = writeln!(io::stdout(), "{answer}");

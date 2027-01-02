@@ -74,6 +74,8 @@ mod selection;
 mod sessions;
 #[cfg(test)]
 mod setup;
+#[cfg(all(test, unix))]
+mod stages;
 #[cfg(test)]
 mod store;
 #[cfg(test)]
@@ -84,6 +86,8 @@ mod subagents;
 mod terminals;
 #[cfg(test)]
 mod update;
+#[cfg(all(test, unix))]
+mod usage;
 #[cfg(test)]
 mod waits;
 #[cfg(all(test, unix))]

@@ -1783,6 +1783,66 @@ fn a_failing_round_names_the_review_of_each_kind_of_file_a_fix_may_change() {
     assert!(stdout(&output).ends_with(&said), "{}", stdout(&output));
 }
 
+/// What `tj review` prints to have the lesson on the pull request offered.
+const LESSON: &str = "start a new chat with: Use example:teach to teach me the change in \
+                      https://github.com/tjentic/demo/pull/7\n";
+
+#[test]
+fn a_lesson_is_offered_once_when_a_pull_request_s_review_first_passes() {
+    let mut forge = Forge::new();
+    forge.configure("[lessons]\nskill = \"example:teach\"\n");
+    forge.answer("findings.json", &findings(&[DEFECT]));
+
+    let blocked = forge.review(&[]);
+    forge.publish(&[("app.txt", "x = 1\n")]);
+    forge.verdicts(&[("R1-1", true)], &[]);
+    let passed = forge.review(&[]);
+    forge.publish(&[("app.txt", "x = 1\ny = 2\n")]);
+    forge.verdicts(&[], &[]);
+    let pushed = forge.review(&[]);
+
+    assert_eq!(code(&blocked), 1, "{}", stderr(&blocked));
+    assert!(!stdout(&blocked).contains("lesson"), "{}", stdout(&blocked));
+    assert_eq!(code(&passed), 0, "{}", stderr(&passed));
+    assert!(stdout(&passed).ends_with(LESSON), "{}", stdout(&passed));
+    assert_eq!(code(&pushed), 0, "{}", stderr(&pushed));
+    assert!(!stdout(&pushed).contains("lesson"), "{}", stdout(&pushed));
+    assert!(!forge.comments().concat().contains("lesson"));
+}
+
+#[test]
+fn no_lesson_is_offered_without_a_skill_that_teaches_or_on_documents_alone() {
+    let unset = Forge::new();
+    let mut documents = Forge::new();
+    documents.configure("[lessons]\nskill = \"example:teach\"\n");
+    let author = documents.author();
+    git(&author, &["checkout", "--quiet", "-B", "feature", "main"]);
+    documents.publish(&[("docs/guide.md", "How to use it.\n")]);
+
+    for forge in [&unset, &documents] {
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        assert!(!stdout(&output).contains("lesson"), "{}", stdout(&output));
+    }
+}
+
+#[test]
+fn a_lesson_setting_tj_cannot_read_is_named_and_leaves_the_review_alone() {
+    let mut forge = Forge::new();
+    forge.configure("[lessons]\nskil = \"example:teach\"\n");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+    assert!(
+        stderr(&output).contains("[lessons] table holds only `skill`"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 #[test]
 fn a_base_branch_that_lists_no_parts_files_nothing_and_says_why() {
     let forge = Forge::new();

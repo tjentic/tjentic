@@ -34,7 +34,7 @@ use tj::{
             ports::Keep as _,
             record::{Cap, Ledger, Next, Record, Settled, Since},
             service::{self, Concluded, Ports, ReviewError},
-            subject::{Subject, Subjects},
+            subject::{Paths, Subject, Subjects},
         },
         standards,
     },
@@ -49,6 +49,7 @@ use tj::{
         },
     },
     ipc::runtime::Runtime,
+    lessons::{Offer, Offered},
     plugins::{
         revisions::Tree,
         upstream::{self, Upstream},
@@ -304,6 +305,17 @@ impl Review {
             pull.reference(),
             pull.base_head().as_str()
         );
+        // Before the change is rendered, which takes it.
+        let teaches = change
+            .subjects(&Paths::default())
+            .iter()
+            .any(|(subject, _)| subject != Subject::Documents);
+        let offering = |code| {
+            if teaches && code == ExitCode::SUCCESS {
+                offer_lesson(checkout.repository(), &pull, state);
+            }
+            code
+        };
         // The parts the base branch lists, one of which each finding names, so a work item
         // filed for it affects one.
         let parts = project::parts::Settings::read_at(
@@ -354,9 +366,11 @@ impl Review {
                     "tj review: posting the review an earlier run finished, on the lane stated for \
                      it, not the one stated now. Run it again to use a more capable one"
                 );
-                return Ok(service::deliver(&pull, &keep, &unposted)
-                    .transpose()
-                    .map(|concluded| conclude(concluded, &backlog, &pull, &candidate, &settings)));
+                return Ok(service::deliver(&pull, &keep, &unposted).transpose().map(
+                    |concluded| {
+                        offering(conclude(concluded, &backlog, &pull, &candidate, &settings))
+                    },
+                ));
             }
             Ok(Some(_)) => keep.discard(),
             Ok(None) => {}
@@ -428,24 +442,24 @@ impl Review {
             } else {
                 service::restate(&pull, settled, &ledger, &candidate)
             };
-            return Ok(Some(report(
+            return Ok(Some(offering(report(
                 concluded,
                 Some(&backlog),
                 &pull,
                 candidate.head(),
-            )));
+            ))));
         }
         if candidate.since().is_some_and(Since::is_empty) {
             self.say_unused(Settled::Carry, ledger.record());
             ledger.carry(&candidate);
             let concluded =
                 service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
-            return Ok(Some(report(
+            return Ok(Some(offering(report(
                 concluded,
                 Some(&backlog),
                 &pull,
                 candidate.head(),
-            )));
+            ))));
         }
         let change = checkout.render(&candidate, change)?;
         // The base's, so the pull request can't choose its own review.
@@ -505,7 +519,7 @@ impl Review {
             &standards,
             ledger,
         );
-        let code = conclude(concluded, &backlog, &pull, &candidate, &settings);
+        let code = offering(conclude(concluded, &backlog, &pull, &candidate, &settings));
         // A confined process may still hold files in the checkout.
         drop(passes);
         drop(checkout);
@@ -1074,6 +1088,35 @@ fn report<R: tj::domain::item::ports::Requests>(
         );
     }
     ExitCode::from(concluded.status.exit_code())
+}
+
+/// Offer the lesson on `pull`, whose review passed, once on this computer, where `repository`
+/// names a skill that teaches it at the base branch. What goes wrong is said and leaves the
+/// review's result alone.
+fn offer_lesson(repository: &Worktree, pull: &Pull, state: &Path) {
+    let offer = || -> Result<()> {
+        let Some(skill) = project::lessons::skill(repository, pull.base_head())? else {
+            return Ok(());
+        };
+        let reference = pull.reference();
+        let offered = Offered::new(state, reference);
+        if offered.is_set().context("cannot read whether it was")? {
+            return Ok(());
+        }
+        let offer = Offer {
+            skill: &skill,
+            pull: reference,
+        };
+        writeln!(std::io::stdout(), "\n{}", offer.to_string().for_terminal())?;
+        offered.set().context("cannot keep that it was")
+    };
+    if let Err(error) = offer() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            format!("tj review couldn't offer a lesson once: {error:#}").for_terminal()
+        );
+    }
 }
 
 /// This machine's turn to review `pull`: a lock on a file of its own in TJ's state, held until

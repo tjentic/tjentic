@@ -27,7 +27,15 @@ const DEADLINE: Duration = Duration::from_mins(1);
 /// from a hook without being told to.
 pub(super) const LAST: &str = "Marker: the last line of the pages skill.";
 
-/// A local GitHub whose marketplace pins `notes`, with a skill for pages.
+/// The last line of a skill that covers no step, so an agent has it only by opening it. Its text
+/// is longer than Claude takes from a hook at once.
+pub(super) const REPORTS_LAST: &str = "Marker: the last line of the reports skill.";
+
+/// The last line of a skill that covers no step and that no agent opens.
+pub(super) const UNOPENED_LAST: &str = "Marker: the last line of the unopened skill.";
+
+/// A local GitHub whose marketplace pins `notes`, with a skill for pages, and two that cover no
+/// step.
 pub(in crate::native) fn github() -> GitHub {
     let github = GitHub::start();
     github.marketplace(MARKETPLACE, &[("notes", NOTES)]);
@@ -36,6 +44,12 @@ pub(in crate::native) fn github() -> GitHub {
          covers-files: \"docs/**\"\n---\n{}{LAST}\n",
         "Write each page for the reader who has never seen it before.\n".repeat(1_600)
     );
+    let reports = format!(
+        "---\nname: reports\ndescription: Use when reporting.\n---\n{}{REPORTS_LAST}\n",
+        "Open each report with what is different for its reader.\n".repeat(400)
+    );
+    let unopened =
+        format!("---\nname: unopened\ndescription: Use when asked.\n---\n{UNOPENED_LAST}\n");
     let manifest = r#"{"name": "notes"}"#;
     github.publish(
         "notes",
@@ -44,6 +58,8 @@ pub(in crate::native) fn github() -> GitHub {
             (".claude-plugin/plugin.json", manifest),
             (".codex-plugin/plugin.json", manifest),
             ("skills/pages/SKILL.md", &skill),
+            ("skills/reports/SKILL.md", &reports),
+            ("skills/unopened/SKILL.md", &unopened),
         ],
         &[],
     );

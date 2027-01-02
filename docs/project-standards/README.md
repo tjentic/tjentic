@@ -196,10 +196,25 @@ mode = "refuse"
 
 TJ asks through a hook that each client runs before such a call:
 
-- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session whose skills cover nothing gets no hook.
+- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session whose skills are all always on gets no hook.
 - **When it fails:** a hook that fails, or takes longer than 20 seconds, lets the call through.
 - **An app's own Codex hooks:** those it gives one chat run beside TJ's. Those it gives Codex's app-server as `-c` arguments don't run in a chat that gets TJ's.
 - **What you see:** Claude notes in its screen that the hook ran after a compaction.
+
+### Skills after a compaction
+
+Compacting a conversation drops the text of the skills its agent had. Each comes back in its own way:
+
+| Skill | When the agent has its text again |
+| --- | --- |
+| Always on | At once, in the instructions |
+| [Covers a step](#skills-before-a-step) | Before the next step it covers |
+| Any other that the agent had opened | At once: TJ's hook gives it with the next request to the model |
+
+- **What counts as opened:** with Claude's `Skill` tool, or by a command that names its `SKILL.md`. A skill nobody opened isn't given.
+- **How long TJ remembers:** for 90 days after the conversation last opened one, in TJ's state folder, so a conversation that is closed and resumed still gets its skills back.
+- **A copy of a conversation:** one that `tj fork`, a handoff or an app makes starts with what the original had opened. One you make inside the client, with Claude's `/branch` or Codex's `/fork`, gets back only what it opens itself.
+- **A subagent** that is compacted gets none back, since neither client tells its hook of that.
 
 ### Running sessions
 
@@ -208,7 +223,7 @@ A running session keeps the pins it started with. TJ reads the marketplace only 
 A Codex thread that an app resumes while it is still open also gets the current [skills that cover a step](#skills-before-a-step):
 
 - **From then on:** its steps are held to those skills. A new text of one the agent has had comes only after a compaction.
-- **Without a hook:** a thread that opened when no skill covered a step gets none of them until the app closes and reopens it, and `tj report` says so.
+- **Without a hook:** a thread that opened when every skill was always on gets none of them until the app closes and reopens it, and `tj report` says so.
 
 ## Personal standards
 

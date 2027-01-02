@@ -10,6 +10,7 @@
 pub mod design;
 pub mod items;
 pub mod lanes;
+pub mod lessons;
 /// A repository's parts and what every change needs, in `.tjentic/config.toml`.
 pub mod parts;
 pub mod pinned;

@@ -124,7 +124,7 @@ jobs:
           key: ${{ steps.checkers.outputs.key }}
       - name: Install the Rust standards checker
         run: |
-          cargo install --locked --git https://github.com/tommystandards/rust.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
+          cargo install --locked --git https://github.com/tommystandards/rust.git --rev 778ab6eb19b3749a2490ab30db5bd7e76e482163 check-rust-standards
       - name: Install Diesel's command
         if: runner.os == 'Linux'
         run: |

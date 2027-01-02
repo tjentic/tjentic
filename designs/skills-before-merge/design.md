@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted 2 Jan 2027 |
+| Status | Built 2 Jan 2027, in [#1115](https://github.com/tjentic/tjentic/pull/1115) and the pull request that turns it on here. Accepted the same day |
 | Level | Full: it changes what the review gate lets merge |
 | Requirements | [The requirements](requirements.md) |
 | Item | [#1056](https://github.com/tjentic/tjentic/issues/1056) |

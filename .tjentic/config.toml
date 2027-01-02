@@ -44,3 +44,8 @@ mode = "refuse"
 [gates.skills.unread]
 # An agent doesn't take a step a selected skill covers before it has that skill's text.
 mode = "refuse"
+
+[gates.skills.unchecked]
+# No pull request is reviewed, so none merges, with a file that no agent holding its skills wrote
+# or checked.
+mode = "refuse"

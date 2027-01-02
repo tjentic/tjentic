@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 2 Jan 2027 |
+| Status | Accepted 2 Jan 2027 |
 | Level | Full: it changes what the review gate lets merge |
 | Requirements | [The requirements](requirements.md) |
 | Item | [#1056](https://github.com/tjentic/tjentic/issues/1056) |
@@ -45,9 +45,12 @@ sequenceDiagram
 src/
 ├── shell.rs                           # changed: Reading::ships, each folder a command runs `git push` or `tj review` in
 ├── worktree.rs                        # changed: a branch's files and a pull request's, each with the ID of its content
+├── github/pull.rs                     # changed: whether a pull request merges into the default branch
 ├── domain/standards/content.rs        # new: Content, one file as a commit holds it
 ├── gates.rs                           # changed: the new gate's table, and Settings::read_at, the gates a commit sets
-├── gates/skills/unchecked.rs          # new: the rule, at a merge and at a shipping step
+├── gates/skills/unchecked.rs          # new: the rule, which whatever sees an agent's calls can ask
+├── gates/skills/unchecked/shipping.rs # new: what an agent lacks before it ships
+├── gates/skills/unchecked/merging.rs  # new: the mode and the skills a pull request is held to
 ├── gates/skills/unchecked/records.rs  # new: Records, what agents held when they shipped each content
 ├── agents/hook.rs                     # changed: the shipping step, the files an agent answers for, and the launch's always-on skills
 ├── agents/claude.rs, agents/codex/    # changed: a session with any skill gets the hook, on both events after a compaction
@@ -76,13 +79,16 @@ pub struct Reading {
 
 // worktree.rs: both read `git diff --raw --no-abbrev -z --no-renames <base> <head>`.
 impl Worktree {
-    /// Each file the checked-out branch adds or changes since it left the default branch as the
-    /// remote last had it, as HEAD holds it. A local branch ahead of the remote's never stands for it.
-    pub(crate) fn shipped(&self) -> Result<Vec<Content>, ShippedError> { … }
+    /// What the checked-out branch adds to the default branch as the remote last had it. A local
+    /// default branch never stands for the remote's.
+    pub(crate) fn ahead(&self) -> Result<Ahead, AheadError> { … }
 }
+/// The two commits compared, every path that differs, and each file added or changed, as HEAD holds it.
+pub(crate) struct Ahead { range: Option<(Oid, Oid)>, paths: Vec<String>, contents: Vec<Content> }
 impl Detached {
-    /// Each file `candidate` adds or changes, as its head holds it.
-    pub fn contents(&self, candidate: &Candidate) -> Result<Vec<Content>, ChangeError> { … }
+    /// Each file `candidate` adds or changes, as its head holds it, but for content the base
+    /// branch's `tip` already holds there.
+    pub fn contents(&self, candidate: &Candidate, tip: &Oid) -> Result<Vec<Content>, ContentsError> { … }
 }
 
 // gates/skills/unchecked/records.rs
@@ -99,47 +105,56 @@ impl Records {
 }
 
 // gates/skills/unchecked.rs
-/// What one file of a pull request lacks.
-pub enum Lack<'a> {
-    /// Nothing records that a session TJ started shipped this content.
+/// The skills of a session or a review: those that apply to every file, and those that cover some.
+pub struct Applied<'a> { pub always_on: &'a BTreeSet<String>, pub listed: &'a [Listed] }
+
+/// What one file lacks.
+pub enum Lack {
+    /// Nothing records that an agent shipped it as it is.
     Unrecorded,
     /// Its record can't be read.
     Unreadable(RecordError),
-    /// No one agent that shipped it held all of these skills, which apply to it.
-    Short(Vec<&'a str>),
+    /// No one agent that shipped it held all its skills. The closest had none of these.
+    Short(BTreeSet<String>),
 }
 
-/// The files of a pull request that no agent holding their skills wrote or checked.
-pub struct Unchecked<'a>(Vec<(&'a Content, Lack<'a>)>);
+/// The files of a change that no agent holding their skills wrote or checked.
+pub struct Unchecked<'a>(Vec<(&'a Content, Lack)>);
 
 impl<'a> Unchecked<'a> {
-    /// Those of `change`, where `always_on` and `listed` are the skills the review applies and
-    /// `shipments` gives a content's record; `None` when there are none.
+    /// Those of `change`, where `shipments` gives a content's record; `None` when there are none.
     pub fn find(
-        always_on: &'a [String],
-        listed: &'a [Listed],
+        applied: Applied<'_>,
         change: &'a [Content],
         shipments: impl Fn(&Content) -> Result<Vec<BTreeSet<String>>, RecordError>,
     ) -> Option<Self> { … }
-    /// Hold the pull request to the gate at `mode`.
-    pub fn hold(self, mode: Mode) -> Result<Option<Warning<'a>>, Refusal<'a>> { … }
+    /// Hold the pull request whose head is `head` to the gate at `mode`.
+    pub fn hold(self, mode: Mode, head: &Oid) -> Result<Option<Warning<'a>>, Refusal<'a>> { … }
 }
 
-/// Whether two texts of `.tjentic/config.toml` differ in nothing but this gate's own table,
-/// not counting a table either leaves empty.
-pub fn only_sets(before: &str, after: &str) -> bool { … }
+/// Whether the change from `base` to `head` that touches `paths` only sets this gate, not counting
+/// a table either side leaves empty.
+pub fn only_sets_itself(repository: &Worktree, paths: &[String], base: &Oid, head: &Oid) -> bool { … }
+
+// gates/skills/unchecked/shipping.rs
+/// The skills an agent hasn't had that cover what it ships, and the files it doesn't answer for.
+pub struct Unready<'a> { unread: Option<Unread<'a>>, files: Vec<(&'a Content, BTreeSet<String>)> }
+
+// gates/skills/unchecked/merging.rs
+/// The mode the base branch sets, or the stricter of that and `main`'s, and what can't be read of it.
+pub fn mode(repository: &Worktree, tip: &Oid, main: Option<&Worktree>) -> (Mode, Vec<ReadError>) { … }
 
 // agents/hook.rs
 pub struct Launch {
     // …
     /// The names of the always-on skills the session started with. None in a file written before this.
-    pub always_on: Vec<String>,
+    pub always_on: BTreeSet<String>,
 }
 ```
 
 ```text
 $ tj review 12 --lane L4 --reason "a small fix"
-tj: pull request #12 can't be reviewed yet: no agent holding their skills wrote or checked these files as they are now
+tj: pull request https://github.com/acme/shop/pull/12 can't be reviewed yet: no agent holding their skills wrote or checked these files as they are now
 - src/report.rs: nothing records this content
 - docs/report/README.md: shipped without documentation:topic-page
 In a session TJ started in this repository, fetch, check out 3f2a9c1 and run tj review there: TJ first gives that agent each skill it lacks and names the files to check. If that session is refused again, run tj restart to take the base branch's pins, and tj report if its hook keeps failing.
@@ -345,6 +360,7 @@ Beside the launch's file, as the record of what an agent has had is kept today, 
 | A stale local `main` leaves the hook at `warn` | The review reads the base branch's tip and refuses. Its instruction says to fetch |
 | Codex on Windows sends a command TJ can't read | Then nothing is shipped and nothing recorded, so a repository there stays at `warn` until [#987](https://github.com/tjentic/tjentic/issues/987). The plain forms of both commands read the same |
 | A first push in a session that has had nothing gets many skills at once | As a first commit does today. Not measured beyond what [#815](https://github.com/tjentic/tjentic/pull/815) measured |
+| A hook that can't start, or never answers, lets the call through | The content then has no record, so its merge is refused. Claude can also be told to block such a call, with `onFailure`. It isn't: a `tj` that is missing or hangs would stop every edit and command, those that repair it too, and Codex has no such setting |
 | The hook is slow on a large branch | Two Git queries and a small file for each changed file. Past 20 seconds the call goes ahead unrecorded |
 | An agent writes a record itself | The same limit as the `review` status it could set |
 | A new always-on skill, or a renamed skill, at the base branch's pins | Each open pull request's session restarts once. That is the old-pins case working |
@@ -380,7 +396,7 @@ Each runs the real `tj hook` and `tj review` against a repository, a stand-in fo
 | 6 | A pull request that changes the gate's table and one other key, and one into a branch other than the default | Both held |
 | 7 | Each client's own call for `git push` and `tj review`, an app's chat, and a launch file written before this | The same stop. A native case stops a real Claude and a real Codex once at `git push` |
 
-Unit cases cover what `Unchecked::find` returns, what `only_sets` accepts, that the records read back each shipment, and each form of `git push` and `tj review` the reader places.
+Unit cases cover what `Unchecked::find` returns, what `only_sets_itself` accepts, that the records read back each shipment, and each form of `git push` and `tj review` the reader places.
 
 ---
 
@@ -404,12 +420,12 @@ One pull request, in this order. Each step builds and passes, and needs the one 
 
 | Step | What | State | Cases |
 | --- | --- | --- | --- |
-| 1 | `Content`, and the two Git listings | Not started | Unit |
-| 2 | `Records` | Not started | Unit |
-| 3 | The hook: what it keeps for each agent, the launch's always-on skills, and the hook for any session with a skill | Not started | The hook cases |
-| 4 | The reader's `ships` and the shipping step | Not started | The hook cases |
-| 5 | The gate's table, `Unchecked`, `only_sets` and the check in `tj review` | Not started | The review cases |
-| 6 | The native cases and the docs | Not started | The rest |
+| 1 | `Content`, and the two Git listings | Done | Unit |
+| 2 | `Records` | Done | Unit |
+| 3 | The hook: what it keeps for each agent, the launch's always-on skills, and the hook for any session with a skill | Done | The hook cases |
+| 4 | The reader's `ships` and the shipping step | Done | The hook cases |
+| 5 | The gate's table, `Unchecked`, `only_sets_itself` and the check in `tj review` | Done | The review cases |
+| 6 | The native cases and the docs | Done | The rest |
 
 The pull request that turns this repository to `refuse` is a second one, after step 3 of [Running it](#8-running-it).
 
@@ -421,17 +437,17 @@ The pull request that turns this repository to `refuse` is a second one, after s
 <summary>Rust design checklist</summary>
 
 - **Crates.** Unchanged: one package.
-- **Modules.** `domain/standards/content.rs` owns what one file of a commit is. `gates/skills/unchecked.rs` owns the rule at both steps, and `gates/skills/unchecked/records.rs` the records folder. `agents/hook.rs` and `cli/review.rs` only ask it.
-- **Visibility.** `Content`, `Records`, `Unchecked`, `Lack` and `only_sets` are exported, as the other gates' types are, since `cli/` is the binary. `Worktree::shipped` is `pub(crate)`.
+- **Modules.** `domain/standards/content.rs` owns what one file of a commit is. `gates/skills/unchecked.rs` owns the rule, its `shipping.rs` and `merging.rs` what each step asks of it, and its `records.rs` the records folder. `agents/hook.rs` and `cli/review.rs` only ask it, so a caller other than a hook can too.
+- **Visibility.** `Content`, `Records`, `Unchecked`, `Lack` and `only_sets_itself` are exported, as the other gates' types are, since `cli/` is the binary. `Worktree::ahead` is `pub(crate)`.
 - **Wiring.** `main` passes the state folder, as it does to the hook today. The only clock read is the records' own ageing.
 - **Names.** `content::Content`, `records::Records`, `unchecked::Unchecked`, `unchecked::Lack`: each, read at its call site, names its subject.
 - **Values.** `Content` has no invariant beyond its parts: private fields, getters and a plain constructor.
 - **Entities, aggregates, state, events.** None.
-- **Behaviour.** Listing a branch's files belongs to `Worktree`, a pull request's to `Detached`, adding and reading to `Records`, finding and holding to `Unchecked`. `only_sets` compares two texts and has no receiver.
+- **Behaviour.** Listing a branch's files belongs to `Worktree`, a pull request's to `Detached`, adding and reading to `Records`, finding and holding to `Unchecked`. `only_sets_itself` compares two commits' settings and has no receiver.
 - **Ports.** None: the records are one folder with one implementation, and tests use a real temporary folder.
 - **Wire and row types.** A record is lines of text, read and written only by `Records`. The launch's file gains a list of names that defaults to empty. No domain type gains serde.
 - **Storage.** Not a database, so no persistence plugin, transaction or migration.
-- **Error enums.** `ShippedError` for the branch's listing and `RecordError` for the records, each naming the path with its cause as source. The hook maps both into its own error, and the review turns the gate's refusal into `anyhow` at `cli/`.
+- **Error enums.** `AheadError` for the branch's listing, `ContentsError` for a pull request's and `RecordError` for the records, each naming the path with its cause as source. The hook maps both into its own error, and the review turns the gate's refusal into `anyhow` at `cli/`.
 - **Panics.** None.
 - **Crates compared.** None added. A record's file is named with `uuid`'s v5, as the hook does, and the two texts are compared with `toml`, which `gates.rs` uses.
 - **Tests.** As [section 7](#7-the-tests): integration cases through the compiled `tj`, on real temporary repositories and folders.
@@ -441,8 +457,6 @@ The pull request that turns this repository to `refuse` is a second one, after s
 
 ---
 
-## 11. Open questions
+## 11. What isn't verified
 
-- [ ] Whether the [requirements](requirements.md) and this page's high-level design are accepted (owner: Tommy)
-
-Not verified: the size of a refusal that carries every Rust skill at once, beyond what #815 measured; whether a client can drop a given skill's text without a compaction; whether a client tells the hook of a subagent's compaction; and what Codex on Windows sends as a command. Code read on `main` at `916397d2` with #1044's working change, 2 Jan 2027.
+The size of a refusal that carries every Rust skill at once, beyond what #815 measured; whether a client can drop a given skill's text without a compaction; whether a client tells the hook of a subagent's compaction; and what Codex on Windows sends as a command. Code read on `main` at `916397d2` with #1044's working change, 2 Jan 2027.

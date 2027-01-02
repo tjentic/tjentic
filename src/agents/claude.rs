@@ -733,7 +733,7 @@ mod tests {
             replica::{Generation, Replica},
         },
         session::Title,
-        standards::{Skills, coverage::Coverage},
+        standards::{Skill, Skills, coverage::Coverage},
     };
 
     const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -913,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_that_covers_something_adds_tj_s_hook_which_no_skill_leaves_out() {
+    fn a_session_with_a_skill_of_either_kind_gets_tj_s_hook_and_one_with_none_does_not() {
         let rig = Rig::new("");
         let mut start = rig.start(Conversation::New);
         let hooks = |start: &Start| {
@@ -922,9 +922,14 @@ mod tests {
             settings.get("hooks").cloned()
         };
         assert_eq!(hooks(&start), None);
+        let notes = TagName::parse("notes").unwrap();
+        let house = Skill::new(notes.clone(), "house".to_owned(), "x".to_owned());
+        start.always_on = Skills::new([house.unwrap()]);
+        let with_always_on = hooks(&start).expect("a hook");
+        start.always_on = Skills::new([]);
         start.listed = vec![
             Listed::new(
-                TagName::parse("notes").unwrap(),
+                notes,
                 "pages".to_owned(),
                 rig.path("pages/SKILL.md"),
                 Coverage::parse(["docs/**"], []).unwrap(),
@@ -934,6 +939,7 @@ mod tests {
 
         let hooks = hooks(&start).unwrap();
 
+        assert_eq!(with_always_on, hooks);
         let file = rig.path("scratch").join("skills.json");
         let run = json!([{
             "type": "command",
@@ -950,7 +956,10 @@ mod tests {
                     "hooks": run,
                 }],
                 "PostCompact": [{ "hooks": run }],
-                "SessionStart": [{ "matcher": "fork", "hooks": run }],
+                "SessionStart": [
+                    { "matcher": "fork", "hooks": run },
+                    { "matcher": "compact", "hooks": run },
+                ],
             })
         );
         assert!(file.exists());

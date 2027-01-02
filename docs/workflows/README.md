@@ -296,6 +296,7 @@ A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a sec
 
 - `gh` isn't signed in, the head GitHub reports still differs from the fetched one after 15 seconds of reading again, or the pull request is closed or merged.
 - The pull request changes nothing against its base branch's tip.
+- It changes a file that no agent holding its skills wrote or checked, where the repository [refuses that](../project-standards/README.md#skills-before-a-merge).
 - Its newest record was written by a newer `tj`.
 
 Ctrl-C, closing the terminal or a `SIGTERM`, unless [another session's agent](../sessions/README.md#what-an-agent-can-do-to-other-sessions) sent it, stops the passes and sets `error`. When TJ can't post the comment, it sets `error` and prints the whole comment in the terminal, so its findings aren't lost, and says why:

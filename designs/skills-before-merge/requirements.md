@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 2 Jan 2027 |
+| Status | Accepted 2 Jan 2027 |
 | Level | Full: it changes what the review gate lets merge |
 | Item | [#1056](https://github.com/tjentic/tjentic/issues/1056) |
 | Design | [The design](design.md) |
@@ -102,11 +102,5 @@ Full. It builds a refusal in `tj review`, a stop at two more of an agent's steps
 
 - [#1056](https://github.com/tjentic/tjentic/issues/1056), the item. [#815](https://github.com/tjentic/tjentic/pull/815), the gate before a step. [#1044](https://github.com/tjentic/tjentic/issues/1044), skills lost at a compaction. [#781](https://github.com/tjentic/tjentic/issues/781), on what TJ should force instead of asking.
 - [The review gate's requirements](../review-gate/requirements.md), whose requirement 6 says merging is never blocked with no way to pass.
-
----
-
-## 8. Open questions
-
-- [ ] Whether these requirements and the [design](design.md)'s high-level design are accepted (owner: Tommy)
 
 Sources: #1056 and its comments, #815, #1044 and #781, read 2 Jan 2027.

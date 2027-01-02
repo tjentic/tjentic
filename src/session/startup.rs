@@ -1051,9 +1051,9 @@ impl Preparation<'_> {
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
             .collect::<Result<Vec<_>, _>>()?;
         let listing = skills.iter().map(|skills| skills.listing).sum();
-        let covered = skills
+        let listed = skills
             .iter()
-            .flat_map(|skills| skills.covered.clone())
+            .flat_map(|skills| skills.listed.clone())
             .collect();
         let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
         let notes = notes::brief(
@@ -1092,7 +1092,7 @@ impl Preparation<'_> {
             managed: prepared.managed,
             vouched,
             always_on,
-            covered,
+            listed,
             listing,
             personal,
             notes,
@@ -1509,10 +1509,7 @@ impl Opened {
             title: self.naming.words.clone(),
             item: None,
             parent,
-            copy_of: match ready.start.conversation {
-                Conversation::Fork(original) => Some(original),
-                Conversation::New | Conversation::Resume(_) => None,
-            },
+            copy_of: ready.start.conversation.original(),
         };
         let record = Launch::start(self.launch, placement, tab.wrapper, Utc::now());
         let mut conversation = screen.conversation;

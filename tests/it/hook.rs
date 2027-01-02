@@ -1,6 +1,7 @@
 //! `tj hook` as a client runs it: a call on standard input, and its answer on standard output.
 
 use std::{
+    ffi::OsString,
     fs,
     io::{BufRead as _, BufReader, Write as _},
     path::{Path, PathBuf},
@@ -17,9 +18,10 @@ use tj::{
     agents::hook::{self, Carrier, Launch},
     domain::{
         client::Client,
+        session::Handle,
         standards::{
             TagName,
-            coverage::{Coverage, Covered},
+            coverage::{Coverage, Listed},
         },
     },
 };
@@ -50,11 +52,14 @@ impl Session {
         let skills = vec![
             session.skill("pages", &["docs/**/*.md"], &[]),
             session.skill("commits", &[], &["git commit"]),
+            session.skill("reports", &[], &[]),
+            session.skill("unopened", &[], &[]),
         ];
         let launch = Launch {
             client: Client::Claude,
             folder: session.repository(),
             skills,
+            copy_of: None,
         };
         launch.write(&session.scratch()).unwrap();
         session
@@ -83,7 +88,7 @@ impl Session {
     }
 
     /// The skill `name`, whose file holds its text.
-    fn skill(&self, name: &str, files: &[&str], commands: &[&str]) -> Covered {
+    fn skill(&self, name: &str, files: &[&str], commands: &[&str]) -> Listed {
         let folder = self.root.path().join("skills").join(name);
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("SKILL.md");
@@ -93,7 +98,7 @@ impl Session {
         )
         .unwrap();
         let coverage = Coverage::parse(files.iter().copied(), commands.iter().copied()).unwrap();
-        Covered::new(
+        Listed::new(
             TagName::parse("notes").unwrap(),
             name.to_owned(),
             file,
@@ -123,8 +128,13 @@ impl Session {
 
     /// `tj hook`, given `input`.
     fn start(&self, variables: &[(&str, &str)], carrier: Carrier, input: &Value) -> Child {
+        let arguments = hook::arguments(carrier, &self.scratch());
+        self.run(&arguments, variables, input)
+    }
+
+    fn run(&self, arguments: &[OsString], variables: &[(&str, &str)], input: &Value) -> Child {
         let mut child = super::tj(self.root.path())
-            .args(hook::arguments(carrier, &self.scratch()))
+            .args(arguments)
             .envs(variables.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -174,6 +184,24 @@ impl Session {
                 reason.contains(&tag) && reason.contains(&format!("The text of {name}."))
             })
             .collect()
+    }
+
+    /// What the client tells its hook as `conversation` starts from `source`.
+    fn starts(&self, conversation: &str, source: &str) -> Value {
+        json!({
+            "session_id": conversation,
+            "cwd": self.repository(),
+            "hook_event_name": "SessionStart",
+            "source": source,
+        })
+    }
+
+    /// What `conversation` is given back once it is compacted.
+    fn given_back(&self, conversation: &str) -> Option<String> {
+        let said = self.says(Carrier::Context, &self.starts(conversation, "compact"))?;
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["hookEventName"], "SessionStart");
+        Some(said["additionalContext"].as_str().unwrap().to_owned())
     }
 
     fn page(&self) -> Value {
@@ -258,6 +286,7 @@ fn a_tool_of_tj_s_counts_as_its_command() {
         client: Client::Claude,
         folder: session.repository(),
         skills: vec![session.skill("pages", &[], &["tj item create"])],
+        copy_of: None,
     };
     launch.write(&session.scratch()).unwrap();
 
@@ -303,6 +332,36 @@ fn a_skill_read_in_the_call_that_needs_it_or_in_one_that_is_stopped_is_still_unr
 }
 
 #[cfg(unix)]
+#[test]
+fn a_script_an_agent_saved_is_stopped_for_what_it_writes_when_it_is_run_by_name() {
+    let session = Session::new("refuse");
+    let tools = session.root.path().join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    let writes = "open('docs/page.md', 'w').write('x')\n";
+    let run = |name: &str| {
+        let file = tools.join(name).to_str().unwrap().replace('\\', "/");
+        json!({ "command": format!("python3 '{file}' --all") })
+    };
+    let saves = json!({ "file_path": tools.join("saved.py"), "content": writes });
+
+    assert_eq!(session.stopped_for(Some("a1"), "Write", &saves), [""; 0]);
+    for name in ["saved.py", "other.py"] {
+        fs::write(tools.join(name), writes).unwrap();
+    }
+
+    // Whichever agent saved it, the one that runs it is the one that needs the skill.
+    assert_eq!(session.stopped("Bash", &run("saved.py")), ["pages"]);
+    assert_eq!(session.stopped("Bash", &run("saved.py")), [""; 0]);
+    assert_eq!(
+        session.stopped_for(Some("a2"), "Bash", &run("other.py")),
+        [""; 0],
+        "no agent saved it"
+    );
+    let at_once = format!("cat > edit.py <<'EOF'\n{writes}EOF\npython3 edit.py");
+    let at_once = json!({ "command": at_once });
+    assert_eq!(session.stopped_for(Some("a3"), "Bash", &at_once), ["pages"]);
+}
+
 #[test]
 fn a_write_through_a_link_counts_under_both_names() {
     let session = Session::new("refuse");
@@ -351,6 +410,123 @@ fn a_compaction_forgets_what_that_agent_had() {
 
     assert_eq!(session.stopped_for(Some("a1"), "Write", &page), [""; 0]);
     assert_eq!(session.stopped("Write", &page), ["pages"]);
+}
+
+#[test]
+fn a_compaction_gives_back_what_was_opened_whichever_of_its_events_comes_first() {
+    for start_comes_first in [true, false] {
+        let session = Session::new("refuse");
+        session.stopped("Write", &session.page());
+        session.stopped("Skill", &json!({ "skill": "notes:reports" }));
+        let compacted = json!({
+            "session_id": CONVERSATION,
+            "cwd": session.repository(),
+            "hook_event_name": "PostCompact",
+            "trigger": "auto",
+        });
+
+        for _ in 0..2 {
+            let mut given = None;
+            for starts in [start_comes_first, !start_comes_first] {
+                if starts {
+                    given = session.given_back(CONVERSATION);
+                } else {
+                    assert_eq!(session.says(Carrier::Context, &compacted), None);
+                }
+            }
+
+            let given = given.expect("the opened skill is given back");
+            assert!(given.contains("The text of reports."), "{given}");
+            // The steps the others cover bring their text, and nobody opened the last.
+            for other in ["pages", "commits", "unopened"] {
+                assert!(!given.contains(&format!("The text of {other}.")), "{given}");
+            }
+            assert_eq!(session.stopped("Write", &session.page()), ["pages"]);
+        }
+    }
+}
+
+#[test]
+fn claude_gets_long_skills_back_whole_in_parts_it_does_not_cut() {
+    let session = Session::new("refuse");
+    let line = |skill: &str, number: usize| format!("{skill} {number}: un café, 一杯茶, 🫖.");
+    let names = ["reports", "letters"];
+    let skills = names.map(|name| {
+        let skill = session.skill(name, &[], &[]);
+        let text: Vec<_> = (0..700).map(|number| line(name, number)).collect();
+        fs::write(skill.file(), text.join("\n")).unwrap();
+        skill
+    });
+    let launch = Launch {
+        client: Client::Claude,
+        folder: session.repository(),
+        skills: skills.to_vec(),
+        copy_of: None,
+    };
+    launch.write(&session.scratch()).unwrap();
+    for name in names {
+        session.stopped("Skill", &json!({ "skill": format!("notes:{name}") }));
+    }
+
+    let compacted = session.starts(CONVERSATION, "compact");
+    let parts: Vec<String> = (0..launch.parts())
+        .map(|part| {
+            let arguments = hook::part_arguments(Carrier::Reason, &session.scratch(), part);
+            let child = session.run(&arguments, &[], &compacted);
+            let output = child.wait_with_output().unwrap();
+            let said: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let text = said["hookSpecificOutput"]["additionalContext"].as_str();
+            text.unwrap().to_owned()
+        })
+        .collect();
+
+    assert!(parts.len() > 1);
+    for part in &parts {
+        assert!(part.encode_utf16().count() <= 10_000, "Claude cuts it");
+    }
+    let lines: Vec<&str> = parts.iter().flat_map(|part| part.lines()).collect();
+    for name in names {
+        for number in 0..700 {
+            let line = line(name, number);
+            assert_eq!(
+                lines.iter().filter(|given| **given == line).count(),
+                1,
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_copy_of_a_conversation_is_given_back_what_the_original_opened_before_it() {
+    const COPY: &str = "019a0000-0000-7000-8000-00000000000b";
+    const ANOTHER: &str = "019a0000-0000-7000-8000-00000000000c";
+    let session = Session::new("refuse");
+    session.stopped("Skill", &json!({ "skill": "notes:reports" }));
+    let skills = ["reports", "unopened"].map(|name| session.skill(name, &[], &[]));
+    let launch = Launch {
+        client: Client::Claude,
+        folder: session.repository(),
+        skills: skills.to_vec(),
+        copy_of: Some(Handle::new(Client::Claude, CONVERSATION.parse().unwrap())),
+    };
+    launch.write(&session.scratch()).unwrap();
+
+    assert_eq!(
+        session.says(Carrier::Context, &session.starts(COPY, "fork")),
+        None
+    );
+    session.stopped("Skill", &json!({ "skill": "notes:unopened" }));
+
+    let given = session.given_back(COPY).expect("it is given back");
+    assert!(given.contains("The text of reports."), "{given}");
+    assert!(!given.contains("The text of unopened."), "{given}");
+    // One that starts anew in the same launch, as after `/clear`, has the text of neither.
+    assert_eq!(
+        session.says(Carrier::Context, &session.starts(ANOTHER, "clear")),
+        None
+    );
+    assert_eq!(session.given_back(ANOTHER), None);
 }
 
 #[test]

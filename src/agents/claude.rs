@@ -41,7 +41,7 @@ use crate::{
             Conversation, Handle, Screen, Start, ports,
             restart::{self, Activity, ELSEWHERE},
         },
-        standards::{SkillNameError, Skills, TagName, TwiceError, coverage::Covered},
+        standards::{SkillNameError, Skills, TagName, TwiceError, coverage::Listed},
         subagent as subagents,
     },
     escape::StrExt as _,
@@ -295,56 +295,68 @@ impl Driver {
     /// each personal plugin from another marketplace read from Claude's own install of it, and how
     /// many characters Claude's skill list spends on every skill, theirs included. Every skill but
     /// the always-on ones reaches the session, and its subagents, in that list.
-    fn skills(&self, start: &Start) -> Result<(String, Vec<Covered>, usize), StartError> {
+    fn skills(&self, start: &Start) -> Result<(String, Vec<Listed>, usize), StartError> {
         let mut always_on = start.always_on.clone();
-        let mut covered = start.covered.clone();
+        let mut listed = start.listed.clone();
         let listing = start.listing
             + Self::add_personal(
                 &self.profile,
                 &start.folder,
                 &start.personal,
                 &mut always_on,
-                &mut covered,
+                &mut listed,
             )?;
-        Ok((always_on.to_string(), covered, listing))
+        Ok((always_on.to_string(), listed, listing))
     }
 
-    /// Give `settings`, those of `--settings`, TJ's hook when `covered`, the skills that say what
-    /// they cover, holds any. Claude runs it beside the user's own on each tool in [`HOOKED`] and
-    /// of TJ's own that [`hook::TOOLS`] names, and after a compaction.
+    /// Give `settings`, those of `--settings`, TJ's hook when `listed`, the skills that aren't
+    /// always on, holds any. Claude runs it beside the user's own on each tool in [`HOOKED`] and
+    /// of TJ's own that [`hook::TOOLS`] names, after a compaction, and as a copy of a conversation
+    /// starts.
     fn add_hook(
         &self,
         start: &Start,
-        covered: Vec<Covered>,
+        listed: Vec<Listed>,
         settings: &mut Value,
     ) -> Result<(), StartError> {
-        if covered.is_empty() {
+        if listed.is_empty() {
             return Ok(());
         }
         let launch = Launch {
             client: Client::Claude,
             folder: start.folder.clone(),
-            skills: covered,
+            skills: listed,
+            copy_of: start.conversation.original(),
         };
         launch.write(&start.scratch)?;
-        let mut arguments = Vec::new();
-        for argument in hook::arguments(Carrier::Reason, &start.scratch) {
-            let argument = Path::new(&argument)
-                .text()
-                .map_err(StartError::HookFolder)?;
-            arguments.push(argument.to_owned());
+        let run = |words: Vec<OsString>| -> Result<Value, StartError> {
+            let mut arguments = Vec::new();
+            for word in words {
+                let word = Path::new(&word).text().map_err(StartError::HookFolder)?;
+                arguments.push(word.to_owned());
+            }
+            Ok(json!({
+                "type": "command",
+                "command": self.tj,
+                "args": arguments,
+                "timeout": hook::TIMEOUT,
+            }))
+        };
+        // Claude takes too little from one hook to hold every skill, so each gives a part.
+        let parts = (0..launch.parts())
+            .map(|part| run(hook::part_arguments(Carrier::Reason, &start.scratch, part)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let run = [run(hook::arguments(Carrier::Reason, &start.scratch).into())?];
+        let mut starts = vec![json!({ "matcher": "fork", "hooks": run })];
+        if !parts.is_empty() {
+            starts.push(json!({ "matcher": "compact", "hooks": parts }));
         }
-        let run = json!([{
-            "type": "command",
-            "command": self.tj,
-            "args": arguments,
-            "timeout": hook::TIMEOUT,
-        }]);
         let own = hook::TOOLS.iter().map(|(tool, _)| *tool);
         let tools: Vec<&str> = HOOKED.into_iter().chain(own).collect();
         settings["hooks"] = json!({
             "PreToolUse": [{ "matcher": tools.join("|"), "hooks": run }],
             "PostCompact": [{ "hooks": run }],
+            "SessionStart": starts,
         });
         Ok(())
     }
@@ -354,7 +366,7 @@ impl Driver {
         folder: &Path,
         personal: &[Identity],
         always_on: &mut Skills,
-        covered: &mut Vec<Covered>,
+        listed: &mut Vec<Listed>,
     ) -> Result<usize, StartError> {
         if personal.is_empty() {
             return Ok(0);
@@ -380,7 +392,7 @@ impl Driver {
                     source: Box::new(source),
                 })?;
             listing += found.listing;
-            always_on.join(covered, found.always_on, found.covered)?;
+            always_on.join(listed, found.always_on, found.listed)?;
         }
         Ok(listing)
     }
@@ -578,7 +590,7 @@ impl Driver {
             })?;
             Ok::<_, StartError>(file.into_os_string())
         };
-        let (always_on, covered, listing) = self.skills(start)?;
+        let (always_on, listed, listing) = self.skills(start)?;
         let instructions = Self::instructions(&hints, start, &always_on);
         arguments.push("--append-system-prompt-file".into());
         arguments.push(write("instructions.md", &instructions)?);
@@ -598,7 +610,7 @@ impl Driver {
             arguments.push(monitor.into_os_string());
         }
         let mut settings = self.settings(start, listing)?;
-        self.add_hook(start, covered, &mut settings)?;
+        self.add_hook(start, listed, &mut settings)?;
         arguments.push("--settings".into());
         arguments.push(settings.to_string().into());
         arguments.push("--mcp-config".into());
@@ -760,7 +772,7 @@ mod tests {
                 managed: Managed::new(Some("acme".to_owned()), BTreeSet::from(["left".to_owned()])),
                 vouched: true,
                 always_on: Skills::new([]),
-                covered: Vec::new(),
+                listed: Vec::new(),
                 listing: 12_000,
                 personal: Vec::new(),
                 notes: Some(Briefing {
@@ -906,8 +918,8 @@ mod tests {
             settings.get("hooks").cloned()
         };
         assert_eq!(hooks(&start), None);
-        start.covered = vec![
-            Covered::new(
+        start.listed = vec![
+            Listed::new(
                 TagName::parse("notes").unwrap(),
                 "pages".to_owned(),
                 rig.path("pages/SKILL.md"),
@@ -934,6 +946,7 @@ mod tests {
                     "hooks": run,
                 }],
                 "PostCompact": [{ "hooks": run }],
+                "SessionStart": [{ "matcher": "fork", "hooks": run }],
             })
         );
         assert!(file.exists());

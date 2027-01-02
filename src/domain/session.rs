@@ -26,7 +26,7 @@ use super::{
     note::Briefing,
     plugin::{Identity, Managed, replica::Replica},
     slug::{self, Slug},
-    standards::{Skills, coverage::Covered},
+    standards::{Skills, coverage::Listed},
     tracker::Reference,
 };
 use ports::{ProcessTableError, Processes};
@@ -1121,6 +1121,16 @@ pub enum Conversation {
     Fork(Handle),
 }
 
+impl Conversation {
+    /// The one it is a copy of.
+    pub(crate) fn original(self) -> Option<Handle> {
+        match self {
+            Self::Fork(original) => Some(original),
+            Self::New | Self::Resume(_) => None,
+        }
+    }
+}
+
 /// What a launch opens a client's own screen with: the conversation, the folder it starts in,
 /// and what TJ loads into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1144,9 +1154,9 @@ pub struct Start {
     /// Every other skill reaches the session, and its subagents, through the client's own
     /// skill list.
     pub always_on: Skills,
-    /// The selected plugins' skills that say what they cover, which TJ's hook puts in front of an
-    /// agent before a step they cover.
-    pub covered: Vec<Covered>,
+    /// The selected plugins' other skills. TJ's hook puts one in front of an agent before a step it
+    /// covers, and gives the agent back one it opened after a compaction.
+    pub listed: Vec<Listed>,
     /// At most how many characters Claude's skill list spends on the selected plugins' skills,
     /// each skill's name and the most of its description Claude may list.
     pub listing: usize,

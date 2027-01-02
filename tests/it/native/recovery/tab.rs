@@ -144,6 +144,19 @@ impl<'a> Tab<'a> {
         self.rests();
     }
 
+    /// Compact the conversation.
+    pub(super) fn compacts(&self) {
+        let asked = || self.model.requests().len();
+        let before = asked();
+        self.types("/compact");
+        self.repeats("the model was never asked for a summary", || {
+            thread::sleep(Duration::from_millis(500));
+            self.terminal.press("\r");
+            within(TAKES, || asked() > before)
+        });
+        self.rests();
+    }
+
     /// Send `prompt`, and wait for the turn it starts to begin.
     pub(super) fn send(&self, prompt: &str) {
         let asked = || self.model.times_asked(prompt);

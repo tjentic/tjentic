@@ -3,8 +3,9 @@
 
 use super::{
     super::{
+        super::plugins::codex_file,
         occurrences,
-        skills::{LAST, github, project},
+        skills::{LAST, REPORTS_LAST, UNOPENED_LAST, github, project},
     },
     App, Model, Profile, install,
 };
@@ -65,6 +66,17 @@ impl User {
         let requests = self.model.requests();
         let given = requests.iter().map(|request| occurrences(request, LAST));
         given.max()
+    }
+
+    /// Checks that the model got the opened skill whole with `prompt`, which followed a compaction,
+    /// and not the one nobody opened.
+    fn check_given_back(&self, prompt: &str) {
+        let request = self
+            .model
+            .request_with(prompt)
+            .expect("the prompt is asked");
+        assert_eq!(occurrences(&request, REPORTS_LAST), 1, "{request}");
+        assert_eq!(occurrences(&request, UNOPENED_LAST), 0);
     }
 
     fn write_with_claude(&self) -> String {
@@ -289,4 +301,72 @@ fn a_codex_chat_that_opened_without_a_hook_reports_the_skills_it_can_not_check()
     let report = user.profile.tj(&user.project, &["report"]);
     let report = String::from_utf8(report.stdout).unwrap();
     assert!(report.contains("opened without TJ's hook"), "{report}");
+}
+
+#[test]
+#[ignore = "runs the pinned Claude Code"]
+fn a_claude_chat_has_the_skill_it_opened_again_after_it_is_resumed_and_compacts() {
+    let user = User::new();
+    let id = Uuid::new_v4();
+    let session = id.to_string();
+    let open = |how: &str| {
+        let mut args = vec!["-p", "--input-format", "stream-json", "--verbose"];
+        args.extend(["--output-format", "stream-json", "--allowedTools=Skill"]);
+        args.extend([how, &session]);
+        user.open("claude", &args)
+    };
+    let ask = |app: &mut App, prompt: &str| {
+        app.send(
+            &json!({"type":"user","session_id":id,"parent_tool_use_id":null,
+            "message":{"role":"user","content":prompt}}),
+        );
+        let done = app.until(|message| message["type"] == "result");
+        assert_eq!(done["is_error"], false, "{done}");
+    };
+    let mut app = open("--session-id");
+    user.model
+        .call_claude("Skill", json!({"skill": "notes:reports"}));
+    user.model.only_when_asked("Open the skill.");
+    ask(&mut app, "Open the skill.");
+    drop(app);
+
+    let mut app = open("--resume");
+    for prompt in ["Say hello.", "Say it again."] {
+        ask(&mut app, "/compact");
+        ask(&mut app, prompt);
+        user.check_given_back(prompt);
+    }
+}
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_codex_chat_and_its_copy_have_the_skill_it_opened_again_after_each_compacts() {
+    let user = User::new();
+    let mut app = user.open("codex", &["app-server"]);
+    app.initialize();
+    let id = thread(&mut app, "thread/start", &user.project, None);
+    app.turn(&id, "Say hello first.");
+    let request = user.model.request_with("Say hello first.").unwrap();
+    let file = codex_file(&request, "reports");
+    let read = json!({"cmd": format!("cat '{file}'")});
+    user.model.call_codex(None, "exec_command", read);
+    user.model.only_when_asked("Open the skill.");
+    app.turn(&id, "Open the skill.");
+    drop(app);
+
+    let mut app = user.open("codex", &["app-server"]);
+    app.initialize();
+    let compacts = |app: &mut App, id: &Value, prompt: &str| {
+        app.call("thread/compact/start", &json!({"threadId":id}));
+        app.until(|message| message["method"] == "turn/completed");
+        app.turn(id, prompt);
+        user.check_given_back(prompt);
+    };
+    thread(&mut app, "thread/resume", &user.project, Some(&id));
+    for prompt in ["Say hello.", "Say it again."] {
+        compacts(&mut app, &id, prompt);
+    }
+    let copy = thread(&mut app, "thread/fork", &user.project, Some(&id));
+    app.turn(&copy, "Say it as a copy.");
+    compacts(&mut app, &copy, "Say it as a compacted copy.");
 }

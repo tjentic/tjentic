@@ -20,7 +20,9 @@ use brush_parser::{
     word::{self, Parameter, ParameterExpr, TildeExpr, WordPiece, WordPieceWithSource},
 };
 
-use crate::{domain::standards::step::StrExt as _, worktree::PathExt as _};
+use easy_ext::ext;
+
+use crate::{domain::standards::step::StrExt as ProgramExt, worktree::PathExt as _};
 
 /// A word of a command, or `None` where only the shell could tell it.
 pub type Word = Option<String>;
@@ -89,10 +91,19 @@ fn resolved(folder: Option<&Path>, word: &str) -> Option<PathBuf> {
 
 impl Reading {
     /// Read `command` as Bash would run it in `folder`, for the user whose home is `home`. A
-    /// command that isn't Bash is only [`Self::unread`].
-    pub fn of(command: &str, folder: &Path, home: Option<&Path>) -> Self {
+    /// command that isn't Bash is only [`Self::unread`]. A script it runs by name is read too, where
+    /// `scripts` gives the text of that file or the command itself saves it.
+    pub fn of(
+        command: &str,
+        folder: &Path,
+        home: Option<&Path>,
+        scripts: &dyn Fn(&Path) -> Option<String>,
+    ) -> Self {
         let mut reader = Reader {
             home,
+            scripts,
+            saved: HashMap::new(),
+            running: Vec::new(),
             started: folder,
             made: HashSet::new(),
             begun: HashSet::new(),
@@ -169,6 +180,11 @@ impl Scope {
 
 struct Reader<'a> {
     home: Option<&'a Path>,
+    scripts: &'a dyn Fn(&Path) -> Option<String>,
+    /// The text of each file the command saves from its own, and of each script read so far.
+    saved: HashMap<PathBuf, String>,
+    /// The scripts being read, so one that runs itself is read once.
+    running: Vec<PathBuf>,
     /// The folder the text starts in.
     started: &'a Path,
     /// The folders the text makes.
@@ -377,6 +393,7 @@ impl Reader<'_> {
 
     fn simple(&mut self, command: &SimpleCommand) {
         self.left = self.left.saturating_sub(1);
+        let before = self.reading.writes.len();
         let mut input = None;
         let mut words = Vec::new();
         let mut assigned = Vec::new();
@@ -429,6 +446,16 @@ impl Reader<'_> {
             self.scope.variables.extend(assigned);
         }
         self.run(&words, input.as_deref());
+        let copies = match words.as_slice() {
+            [Some(cat)] => cat == "cat",
+            [Some(tee), ..] => tee == "tee",
+            _ => false,
+        };
+        if let Some(text) = input.filter(|_| copies) {
+            let files = self.reading.writes[before..].iter();
+            self.saved
+                .extend(files.map(|file| (file.clone(), text.clone())));
+        }
     }
 
     /// The variable an assignment sets, and its value.
@@ -763,6 +790,20 @@ impl Letters {
     }
 }
 
+/// The text of a script.
+#[ext(StrExt)]
+impl str {
+    /// The program its first line names to run it, or the shell, which runs one that names none.
+    fn interpreter(&self) -> &str {
+        let line = self.lines().next().and_then(|line| line.strip_prefix("#!"));
+        let words = line.unwrap_or("sh").split_whitespace();
+        let mut programs = words.map(ProgramExt::program);
+        programs
+            .find(|word| *word != "env" && !word.starts_with('-'))
+            .unwrap_or("sh")
+    }
+}
+
 /// The files an `apply_patch` patch adds, updates, deletes or moves to.
 fn patched(patch: &str) -> impl Iterator<Item = &str> {
     const HEADERS: [&str; 4] = [
@@ -909,6 +950,11 @@ impl Reader<'_> {
                 }
             }
             "bash" | "sh" | "zsh" | "dash" => self.shell(arguments, input),
+            "source" | "." => {
+                if let Some(Some(file)) = arguments.first() {
+                    self.saved(file, Self::text);
+                }
+            }
             "tee" => self.write_each(operands(arguments, |_| false)),
             "touch" => self.write_each(operands(arguments, |option| {
                 matches!(option, "-d" | "-r" | "-t")
@@ -950,6 +996,11 @@ impl Reader<'_> {
                 {
                     let folder = wrapper.folder.and_then(|folder| value(own, folder));
                     self.within(folder, |reader| reader.run(command, input));
+                } else if program.contains('/') {
+                    self.saved(program, |reader, text| match text.interpreter() {
+                        "bash" | "sh" | "zsh" | "dash" => reader.subshell(text, arguments),
+                        name => reader.code(name, text),
+                    });
                 }
             }
         }
@@ -982,26 +1033,62 @@ impl Reader<'_> {
         };
     }
 
-    /// A shell of its own, whose commands are the word after `-c`, or its input without a script.
+    /// Do `read` with the text of the script `file`, where that is known and it isn't being read.
+    fn saved(&mut self, file: &str, read: impl FnOnce(&mut Self, &str)) {
+        let Some(path) = self.scope.path(file) else {
+            return;
+        };
+        if self.running.contains(&path) {
+            return;
+        }
+        let known = self.saved.get(&path).cloned();
+        let Some(text) = known.or_else(|| (self.scripts)(&path)) else {
+            return;
+        };
+        self.saved.insert(path.clone(), text.clone());
+        self.running.push(path);
+        read(self, &text);
+        self.running.pop();
+    }
+
+    /// Read `text` as commands of a shell of its own, given `arguments`.
+    fn subshell(&mut self, text: &str, arguments: &[Word]) {
+        self.apart(|reader| {
+            reader.scope.functions.clear();
+            reader.scope.arguments = arguments.to_vec();
+            reader.text(text);
+        });
+    }
+
+    /// Write what `code`, for the interpreter `program`, writes.
+    fn code(&mut self, program: &str, code: &str) {
+        for file in scripted(program, code) {
+            self.write(Some(file));
+        }
+    }
+
+    /// A shell of its own, whose commands are the word after `-c`, its script's, or its input
+    /// without either.
     fn shell(&mut self, arguments: &[Word], input: Option<&str>) {
         let given = arguments.iter().position(|word| {
             word.as_deref()
                 .and_then(letters)
                 .is_some_and(|letters| letters.contains('c'))
         });
-        let text = match given {
-            Some(at) => operands(&arguments[at + 1..], |option| option == "-o")
-                .first()
-                .copied()
-                .flatten(),
-            None => input.filter(|_| operands(arguments, |option| option == "-o").is_empty()),
-        };
-        if let Some(text) = text {
-            self.apart(|reader| {
-                reader.scope.functions.clear();
-                reader.scope.arguments.clear();
-                reader.text(text);
-            });
+        let after = &arguments[given.map_or(0, |at| at + 1)..];
+        let named = operands(after, |option| option == "-o");
+        match (given, named.as_slice()) {
+            (Some(_), [Some(text), ..]) => self.subshell(text, &[]),
+            (None, []) => {
+                if let Some(text) = input {
+                    self.subshell(text, &[]);
+                }
+            }
+            (None, [Some(file), given @ ..]) => {
+                let given: Vec<Word> = given.iter().map(|word| word.map(str::to_owned)).collect();
+                self.saved(file, |reader, text| reader.subshell(text, &given));
+            }
+            _ => {}
         }
     }
 
@@ -1168,7 +1255,8 @@ impl Reader<'_> {
         }
     }
 
-    /// Python, Node, Ruby or Perl: the code after `-c` or `-e`, or its input without a script.
+    /// Python, Node, Ruby or Perl: the code after `-c` or `-e`, its script's, or its input without
+    /// either.
     fn script(&mut self, program: &str, arguments: &[Word], input: Option<&str>) {
         let letters = Letters::of(program);
         let mut before = "";
@@ -1188,14 +1276,20 @@ impl Reader<'_> {
         let code = match given {
             Some((at, "")) => arguments.get(at + 1).and_then(Option::as_deref),
             Some((_, beside)) => Some(beside),
-            None => input.filter(|_| {
-                let script = operands(arguments, |option| letters.takes_next(option));
-                // The code's own arguments follow a `-`.
-                script.first().is_none_or(|word| *word == Some("-"))
-            }),
+            None => {
+                let named = operands(arguments, |option| letters.takes_next(option));
+                match named.first() {
+                    // The code's own arguments follow a `-`.
+                    None | Some(Some("-")) => input,
+                    Some(None) => None,
+                    Some(Some(file)) => {
+                        return self.saved(file, |reader, text| reader.code(program, text));
+                    }
+                }
+            }
         };
-        for file in code.into_iter().flat_map(|code| scripted(program, code)) {
-            self.write(Some(file));
+        if let Some(code) = code {
+            self.code(program, code);
         }
     }
 }
@@ -1208,7 +1302,18 @@ mod tests {
     const WORK: &str = if cfg!(windows) { "C:\\work" } else { "/work" };
 
     fn read(command: &str) -> Reading {
-        Reading::of(command, Path::new(WORK), Some(Path::new(HOME)))
+        Reading::of(command, Path::new(WORK), Some(Path::new(HOME)), &|script| {
+            let name = script.strip_prefix(WORK).ok()?.to_str()?;
+            let text = match name {
+                "own.py" => "open('x.rs', 'w')",
+                "run.sh" => "echo > \"$1\"; git commit",
+                "again.sh" => "echo > x.rs; ./again.sh",
+                "tool" => "#!/usr/bin/env -S python3 -u\nopen('x.rs', 'w')",
+                "plain" => "echo > x.rs",
+                _ => return None,
+            };
+            Some(text.to_owned())
+        })
     }
 
     /// The paths `command` writes, those in the folder it starts in shown from there.
@@ -1358,6 +1463,40 @@ mod tests {
             ("python3 -c \"print('x.rs'.replace('.rs', ''))\"", &[]),
             ("python3 -c \"read('x.csv').rename(columns={})\"", &[]),
         ]);
+    }
+
+    #[test]
+    fn a_script_run_by_name_is_read_where_its_text_is_known() {
+        check(&[
+            ("python3 -u own.py --all", &["x.rs"]),
+            ("cd src && python3 ../own.py", &["src/x.rs"]),
+            ("bash -e run.sh y.rs", &["y.rs"]),
+            ("nice ./run.sh y.rs", &["y.rs"]),
+            ("source plain", &["x.rs"]),
+            ("cd src; . ../plain", &["src/x.rs"]),
+            ("./tool", &["x.rs"]),
+            ("./plain", &["x.rs"]),
+            ("bash again.sh", &["x.rs"]),
+            ("python3 other.py", &[]),
+            ("plain", &[]),
+            (
+                "cat > new.py <<'EOF'\nopen('x.rs', 'w')\nEOF\npython3 new.py",
+                &["new.py", "x.rs"],
+            ),
+            (
+                "tee new.sh <<'EOF'\necho > x.rs\nEOF\nchmod +x new.sh && ./new.sh",
+                &["new.sh", "x.rs"],
+            ),
+            (
+                "cat > own.py <<'EOF'\nprint('x.rs')\nEOF\npython3 own.py",
+                &["own.py"],
+            ),
+        ]);
+        assert_eq!(
+            runs("sh run.sh y.rs"),
+            ["sh run.sh y.rs", "echo", "git commit"]
+        );
+        assert_eq!(read("sh run.sh y.rs").commits, [Path::new(WORK)]);
     }
 
     #[test]

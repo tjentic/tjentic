@@ -35,7 +35,7 @@ use crate::{
             ports::{Driver as Port, Running},
             restart::{self, Activity, ELSEWHERE},
         },
-        standards::{self, SkillNameError, TagName, TwiceError, coverage::Covered},
+        standards::{self, SkillNameError, TagName, TwiceError, coverage::Listed},
         subagent,
     },
     escape::StrExt as _,
@@ -307,9 +307,9 @@ impl Driver {
     fn skills(
         start: &Start,
         listed: &[ListedSkill],
-    ) -> Result<(standards::Skills, Vec<Covered>), StartError> {
+    ) -> Result<(standards::Skills, Vec<Listed>), StartError> {
         let mut always_on = start.always_on.clone();
-        let mut covered = start.covered.clone();
+        let mut all = start.listed.clone();
         for plugin in &start.personal {
             let identity = plugin.to_string();
             let folders: Vec<PathBuf> = listed
@@ -329,9 +329,9 @@ impl Driver {
                 plugin: plugin.clone(),
                 source: Box::new(source),
             })?;
-            always_on.join(&mut covered, found.always_on, found.covered)?;
+            always_on.join(&mut all, found.always_on, found.listed)?;
         }
-        Ok((always_on, covered))
+        Ok((always_on, all))
     }
 
     /// Codex's program.
@@ -348,7 +348,7 @@ impl Driver {
             &start.managed,
             &BTreeMap::new(),
         );
-        if !(start.covered.is_empty() && start.personal.is_empty()) {
+        if !(start.listed.is_empty() && start.personal.is_empty()) {
             first.hook = Some(Hook::new(tj, &start.scratch)?);
         }
         Ok(first)
@@ -386,12 +386,13 @@ impl Driver {
             &start.managed,
             &config.config.plugins,
         );
-        let (skills, covered) = Self::skills(start, &listed)?;
-        if !covered.is_empty() {
+        let (skills, all) = Self::skills(start, &listed)?;
+        if !all.is_empty() {
             let launch = Launch {
                 client: Client::Codex,
                 folder: start.folder.clone(),
-                skills: covered,
+                skills: all,
+                copy_of: start.conversation.original(),
             };
             launch.write(&start.scratch)?;
             loading.hook = first.hook;

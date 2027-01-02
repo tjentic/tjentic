@@ -185,6 +185,7 @@ mode = "refuse"
 
 - **What a step is:** a call to edit, write or patch a file, a shell command, or one of TJ's own tools that does what a command does, such as `create_item` for `tj item create`.
 - **What a shell command writes:** TJ reads the command without running it: its redirections, and what `tee`, `cp`, `mv`, `sed -i`, a patch or a script in the command writes. It leaves out a file only the running shell could name, and doesn't read less common forms, such as a patch piped from another command, so only the commit catches their files. A write through a link to a file or folder counts under the link's name and its target's.
+- **A script run by name:** TJ reads it as it reads a script in the command, where an agent of the launch saved it with a call TJ saw, or the same command saves it from a here-document. That covers `python3 edit.py`, Node, Ruby, Perl and shell scripts, `source` and `./edit`. It leaves out a program the agents didn't save, such as the project's own tools, and a script over 1 MiB.
 - **What a commit writes:** `git commit` counts as writing every file its repository has changed, staged or not, so a file written in a way TJ couldn't read is still caught before it is committed. To list the files, TJ runs no monitor, filter or other program that the repository's settings name.
 - **Where a commit goes:** the folder the command runs it in. Where only the running shell could name that, the call's own folder stands for it.
 - **A repository the same command starts:** one it clones, adds as a worktree or makes with `git init` in a new folder counts as having no changes. After `git init` in a folder that is already there, a commit is checked as if `git init` hadn't run.
@@ -196,10 +197,25 @@ mode = "refuse"
 
 TJ asks through a hook that each client runs before such a call:
 
-- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session whose skills cover nothing gets no hook.
+- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session whose skills are all always on gets no hook.
 - **When it fails:** a hook that fails, or takes longer than 20 seconds, lets the call through.
 - **An app's own Codex hooks:** those it gives one chat run beside TJ's. Those it gives Codex's app-server as `-c` arguments don't run in a chat that gets TJ's.
 - **What you see:** Claude notes in its screen that the hook ran after a compaction.
+
+### Skills after a compaction
+
+Compacting a conversation drops the text of the skills its agent had. Each comes back in its own way:
+
+| Skill | When the agent has its text again |
+| --- | --- |
+| Always on | At once, in the instructions |
+| [Covers a step](#skills-before-a-step) | Before the next step it covers |
+| Any other that the agent had opened | At once: TJ's hook gives it with the next request to the model |
+
+- **What counts as opened:** with Claude's `Skill` tool, or by a command that names its `SKILL.md`. A skill nobody opened isn't given.
+- **How long TJ remembers:** for 90 days after the conversation last opened one, in TJ's state folder, so a conversation that is closed and resumed still gets its skills back.
+- **A copy of a conversation:** one that `tj fork`, a handoff or an app makes starts with what the original had opened. One you make inside the client, with Claude's `/branch` or Codex's `/fork`, gets back only what it opens itself.
+- **A subagent** that is compacted gets none back, since neither client tells its hook of that.
 
 ### Running sessions
 
@@ -208,7 +224,7 @@ A running session keeps the pins it started with. TJ reads the marketplace only 
 A Codex thread that an app resumes while it is still open also gets the current [skills that cover a step](#skills-before-a-step):
 
 - **From then on:** its steps are held to those skills. A new text of one the agent has had comes only after a compaction.
-- **Without a hook:** a thread that opened when no skill covered a step gets none of them until the app closes and reopens it, and `tj report` says so.
+- **Without a hook:** a thread that opened when every skill was always on gets none of them until the app closes and reopens it, and `tj report` says so.
 
 ## Personal standards
 

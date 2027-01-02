@@ -1,14 +1,10 @@
 name: Cargo cache
 description: >-
-  Restores the crates tj depends on, already built. The key is everything their build reads, so any
-  change to it builds them all again. Only a run on `main` saves them, with the `save` action beside
-  this one: a pull request's tests could change what its later runs then trust. That holds unless the
-  pull request edits these workflows or actions, so check each of its commits for that, not only its
-  last.
-inputs:
-  build:
-    description: What the job builds. Jobs that run the same Cargo command share a cache by giving the same name.
-    required: true
+  Restores the crates tj depends on, already built for a test run. The key is everything their build
+  reads, so any change to it builds them all again. Only a run on `main` saves them, in CI's tests
+  jobs, with the `save` action beside this one: a pull request's tests could change what its later
+  runs then trust. That holds unless the pull request edits these workflows or actions, so check
+  each of its commits for that, not only its last.
 outputs:
   key:
     description: The cache's key, for the `save` action.
@@ -22,14 +18,15 @@ runs:
     - name: Name what the dependencies are built from
       id: built
       shell: bash
-      env:
-        BUILD: ${{ inputs.build }}
       run: |
         set -euo pipefail
-        from=$(cat Cargo.lock Cargo.toml rust-toolchain.toml | git hash-object --stdin)
-        echo "key=cargo-$BUILD-$ImageOS-$RUNNER_ARCH-$from" >> "$GITHUB_OUTPUT"
+        # A backtrace needs only the line tables, and the rest of the debug information takes time to
+        # build and nearly half of the cache.
+        debug=CARGO_PROFILE_DEV_DEBUG=line-tables-only
+        from=$({ echo "$debug"; cat Cargo.lock Cargo.toml rust-toolchain.toml; } | git hash-object --stdin)
+        echo "key=cargo-$ImageOS-$RUNNER_ARCH-$from" >> "$GITHUB_OUTPUT"
         # An incremental build helps only a second build of tj itself.
-        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+        printf '%s\n' "$debug" CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
     - name: Restore the built dependencies
       id: restored
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

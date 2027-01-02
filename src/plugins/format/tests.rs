@@ -231,8 +231,11 @@ fn a_plugin_that_no_session_could_start_with_is_refused() {
     let unlisted = listing(r#"{"name": "sea", "skills": 7}"#);
     for (files, why) in [
         (&two[..], "named tides"),
-        (&unnamed[..], "isn't a plugin's manifest"),
-        (&unlisted[..], "isn't a plugin's manifest"),
+        (
+            &unnamed[..],
+            "isn't a plugin's manifest: missing field `name`",
+        ),
+        (&unlisted[..], "invalid type: integer `7`"),
     ] {
         let checked = check(plugins(files).path()).unwrap();
         let found: Vec<String> = checked.faults.iter().map(ToString::to_string).collect();

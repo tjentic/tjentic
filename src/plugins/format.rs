@@ -92,8 +92,8 @@ pub enum Flaw {
     /// A session would refuse its plugin.
     #[error("{}", .0.display_full())]
     Refused(Box<SkillsError>),
-    /// Its plugin's manifest names no plugin.
-    #[error("it isn't a plugin's manifest")]
+    /// Its plugin's manifest can't be read as one, such as when it gives no name.
+    #[error("it isn't a plugin's manifest: {0}")]
     Manifest(#[source] serde_json::Error),
     /// Its plugin has a name no tag can hold.
     #[error(transparent)]

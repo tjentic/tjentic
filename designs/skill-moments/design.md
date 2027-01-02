@@ -244,7 +244,7 @@ We wrote a proof for each skill here from what it is about, and ran them through
 | `agent:naming`, `documentation:document-kinds` | New files: any, and any Markdown |
 | `template:new-plugin`, `template:naming`, `template:new-skill` | New files: a plugin's manifest, and a skill for the other two |
 | `dev:testing`, `rust:unit-tests`, `dev:logging`, `documentation:diagram`, `diesel:persistence`, `rust:persistence` | Text, such as `#[test]`, `tracing::` and `diesel::` in Rust files, and a `mermaid` block in Markdown. The storage skills also take storage folders, where an edit often names no library |
-| `tjentic:mistakes`, `tjentic:legacy`, `learning:explain`, `learning:quiz`, `dev:adopting-conventions` | Phrases, such as "why did", "TJ Agents", "teach me", "quiz me" and "from now on" |
+| `tjentic:mistakes`, `tjentic:legacy`, `learning:explain`, `learning:quiz`, `dev:adopting-conventions` | Phrases, such as "why did you", "TJ Agents", "teach me", "quiz me" and "from now on" |
 | `dev:refactors` | The commands that create or edit a work item |
 | `agent:lanes` | `plan`, `review`, and `tj lane`, `tj handoff` and `tj fork` |
 | `github:authority` | The commands that write to GitHub |
@@ -257,7 +257,7 @@ We wrote a proof for each skill here from what it is about, and ran them through
 | `personal:approval`, `personal:defects`, `tjentic:overview`, `tjentic:concepts` | They shape what an agent decides or says before any step | Always on |
 | `agent:mistakes` | A complaint can be worded in any way | Always on |
 | The five skills that name phrases | The same, but missing one costs less | They load on the usual words |
-| Any skill that names text, such as the testing skills or `documentation:diagram`, when an agent changes a line inside a test, diagram or query that is already there | The change doesn't add `#[test]`, `mermaid` or anything else that says what it is in | Missed there. They load when one is added, and the testing skills anywhere in `tests/` |
+| Any skill that names text, such as the testing skills or `documentation:diagram`, when an agent changes a line inside a test, diagram or query that is already there | The change doesn't add `#[test]`, `mermaid` or anything else that says what it is in | Missed there. They load when one is added, the testing skills anywhere in `tests/`, and the storage skills anywhere in a storage folder |
 | `rust:code-excerpts`, when a push holds no Rust | A moment shows no language | It comes anyway: 102 words, once |
 | `rust:code-excerpts`, when an answer quotes Rust and nothing is pushed | Nothing shows an answer before you see it | Missed |
 | A subject's skills, when an agent reviews by reading | Reading shows no intent, and a large change would bring most skills | `tj review` gives its reviewer the conventions. An agent reviewing by itself gets the review skills, and `dev:review` tells it to open the subject's |
@@ -414,14 +414,15 @@ Each step needs the one before it, and goes to `main` in its own repository.
 
 ## 8. Open questions
 
-- [ ] Whether Codex's plan mode shows a plan to a hook. Until it's known, a Codex plan shows at the first file (owner: whoever builds step 1)
+None. A plan in Codex shows at the first file, since nothing shows that its plan mode gives a hook the plan.
 
 Not verified:
 
-- That text Codex's own hook adds to a message reaches the model. It is read from Codex's documentation.
 - That a hook sees a built-in review its user typed, and the app's own tools in Codex.
-- That Claude sends `PostToolBatch` when every step of a reply was stopped. Step 1 tests it, and the five minutes hold if it doesn't.
-- The new keys in TJ itself. The 85 proofs ran in a trial outside it, and were written by the same agent that chose the keys.
+- That Claude sends `PostToolBatch` when every step of a reply was stopped. No test shows it, and the five minutes hold if it doesn't.
+- The publishers' own keys in a live session. Their proofs run in each publisher's checks, and the agent that chose the keys wrote them.
+
+Tested with both clients' own screens and a stand-in model: each way a skill loads brings its text before the step, and text a hook adds to a message reaches the model.
 
 Tested by the work on [#884](https://github.com/tjentic/tjentic/issues/884), with a stand-in model, on macOS only: text added to a message reaches the model in Claude, and in Codex through TJ's relay. Claude asks about a server's tool and its plan tool before each runs. With today's rule, the second of two writes sent together goes through.
 

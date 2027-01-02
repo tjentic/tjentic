@@ -209,6 +209,15 @@ impl Coverage {
             && self.moments.iter().all(|moment| moment.returns())
     }
 
+    /// Whether a step can bring it, as anything it covers but a phrase can.
+    pub fn is_for_steps(&self) -> bool {
+        let steps = Keys {
+            phrases: Vec::new(),
+            ..self.keys.clone()
+        };
+        steps != Keys::default()
+    }
+
     /// Whether a message can bring it. One may start the client's own review.
     pub fn hears(&self) -> bool {
         !self.keys.phrases.is_empty() || self.moments.contains(&Moment::Review)

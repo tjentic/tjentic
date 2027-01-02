@@ -7,9 +7,12 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use comfy_table::Table;
 use tj::{
-    domain::standards::{proof::Example, step::Tool},
+    domain::standards::proof::Example,
     escape::StrExt as _,
-    plugins::format::{self, Checked},
+    plugins::{
+        example,
+        format::{self, Checked},
+    },
     project::{selection::Checkout, skills::Skills},
     skills::Need,
     worktree::Worktree,
@@ -114,7 +117,17 @@ fn check(checked: &Checked) -> Result<ExitCode> {
         )?;
         Ok(ExitCode::SUCCESS)
     } else {
-        writeln!(out, "{} of {skills} skills don't pass", faults.len())?;
+        let (failing, manifests) = checked.failing();
+        let counts = [
+            (failing, format!("{failing} of {skills} skills")),
+            (
+                manifests,
+                format!("{manifests} of {plugins} plugins' manifests"),
+            ),
+        ];
+        let counts = counts.into_iter().filter(|(failing, _)| *failing > 0);
+        let counts: Vec<String> = counts.map(|(_, said)| said).collect();
+        writeln!(out, "{} don't pass", counts.join(" and "))?;
         Ok(ExitCode::FAILURE)
     }
 }
@@ -125,12 +138,12 @@ impl Step {
             Self::Write(File { path, text }) => Example::writing(path, text.as_deref()),
             Self::Create(File { path, text }) => Example::creating(path, text.as_deref()),
             Self::Run { command } => {
-                let Some(example) = format::running(&command) else {
+                let Some(example) = example::running(&command) else {
                     bail!("{command:?} isn't a command TJ can read: write it as Bash takes it");
                 };
                 example
             }
-            Self::Use { tool } => Example::using(Tool::parse(&tool)?),
+            Self::Use { tool } => example::using(&tool)?,
             Self::Say { message } => Example::Message(message),
         })
     }

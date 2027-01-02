@@ -136,24 +136,19 @@ impl Reading {
     /// What that patch adds to each file.
     pub fn patched(patch: &str, folder: &Path) -> HashMap<PathBuf, String> {
         let mut added: HashMap<PathBuf, String> = HashMap::new();
-        // A file that moves has the lines under both its names.
         let mut files: Vec<PathBuf> = Vec::new();
-        let mut in_lines = false;
         for line in patch.lines() {
             if let Some(file) = patched(line).next() {
-                if in_lines {
+                // A file that moves has the lines under both its names.
+                if !line.starts_with(MOVES) {
                     files.clear();
                 }
-                in_lines = false;
                 files.push(folder.join(file));
-            } else {
-                in_lines = true;
-                if let Some(text) = line.strip_prefix('+') {
-                    for file in &files {
-                        let known = added.entry(file.clone()).or_default();
-                        known.push_str(text);
-                        known.push('\n');
-                    }
+            } else if let Some(text) = line.strip_prefix('+') {
+                for file in &files {
+                    let known = added.entry(file.clone()).or_default();
+                    known.push_str(text);
+                    known.push('\n');
                 }
             }
         }
@@ -943,13 +938,16 @@ impl str {
     }
 }
 
+/// What an `apply_patch` patch has before the new name of the file whose header precedes it.
+const MOVES: &str = "*** Move to: ";
+
 /// The files an `apply_patch` patch adds, updates, deletes or moves to.
 fn patched(patch: &str) -> impl Iterator<Item = &str> {
     const HEADERS: [&str; 4] = [
         "*** Add File: ",
         "*** Update File: ",
         "*** Delete File: ",
-        "*** Move to: ",
+        MOVES,
     ];
     patch.lines().filter_map(|line| {
         HEADERS

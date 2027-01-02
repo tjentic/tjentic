@@ -78,6 +78,7 @@ src/
 ├── plugins/revisions/keys.rs     # new: reads the keys and the proof, for a session and for the check
 ├── project/skills.rs             # new: the skills a project selects, for `tj skills for` and `tj selection`
 ├── plugins/format.rs             # new: what in a repository's plugins breaks the format
+├── plugins/example.rs            # new: reads an example, for a proof and for `tj skills for`
 ├── cli/skills.rs                 # new: `tj skills check` and `tj skills for`
 ├── cli/hook.rs                   # changed: refuses, instead of saying nothing, when it can't read what it was given
 ├── agents/hook.rs                # changed: asks `skills`, answers a message, and says what failed
@@ -85,6 +86,7 @@ src/
 ├── agents/claude.rs, codex/      # changed: run the hook on messages, on those tools and, in Claude, after each reply's steps
 ├── agents/relay/                 # changed: in an app, adds a message's skills and says when a reply's steps are answered
 ├── app/t3code/standing.rs        # new: which command each of the app's own tools stands for
+├── tools.rs                      # new: which command each of TJ's own tools and the app's stands for
 ├── gates/skills.rs               # changed: this gate alone is `refuse` by default, also when its settings can't be read
 └── gates/skills/unread.rs        # changed: takes what `skills` says a step lacks, and decides nothing itself
 .github/actions/check-skills/     # new: `tj skills check` in a publisher's GitHub Actions
@@ -325,7 +327,7 @@ A session's start isn't a moment, since `always-on` already is one.
 | A project turns every hook off in Claude's settings | TJ's goes too, even in the middle of a session. [#884](https://github.com/tjentic/tjentic/issues/884) decides whether TJ overrides that |
 | What brings a skill back after a compaction? | Its next step. One that names any new file, text, phrase, `review`, `findings` or `failed-check` is given back at once, as an opened skill is today, since no later step may come |
 | A message's skills are too long for Claude, which cuts at 10,000 characters | They go in parts, each from its own run of the hook. Each run works out the same list, since a skill given with this message still counts as lacking for the message's other runs, and gives its own part of it. For the agent's steps it counts as read at once |
-| A message waits in Codex's queue while the agent works | Codex starts it by itself and takes no added text with it. TJ's relay adds the text to the conversation as the message joins the queue, so it is there before the message starts. It counts as read once Codex took it, as the text with any other message does |
+| A message waits in Codex's queue, or joins its running turn, while the agent works | Codex takes no added text with it. TJ's relay adds the text to the conversation first, so it is there before the message. It counts as read once Codex took it, as the text with any other message does |
 | Which messages are searched for phrases? | Only what a user typed: not text they pasted, where the client marks it, a handoff's task, a subagent's prompt or another agent's message. Text that no client marks as pasted is searched, which costs only the extra text |
 | How long is a file new? | Until the main branch has it where this branch left it. Another agent that goes on with the page gets the same skills, and the merge lock asks for no others. `tj skills for write` takes the file as one the main branch has, and `create` as new |
 | What does a phrase do at `warn` or `off`? | As a step does: names the skill once, or nothing |
@@ -340,8 +342,8 @@ This is at `refuse`. At `warn` the step goes on with a warning, and at `off` wit
 
 | What happened | What TJ does | How to go on |
 | --- | --- | --- |
-| It can't read a call, or a command only zsh accepts. It can't tell which files a commit holds. It runs out of its own 20 seconds, or fails inside | Stops that call once and says so | Write it more plainly, or send the same call again |
-| What the client sent can't be read at all | Stops it once, known by its bytes. It goes ahead where nothing can remember that | Send the same call again |
+| It can't read a call, or a command only zsh accepts. It can't tell which files a commit holds. It runs out of its own 20 seconds, or fails inside | Stops that call once and says so. A command or a commit goes ahead where the agent has every skill a step could need | Write it more plainly, or send the same call again |
+| What the client sent can't be read at all | Stops it once, known by what it gives its tool, as the client sent that. It goes ahead where nothing can remember that | Send the same call again |
 | A skill's own file is gone or unreadable | Stops one call, naming the file. The skill then stops no other, though nothing says the agent read it | Send the same call again. `tj restart` brings the file back |
 | It can't read the session's skills | Stops each step, naming the file and the error, except a `tj` command, TJ's own tools and opening a skill | `tj restart` writes them again. A person can open `claude` or `codex` itself, where TJ's hook doesn't run |
 | The launch is over while its agent works on, as when an app closes a Codex chat in the middle of a turn | Nothing: what the agent had went with it, and no step could bring it back | Nothing to do |

@@ -3,7 +3,7 @@
 //!
 //! ```toml
 //! [gates.items.ownership]
-//! mode = "refuse"   # or "warn", the default of every gate but the last, or "off"
+//! mode = "refuse"   # or "warn", the default of every gate but skills.unread, or "off"
 //!
 //! [gates.lanes.code]
 //! mode = "refuse"

@@ -36,6 +36,9 @@ pub fn hint() -> String {
     )
 }
 
+/// How an assignment starts, before the handoff's ID.
+const ASSIGNS: &str = "TJ handoff ";
+
 /// A piece of work as handoff sees it, a tracked item or a task with none: its name in one
 /// worktree, and the session that owns it.
 #[derive(Debug, Clone)]
@@ -411,11 +414,17 @@ impl Transfer {
         self.state
     }
 
+    /// The handoff that `message` offers, where it is an [`Self::assignment`].
+    pub fn offered_by(message: &str) -> Option<TypedUuid<Transfer>> {
+        let id = message.lines().next()?.strip_prefix(ASSIGNS)?;
+        id.parse().ok()
+    }
+
     /// The first prompt a recipient's client submits: this transfer, its item `item`, the item's
     /// worktree and the assignment.
     pub fn assignment(&self, item: &Work) -> String {
         format!(
-            "TJ handoff {}\nItem: {}\nWorktree: {}\n\nAssignment:\n{}",
+            "{ASSIGNS}{}\nItem: {}\nWorktree: {}\n\nAssignment:\n{}",
             self.id,
             item.name(),
             item.worktree().display(),

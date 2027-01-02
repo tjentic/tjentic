@@ -33,6 +33,16 @@ fn a_tool_stands_for_every_command_its_call_does_the_work_of() {
                 ],
             ),
             ("pull_request_read", json!({}), vec!["gh pr view"]),
+            (
+                "set_issue_state",
+                json!({ "state": "Done" }),
+                vec!["gh issue close"],
+            ),
+            (
+                "set_issue_state",
+                json!({ "state": "In progress" }),
+                vec!["gh issue edit"],
+            ),
             ("preview_open", json!({}), vec![]),
         ] {
             assert_eq!(commands(server, tool, &input), expected, "{tool} {input}");

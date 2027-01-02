@@ -12,15 +12,8 @@ use display_full_error::DisplayFullErrorExt as _;
 use serde::Deserialize;
 use thiserror::Error;
 
-use super::revisions::{self, Install, Loads, SkillsError, keys::KeyError};
-use crate::{
-    domain::standards::{
-        SkillNameError, TagName,
-        proof::{Example, Mismatch},
-        step::Command,
-    },
-    shell::Reading,
-};
+use super::revisions::{self, Install, Loads, Skills, SkillsError, keys::KeyError};
+use crate::domain::standards::{SkillNameError, TagName, proof::Mismatch};
 
 /// The folders of a plugin's own that hold skills, by what each skill in them is.
 const KINDS: [&str; 2] = ["conventions", "tasks"];
@@ -72,6 +65,12 @@ pub enum Flaw {
          skills/tasks/NAME/SKILL.md, a procedure"
     )]
     Folder,
+    /// It is in a folder that a session doesn't look in.
+    #[error(
+        "no session reads this skill: list ./skills/conventions/ and ./skills/tasks/ under skills \
+         in the plugin's .claude-plugin/plugin.json"
+    )]
+    Unlisted,
     /// It doesn't say when it loads.
     #[error(
         "say when this skill loads, with always-on, covers-files, covers-new-files, covers-text, \
@@ -129,14 +128,6 @@ struct Manifest {
     name: String,
 }
 
-/// An agent runs `command`, apart from the files it writes, which an example gives with `write`.
-/// `None` where it isn't Bash that TJ can read.
-pub fn running(command: &str) -> Option<Example> {
-    let reading = Reading::of(command, Path::new("/"), None, &|_| None);
-    let runs = reading.runs.into_iter().map(|run| Command::new(run.words));
-    (!reading.unread).then(|| Example::running(command, runs))
-}
-
 /// Check each skill of every plugin in `folder`, which may be one plugin's.
 pub fn check(folder: &Path) -> Result<Checked, CheckError> {
     let mut checked = Checked::default();
@@ -149,6 +140,7 @@ pub fn check(folder: &Path) -> Result<Checked, CheckError> {
     for root in &plugins {
         checked.plugins += 1;
         let before = checked.faults.len();
+        let read = Skills::folders(root);
         for file in &skills {
             // One inside another plugin's folder is that one's.
             let owner = file.ancestors().find(|folder| plugins.contains(*folder));
@@ -157,7 +149,10 @@ pub fn check(folder: &Path) -> Result<Checked, CheckError> {
             }
             checked.skills += 1;
             let within = file.strip_prefix(root).unwrap_or(file);
-            match test(file, within) {
+            let is_read = file
+                .parent()
+                .is_some_and(|folder| read.iter().any(|read| read == folder));
+            match test(file, within, is_read) {
                 Ok(loads) => checked.always_on += usize::from(loads.always_on),
                 Err(why) => checked.fault(folder, file, why),
             }
@@ -172,6 +167,15 @@ pub fn check(folder: &Path) -> Result<Checked, CheckError> {
 }
 
 impl Checked {
+    /// How many skills have something wrong, and how many plugins have in their manifest.
+    pub fn failing(&self) -> (usize, usize) {
+        let files: BTreeSet<&Path> = self.faults.iter().map(|fault| &*fault.file).collect();
+        let (skills, manifests): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|file| file.ends_with("SKILL.md"));
+        (skills.len(), manifests.len())
+    }
+
     fn fault(&mut self, folder: &Path, file: &Path, why: Flaw) {
         let file = file.strip_prefix(folder).unwrap_or(file).to_owned();
         self.faults.push(Fault { file, why });
@@ -208,13 +212,16 @@ impl Found {
 }
 
 /// What the skill in `file` says of when it loads, which its proof bears out. Its plugin's own path
-/// for it is `within`.
-fn test(file: &Path, within: &Path) -> Result<Loads, Flaw> {
+/// for it is `within`, and `is_read` is whether a session reads it.
+fn test(file: &Path, within: &Path, is_read: bool) -> Result<Loads, Flaw> {
     let parts: Vec<_> = within.iter().collect();
     let placed = matches!(*parts, [skills, kind, _, _]
         if skills == "skills" && KINDS.iter().any(|name| kind == *name));
     if !placed {
         return Err(Flaw::Folder);
+    }
+    if !is_read {
+        return Err(Flaw::Unlisted);
     }
     let bytes = fs::read(file).map_err(Flaw::Read)?;
     let loads = revisions::loads(file, &bytes).map_err(|error| match error {

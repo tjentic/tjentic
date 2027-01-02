@@ -21,6 +21,9 @@ const COMMANDS: [(&str, &[&str]); 12] = [
     ("set_issue_state", &["gh", "issue", "close"]),
 ];
 
+/// The states an open issue has in T3 Code.
+const OPEN: [&str; 5] = ["draft", "backlog", "todo", "in progress", "in review"];
+
 /// The commands a call to `tool` of `server` with `input` stands for.
 pub(in crate::app) fn stands_for(
     server: &str,
@@ -56,6 +59,12 @@ pub(in crate::app) fn stands_for(
             }
             if input["state"] == "closed" {
                 commands.push(&["gh", "pr", "close"]);
+            }
+        }
+        "set_issue_state" => {
+            let state = input["state"].as_str().unwrap_or_default();
+            if OPEN.iter().any(|open| state.eq_ignore_ascii_case(open)) {
+                commands = vec![&["gh", "issue", "edit"]];
             }
         }
         _ => {}

@@ -192,7 +192,7 @@ Where the gate is `refuse`, a step whose skills TJ can't tell is stopped, and th
 
 | What failed | What TJ stops | How to go on |
 | --- | --- | --- |
-| A command isn't Bash it can read, a call isn't what the client says it sends, it can't tell what a commit holds, or it takes longer than 20 seconds | That call, once | Write it more plainly, or make the same call again |
+| A command isn't Bash it can read, a call isn't what the client says it sends, it can't tell what a commit holds, or it takes longer than 20 seconds | That call, once. A command or a commit goes ahead where the agent has every skill a step could need | Write it more plainly, or make the same call again |
 | A skill's file is gone | That call, once. Another step the skill covers isn't stopped for it again | Make the same call again. `tj restart` brings the file back |
 | The session's list of skills can't be read | Every step but a `tj` command, a tool of TJ's and opening a skill | `tj restart` writes it again. You can also open `claude` or `codex` itself, where TJ's hook doesn't run |
 | The launch is over while its agent works on, as when an app closes a Codex chat in the middle of a turn | Nothing | Nothing to do |

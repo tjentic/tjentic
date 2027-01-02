@@ -46,6 +46,7 @@ pub mod skills;
 /// TJ's store, one `SQLite` file in its state folder.
 pub mod sqlite;
 pub mod terminal;
+mod tools;
 /// The update check: an installed `tj` whose branch moved rebuilds itself before a session starts.
 pub mod update;
 /// A project's registered Git worktrees.

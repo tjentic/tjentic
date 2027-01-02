@@ -35,7 +35,10 @@ pub(super) enum Request {
     Settings { params: Target },
     // Codex starts these turns itself, without a request TJ could tie a handoff to.
     #[serde(rename = "thread/queue/add", alias = "thread/queue/update")]
-    Queue { params: Queued },
+    Queue { params: Message },
+    /// A message that joins the turn that runs.
+    #[serde(rename = "turn/steer")]
+    Steer { params: Message },
     #[serde(rename = "thread/unsubscribe")]
     Unsubscribe { params: Subscription },
     #[serde(
@@ -63,10 +66,12 @@ impl Request {
         if !matches!(request, Self::Inspect | Self::Other) && !params.is_object() {
             return Err(Refusal::Parameters.into());
         }
-        if matches!(request, Self::Turn { .. } | Self::Queue { .. })
-            && !params["input"]
-                .as_array()
-                .is_some_and(|blocks| blocks.iter().all(Value::is_object))
+        if matches!(
+            request,
+            Self::Turn { .. } | Self::Queue { .. } | Self::Steer { .. }
+        ) && !params["input"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().all(Value::is_object))
         {
             return Err("Codex turn input must be an array of objects".into());
         }
@@ -101,9 +106,17 @@ pub(super) struct Turn {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Queued {
+pub(super) struct Message {
     pub(super) thread_id: Uuid,
     pub(super) input: Vec<Input>,
+}
+
+impl Message {
+    /// What its user typed, without what else it holds.
+    pub(super) fn text(&self) -> String {
+        let texts: Vec<&str> = self.input.iter().filter_map(Input::text).collect();
+        texts.join("\n")
+    }
 }
 
 #[serde_as]

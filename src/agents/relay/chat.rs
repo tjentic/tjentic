@@ -3,8 +3,8 @@
 
 use super::{Action, Failure, Prepared, Relay, Result, Settings, digest};
 use crate::{
-    agents::hook, app, folders::PathExt as _, plugins::revisions::copies,
-    session::startup::RecipientClaim,
+    agents::hook, app, domain::item::handoff::Transfer, folders::PathExt as _,
+    plugins::revisions::copies, session::startup::RecipientClaim,
 };
 use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
@@ -458,12 +458,7 @@ impl<'a> Chat<'a> {
 }
 
 pub(super) fn handoff(text: &str) -> Option<Uuid> {
-    app::message(text)
-        .lines()
-        .next()?
-        .strip_prefix("TJ handoff ")?
-        .parse()
-        .ok()
+    Transfer::offered_by(app::message(text)).map(TypedUuid::into_untyped_uuid)
 }
 
 pub(super) struct FirstTurn {

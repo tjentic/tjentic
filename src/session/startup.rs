@@ -1004,6 +1004,26 @@ pub(crate) struct Preparation<'a> {
 }
 
 impl Preparation<'_> {
+    /// Record `output` as what went wrong, unless it is already. The session starts all the same,
+    /// and its user was told.
+    fn report_once(&self, output: String) {
+        let _ = self.runtime.block_on(async {
+            let known = self.worker.list().await.unwrap_or_default();
+            if known.iter().any(|report| report.failure().output == output) {
+                return Ok(());
+            }
+            let failure = Failure {
+                at: Utc::now(),
+                session: None,
+                tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+                client_version: None,
+                command: "tj".to_owned(),
+                output,
+            };
+            self.worker.record(&failure).await.map(drop)
+        });
+    }
+
     /// What the launch `launch` starts a client with in `folder`, whose plugins are held in
     /// `place`, and the Git worktree the folder is in, if any. What the user should know goes to
     /// `say`. `None` once this process is asked to end.
@@ -1062,16 +1082,7 @@ impl Preparation<'_> {
             say(skill).map_err(OpenError::Skill)?;
         }
         if !unusable.is_empty() {
-            let failure = Failure {
-                at: Utc::now(),
-                session: None,
-                tj_version: env!("CARGO_PKG_VERSION").to_owned(),
-                client_version: None,
-                command: "tj".to_owned(),
-                output: unusable.join("\n"),
-            };
-            // The session starts all the same, and its user was told.
-            let _ = self.runtime.block_on(self.worker.record(&failure));
+            self.report_once(unusable.join("\n"));
         }
         let listing = skills.iter().map(|skills| skills.listing).sum();
         let listed = skills

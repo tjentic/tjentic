@@ -508,12 +508,14 @@ fn a_skill_whose_keys_tj_can_not_use_is_named_and_the_session_starts() {
     ];
     rig.github.publish("example", EXAMPLE, &files, &[]);
 
+    rig.claude(&rig.project, None);
     let output = rig.claude(&rig.project, None);
 
     let errors = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(EXIT), "{errors}");
     let report = rig.tj(&rig.project).arg("report").output().unwrap();
     let report = String::from_utf8_lossy(&report.stdout);
+    assert_eq!(report.matches("covers-dreams").count(), 1, "{report}");
     for said in [errors, report] {
         assert!(
             said.contains("example:winds") && said.contains("covers-dreams"),

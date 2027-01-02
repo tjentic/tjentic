@@ -465,3 +465,32 @@ fn a_message_queued_in_a_codex_chat_brings_its_skill_s_text() {
     }
     check_heard(&user.model, &queued);
 }
+
+#[test]
+#[ignore = "runs the pinned Codex app-server"]
+fn a_message_that_joins_a_codex_chat_s_running_turn_brings_its_skill_s_text() {
+    let user = user_of_ways();
+    let mut app = user.open("codex", &["app-server"]);
+    app.initialize();
+    let id = thread(&mut app, "thread/start", &user.project, None);
+    let first = "Look around.";
+    let look = json!({"cmd": "ls docs"});
+    let call = user.model.call_codex(None, "exec_command", look);
+    user.model.only_when_asked(first);
+    let running = user.model.hold_after(&call);
+    let started = app.call(
+        "turn/start",
+        &json!({"threadId":id,"input":[{"type":"text","text":first}]}),
+    );
+    let joining = format!("So {PHRASE} it stop?");
+    app.call(
+        "turn/steer",
+        &json!({"threadId":id,"expectedTurnId":started["turn"]["id"],
+            "input":[{"type":"text","text":joining}]}),
+    );
+
+    drop(running);
+
+    app.until(|message| message["method"] == "turn/completed");
+    check_heard(&user.model, &joining);
+}

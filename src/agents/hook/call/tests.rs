@@ -75,6 +75,42 @@ fn a_patch_adds_to_each_file_only_what_it_writes_there() {
 }
 
 #[test]
+fn a_deleted_file_gains_none_of_what_the_next_one_does_and_a_moved_one_gains_it_twice() {
+    let patch = "*** Begin Patch\n*** Delete File: old.rs\n*** Update File: a.rs\n*** Move to: \
+                 b.rs\n@@\n+one\n*** End Patch";
+
+    let doing = call("apply_patch", &json!({ "command": patch }))
+        .doing(None, &|_| None)
+        .unwrap();
+
+    let gains: BTreeSet<&Path> = doing.added.keys().map(PathBuf::as_path).collect();
+    assert_eq!(
+        gains,
+        BTreeSet::from([Path::new("/work/a.rs"), Path::new("/work/b.rs")])
+    );
+}
+
+#[test]
+fn a_call_that_can_t_be_read_is_known_by_what_it_gives_its_tool() {
+    // No string can hold half of a surrogate pair.
+    let guess = |id: &str, text: &str| {
+        let input = format!(
+            r#"{{"session_id":"s","cwd":"/work","hook_event_name":"PreToolUse","tool_name":"Write",
+            "tool_input":{{"file_path":"a.md","content":"{text}\ud800"}},"tool_use_id":"{id}"}}"#
+        );
+        assert!(Call::read(input.as_bytes()).is_err());
+        Call::guess(input.as_bytes())
+    };
+
+    let first = guess("1", "x");
+
+    assert_eq!(first.session_id, "s");
+    assert_eq!(first.event(), Event::Step);
+    assert_eq!(first.name(), guess("2", "x").name());
+    assert_ne!(first.name(), guess("2", "y").name());
+}
+
+#[test]
 fn a_review_a_user_asks_for_by_name_is_the_step_it_starts() {
     for (message, asks) in [
         ("/code-review high", true),

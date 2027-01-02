@@ -138,7 +138,7 @@ pub enum SkillsError {
         path: PathBuf,
     },
     /// What a skill's keys say it covers can't be used.
-    #[error("{}: {source}", .path.display())]
+    #[error("cannot use the keys of {}", .path.display())]
     Keys {
         /// The skill's file.
         path: PathBuf,
@@ -617,6 +617,11 @@ impl Skills {
     /// read, where Claude lists no skill, and a manifest TJ can't read names no folder. They are in
     /// the order of their folders' paths.
     fn installed(plugin: &TagName, root: &Path) -> Result<Self, SkillsError> {
+        Self::read(plugin, Self::folders(root))
+    }
+
+    /// The folders of the skills [`Self::installed`] reads, in order.
+    pub(super) fn folders(root: &Path) -> Vec<PathBuf> {
         let manifest: Manifest = fs::read(root.join(".claude-plugin").join("plugin.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -633,7 +638,7 @@ impl Skills {
             .collect();
         // Each system lists a folder in an order of its own.
         folders.sort();
-        Self::read(plugin, folders)
+        folders
     }
 
     /// The skills of `plugin` in `folders`, each a skill's folder as a client lists it: the text

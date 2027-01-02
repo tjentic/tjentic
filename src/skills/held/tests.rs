@@ -116,6 +116,17 @@ fn a_clock_set_back_makes_no_agent_wait() {
 }
 
 #[test]
+fn a_run_that_took_the_time_before_the_one_beside_it_still_stops_its_step() {
+    let rig = Rig::new();
+    let beside = rig.held(Answers::Told, Duration::from_millis(5));
+    beside.give(&[&pages()], step("one")).unwrap();
+
+    let now = rig.held(Answers::Told, Duration::ZERO);
+
+    assert!(lacks(&now, &pages(), step("two")));
+}
+
+#[test]
 fn each_run_for_one_message_gives_its_part_of_the_same_skills() {
     let rig = Rig::new();
     let held = |seconds| rig.held(Answers::Told, Duration::from_secs(seconds));

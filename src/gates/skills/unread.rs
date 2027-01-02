@@ -84,6 +84,8 @@ pub enum Text {
     Partly,
     /// It goes with another step of the same reply.
     Elsewhere,
+    /// It can't be read, which the message says too.
+    Missing,
 }
 
 impl fmt::Display for Text {
@@ -97,6 +99,7 @@ impl fmt::Display for Text {
             Self::Elsewhere => {
                 "Their full text comes with the message of another call you sent beside this one."
             }
+            Self::Missing => "TJ can't read their text, as it says below.",
         })
     }
 }
@@ -104,11 +107,16 @@ impl fmt::Display for Text {
 impl fmt::Display for Refusal<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { unread, text } = self;
+        let next = match text {
+            Text::Here | Text::Partly | Text::Elsewhere => {
+                "Read it, then make the same call again with any changes the text asks for"
+            }
+            Text::Missing => "Make the same call again",
+        };
         write!(
             f,
             "TJ stopped this call before it ran, because skills you haven't read cover it:{unread}\n\n\
-             {text} Read it, then make the same call again with any changes the text asks for, \
-             and it goes through. Not every skill says what it covers, so also open any other \
+             {text} {next}, and it goes through. Not every skill says what it covers, so also open any other \
              skill you have listed that matches this work."
         )
     }

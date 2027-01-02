@@ -8,29 +8,25 @@ use std::{
 
 use easy_ext::ext;
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use thiserror::Error;
 use uuid::Uuid;
 
 use super::commit::Named;
 use crate::{
-    agents::relay::threads::offers_handoff,
     app,
-    domain::standards::{
-        moment::Moment,
-        step::{Command, Step, StrExt as _, Tool, Written},
+    domain::{
+        item::handoff::Transfer,
+        standards::{
+            moment::Moment,
+            step::{Command, Step, StrExt as _, Tool, Written},
+        },
     },
     shell::{Reading, Run},
     skills::{Selected, held::Agent},
+    tools,
     worktree::{ContentsError, DiscoverError, NewError, PathExt as _, Worktree},
 };
-
-/// TJ's own tools that stand for a command, as both clients name them, with that command.
-const TOOLS: [(&str, &[&str]); 3] = [
-    ("mcp__tj__create_item", &["tj", "item", "create"]),
-    ("mcp__tj__lane", &["tj", "lane"]),
-    ("mcp__tj__watch_pull_request", &["tj", "register"]),
-];
 
 /// How both clients start the name of a server's tool. The server's name, `__` and the tool's own
 /// follow.
@@ -61,6 +57,9 @@ pub(super) struct Call {
     tool_input: Value,
     /// The message, on `UserPromptSubmit`.
     prompt: Option<String>,
+    /// What it gives its tool as the client sent that, where TJ can't read it.
+    #[serde(skip)]
+    unread_input: Option<String>,
 }
 
 /// What the client runs its hook for.
@@ -192,7 +191,9 @@ impl Call {
     /// As [`Self::read`], for an `input` that isn't what the client says it sends: each part that
     /// is as it should be, and nothing for each that isn't.
     pub(super) fn guess(input: &[u8]) -> Self {
-        let told: Value = serde_json::from_slice(input).unwrap_or_default();
+        let input = String::from_utf8_lossy(input);
+        // One bad field, such as a text no string can hold, leaves the others to be read.
+        let told: HashMap<String, &RawValue> = serde_json::from_str(&input).unwrap_or_default();
         Self {
             session_id: told.field("session_id"),
             agent_id: told.field("agent_id"),
@@ -200,8 +201,9 @@ impl Call {
             hook_event_name: told.field("hook_event_name"),
             source: told.field("source"),
             tool_name: told.field("tool_name"),
-            tool_input: told["tool_input"].clone(),
+            tool_input: told.field("tool_input"),
             prompt: told.field("prompt"),
+            unread_input: told.get("tool_input").map(ToString::to_string),
         }
     }
 
@@ -235,7 +237,8 @@ impl Call {
         } else {
             &self.tool_input
         };
-        let call = json!([self.tool_name, input, self.cwd, self.prompt]);
+        let unread = &self.unread_input;
+        let call = json!([self.tool_name, input, self.cwd, self.prompt, unread]);
         Uuid::new_v5(&Uuid::NAMESPACE_OID, call.to_string().as_bytes())
     }
 
@@ -248,11 +251,9 @@ impl Call {
     /// What the call counts as besides itself, by its tool and what it gives that.
     fn stands_for(&self, opens: Option<&str>) -> Stands {
         let name = self.tool_name.as_deref().unwrap_or_default();
-        let own = TOOLS.iter().filter(|(tool, _)| *tool == name);
-        let mut commands: Vec<_> = own.map(|(_, command)| *command).collect();
-        if let Some((server, tool)) = self.server_tool() {
-            commands.extend(app::stands_for(server, tool, &self.tool_input));
-        }
+        let commands = self.server_tool().map_or(Vec::new(), |(server, tool)| {
+            tools::stands_for(server, tool, &self.tool_input)
+        });
         let moment = match name {
             "ExitPlanMode" => Some(Moment::Plan),
             "Skill" if opens.is_some_and(|skill| REVIEWS.contains(&skill)) => Some(Moment::Review),
@@ -356,12 +357,15 @@ impl Call {
     }
 }
 
-/// What the client sent.
-#[ext(ValueExt)]
-impl Value {
+/// What the client sent, each field as it came.
+#[ext(HashMapExt)]
+impl HashMap<String, &RawValue> {
     /// Its field `name`, or the default where it isn't there or is something else.
     fn field<T: DeserializeOwned + Default>(&self, name: &str) -> T {
-        T::deserialize(&self[name]).unwrap_or_default()
+        let field = self.get(name);
+        field
+            .and_then(|raw| serde_json::from_str(raw.get()).ok())
+            .unwrap_or_default()
     }
 }
 
@@ -377,7 +381,7 @@ impl str {
             rest.starts_with(|char: char| char.is_ascii_lowercase()) && !rest.starts_with(PASTED)
         });
         let note = self.starts_with("[Cross-session");
-        if tag || note || app::message(self) != self || offers_handoff(self) {
+        if tag || note || app::message(self) != self || Transfer::offered_by(self).is_some() {
             return None;
         }
         let (open, close) = (format!("<{PASTED}"), format!("</{PASTED}"));
@@ -701,8 +705,7 @@ pub(super) fn tools(own: &[&str], skills: &Selected) -> String {
     if covering.any(|tools| !tools.is_empty()) {
         names.push(format!("{SERVER}.*"));
     } else {
-        names.extend(TOOLS.iter().map(|(name, _)| (*name).to_owned()));
-        names.extend(app::tools().map(|(server, tool)| format!("{SERVER}{server}__{tool}")));
+        names.extend(tools::standing().map(|(server, tool)| format!("{SERVER}{server}__{tool}")));
     }
     format!("^({})$", names.join("|"))
 }

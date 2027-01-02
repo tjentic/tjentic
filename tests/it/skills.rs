@@ -96,6 +96,12 @@ fn a_publisher_s_check_passes_or_names_each_skill_to_fix() {
         "{out}"
     );
     assert_eq!(count, "2 of 4 skills don't pass");
+
+    let empty = profile.path("empty");
+    empty.join(".claude-plugin/plugin.json").put("{}");
+    let (out, _) = printed(&skills(&profile, &empty, &["check"]), false);
+    let count = out.lines().last().unwrap_or_default();
+    assert_eq!(count, "1 of 1 plugins' manifests don't pass");
 }
 
 #[test]

@@ -959,6 +959,7 @@ fn a_skill_whose_file_is_gone_stops_its_step_once_and_is_reported() {
         "{why}"
     );
     assert!(why.contains("`tj restart` brings the file back"), "{why}");
+    assert!(!why.contains("full text comes"), "{why}");
     assert_eq!(session.why(&call), None);
     // Nor is any other step it covers, which would be stopped for nothing.
     let other = json!({ "file_path": session.repository().join("docs/other.md") });
@@ -997,6 +998,15 @@ fn a_command_that_can_not_be_read_is_stopped_once_and_reported_without_it() {
     let report = session.report();
     assert!(report.contains("tj hook"), "{report}");
     assert!(!report.contains("secret"), "{report}");
+}
+
+#[test]
+fn a_command_that_can_not_be_read_goes_ahead_where_its_agent_has_every_skill_it_could_need() {
+    let session = Session::new("refuse");
+    session.stopped("Write", &session.page());
+    session.stopped("Bash", &json!({ "command": "git commit -m x" }));
+
+    assert_eq!(session.why(&session.run_call("ls *.md(N)")), None);
 }
 
 #[test]

@@ -2,6 +2,7 @@
 /// marketplaces.
 pub(crate) mod claude;
 /// What in a publisher's plugins breaks the format skills say when they load in.
+pub mod example;
 pub mod format;
 /// The plugin marketplace's manifest.
 pub mod marketplace;

@@ -183,7 +183,7 @@ jobs:
           version: "0.14.0"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
-        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@bad782f532d0db0cec6eaab53b161252bb6726b9#subdirectory=packages/check-docs" check-docs --root .
+        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@a9a71678d172caeb3ed5cd636d19dd6f03c893d0#subdirectory=packages/check-docs" check-docs --root .
 
   # The review cases take longer on Windows than all its other tests together, so its tests are two
   # jobs. One runs what a filter names and the other skips what the same filter names, so together

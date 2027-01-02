@@ -197,7 +197,7 @@ mode = "refuse"
 
 TJ asks through a hook that each client runs before such a call:
 
-- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session with no skill gets none.
+- **Where it runs:** in a terminal and in an app's chat, given for that launch alone and beside your own hooks. A session with no skill gets none, unless the repository [refuses code nobody judged](../lanes/README.md#stop-code-on-a-designs-model).
 - **When it fails:** a hook that fails, or takes longer than 20 seconds, lets the call through. What the call then ships has no record, so [the merge is refused](#skills-before-a-merge).
 - **An app's own Codex hooks:** those it gives one chat run beside TJ's. Those it gives Codex's app-server as `-c` arguments don't run in a chat that gets TJ's.
 - **What you see:** Claude notes in its screen that the hook ran after a compaction.

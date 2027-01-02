@@ -330,21 +330,21 @@ The first time a pull request's review passes, `tj review` offers one lesson on 
 
 ```toml
 [lessons]
-skill = "learning:explain"
+skill = "<plugin>:<skill>"
 ```
 
 The agent that ran the review ends its report to you with the line TJ gives it:
 
 ```text
-To learn how this change works, start a new chat with: Use learning:explain to teach me the change in https://github.com/tjentic/tjentic/pull/1048
+To learn how this change works, start a new chat with: Use <plugin>:<skill> to teach me the change in https://github.com/tjentic/tjentic/pull/1048
 ```
 
-- **Once for each pull request**, on each computer. A later push that passes again offers nothing.
+- **Once for each pull request**, on each computer. A later push that passes again offers nothing. When TJ sees that someone pushed while the review ran, the offer waits for the new head to pass.
 - **Only a change to more than Markdown files** gets a lesson.
 - **The merge doesn't wait** for the lesson, which you can take whenever you like.
 - **Nothing reaches GitHub:** the pull request's comment and status don't mention the lesson.
 - **The setting is read at the base branch.** When TJ can't read it, the review's result stands and the terminal says what is wrong.
-- **TJ doesn't check that the skill can run.** `learning:explain` needs [uv](https://docs.astral.sh/uv/) and a record of your own, as [its plugin](https://github.com/tommystandards/learning) says.
+- **TJ doesn't check that the skill can run.** Its plugin says what it needs.
 
 ### Re-reviews
 

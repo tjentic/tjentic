@@ -1,5 +1,6 @@
 //! `tj hook` as a client runs it: a call on standard input, and its answer on standard output.
 
+mod code;
 mod shipping;
 
 use std::{

@@ -1157,6 +1157,9 @@ pub struct Start {
     /// The selected plugins' other skills. TJ's hook puts one in front of an agent before a step it
     /// covers, and gives the agent back one it opened after a compaction.
     pub listed: Vec<Listed>,
+    /// Whether its repository refuses code whose lane nobody judged, for which it gets TJ's hook
+    /// though no skill is listed.
+    pub judges_code: bool,
     /// At most how many characters Claude's skill list spends on the selected plugins' skills,
     /// each skill's name and the most of its description Claude may list.
     pub listing: usize,

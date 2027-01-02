@@ -5,6 +5,9 @@
 //! [gates.items.ownership]
 //! mode = "refuse"   # or "warn", the default, or "off"
 //!
+//! [gates.lanes.code]
+//! mode = "refuse"
+//!
 //! [gates.pull-requests.overlap]
 //! mode = "refuse"
 //!
@@ -20,6 +23,7 @@
 //! gives it to [`Mode::hold`].
 
 pub mod items;
+pub mod lanes;
 pub mod pull_requests;
 pub mod skills;
 
@@ -77,6 +81,7 @@ impl Mode {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Settings {
     items: items::Settings,
+    lanes: lanes::Settings,
     pull_requests: pull_requests::Settings,
     skills: skills::Settings,
 }
@@ -185,6 +190,12 @@ impl Settings {
         self.items.ownership.mode
     }
 
+    /// Whether a session whose work was judged for design or review may write code before its
+    /// agent judged that.
+    pub fn unjudged_code(self) -> Mode {
+        self.lanes.code.mode
+    }
+
     /// Whether a pull request that changes the files of an earlier open one may leave out
     /// whether it is stacked on it.
     pub fn pull_request_overlap(self) -> Mode {
@@ -255,5 +266,6 @@ mod tests {
         assert_eq!(gates.item_ownership(), Mode::Refuse);
         assert_eq!(gates.pull_request_overlap(), Mode::Refuse);
         assert_eq!(gates.unread_skills(), Mode::Refuse);
+        assert_eq!(gates.unjudged_code(), Mode::Refuse);
     }
 }

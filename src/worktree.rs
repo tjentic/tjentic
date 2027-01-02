@@ -825,6 +825,16 @@ impl Worktree {
         Ok(files)
     }
 
+    /// Whether Git leaves `file`, from the root, out of what it tracks, as it does a build's output.
+    /// It runs no program the settings name, as [`Self::changed`] says.
+    pub(crate) fn ignores(&self, file: &str) -> Result<bool, GitError> {
+        let mut git = self.command();
+        git.args(["--no-optional-locks", "-c", "core.fsmonitor=false"]);
+        let arguments = ["check-ignore", "--quiet", "--", file];
+        let found = Answer::ask(git, &arguments, LOCAL_TIMEOUT, self.stop.as_deref())?.found()?;
+        Ok(found.is_some())
+    }
+
     /// The variables that turn every filter the settings name off for one Git command, after any
     /// settings the environment already gives. Git compares a file whose recorded time and size
     /// tell it nothing by its content, through the file's filter, in `git diff-files` too.

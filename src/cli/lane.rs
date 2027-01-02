@@ -32,7 +32,7 @@ use tj::{
         usage,
     },
     folders::Folders,
-    gates::items::ownership::Change,
+    gates::{items::ownership::Change, lanes::code},
     ipc::runtime::Runtime,
     processes::Table,
     project::lanes::Guide,
@@ -694,6 +694,7 @@ impl Arguments {
                  judgement, the place `here`, since this session owns the item, that lane and a \
                  reason. Then do its work."
             ),
+            Work::Code(_) => code::ANSWER.to_owned(),
             Work::Task(_) | Work::Item(_) => {
                 "Nothing has started. Judge the work by `skill`, then call `lane` again with this \
                  judgement, a place, a lane unless the place is a subagent, a reason, for `tab` a \

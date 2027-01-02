@@ -369,8 +369,9 @@ impl Review {
             .subjects(&Paths::default())
             .iter()
             .any(|(subject, _)| subject != Subject::Documents);
+        let reviewed = candidate.head().clone();
         let offering = |code| {
-            if teaches && code == ExitCode::SUCCESS {
+            if teaches && code == ExitCode::SUCCESS && pull.moved_on(&reviewed).is_none() {
                 offer_lesson(checkout.repository(), &pull, state);
             }
             code

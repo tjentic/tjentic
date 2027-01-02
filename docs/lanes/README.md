@@ -91,6 +91,35 @@ Agents have the same thing as a tool, `lane`. Every other way to start work asks
   opened in that tab. The refusal names the `tj recover` command that opens yours.
 - **You aren't asked.** From a plain shell, give `--lane` and `--reason` yourself.
 
+### When a design goes on into its build
+
+L1 and L2 are for design, judgment and review, which write no code. So TJ stops the first code a session on one of them
+writes, and the agent judges the code before it goes on:
+
+1. **TJ stops the write,** and gives the agent the same text to judge by.
+
+   ```text
+   TJ stopped this call before it ran: this session's work was judged L1, for critical design or an
+   equally consequential evaluation, and this is code: Write src/export.rs.
+   ```
+2. **The agent answers `here`, with the code's lane.** TJ restarts the conversation on that lane's model, as for
+   [any other answer](#here).
+3. **The same write goes through there,** and so does the rest of the build.
+
+| What | How it counts |
+| --- | --- |
+| Code | Any file in a repository but a Markdown page, a path in `[review] design-paths` and a file Git ignores |
+| A write | An edit, a patch, a file a shell command writes, and a `git commit` of changed code, whatever wrote it |
+| The session's lane | The last work it judged `here`, or the lane of the handoff that opened it. A restart, a compaction or `/clear` keeps it |
+| The code's own lane | The agent's to judge. An answer of L1 for the code itself lets it write there, and `tj lane` shows its reason |
+
+- **A handoff that names a design and its build** takes the design's lane. The build is judged when its first code comes.
+- **While a restart waits for the turn to end,** TJ stops code too, since it is for the next model to write.
+- **A subagent on L1 or L2** can't move. It is told to say in its last message what code it needs.
+- **A session nobody judged,** such as one you opened yourself, writes what it likes.
+
+Each repository [chooses this](#stop-code-on-a-designs-model).
+
 ## 2. Where the work runs
 
 | Place | Choose it for | What it knows |
@@ -163,6 +192,25 @@ claude:81b2c0…  agents:l6        Sonnet, low     61         410      9
 - **`not judged yet`** is an item another session gave, whose judgement its agent hasn't asked for.
 - It goes back 7 days. `--days 30` goes back further.
 
+### See what each plan has left
+
+```text
+$ tj usage
+client  counts       window   used  left  resets
+claude  every model  5 hours   12%   88%  Wed 30 Dec, 07:30
+claude  every model  1 week    41%   59%  Thu 31 Dec, 03:30
+claude  Fable        1 week   100%    0%  Thu 31 Dec, 03:30
+
+codex: Install the native Codex CLI and put it on PATH
+```
+
+- **It asks each client about the account it is signed in with.** That takes a few seconds and uses no model.
+- **It lists every window the plan has,** with reset times in your time zone. Plans differ: one may have no 5-hour window.
+- **A client that can't say what is left gives its reason** under the table, and the other is still shown.
+- **`--json` prints the same for a program:** percentages as numbers, and reset times as RFC 3339.
+- **An agent calls TJ's `usage` tool,** which answers that JSON in a Claude or Codex session.
+- **Usage you pay for beyond the plan isn't shown.**
+
 ## 4. Settings
 
 ### What agents judge by
@@ -178,6 +226,23 @@ skill = "agent:lanes"
 - A session reads the skill at the pin it started with. One whose plugins lack the skill doesn't
   start, and TJ names the setting.
 - Without the setting, TJ gives the lanes and places above.
+
+### Stop code on a design's model
+
+```toml
+# .tjentic/config.toml
+[gates.lanes.code]
+mode = "refuse"
+```
+
+| Value | What TJ does |
+| --- | --- |
+| `refuse` | Stops the code until its agent has judged it |
+| `warn`, the default | Lets it, and tells the agent once to judge it. Only a session with [TJ's hook](../project-standards/README.md#skills-before-a-step) is told |
+| `off` | Lets it, and says nothing |
+
+TJ reads it from the main branch of the repository the session was launched in. Where TJ can't tell what the session's
+work was judged, the code goes through and `tj report` says why.
 
 ### Change a lane's model or effort
 
@@ -201,7 +266,9 @@ runs the newest model of the family that Codex lists. When a lane's model is at 
 - **An agent can't merge a copied chat back.** TJ hides T3 Code's own tools that start, copy or merge chats, because they
   would start work without a lane. You still can, in T3 Code.
 - **A chat isn't told when its subagent finishes.** Its agent learns it from `wait`, as in a Codex session.
-- **An agent told to end its turn can still edit files** on the old model until it does ([#794](https://github.com/tjentic/tjentic/issues/794)).
+- **An agent told to end its turn can still edit pages** on the old model until it does, and code too where the repository
+  doesn't [refuse it](#stop-code-on-a-designs-model) ([#794](https://github.com/tjentic/tjentic/issues/794)).
+- **Nothing stops long reading on a costly model.** Nor does TJ see code that a program writes until it is committed.
 - **An agent can start a client from its shell** by the program's full path or through a script. TJ has Claude refuse
   the plain commands, such as `claude -p` and `codex exec` ([#795](https://github.com/tjentic/tjentic/issues/795)).
 - **A Claude skill that says `context: fork`** runs in a subagent of Claude's own, on a model it picks

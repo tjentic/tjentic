@@ -3411,6 +3411,27 @@ fn a_push_during_the_review_is_said_in_the_output_and_the_comment() {
 }
 
 #[test]
+fn a_push_during_the_review_leaves_the_lesson_for_the_new_head() {
+    let mut forge = Forge::new();
+    forge.configure("[lessons]\nskill = \"example:teach\"\n");
+    let pushed = forge.path().join("gh/pushed");
+    fs::write(&pushed, "c".repeat(40)).unwrap();
+
+    let outdated = forge.review(&[]);
+    fs::remove_file(&pushed).unwrap();
+    let current = forge.review(&[]);
+
+    assert_eq!(code(&outdated), 0, "{}", stderr(&outdated));
+    assert!(
+        !stdout(&outdated).contains("lesson"),
+        "{}",
+        stdout(&outdated)
+    );
+    assert_eq!(code(&current), 0, "{}", stderr(&current));
+    assert!(stdout(&current).contains(LESSON), "{}", stdout(&current));
+}
+
+#[test]
 fn a_folder_a_killed_review_left_is_removed_and_a_running_review_s_kept() {
     let forge = Forge::new();
     let reviews = super::cache(forge.path()).join("reviews");

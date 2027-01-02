@@ -309,10 +309,10 @@ impl Driver {
         Ok((always_on, listed, listing))
     }
 
-    /// Give `settings`, those of `--settings`, TJ's hook when the session has any skill: one of
-    /// `always_on` or of `listed`, those that aren't. Claude runs it beside the user's own on each tool in [`HOOKED`] and
-    /// of TJ's own that [`hook::TOOLS`] names, after a compaction, and as a copy of a conversation
-    /// starts.
+    /// Give `settings`, those of `--settings`, TJ's hook when the session has any skill, one of
+    /// `always_on` or of `listed`, those that aren't, or the repository refuses code nobody judged.
+    /// Claude runs it beside the user's own on each tool in [`HOOKED`] and of TJ's own that
+    /// [`hook::TOOLS`] names, after a compaction, and as a copy of a conversation starts.
     fn add_hook(
         &self,
         start: &Start,
@@ -321,7 +321,7 @@ impl Driver {
         settings: &mut Value,
     ) -> Result<(), StartError> {
         let always_on: BTreeSet<String> = always_on.names().collect();
-        if listed.is_empty() && always_on.is_empty() {
+        if listed.is_empty() && always_on.is_empty() && !start.judges_code {
             return Ok(());
         }
         let launch = Launch {
@@ -777,6 +777,7 @@ mod tests {
                 vouched: true,
                 always_on: Skills::new([]),
                 listed: Vec::new(),
+                judges_code: false,
                 listing: 12_000,
                 personal: Vec::new(),
                 notes: Some(Briefing {

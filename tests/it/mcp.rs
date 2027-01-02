@@ -270,7 +270,8 @@ fn both_clients_are_offered_the_same_tools() {
                 "stop",
                 "watch_pull_request",
                 "create_item",
-                "write_note"
+                "write_note",
+                "usage"
             ],
             "{arguments:?}"
         );
@@ -399,7 +400,8 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
                 "stop",
                 "watch_pull_request",
                 "create_item",
-                "write_note"
+                "write_note",
+                "usage"
             ]
         );
         let properties = &tools[4]["inputSchema"]["properties"];

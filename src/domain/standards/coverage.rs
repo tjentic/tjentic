@@ -12,7 +12,7 @@ use super::{
 use crate::domain::review::subject::{PathPatterns, PatternError};
 
 /// The files and commands a skill says it covers.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Coverage {
     files: PathPatterns,
     commands: Vec<CommandPattern>,
@@ -63,6 +63,11 @@ impl Coverage {
     /// Its file patterns, as [`Self::parse`] takes them.
     pub fn files(&self) -> impl Iterator<Item = &str> {
         self.files.as_strs()
+    }
+
+    /// Whether it has no pattern, so that no step is covered.
+    pub fn is_empty(&self) -> bool {
+        self.files().next().is_none() && self.commands.is_empty()
     }
 
     /// Its command patterns, as [`Self::parse`] takes them.
@@ -138,16 +143,17 @@ impl CommandPattern {
     }
 }
 
-/// A skill an agent needs before the steps it covers.
+/// A skill that isn't always on, which an agent opens from its client's list, or needs before the
+/// steps it covers, if it covers any.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Covered {
+pub struct Listed {
     plugin: TagName,
     name: String,
     file: PathBuf,
     coverage: Coverage,
 }
 
-impl Covered {
+impl Listed {
     /// The skill `name` of `plugin`, whose `SKILL.md` is `file`. Its name goes in a skill's tag,
     /// as [`TagName`] says.
     pub fn new(
@@ -187,7 +193,7 @@ impl Covered {
 }
 
 /// `<plugin>:<name>`, as both clients name the skill.
-impl fmt::Display for Covered {
+impl fmt::Display for Listed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.plugin, self.name)
     }

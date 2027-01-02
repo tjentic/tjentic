@@ -7,13 +7,13 @@ pub mod coverage;
 pub mod step;
 
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, HashSet, btree_map::Entry},
     fmt,
 };
 
 use thiserror::Error;
 
-use self::coverage::Covered;
+use self::coverage::Listed;
 use super::plugin::Name;
 
 /// One skill of a plugin revision, such as a convention: the text of its `SKILL.md` after the
@@ -129,18 +129,23 @@ impl Skills {
         Ok(())
     }
 
-    /// Adds a plugin of another marketplace: its `always_on` skills here, and the `covering` ones
-    /// to `covered`, those of the session that say what they cover. Refuses one whose plugin and
-    /// skill names are already in either, since an agent couldn't tell the two apart.
+    /// Adds a plugin of another marketplace: its `always_on` skills here, and its `others` to
+    /// `listed`, those of the session. Refuses one that is always on or covers a step and whose
+    /// plugin and skill names such a skill already has, since an agent couldn't tell the two
+    /// apart. Of two with one name, one that is neither gives way.
     pub(crate) fn join(
         &mut self,
-        covered: &mut Vec<Covered>,
+        listed: &mut Vec<Listed>,
         always_on: Vec<Skill>,
-        covering: Vec<Covered>,
+        others: Vec<Listed>,
     ) -> Result<(), TwiceError> {
+        let (covering, plain): (Vec<_>, Vec<_>) = others
+            .into_iter()
+            .partition(|skill| !skill.coverage().is_empty());
         let covers = |plugin: &TagName, name: &str| {
-            covered
+            listed
                 .iter()
+                .filter(|skill| !skill.coverage().is_empty())
                 .any(|skill| (skill.plugin(), skill.name()) == (plugin, name))
         };
         let new = always_on.iter().map(|skill| (&skill.plugin, &*skill.name));
@@ -151,8 +156,13 @@ impl Skills {
                 return Err(TwiceError { plugin, name });
             }
         }
-        covered.extend(covering);
-        self.add(always_on)
+        self.add(always_on)?;
+        listed.extend(covering);
+        listed.extend(plain);
+        listed.sort_by_key(|skill| skill.coverage().is_empty());
+        let mut named: HashSet<String> = self.names().collect();
+        listed.retain(|skill| named.insert(skill.to_string()));
+        Ok(())
     }
 
     /// Each skill's name, `<plugin>:<name>`, as its tag gives it.

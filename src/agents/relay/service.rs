@@ -23,7 +23,7 @@ use crate::{
         item::handoff::{State, TabTitle},
         report::{Failure, ports::Reports as _},
         session::{
-            EndReason, Handle, Launch, Placement, Wrapper,
+            Conversation, EndReason, Handle, Launch, Placement, Wrapper,
             fork::{Destination, Fork},
             restart::{self, Reason, Restart, ports::Restarts as _},
         },
@@ -79,9 +79,12 @@ pub(super) fn answer(request: Request, folders: &Folders, api: Option<&Url>) -> 
                 api,
                 endings: &endings,
             };
-            let (start, _) = preparation
+            let (mut start, _) = preparation
                 .project(&cwd, id, &protocol.place(folders)?, &mut notes::aloud)?
                 .ok_or("interrupted while preparing a session")?;
+            if let (None, Some(original)) = (resume, history) {
+                start.conversation = Conversation::Fork(Handle::new(client, original));
+            }
             let settings = protocol.settings(&start, folders)?;
             if let Some(output) = &settings.unhooked {
                 let session = resume.map(|thread| Handle::new(client, thread));

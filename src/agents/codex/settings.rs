@@ -44,7 +44,7 @@ pub struct Hook(String);
 
 impl Hook {
     /// The events it runs on, as Codex's settings name them.
-    const EVENTS: [&str; 2] = ["PreToolUse", "PostCompact"];
+    const EVENTS: [&str; 3] = ["PreToolUse", "PostCompact", "SessionStart"];
 
     /// `tj` as the hook of the launch whose folder is `scratch`.
     pub fn new(tj: &Path, scratch: &Path) -> Result<Self, NotUnicodeError> {
@@ -68,9 +68,14 @@ impl Hook {
             run.insert("command".to_owned(), self.0.as_str().into());
             run.insert("timeout".to_owned(), hook::TIMEOUT.into());
             let mut group = Table::new();
-            if event == "PreToolUse" {
+            if event != "PostCompact" {
                 // The skills' text goes in the context, whole however long it is.
                 run.insert("additionalContextLimit".to_owned(), 0.into());
+            }
+            if event == "SessionStart" {
+                group.insert("matcher".to_owned(), "^(compact|fork)$".into());
+            }
+            if event == "PreToolUse" {
                 let own = hook::TOOLS.iter().map(|(tool, _)| *tool);
                 let tools: Vec<&str> = ["Bash", "apply_patch"].into_iter().chain(own).collect();
                 group.insert(
@@ -458,6 +463,7 @@ mod tests {
         let ours = [
             listed("sessionFlags", &command, "pre"),
             listed("sessionFlags", &command, "post"),
+            listed("sessionFlags", &command, "start"),
         ];
         let theirs = [
             listed("user", &command, "copied"),
@@ -477,15 +483,21 @@ mod tests {
         let hooks = settings["hooks"].as_table().unwrap();
         assert_eq!(
             hooks.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["PostCompact", "PreToolUse", "state"]
+            ["PostCompact", "PreToolUse", "SessionStart", "state"]
         );
         let trusted = hooks["state"].as_table().unwrap();
         assert_eq!(
             trusted.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["post", "pre"]
+            ["post", "pre", "start"]
         );
-        let run = &hooks["PreToolUse"][0]["hooks"][0];
-        assert_eq!(run["additionalContextLimit"].as_integer(), Some(0));
+        for event in ["PreToolUse", "SessionStart"] {
+            let run = &hooks[event][0]["hooks"][0];
+            assert_eq!(
+                run["additionalContextLimit"].as_integer(),
+                Some(0),
+                "{event}"
+            );
+        }
     }
 
     #[test]

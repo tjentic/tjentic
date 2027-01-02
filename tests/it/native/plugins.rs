@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use serde_json::Value;
+
 use super::profile::Profile;
 use crate::local_github::{GitHub, settings};
 
@@ -65,4 +67,13 @@ pub(super) fn project(profile: &Profile) -> PathBuf {
             ),
         ],
     )
+}
+
+/// The file of `notes`' skill `name` as `request`, a Codex thread's first, lists it: Codex says once
+/// which folder the short name before each skill's path stands for.
+pub(super) fn codex_file(request: &Value, name: &str) -> String {
+    let request = request.to_string();
+    let mut roots = request.split('`').filter(|root| root.contains("/notes/"));
+    let root = roots.next_back().expect("the skills' folder is named");
+    format!("{root}/{name}/SKILL.md")
 }

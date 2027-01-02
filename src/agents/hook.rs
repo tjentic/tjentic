@@ -1,9 +1,10 @@
 //! TJ's hook, `tj hook`, which a client runs before each call of a tool that may write a file or
 //! run a command, and after it compacts a conversation. It puts the text of the selected skills
 //! that cover a step in front of the agent before that step, as the `[gates.skills.unread]` gate says.
+//! After a compaction it gives back the text of those the agent opened that cover no step.
 //!
 //! Each client's driver writes the [`Launch`] file and gives its client the hook at launch, only
-//! where a skill says what it covers.
+//! where a skill is listed.
 //!
 //! WORKAROUND(Claude Code 2.1.358, <https://code.claude.com/docs/en/hooks>, and Codex 0.172.0,
 //! <https://learn.chatgpt.com/docs/hooks>): only a hook is shown a call before it runs and can
@@ -19,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, RecvTimeoutError},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use chrono::Utc;
@@ -38,7 +39,7 @@ use crate::{
         session::Handle,
         standards::{
             SkillNameError, Skills, TagName, TwiceError,
-            coverage::{self, Coverage, Covered},
+            coverage::{self, Coverage, Listed},
             step::{Command, Step},
         },
     },
@@ -69,6 +70,18 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The stack an answer gets, since a command nested thousands deep is read recursively.
 const STACK: usize = 64 * 1024 * 1024;
 
+/// How much of the skills an agent opened goes in one answer after a compaction, in UTF-16 units.
+/// Claude [cuts](https://code.claude.com/docs/en/hooks#json-output) what a hook adds at 10,000, and
+/// [`GIVEN_BACK`] goes with it.
+const PART: usize = 9_500;
+
+/// What the agent is told with the skills it gets back.
+const GIVEN_BACK: &str = "This conversation was compacted, which dropped the text of skills you had \
+                          opened. They still apply, and here is their text again";
+
+/// How long a conversation's skills are remembered once it opens no more.
+const REMEMBERED: Duration = Duration::from_hours(90 * 24);
+
 /// Which field of the hook's answer carries the skills' text whole to the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString)]
 #[strum(serialize_all = "kebab-case")]
@@ -87,8 +100,10 @@ pub struct Launch {
     pub client: Client,
     /// The folder the session was launched in, whose repository sets the gate.
     pub folder: PathBuf,
-    /// The selected skills that say what they cover.
-    pub skills: Vec<Covered>,
+    /// The selected skills that aren't always on.
+    pub skills: Vec<Listed>,
+    /// The conversation it opens a copy of.
+    pub copy_of: Option<Handle>,
 }
 
 /// [`Launch`] as its file holds it.
@@ -97,9 +112,10 @@ struct SavedLaunch {
     client: String,
     folder: PathBuf,
     skills: Vec<SavedSkill>,
+    copy_of: Option<Uuid>,
 }
 
-/// [`Covered`] as a launch's file holds it.
+/// [`Listed`] as a launch's file holds it.
 #[derive(Serialize, Deserialize)]
 struct SavedSkill {
     plugin: String,
@@ -196,6 +212,7 @@ impl Launch {
                     commands: skill.coverage().commands().map(str::to_owned).collect(),
                 })
                 .collect(),
+            copy_of: self.copy_of.map(Handle::native_id),
         };
         let path = scratch.join(Self::FILE);
         // A path that isn't Unicode can't be written as JSON.
@@ -203,6 +220,15 @@ impl Launch {
             .map_err(io::Error::from)
             .and_then(|bytes| fs::write(&path, bytes))
             .map_err(|source| WriteError { path, source })
+    }
+
+    /// How many answers it takes, of [`PART`] each, to give back every skill that covers no step.
+    pub fn parts(&self) -> usize {
+        let skills = self.skills.iter();
+        let texts = skills
+            .filter(|skill| skill.coverage().is_empty())
+            .filter_map(|skill| skill.tagged().ok());
+        texts.collect::<Vec<_>>().parts().len()
     }
 
     /// Give the launch whose scratch folder is `open` the skills of the one whose folder is
@@ -234,22 +260,24 @@ impl Launch {
                 path: path.to_path_buf(),
                 source,
             })?;
-        let skill = |skill: SavedSkill| -> Result<Covered, LaunchError> {
+        let skill = |skill: SavedSkill| -> Result<Listed, LaunchError> {
             let coverage = Coverage::parse(
                 skill.files.iter().map(String::as_str),
                 skill.commands.iter().map(String::as_str),
             )?;
             let plugin = TagName::parse(&skill.plugin)?;
-            Ok(Covered::new(plugin, skill.name, skill.file, coverage)?)
+            Ok(Listed::new(plugin, skill.name, skill.file, coverage)?)
         };
+        let client = Client::parse(&saved.client).map_err(LaunchError::Client)?;
         Ok(Self {
-            client: Client::parse(&saved.client).map_err(LaunchError::Client)?,
+            client,
             folder: saved.folder,
             skills: saved
                 .skills
                 .into_iter()
                 .map(skill)
                 .collect::<Result<_, _>>()?,
+            copy_of: saved.copy_of.map(|original| Handle::new(client, original)),
         })
     }
 }
@@ -260,6 +288,14 @@ pub fn arguments(carrier: Carrier, scratch: &Path) -> [OsString; 3] {
     ["hook".into(), carrier.to_string().into(), launch.into()]
 }
 
+/// As [`arguments`], for the answer that gives back part `part`, from 0, of the skills an agent
+/// opened, for a client that takes them only in parts.
+pub fn part_arguments(carrier: Carrier, scratch: &Path, part: usize) -> Vec<OsString> {
+    let mut words = arguments(carrier, scratch).to_vec();
+    words.push(part.to_string().into());
+    words
+}
+
 /// What the client tells its hook, as far as TJ reads it. Both clients name these alike.
 #[derive(Deserialize)]
 struct Call {
@@ -268,9 +304,23 @@ struct Call {
     agent_id: Option<String>,
     cwd: PathBuf,
     hook_event_name: String,
+    /// How the conversation started, on `SessionStart`.
+    source: Option<Source>,
     tool_name: Option<String>,
     #[serde(default)]
     tool_input: Value,
+}
+
+/// How a conversation started, of the ways the hook is given.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Source {
+    /// It goes on after a compaction.
+    Compact,
+    /// It is a copy of another.
+    Fork,
+    #[serde(other)]
+    Other,
 }
 
 /// The arguments of the tools whose calls the hook is given, each of which has some of them.
@@ -341,17 +391,21 @@ struct Answer {
     printed: Option<Value>,
     /// The skills the agent has had once it gets this, by name, with their record.
     given: Option<(Had, Vec<String>)>,
+    /// Those of them that only a compaction gives back, with the conversation's own record.
+    opened: Option<(Had, Vec<String>)>,
     /// The first thing that went wrong, for `tj report`.
     failure: Option<Box<dyn StdError + Send + Sync>>,
 }
 
 /// Answer the call `input`, as the client gave it to the hook of the launch whose file is
-/// `launch`, by giving `say` what to print, if anything. `home` is the user's home, and `state`
-/// TJ's state folder, whose store is opened only to record a failure. Whatever fails, the call goes
-/// ahead.
+/// `launch`, by giving `say` what to print, if anything. `part` is the one of [`part_arguments`].
+/// `home` is the user's home, and `state` TJ's state folder, which remembers the skills each
+/// conversation opened, and whose store is opened only to record a failure. Whatever fails, the
+/// call goes ahead.
 pub fn answer(
     carrier: Carrier,
     launch: &Path,
+    part: Option<usize>,
     input: Vec<u8>,
     home: Option<PathBuf>,
     state: Option<&Path>,
@@ -360,21 +414,27 @@ pub fn answer(
     let conversation = serde_json::from_slice(&input)
         .ok()
         .and_then(|call: Call| Uuid::parse_str(&call.session_id).ok());
-    let path = launch.to_path_buf();
-    let answer = in_time(move || decide(carrier, &path, &input, home.as_deref()))
-        .flatten()
-        .and_then(|answer| {
-            // Only now that it is in time, and before the call is stopped: one that couldn't be
-            // recorded would be stopped for ever.
-            if let Some((had, skills)) = &answer.given {
-                had.add(skills).map_err(HookError::Record)?;
-            }
-            Ok(answer)
-        })
-        .unwrap_or_else(|error| Answer {
-            failure: Some(Box::new(error)),
-            ..Answer::default()
-        });
+    let (path, folder) = (launch.to_path_buf(), state.map(Path::to_path_buf));
+    let answer = in_time(move || {
+        let (home, state) = (home.as_deref(), folder.as_deref());
+        decide(carrier, &path, part, &input, home, state)
+    })
+    .flatten()
+    .and_then(|answer| {
+        // Only now that it is in time, and before the call is stopped: one that couldn't be
+        // recorded would be stopped for ever.
+        if let Some((had, skills)) = &answer.given {
+            had.add(skills).map_err(HookError::Record)?;
+        }
+        if let Some((opened, skills)) = &answer.opened {
+            opened.remember(skills).map_err(HookError::Record)?;
+        }
+        Ok(answer)
+    })
+    .unwrap_or_else(|error| Answer {
+        failure: Some(Box::new(error)),
+        ..Answer::default()
+    });
     if let Some(printed) = &answer.printed {
         say(printed);
     }
@@ -438,8 +498,10 @@ fn record(
 fn decide(
     carrier: Carrier,
     launch: &Path,
+    part: Option<usize>,
     input: &[u8],
     home: Option<&Path>,
+    state: Option<&Path>,
 ) -> Result<Answer, HookError> {
     let call: Call = serde_json::from_slice(input).map_err(HookError::Call)?;
     let had = Had::of(launch, &call);
@@ -448,6 +510,27 @@ fn decide(
         return Ok(Answer::default());
     }
     let launch = Launch::read(launch).map_err(HookError::Launch)?;
+    // No client tells its hook that a subagent goes on after a compaction.
+    let opened = state
+        .filter(|_| call.agent_id.is_none())
+        .map(|state| Had::of_conversation(state, &call.session_id));
+    if call.hook_event_name == "SessionStart" {
+        return match (call.source, opened, state) {
+            (Some(Source::Compact), Some(opened), _) => launch.give_back(&opened, part),
+            (Some(Source::Fork), Some(opened), Some(state)) => launch.take_over(opened, state),
+            _ => Ok(Answer::default()),
+        };
+    }
+    let remembered = |given: &[String]| {
+        let lost = launch
+            .skills
+            .iter()
+            .filter(|skill| skill.coverage().is_empty())
+            .map(ToString::to_string)
+            .filter(|skill| given.contains(skill))
+            .collect();
+        opened.map(|opened| (opened, lost))
+    };
     let arguments: Input = match call.tool_name.as_deref() {
         // TJ's own tools take other arguments, which may go by the same names.
         Some(tool) if !tool.starts_with("mcp__") => {
@@ -455,15 +538,16 @@ fn decide(
         }
         _ => Input::default(),
     };
-    if let Some(opened) = &arguments.skill {
-        let opened = launch
+    if let Some(named) = &arguments.skill {
+        let named: Vec<String> = launch
             .skills
             .iter()
             .map(ToString::to_string)
-            .filter(|skill| skill == opened)
+            .filter(|skill| skill == named)
             .collect();
         return Ok(Answer {
-            given: Some((had, opened)),
+            opened: remembered(&named),
+            given: Some((had, named)),
             ..Answer::default()
         });
     }
@@ -513,9 +597,111 @@ fn decide(
             said["hookEventName"] = json!("PreToolUse");
             json!({ "hookSpecificOutput": said })
         }),
+        opened: remembered(&given),
         given: Some((had, given)),
         failure: failures.into_iter().next().map(Into::into),
     })
+}
+
+impl Launch {
+    /// The answer after a compaction: the text of its skills that cover no step and are in
+    /// `opened`, or only its part `part`.
+    fn give_back(&self, opened: &Had, part: Option<usize>) -> Result<Answer, HookError> {
+        let opened = opened.read().map_err(HookError::Had)?;
+        let mut failures = Vec::new();
+        let texts: Vec<String> = self
+            .skills
+            .iter()
+            .filter(|skill| skill.coverage().is_empty() && opened.contains(&skill.to_string()))
+            .filter_map(|skill| skill.tagged().map_err(|error| failures.push(error)).ok())
+            .collect();
+        let given = match part {
+            None => (!texts.is_empty()).then(|| format!("{GIVEN_BACK}:\n\n{}", texts.join("\n"))),
+            Some(part) => {
+                let parts = texts.parts();
+                let (number, all) = (part + 1, parts.len());
+                let text = parts.get(part);
+                text.map(|text| format!("{GIVEN_BACK}, part {number} of {all}:\n\n{text}"))
+            }
+        };
+        Ok(Answer {
+            printed: given.map(|text| {
+                json!({ "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": text,
+                } })
+            }),
+            failure: failures.into_iter().next().map(Into::into),
+            ..Answer::default()
+        })
+    }
+
+    /// The answer as a copy of a conversation starts, which has the text of what the original
+    /// opened: `opened`, the copy's own record in `state`, takes the original's in.
+    fn take_over(&self, opened: Had, state: &Path) -> Result<Answer, HookError> {
+        let Some(original) = self.copy_of else {
+            return Ok(Answer::default());
+        };
+        let original = Had::of_conversation(state, &original.native_id().to_string());
+        let skills = original.read().map_err(HookError::Had)?;
+        Ok(Answer {
+            opened: Some((opened, skills.into_iter().collect())),
+            ..Answer::default()
+        })
+    }
+}
+
+impl Listed {
+    /// Its text in its tag, read from its file.
+    fn tagged(&self) -> Result<String, HookError> {
+        let mut text = Skills::new([]);
+        text.give(self)?;
+        Ok(text.to_string())
+    }
+}
+
+/// Skills' texts, each in its tag.
+#[ext(SliceExt)]
+impl [String] {
+    /// They in order, in as few parts of at most [`PART`] as keep each whole where it fits one.
+    fn parts(&self) -> Vec<String> {
+        let mut parts: Vec<(usize, String)> = Vec::new();
+        for (size, piece) in self.iter().flat_map(|text| text.pieces(PART)) {
+            match parts.last_mut() {
+                Some((used, part)) if *used + 1 + size <= PART => {
+                    *used += 1 + size;
+                    part.push('\n');
+                    part.push_str(&piece);
+                }
+                _ => parts.push((size, piece)),
+            }
+        }
+        parts.into_iter().map(|(_, part)| part).collect()
+    }
+}
+
+#[ext(StrExt)]
+impl str {
+    /// It in pieces of at most `most` UTF-16 units, each with its size, cut between lines where a
+    /// line fits one.
+    fn pieces(&self, most: usize) -> Vec<(usize, String)> {
+        let mut pieces = vec![(0, String::new())];
+        for line in self.split_inclusive('\n') {
+            let mut left = line.encode_utf16().count();
+            for char in line.chars() {
+                let (used, _) = pieces.last().expect("it starts with one");
+                let line_starts_late = left <= most && *used + left > most;
+                if line_starts_late || *used + char.len_utf16() > most {
+                    pieces.push((0, String::new()));
+                }
+                let (used, piece) = pieces.last_mut().expect("it starts with one");
+                *used += char.len_utf16();
+                left -= char.len_utf16();
+                piece.push(char);
+            }
+        }
+        pieces
+    }
 }
 
 impl Carrier {
@@ -537,7 +723,7 @@ impl Carrier {
 
 impl Skills {
     /// Add the text of `skill`, read from its file.
-    fn give(&mut self, skill: &Covered) -> Result<(), HookError> {
+    fn give(&mut self, skill: &Listed) -> Result<(), HookError> {
         let text = revisions::text(skill).map_err(|source| HookError::Text {
             skill: skill.to_string(),
             source: Box::new(source),
@@ -667,12 +853,19 @@ impl Path {
     }
 }
 
-/// The skills one agent of one conversation has had in this launch, by name, a line each in a
-/// file of its own. A subagent starts without what its parent read, so it has its own.
+/// The skills one agent of one conversation has had, by name, a line each in a file of its own.
+/// A subagent starts without what its parent read, so it has its own.
 struct Had(PathBuf);
 
 impl Had {
-    /// Those of the agent that makes `call`, kept beside `launch`.
+    /// Those the main agent of the conversation `session_id` opened in any launch, kept in TJ's
+    /// `state` folder, since a conversation keeps their text when it is closed and resumed.
+    fn of_conversation(state: &Path, session_id: &str) -> Self {
+        let name = Uuid::new_v5(&Uuid::NAMESPACE_OID, session_id.as_bytes());
+        Self(state.join("opened-skills").join(name.to_string()))
+    }
+
+    /// Those of the agent that makes `call` in this launch, kept beside `launch`.
     fn of(launch: &Path, call: &Call) -> Self {
         // Clients choose these names, so the file's is made from them.
         let agent = format!(
@@ -700,6 +893,25 @@ impl Had {
         let lines = skills.join("\n") + "\n";
         let mut file = OpenOptions::new().create(true).append(true).open(&self.0)?;
         file.write_all(lines.as_bytes())
+    }
+
+    /// As [`Self::add`], in a folder that holds every conversation's. The first of a conversation's
+    /// removes those of conversations that opened none for [`REMEMBERED`].
+    fn remember(&self, skills: &[String]) -> io::Result<()> {
+        if let (false, false, Some(folder)) = (skills.is_empty(), self.0.exists(), self.0.parent())
+        {
+            fs::create_dir_all(folder)?;
+            let now = SystemTime::now();
+            for other in fs::read_dir(folder)?.flatten() {
+                let changed = other.metadata().and_then(|file| file.modified()).ok();
+                let age = changed.and_then(|changed| now.duration_since(changed).ok());
+                if age.is_some_and(|age| age > REMEMBERED) {
+                    // Another conversation's hook may have removed it.
+                    let _ = fs::remove_file(other.path());
+                }
+            }
+        }
+        self.add(skills)
     }
 
     /// Forget them, since compacting a conversation drops the texts from it.

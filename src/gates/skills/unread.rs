@@ -7,7 +7,7 @@
 use std::{fmt, path::Path};
 
 use crate::{
-    domain::standards::{coverage::Covered, step::Step},
+    domain::standards::{coverage::Listed, step::Step},
     escape::StrExt as _,
     gates::{Mode, ModeError, Settings, settings},
 };
@@ -17,15 +17,15 @@ const NAMED: usize = 5;
 
 /// The skills that cover a step and that its agent hasn't had, each with what it covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unread<'a>(Vec<(&'a Covered, Vec<&'a str>)>);
+pub struct Unread<'a>(Vec<(&'a Listed, Vec<&'a str>)>);
 
 impl<'a> Unread<'a> {
     /// Those of `skills` that cover some of `step`, but for each the agent `had`; `None` when
     /// there are none.
     pub fn find(
-        skills: &'a [Covered],
+        skills: &'a [Listed],
         step: &'a Step,
-        had: impl Fn(&Covered) -> bool,
+        had: impl Fn(&Listed) -> bool,
     ) -> Option<Self> {
         let unread: Vec<_> = skills
             .iter()
@@ -37,12 +37,12 @@ impl<'a> Unread<'a> {
     }
 
     /// The skills.
-    pub fn skills(&self) -> impl Iterator<Item = &'a Covered> {
+    pub fn skills(&self) -> impl Iterator<Item = &'a Listed> {
         self.0.iter().map(|(skill, _)| *skill)
     }
 
     /// Only those that `keep`s, or `None` when it keeps none.
-    pub fn only(mut self, mut keep: impl FnMut(&'a Covered) -> bool) -> Option<Self> {
+    pub fn only(mut self, mut keep: impl FnMut(&'a Listed) -> bool) -> Option<Self> {
         self.0.retain(|(skill, _)| keep(skill));
         (!self.0.is_empty()).then_some(self)
     }

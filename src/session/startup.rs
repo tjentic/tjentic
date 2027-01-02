@@ -72,7 +72,7 @@ use crate::{
         tracker::{self, Reference},
     },
     folders::{Folders, PathExt as _, UnknownError},
-    gates::pull_requests::overlap,
+    gates::{lanes::code, pull_requests::overlap},
     history::{self, claude::Profile as ClaudeProfile},
     ipc::{
         link::{ConnectError, Copies, Link},
@@ -1093,6 +1093,7 @@ impl Preparation<'_> {
             vouched,
             always_on,
             listed,
+            judges_code: code::is_refused(folder),
             listing,
             personal,
             notes,

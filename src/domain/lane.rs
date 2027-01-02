@@ -3,6 +3,7 @@
 pub mod judgement;
 pub mod ports;
 pub mod service;
+pub mod stage;
 
 use std::fmt;
 

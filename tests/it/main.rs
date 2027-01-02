@@ -74,6 +74,8 @@ mod selection;
 mod sessions;
 #[cfg(test)]
 mod setup;
+#[cfg(all(test, unix))]
+mod stages;
 #[cfg(test)]
 mod store;
 #[cfg(test)]

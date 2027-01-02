@@ -8,7 +8,10 @@ use newtype_uuid::TypedUuid;
 use uuid::Uuid;
 
 use super::{
-    DateTimeExt, ReadError, StorageError, Store, StrExt as _, schema::judgements, sessions::Tables,
+    DateTimeExt, ReadError, StorageError, Store, StrExt as _,
+    restarts::DONE,
+    schema::{judgements, lane_decisions, restarts, transfers},
+    sessions::Tables,
 };
 use crate::domain::{
     client::{Client, Effort, Family},
@@ -17,6 +20,7 @@ use crate::domain::{
         Lane, Reason, Setting,
         judgement::{Answer, Call, Context, Door, Judgement, Outcome, Place, State, Work},
         ports::{FindError, Judgements, SaveError},
+        stage::Stage,
     },
     session::Handle,
     tracker::Reference,
@@ -25,6 +29,7 @@ use crate::domain::{
 const TASK: &str = "task";
 const ITEM: &str = "item";
 const GIVEN: &str = "given";
+const CODE: &str = "code";
 
 const HERE: &str = "here";
 const SUBAGENT: &str = "subagent";
@@ -153,6 +158,7 @@ impl TryFrom<JudgementRow> for Judgement {
         let work = match row.work_kind.as_str() {
             TASK => Work::Task(row.work),
             ITEM => Work::Item(row.work),
+            CODE => Work::Code(row.work),
             GIVEN => Work::Given(
                 Reference::parse(&row.work, None).map_err(|e| ReadError::invalid("work", e))?,
             ),
@@ -263,6 +269,7 @@ impl Tables<'_> {
                     Work::Task(_) => TASK,
                     Work::Item(_) => ITEM,
                     Work::Given(_) => GIVEN,
+                    Work::Code(_) => CODE,
                 },
                 work: judgement.work().to_string(),
                 noticed_at: noticed.map(DateTimeExt::stamp),
@@ -293,6 +300,76 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         judgements.sort_by_key(|judgement| judgement.state().at());
         Ok(judgements)
+    }
+
+    /// What the work of a session that has had `conversations` is, as it was last judged to stay
+    /// there, or as the handoff that opened it was. An answer whose restart didn't happen changed
+    /// nothing. `None` where nobody judged it.
+    pub fn stage(&mut self, conversations: &[Handle]) -> Result<Option<Stage>, ReadError> {
+        // A conversation's ID is a UUID of its client's, so no other client has the same.
+        let ids: Vec<String> = conversations
+            .iter()
+            .map(|conversation| conversation.native_id().to_string())
+            .collect();
+        let restarted = restarts::table
+            .filter(restarts::state.eq(DONE))
+            .select(restarts::id);
+        let judged = judgements::table
+            .filter(judgements::native_id.eq_any(&ids))
+            .filter(judgements::place.eq(HERE))
+            .filter(
+                judgements::moves
+                    .eq(false)
+                    .or(judgements::id.eq_any(restarted)),
+            )
+            .order(judgements::answered_at.desc())
+            .select(JudgementRow::as_select())
+            .first(&mut self.connection)
+            .optional()
+            .map_err(StorageError::from)?
+            .map(Judgement::try_from)
+            .transpose()?;
+        if let Some(judged) = &judged
+            && let State::Answered { answer, .. } = judged.state()
+        {
+            return Ok(Some(Stage::judged(answer.lane, judged.work())));
+        }
+        // A session that was open already took the work on the model it had.
+        let opened = transfers::table
+            .filter(transfers::requested_thread.is_null())
+            .select(transfers::id);
+        let given: Option<String> = lane_decisions::table
+            .filter(lane_decisions::thread.eq_any(&ids))
+            .filter(lane_decisions::id.eq_any(opened))
+            .select(lane_decisions::lane)
+            .first(&mut self.connection)
+            .optional()
+            .map_err(StorageError::from)?;
+        given
+            .map(|lane| Lane::parse(&lane).map_err(|e| ReadError::invalid("lane", e)))
+            .transpose()
+            .map(|lane| lane.map(Stage::on))
+    }
+
+    /// The code that `asker` was last asked to judge, while its answer can still count at `now`.
+    pub fn asked_of_code(
+        &mut self,
+        asker: Handle,
+        now: DateTime<Utc>,
+    ) -> Result<Option<TypedUuid<Judgement>>, ReadError> {
+        let id: Option<String> = judgements::table
+            .filter(judgements::host.eq(asker.client().as_str()))
+            .filter(judgements::native_id.eq(asker.native_id().to_string()))
+            .filter(judgements::work_kind.eq(CODE))
+            .filter(judgements::answered_at.is_null())
+            .filter(judgements::asked_at.ge((now - Judgement::LASTS).stamp()))
+            .order(judgements::asked_at.desc())
+            .select(judgements::id)
+            .first(&mut self.connection)
+            .optional()
+            .map_err(StorageError::from)?;
+        id.map(|id| id.parse().map_err(|e| ReadError::invalid("id", e)))
+            .transpose()
     }
 }
 

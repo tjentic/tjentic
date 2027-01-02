@@ -24,9 +24,9 @@ sequenceDiagram
     participant S as Sam, who<br/>develops TJentic
     participant C as The client, Claude or Codex,<br/>running Sam's agent
     participant H as TJ's hook
-    S->>C: Writes "Why did exports lose rows?"
+    S->>C: Writes "Why did you make exports lose rows?"
     C->>H: Shows the message before the agent reads it
-    H-->>C: Adds the text of tjentic:mistakes, which names the phrase "why did"
+    H-->>C: Adds the text of tjentic:mistakes, which names the phrase "why did you"
     C->>H: Asks before the agent writes src/export.rs, its first file
     H-->>C: Stops the write once, with design:levels, which names plan, and rust:naming, which names **/*.rs
     C->>H: Asks again, and the write goes through
@@ -207,7 +207,7 @@ All were accepted on 2 Jan 2027.
 
 ## 2. Worked example
 
-1. **Sam writes "Why did exports lose rows?"** The agent reads `tjentic:mistakes` with it.
+1. **Sam writes "Why did you make exports lose rows?"** The agent reads `tjentic:mistakes` with it.
 2. **The agent finds the cause and writes `src/export.rs`.**
    - It is the first file, so the write is `plan`, and it is Rust. Both sets of skills come in one stop.
    - No Python or workflow skill comes, since no such file is written.
@@ -420,9 +420,10 @@ Not verified:
 
 - That a hook sees a built-in review its user typed, and the app's own tools in Codex.
 - That Claude sends `PostToolBatch` when every step of a reply was stopped. No test shows it, and the five minutes hold if it doesn't.
+- A skill that names only commands, and Claude's plan tool, in a client. Only tests without one cover them.
 - The publishers' own keys in a live session. Their proofs run in each publisher's checks, and the agent that chose the keys wrote them.
 
-Tested with both clients' own screens and a stand-in model: each way a skill loads brings its text before the step, and text a hook adds to a message reaches the model.
+Tested with both clients' own screens and a stand-in model: a skill that names a file, a new file, text, a tool or something the agent is about to do, such as a review, brings its text before the step. One that names a phrase brings it with the message.
 
 Tested by the work on [#884](https://github.com/tjentic/tjentic/issues/884), with a stand-in model, on macOS only: text added to a message reaches the model in Claude, and in Codex through TJ's relay. Claude asks about a server's tool and its plan tool before each runs. With today's rule, the second of two writes sent together goes through.
 

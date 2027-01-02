@@ -23,8 +23,8 @@ sequenceDiagram
     participant S as Sam, a developer
     participant A as Sam's agent
     participant T as TJ, which runs the agent
-    S->>A: Asks "Why did exports lose rows?", and for a fix
-    T-->>A: Adds the rules for finding what let a mistake happen, because Sam wrote "why did"
+    S->>A: Asks "Why did you make exports lose rows?", and for a fix
+    T-->>A: Adds the rules for finding what let a mistake happen, because Sam wrote "why did you"
     A->>T: Is about to write its first file, in Rust
     T-->>A: Stops that write once, with the rules for planning a change and for Rust, and none for other languages
     A->>T: Is about to open a pull request

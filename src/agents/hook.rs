@@ -685,7 +685,8 @@ fn decide(
                 stop = unread.map(|unread| Stop {
                     given: unread.skills().map(ToString::to_string).collect(),
                     asked: Vec::new(),
-                    said: carrier.refuse(&Refusal(unread).to_string(), Some(&texts.to_string())),
+                    reasons: vec![Refusal(unread).to_string()],
+                    texts: vec![texts],
                 });
             }
         }
@@ -699,20 +700,19 @@ fn decide(
     });
     if let Some(shipment) = &mut shipment {
         for folder in ships {
-            if stop.is_some() {
-                break;
-            }
-            match launch.ship(&folder, carrier, &knows, shipment, &mut failures) {
-                Ok(Held::Goes { warning, new }) => {
-                    warnings.extend(warning);
+            match launch.ship(&folder, &knows, shipment, &mut stop, &mut failures) {
+                Ok(Some((warning, new))) => {
+                    warnings.push(warning);
                     named.extend(new);
                 }
-                Ok(Held::Stopped(stopped)) => stop = Some(stopped),
+                Ok(None) => {}
                 Err(error) => failures.push(error),
             }
         }
     }
-    if let Some(Stop { said, given, asked }) = stop {
+    if let Some(stop) = stop {
+        let said = stop.said(carrier);
+        let Stop { given, asked, .. } = stop;
         // The same call comes again and tells of the failures then, so this one needn't keep the
         // client waiting on TJ's store.
         return Ok(Answer {
@@ -741,25 +741,25 @@ fn decide(
     })
 }
 
-/// A call that is stopped.
+/// A call that is stopped, once for everything its agent lacks.
+#[derive(Default)]
 struct Stop {
-    said: Value,
-    /// The skills whose text it gives.
+    /// What each gate that stops it says.
+    reasons: Vec<String>,
+    texts: Vec<Skills>,
+    /// The skills those are the texts of.
     given: Vec<String>,
     /// The files it asks the agent to check, as [`Agent::written`] holds them.
     asked: Vec<String>,
 }
 
-/// What comes of a step that ships files.
-enum Held {
-    /// It goes ahead.
-    Goes {
-        warning: Option<String>,
-        /// What the warning names, as [`Agent::named`] holds it.
-        new: Vec<String>,
-    },
-    /// It is stopped.
-    Stopped(Stop),
+impl Stop {
+    fn said(&self, carrier: Carrier) -> Value {
+        let texts = self.texts.iter().map(ToString::to_string);
+        let texts: Vec<String> = texts.filter(|text| !text.is_empty()).collect();
+        let text = (!texts.is_empty()).then(|| texts.join("\n\n"));
+        carrier.refuse(&self.reasons.join("\n\n"), text.as_deref())
+    }
 }
 
 /// The files a call ships that had no record, and what its agent held.
@@ -784,22 +784,26 @@ impl Shipment {
 impl Launch {
     /// Hold shipping what the branch checked out in `folder` changes to the
     /// `[gates.skills.unchecked]` gate, and add to `shipment` each file that had no record and that
-    /// the agent, which `knows` what it does, answers for.
+    /// the agent, which `knows` what it does, answers for. What it lacks adds to `stop`, or is the
+    /// answer: a warning, with what that names as [`Agent::named`] holds it.
     fn ship(
         &self,
         folder: &Path,
-        carrier: Carrier,
         knows: &Knows,
         shipment: &mut Shipment,
+        stop: &mut Option<Stop>,
         failures: &mut Vec<HookError>,
-    ) -> Result<Held, HookError> {
-        let goes = Held::Goes {
-            warning: None,
-            new: Vec::new(),
-        };
+    ) -> Result<Option<(String, Vec<String>)>, HookError> {
         let Some(worktree) = folder.worktree()? else {
-            return Ok(goes);
+            return Ok(None);
         };
+        let settings = Settings::read(&worktree);
+        let mode = settings
+            .as_ref()
+            .map_or(Mode::Warn, |settings| settings.unchecked_skills());
+        if mode == Mode::Off {
+            return Ok(None);
+        }
         let ahead = worktree.ahead().map_err(|source| HookError::Ahead {
             folder: folder.to_path_buf(),
             source,
@@ -808,17 +812,10 @@ impl Launch {
         if let Some((base, head)) = &ahead.range
             && unchecked::only_sets_itself(&worktree, &ahead.paths, base, head)
         {
-            return Ok(goes);
+            return Ok(None);
         }
-        let mode = match Settings::read(&worktree) {
-            Ok(settings) => settings.unchecked_skills(),
-            Err(error) => {
-                failures.push(HookError::Gate(ModeError::Settings(error)));
-                Mode::Warn
-            }
-        };
-        if mode == Mode::Off {
-            return Ok(goes);
+        if let Err(error) = settings {
+            failures.push(HookError::Gate(ModeError::Settings(error)));
         }
         let applied = Applied {
             always_on: &self.always_on,
@@ -827,19 +824,21 @@ impl Launch {
         let records = &shipment.records;
         let unchecked = Unchecked::find(applied, &ahead.contents, |file| records.shipments(file));
         let Some(unchecked) = unchecked else {
-            return Ok(goes);
+            return Ok(None);
         };
         let path = |content: &Content| worktree.root().join(content.path());
         let answers = |content: &Content| knows.written.contains(&path(content).key());
+        let given = stop.iter().flat_map(|stop| stop.given.iter().cloned());
+        let given: BTreeSet<String> = given.collect();
         let step = shipping::step(&unchecked);
         let unready = Unready::find(
             &unchecked,
             &step,
             applied,
-            |skill| knows.had(skill),
+            |skill| knows.had(skill) || given.contains(&skill.to_string()),
             answers,
         );
-        let mut held = goes;
+        let mut warning = None;
         match unready.map_or(Ok(None), |unready| unready.hold(mode)) {
             Ok(None) => {}
             Ok(Some(shipping::Warning(unready))) => {
@@ -851,10 +850,8 @@ impl Launch {
                 );
                 if let Some(unready) = unready {
                     let skills = unready.skills().map(ToString::to_string);
-                    held = Held::Goes {
-                        new: skills.chain(unready.files().map(named)).collect(),
-                        warning: Some(shipping::Warning(unready).to_string()),
-                    };
+                    let new = skills.chain(unready.named().map(named)).collect();
+                    warning = Some((shipping::Warning(unready).to_string(), new));
                 }
             }
             Err(shipping::Refusal(unready)) => {
@@ -867,21 +864,24 @@ impl Launch {
                     |_| true,
                 );
                 if let Some(unready) = unready {
-                    let texts = texts.to_string();
-                    let texts = (!texts.is_empty()).then_some(texts.as_str());
-                    return Ok(Held::Stopped(Stop {
-                        given: unready.skills().map(ToString::to_string).collect(),
-                        asked: unready.files().map(|file| path(file).answered()).collect(),
-                        said: carrier.refuse(&shipping::Refusal(unready).to_string(), texts),
-                    }));
+                    let stop = stop.get_or_insert_default();
+                    stop.given.extend(unready.skills().map(ToString::to_string));
+                    let asked = unready.named().map(|file| path(file).answered());
+                    stop.asked.extend(asked);
+                    stop.reasons.push(shipping::Refusal(unready).to_string());
+                    stop.texts.push(texts);
                 }
             }
         }
         for content in unchecked.contents().filter(|content| answers(content)) {
-            shipment.files.push(path(content).unanswered());
+            // While it lacks a skill, it still answers for the file, to ship it again with that.
+            let mut covering = applied.covering(content.path());
+            if covering.all(|skill| knows.had(skill)) {
+                shipment.files.push(path(content).unanswered());
+            }
             shipment.contents.push(content.clone());
         }
-        Ok(held)
+        Ok(warning)
     }
 }
 
@@ -1136,7 +1136,9 @@ impl Path {
 
     /// A name for it that holds no line break, whatever its own does.
     fn key(&self) -> String {
-        let path = self.to_string_lossy();
+        // Git writes `/` between folders, where Windows writes `\`.
+        let path: PathBuf = self.components().collect();
+        let path = path.to_string_lossy();
         Uuid::new_v5(&Uuid::NAMESPACE_OID, path.as_bytes()).to_string()
     }
 

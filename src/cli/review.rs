@@ -329,6 +329,7 @@ impl Review {
                 candidate.merge_base(),
                 candidate.head(),
             );
+        let candidate = candidate.with_unheld(unheld);
         let plugins = if unheld {
             say("this pull request only sets [gates.skills.unchecked], so it isn't held to it");
             None
@@ -526,9 +527,7 @@ impl Review {
         let settings = project::review::settings(checkout.repository(), pull.base_head())?;
         let subjects = change.subjects(&settings.paths);
         let plugins = plugins.unwrap_or_else(|| hold(&candidate))?;
-        let standards = plugins
-            .standards(&subjects, &settings.procedures)?
-            .with_unheld(unheld);
+        let standards = plugins.standards(&subjects, &settings.procedures)?;
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");

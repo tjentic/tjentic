@@ -213,7 +213,7 @@ mode = "refuse"
 
 | Value | `git push` and `tj review` in a session | `tj review`, for a file with no such record |
 | --- | --- | --- |
-| `refuse` | Stopped once, with the text of each skill the agent lacks and the files it has to check | Stops before any status, so GitHub refuses the merge |
+| `refuse` | Stopped once, with the text of each skill the agent lacks and the files it has to check, 100 at a time | Stops before any status, so GitHub refuses the merge |
 | `warn`, the default | Go ahead, naming both | Lists the files, and reviews |
 | `off` | Go ahead | Reviews |
 

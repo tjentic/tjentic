@@ -1783,6 +1783,11 @@ impl<'a> Settlement<'a> {
         self.candidate.head()
     }
 
+    /// Whether the change was let past the gate it sets.
+    pub(crate) fn unheld(&self) -> bool {
+        self.candidate.unheld()
+    }
+
     /// Whether TJ can file a finding ticked to file, so its comment offers that box.
     pub(crate) fn follows_up(&self) -> bool {
         self.follows_up

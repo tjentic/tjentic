@@ -48,7 +48,7 @@ impl<'a> Applied<'a> {
     }
 
     /// Those that cover the file at `path`.
-    fn covering(self, path: &str) -> impl Iterator<Item = &'a Listed> {
+    pub fn covering(self, path: &str) -> impl Iterator<Item = &'a Listed> {
         let listed = self.listed.iter();
         listed.filter(move |skill| skill.coverage().holds(path))
     }

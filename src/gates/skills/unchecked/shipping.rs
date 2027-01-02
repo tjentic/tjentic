@@ -9,7 +9,7 @@ use crate::{
     gates::{Mode, skills::unread::Unread},
 };
 
-/// How many files an agent is asked to check by name. One that ships more is told how many.
+/// How many files an agent is asked to check at once. The rest are asked about after those.
 const NAMED: usize = 100;
 
 /// The skills an agent hasn't had that cover what it ships, and the files it doesn't answer for:
@@ -56,9 +56,15 @@ impl<'a> Unready<'a> {
         self.unread.iter().flat_map(Unread::skills)
     }
 
-    /// The files it doesn't answer for.
-    pub fn files(&self) -> impl Iterator<Item = &'a Content> {
-        self.files.iter().map(|(content, _)| *content)
+    /// The files it is asked to check now, which are at most [`NAMED`] of those it doesn't answer
+    /// for.
+    pub fn named(&self) -> impl Iterator<Item = &'a Content> {
+        self.files.iter().take(NAMED).map(|(content, _)| *content)
+    }
+
+    /// How many more it will be asked to check.
+    fn more(&self) -> usize {
+        self.files.len().saturating_sub(NAMED)
     }
 
     /// Only the skills that `skill` keeps and the files that `file` does, or `None` when they keep
@@ -90,9 +96,9 @@ impl<'a> Unready<'a> {
                 write!(f, ": {}", skills.join(", "))?;
             }
         }
-        match self.files.len().saturating_sub(NAMED) {
+        match self.more() {
             0 => Ok(()),
-            more => write!(f, "\n- and {more} more files this branch changes"),
+            more => write!(f, "\n\nTJ names {more} more the next time."),
         }
     }
 }
@@ -121,10 +127,11 @@ impl fmt::Display for Refusal<'_> {
             )?;
             self.0.write_files(f)?;
         }
-        f.write_str(
-            "\n\nFix and commit what differs, then make the same call again, and it goes \
-             through. A pull request with a file nobody checked can't be reviewed or merged.",
-        )
+        f.write_str("\n\nFix and commit what differs, then make the same call again")?;
+        if self.0.more() == 0 {
+            f.write_str(", and it goes through")?;
+        }
+        f.write_str(". A pull request with a file nobody checked can't be reviewed or merged.")
     }
 }
 

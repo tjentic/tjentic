@@ -18,6 +18,7 @@ use tj::{
 use super::{Forge, code, commit, git, stderr};
 
 const SETTINGS: &str = ".tjentic/config.toml";
+const CONVERSATION: &str = "019a0000-0000-7000-8000-00000000000a";
 
 fn gate(mode: &str) -> String {
     format!("[gates.skills.unchecked]\nmode = \"{mode}\"\n")
@@ -92,6 +93,17 @@ impl Forge {
 
     /// As [`Self::hook`], with whatever launch file is there.
     fn hook_in(&self, command: &str) -> Said {
+        self.hears(&json!({
+            "session_id": CONVERSATION,
+            "cwd": self.checkout(),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+        }))
+    }
+
+    /// What the hook says of `event`.
+    fn hears(&self, event: &Value) -> Said {
         let mut child = crate::tj(self.path())
             .args(hook::arguments(
                 Carrier::Reason,
@@ -101,15 +113,8 @@ impl Forge {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let call = json!({
-            "session_id": "019a0000-0000-7000-8000-00000000000a",
-            "cwd": self.checkout(),
-            "hook_event_name": "PreToolUse",
-            "tool_name": "Bash",
-            "tool_input": { "command": command },
-        });
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(call.to_string().as_bytes()).unwrap();
+        stdin.write_all(event.to_string().as_bytes()).unwrap();
         drop(stdin);
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -246,7 +251,22 @@ fn a_skill_lost_to_a_compaction_and_not_read_again_gets_the_pull_request_refused
     forge.publish(&[("app.txt", "x = 3\n")]);
     forge.check_out();
     let session = forge.session();
-    assert!(matches!(forge.hook(&session, "git push"), Said::Stopped(_)));
+    // The agent writes the file while it has the skill, then loses the skill.
+    assert_eq!(
+        forge.hook(&session, "echo 'x = 3' > app.txt"),
+        Said::Nothing
+    );
+    let compacted = json!({
+        "session_id": CONVERSATION,
+        "cwd": forge.checkout(),
+        "hook_event_name": "PostCompact",
+    });
+    assert_eq!(forge.hears(&compacted), Said::Nothing);
+    let Said::Stopped(said) = forge.hook(&session, "git push") else {
+        panic!("the hook lets the push through");
+    };
+    assert!(said.contains("Be brief."), "{said}");
+    assert!(!said.contains("You neither wrote"), "{said}");
 
     // The push it stopped ran where no hook asked.
     let refusal = forge.refusal();
@@ -421,6 +441,17 @@ fn a_pull_request_that_only_sets_the_gate_gets_through_whatever_is_wrong_with_it
         "{said}"
     );
     let comment = forge.comments().pop().unwrap();
+    assert!(
+        comment.contains("Not held to `[gates.skills.unchecked]`"),
+        "{comment}"
+    );
+
+    // A run with no reviewer, since only the base branch was merged in, says so too.
+    forge.advance_main(&[("later.txt", "on main\n")]);
+    forge.merge_main();
+    forge.passes_review();
+    let comment = forge.comments().pop().unwrap();
+    assert!(comment.contains("no reviewer ran"), "{comment}");
     assert!(
         comment.contains("Not held to `[gates.skills.unchecked]`"),
         "{comment}"

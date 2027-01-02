@@ -24,6 +24,10 @@ const ENDING: usize = 200;
 /// the most the boxes and the record may take.
 const REST_ROOM: usize = 10_000;
 
+/// What the comment of a change let past the gate it sets says.
+const UNHELD: &str =
+    "Not held to `[gates.skills.unchecked]`, since this pull request only sets that gate.";
+
 /// The record and its boxes don't fit in a comment, even with every settled finding left out.
 #[derive(Debug, Error)]
 #[error(
@@ -307,11 +311,8 @@ impl<'a> Comment<'a> {
                 skipped.join(", ")
             ));
         }
-        if standards.unheld() {
-            lines.push(
-                "Not held to `[gates.skills.unchecked]`, since this pull request only sets that gate."
-                    .to_owned(),
-            );
+        if self.0.candidate().unheld() {
+            lines.push(UNHELD.to_owned());
         }
         lines
     }
@@ -851,6 +852,9 @@ impl Note<'_> {
             },
             String::new(),
         ];
+        if settlement.unheld() {
+            lines.extend([UNHELD.to_owned(), String::new()]);
+        }
         lines.extend(shown.standing(None));
         lines.extend(shown.applied());
         lines.extend(shown.recommendations());

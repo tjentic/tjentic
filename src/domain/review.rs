@@ -67,6 +67,8 @@ pub struct Candidate {
     merge_base: Oid,
     head: Oid,
     since: Option<Since>,
+    /// Whether it only sets the gate on unchecked files, so wasn't held to it.
+    unheld: bool,
 }
 
 impl Candidate {
@@ -77,7 +79,20 @@ impl Candidate {
             merge_base,
             head,
             since: None,
+            unheld: false,
         }
+    }
+
+    /// This change, saying whether it only sets the gate on files no agent checked against their
+    /// skills, so wasn't held to it.
+    #[must_use]
+    pub fn with_unheld(self, unheld: bool) -> Self {
+        Self { unheld, ..self }
+    }
+
+    /// Whether it was let past the gate it sets.
+    pub(crate) fn unheld(&self) -> bool {
+        self.unheld
     }
 
     /// This change, of which a later review reads only what changed `since` an earlier one.
@@ -1042,8 +1057,6 @@ pub struct Standards {
     /// Whether the clone's personal layer selects a plugin of another marketplace, which the
     /// comment never names.
     private: bool,
-    /// Whether the change only sets the gate on unchecked files, so wasn't held to it.
-    unheld: bool,
 }
 
 impl Standards {
@@ -1061,7 +1074,6 @@ impl Standards {
             parts,
             skipped: Vec::new(),
             private: false,
-            unheld: false,
         }
     }
 
@@ -1076,18 +1088,6 @@ impl Standards {
     #[must_use]
     pub fn with_private(self, private: bool) -> Self {
         Self { private, ..self }
-    }
-
-    /// These standards, saying that the change only sets the gate on files no agent checked
-    /// against their skills, so wasn't held to it.
-    #[must_use]
-    pub fn with_unheld(self, unheld: bool) -> Self {
-        Self { unheld, ..self }
-    }
-
-    /// Whether the change was let past the gate it sets.
-    pub(crate) fn unheld(&self) -> bool {
-        self.unheld
     }
 
     /// Whether the personal layer selects a plugin of another marketplace, not applied.

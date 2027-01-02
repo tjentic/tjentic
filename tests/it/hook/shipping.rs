@@ -122,6 +122,69 @@ fn a_file_the_agent_neither_wrote_nor_committed_is_asked_about_once_until_it_cha
 }
 
 #[test]
+fn a_call_that_commits_and_ships_is_stopped_once_for_everything_it_lacks() {
+    let session = Session::on_a_branch(
+        "[gates.skills.unread]\nmode = \"refuse\"\n[gates.skills.unchecked]\nmode = \"refuse\"\n",
+    );
+    session.commit("notes.txt", "x");
+    session.write(PAGE, "x");
+    let command = "git add . && git commit -m x && git push";
+
+    let refusal = session.refused(None, command).expect("it is stopped");
+
+    assert_eq!(
+        refusal.matches("The text of pages.").count(),
+        1,
+        "{refusal}"
+    );
+    assert!(refusal.contains("\n- notes.txt\n"), "{refusal}");
+    assert_eq!(session.refused(None, command), None);
+}
+
+#[test]
+fn a_branch_with_more_files_than_one_message_names_is_asked_about_in_turns() {
+    let session = Session::on_a_branch(&gate("refuse"));
+    for number in 0..101 {
+        session.write(&format!("docs/{number:03}.md"), "x");
+    }
+    session.commit(PAGE, "x");
+
+    let refusal = session.refused(None, "git push").expect("it is stopped");
+    assert!(
+        refusal.contains("TJ names 2 more the next time."),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("docs/100.md"), "{refusal}");
+
+    let refusal = session.refused(None, "git push").expect("it is stopped");
+    assert!(
+        refusal.contains("\n- docs/100.md: notes:pages\n"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("docs/099.md"), "{refusal}");
+    assert_eq!(session.refused(None, "git push"), None);
+    assert_eq!(session.shipments("docs/100.md").len(), 1);
+}
+
+#[test]
+fn what_an_agent_ships_at_warn_without_a_skill_is_recorded_again_once_it_has_it() {
+    let session = Session::on_a_branch(&gate("warn"));
+    assert_eq!(session.refused(None, &format!("echo x > {PAGE}")), None);
+    session.commit(PAGE, "x");
+    let push = session.call(None, "Bash", &bash("git push"));
+    assert!(session.says(Carrier::Reason, &push).is_some());
+    assert_eq!(session.shipments(PAGE), [["notes:house"]]);
+
+    session.stopped("Skill", &json!({ "skill": "notes:pages" }));
+    assert_eq!(session.says(Carrier::Reason, &push), None);
+
+    assert_eq!(
+        session.shipments(PAGE),
+        [vec!["notes:house"], vec!["notes:house", "notes:pages"]]
+    );
+}
+
+#[test]
 fn what_was_committed_on_a_local_main_branch_is_asked_about_too() {
     let session = Session::on_a_branch(&gate("refuse"));
     session.git(&["checkout", "--quiet", "main"]);

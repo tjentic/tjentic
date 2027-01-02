@@ -243,7 +243,7 @@ We wrote a proof for each skill here from what it is about, and ran them through
 | `design:write`, `rust:design-checklist` | New files: `designs/**/*.md` |
 | `agent:naming`, `documentation:document-kinds` | New files: any, and any Markdown |
 | `template:new-plugin`, `template:naming`, `template:new-skill` | New files: a plugin's manifest, and a skill for the other two |
-| `dev:testing`, `rust:unit-tests`, `dev:logging`, `documentation:diagram`, `diesel:persistence`, `rust:persistence` | Text, such as `#[test]`, `tracing::` and `diesel::` in Rust files, and a `mermaid` block in Markdown |
+| `dev:testing`, `rust:unit-tests`, `dev:logging`, `documentation:diagram`, `diesel:persistence`, `rust:persistence` | Text, such as `#[test]`, `tracing::` and `diesel::` in Rust files, and a `mermaid` block in Markdown. The storage skills also take storage folders, where an edit often names no library |
 | `tjentic:mistakes`, `tjentic:legacy`, `learning:explain`, `learning:quiz`, `dev:adopting-conventions` | Phrases, such as "why did", "TJ Agents", "teach me", "quiz me" and "from now on" |
 | `dev:refactors` | The commands that create or edit a work item |
 | `agent:lanes` | `plan`, `review`, and `tj lane`, `tj handoff` and `tj fork` |

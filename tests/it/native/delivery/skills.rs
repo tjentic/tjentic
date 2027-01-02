@@ -371,15 +371,15 @@ fn stops_a_covered_step_once_with_the_whole_skill_until_a_compaction(client: Cli
     let most = requests.iter().map(|request| occurrences(request, LAST));
     assert_eq!(most.max(), Some(1), "the skill is given once");
 
-    // The hook keeps what each agent has had in the launch's folder, and forgets it there.
+    // The hook keeps what each agent has had in the launch's folder, and empties it there.
     let had = || {
         let state = crate::state(&profile.folder(""));
         let launches = fs::read_dir(state.join("launches")).unwrap();
         launches.flatten().any(|launch| {
             let files = fs::read_dir(launch.path()).unwrap().flatten();
-            files
-                .map(|file| file.file_name())
-                .any(|name| name.to_string_lossy().starts_with("had-"))
+            let mut had =
+                files.filter(|file| file.file_name().to_string_lossy().starts_with("had-"));
+            had.any(|file| file.metadata().is_ok_and(|file| file.len() > 0))
         })
     };
     assert!(had());

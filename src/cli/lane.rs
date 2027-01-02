@@ -19,7 +19,7 @@ use tj::{
         client::Client,
         item::handoff::{Decision, TabTitle},
         lane::{
-            self, Lane, Reason,
+            Lane, Reason, Stated,
             judgement::{Answer, Call, Context, Judgement, Outcome, Place, State, Work},
             ports::Judgements,
             service::{self, Asked, Given},
@@ -406,11 +406,13 @@ impl Taken {
         let State::Answered { answer, .. } = self.judged.state() else {
             unreachable!("only an answered judgement is taken");
         };
-        let (lane, reason) = (answer.lane, answer.reason.clone());
+        let stated = Stated {
+            lane: answer.lane,
+            reason: answer.reason.clone(),
+        };
         let decided = |setting| Decision {
-            lane,
+            stated: stated.clone(),
             setting,
-            reason: reason.as_str().to_owned(),
         };
         let mut notes = self.notes;
         let said = match self.outcome {
@@ -425,8 +427,7 @@ impl Taken {
                 let offer = session.offer(invocation, &answer.place, task, next)?;
                 let offer = offer.context("the answer isn't a tab")?;
                 let terms = Terms {
-                    lane,
-                    reason,
+                    stated,
                     own_model: false,
                 };
                 let opener = self.opener.context("no way to open the tab was found")?;
@@ -446,7 +447,7 @@ impl Taken {
                 let folder = invocation.directory()?.to_path_buf();
                 let subagent = Subagent::new(&self.judged, tab, folder);
                 let mut subagent = Subagents::add(store, &subagent, Utc::now())?;
-                let (lane, id) = (lane.subagent(), subagent.id());
+                let (lane, id) = (answer.lane.subagent(), subagent.id());
                 // A tab's `tj` sees for itself that one waits.
                 if session.is_relayed() && *subagent.state() == subagent::State::Waiting {
                     let launch = session.tab(store)?.id();
@@ -509,15 +510,6 @@ pub(super) impl usage::Place {
     }
 }
 
-/// The lane `name` names.
-pub(super) fn parse(name: &str) -> Result<lane::Lane> {
-    <lane::Lane as strum::VariantArray>::VARIANTS
-        .iter()
-        .copied()
-        .find(|lane| lane.to_string() == name)
-        .with_context(|| format!("unknown lane {name:?}: expected one of L1 to L6"))
-}
-
 /// An agent's answer to a judgement, as each way of starting work that lets it choose the place
 /// takes it. Without the judgement it isn't one, whatever else is given.
 #[derive(Args, Default, Deserialize)]
@@ -572,7 +564,7 @@ impl Reply {
         let (Some(place), Some(reason)) = (self.place.as_deref(), self.reason.as_deref()) else {
             bail!("an answer needs a place and a reason");
         };
-        let lane = self.lane.as_deref().map(parse).transpose()?;
+        let lane = self.lane.as_deref().map(Lane::parse).transpose()?;
         let context = if self.fork {
             Context::Conversation
         } else {
